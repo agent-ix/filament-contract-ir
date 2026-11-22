@@ -883,7 +883,7 @@ impl<'a> CheckedSemanticNodeView<'a> {
     }
 
     /// The resolved typed node, for semantic inspection without a wire copy.
-    pub fn resolved_node(&self) -> &CheckedSemanticNodeV2 {
+    pub fn resolved_node(&self) -> &'a CheckedSemanticNodeV2 {
         self.node
     }
 
@@ -4310,16 +4310,23 @@ fn validate_graph<'w>(
                             .get(selected_position)
                             .zip(selected_graph.operand_rows.get(selected_position))
                         {
-                            Some((selected_node, selected_row)) => imported_node_matches(
-                                node,
-                                selected_node,
-                                TermNode::of(&selected_node.body),
-                                structural_keys,
-                                &selected_package.structural_keys,
-                                &wire.semantic_graph.operand_rows[position],
-                                selected_row,
-                                meter,
-                            )?,
+                            Some((selected_node, selected_row)) => {
+                                // Retained bodies are typed terms; the structural
+                                // comparison reads the canonical document form.
+                                match CheckedJson::from_serializable(&selected_node.body) {
+                                    Ok(selected_body) => imported_node_matches(
+                                        node,
+                                        selected_node,
+                                        TermNode::of(&selected_body),
+                                        structural_keys,
+                                        &selected_package.structural_keys,
+                                        &wire.semantic_graph.operand_rows[position],
+                                        selected_row,
+                                        meter,
+                                    )?,
+                                    Err(_) => false,
+                                }
+                            }
                             None => false,
                         }
                     }
