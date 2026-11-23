@@ -153,7 +153,10 @@ impl NodeAlloc for PayloadNodeAlloc<'_> {
     }
 
     fn text(&mut self, text: &str, form: &'static str) -> Res<std::sync::Arc<str>> {
-        self.request(text.len(), form)?;
+        self.request(
+            text.len() + crate::checked_package::shared::ARC_STR_HEADER,
+            form,
+        )?;
         Ok(crate::checked_package::shared::intern_checked_package_string(text))
     }
 

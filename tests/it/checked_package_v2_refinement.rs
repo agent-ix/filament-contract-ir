@@ -8318,20 +8318,20 @@ fn refinement_catalog_joins_owned_finish_without_a_step_row() {
         .graph()
         .nodes()
         .enumerate()
-        .find(|(_, node)| node.semantic_form.as_ref() == "protocol_clause")
+        .find(|(_, node)| node.semantic_form().as_ref() == "protocol_clause")
         .expect("admitted clause");
     let admitted_key = round_trip
         .resolve_node_held(clause_position, &round_trip_clause.node_id)
         .expect("the clause path resolves");
     assert_eq!(admitted_key, structural_fixture_id(&clause_key));
     assert_eq!(
-        serde_json::to_value(&round_trip_clause.owner_model).expect("owner edge"),
+        serde_json::to_value(&round_trip_clause.wire_owner_model()).expect("owner edge"),
         object_b
     );
     let round_trip_refinement = round_trip
         .graph()
         .nodes()
-        .find(|node| node.semantic_form.as_ref() == "refinement")
+        .find(|node| node.semantic_form().as_ref() == "refinement")
         .expect("admitted refinement");
     assert_eq!(
         serde_json::to_value(&round_trip_refinement.node_id).expect("node id"),
