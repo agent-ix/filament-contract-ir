@@ -2778,7 +2778,7 @@ impl CheckedTerm {
                     operation.detach_json_payloads(sink, site)?;
                     pending.extend(arguments);
                 }
-                Self::Aggregate { members } => pending.extend(members),
+                Self::Aggregate { members, .. } => pending.extend(members),
                 Self::Binding { value, .. } => pending.push(value),
                 Self::ExtensionForm { clauses, .. } => pending.extend(clauses),
                 Self::Reference { .. }

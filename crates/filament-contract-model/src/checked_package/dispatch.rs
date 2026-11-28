@@ -169,9 +169,8 @@ fn catalog_refusal(
 ) -> Option<CheckedPackageRefusal> {
     let operation_laws = package
         .graph()
-        .nodes
-        .iter()
-        .filter_map(|node| match &node.body {
+        .nodes()
+        .filter_map(|node| match node.resolved_body() {
             super::v2::CheckedTerm::Application { operation, .. } => {
                 operation.law_definitions().ok()
             }
