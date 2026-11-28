@@ -1,0 +1,156 @@
+//! Strict intake for FSpec FR-322's model-correspondence literal table.
+//!
+//! The body uses one closed type table and `type_ref` indexes from each
+//! literal row. Table references are graph dependencies, and every row is
+//! checked before the reader retains its typed body.
+
+use super::read_charge::{charge_node_id_clone, Site};
+use super::term_view::TermNode;
+use super::{BodyTerm, CheckedNodeId, CheckedPackageRefusalCode, LiteralKind};
+use crate::checked_package::common::{
+    Ids, ReferenceMember, ReferenceSite, ReferenceVisitor, TermSource, Trail, ValidationFailure,
+};
+use crate::checked_package::terms::NodeIdRead;
+use std::cmp::Ordering;
+
+/// Validate the compact model-correspondence body and report its type-table
+/// references to graph admission. Storage for the table and usage bitmap is
+/// reserved before either allocation.
+pub(super) fn scan_body<'a, V: TermSource<'a>>(
+    body: V,
+    at: &Trail<'a>,
+    visit: &mut ReferenceVisitor<'_>,
+    ids: Ids<'_, '_>,
+) -> Result<u64, ValidationFailure> {
+    if body.kind() != Some(BodyTerm::ModelCorrespondence)
+        || !body.exact_members(&["term", "literal_types", "members"])
+    {
+        return Err(ValidationFailure::refused(
+            CheckedPackageRefusalCode::MalformedWire,
+            at.pointer(),
+        ));
+    }
+    let Some(table) = body.member("literal_types").and_then(TermSource::items) else {
+        return Err(ValidationFailure::refused(
+            CheckedPackageRefusalCode::MalformedWire,
+            at.key("literal_types").pointer(),
+        ));
+    };
+    let table_len = table.count();
+    if table_len == 0 {
+        return Err(ValidationFailure::refused(
+            CheckedPackageRefusalCode::MalformedWire,
+            at.key("literal_types").pointer(),
+        ));
+    }
+    let Some(members) = body.member("members").and_then(TermSource::items) else {
+        return Err(ValidationFailure::refused(
+            CheckedPackageRefusalCode::MalformedWire,
+            at.key("members").pointer(),
+        ));
+    };
+    let members_len = members.count();
+    if members_len == 0 {
+        return Err(ValidationFailure::refused(
+            CheckedPackageRefusalCode::MalformedWire,
+            at.key("members").pointer(),
+        ));
+    }
+
+    let usage_bytes = table_len.saturating_mul(std::mem::size_of::<bool>());
+    ids.sink
+        .reserve(usage_bytes as u128, ids.site.form("model_correspondence_usage"))
+        .map_err(|_| ids.sink.denial())?;
+    let mut used = vec![false; table_len];
+    let mut previous: Option<CheckedNodeId> = None;
+    let mut work = 1_u64;
+    let mut sink = ids.sink;
+    for (index, value) in table.enumerate() {
+        let entry_at = at.key("literal_types").index(index);
+        let parsed = value
+            .node_id(&mut **sink, ids.site, ids.row)
+            .map_err(|_| sink.denial())?;
+        let NodeIdRead::Id(id) = parsed else {
+            return Err(ValidationFailure::refused(
+                CheckedPackageRefusalCode::MalformedWire,
+                entry_at.pointer(),
+            ));
+        };
+        if let Some(prior) = previous.as_ref() {
+            match prior.cmp(&id) {
+                Ordering::Less => {}
+                Ordering::Equal | Ordering::Greater => {
+                    return Err(ValidationFailure::refused(
+                        CheckedPackageRefusalCode::InvalidSemanticGraph,
+                        entry_at.pointer(),
+                    ));
+                }
+            }
+        }
+        charge_node_id_clone(&mut **sink, ids.site, &id)?;
+        visit(
+            id.clone(),
+            ReferenceSite {
+                member: ReferenceMember::Type,
+                is_body_root: false,
+            },
+            &entry_at,
+            &mut **sink,
+            ids.site,
+        )?;
+        charge_node_id_clone(&mut **sink, ids.site, &id)?;
+        previous = Some(id.clone());
+        work = work.saturating_add(1);
+    }
+
+    for (index, member) in members.enumerate() {
+        let member_at = at.key("members").index(index);
+        if !member.exact_members(&["type_ref", "value_kind", "value"]) {
+            return Err(ValidationFailure::refused(
+                CheckedPackageRefusalCode::MalformedWire,
+                member_at.pointer(),
+            ));
+        }
+        let Some(raw_type_ref) = member.member("type_ref").and_then(TermSource::as_u64) else {
+            return Err(ValidationFailure::refused(
+                CheckedPackageRefusalCode::MalformedWire,
+                member_at.key("type_ref").pointer(),
+            ));
+        };
+        let Ok(type_ref) = usize::try_from(raw_type_ref) else {
+            return Err(ValidationFailure::refused(
+                CheckedPackageRefusalCode::MalformedWire,
+                member_at.key("type_ref").pointer(),
+            ));
+        };
+        let Some(used_entry) = used.get_mut(type_ref) else {
+            return Err(ValidationFailure::refused(
+                CheckedPackageRefusalCode::InvalidSemanticGraph,
+                member_at.key("type_ref").pointer(),
+            ));
+        };
+        *used_entry = true;
+        let kind = member
+            .member("value_kind")
+            .and_then(TermSource::text)
+            .and_then(LiteralKind::from_wire);
+        if kind.is_none()
+            || !member
+                .member("value")
+                .is_some_and(TermSource::literal_value_ok)
+        {
+            return Err(ValidationFailure::refused(
+                CheckedPackageRefusalCode::MalformedWire,
+                member_at.pointer(),
+            ));
+        }
+        work = work.saturating_add(1);
+    }
+    if let Some(index) = used.iter().position(|entry| !entry) {
+        return Err(ValidationFailure::refused(
+            CheckedPackageRefusalCode::InvalidSemanticGraph,
+            at.key("literal_types").index(index).pointer(),
+        ));
+    }
+    Ok(work)
+}

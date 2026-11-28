@@ -558,7 +558,9 @@ pub(super) fn check(
                 };
                 super::hybrid::check_wire(node, form, position, &mut meter.budget())
             }
-            BodyGrammar::AbstractionRelation | BodyGrammar::FlatCorrespondence => {
+            BodyGrammar::AbstractionRelation
+            | BodyGrammar::FlatCorrespondence
+            | BodyGrammar::ModelCorrespondence => {
                 if body.kind() == Some(BodyTerm::Application) {
                     check_term(
                         body,

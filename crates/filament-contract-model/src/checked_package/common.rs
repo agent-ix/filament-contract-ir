@@ -1204,6 +1204,7 @@ pub(in crate::checked_package) enum TermField {
     Relies,
     LivenessDependencies,
     Supplies,
+    LiteralTypes,
 }
 
 impl TermField {
@@ -1244,6 +1245,7 @@ impl TermField {
             Self::Relies => "relies",
             Self::LivenessDependencies => "liveness_dependencies",
             Self::Supplies => "supplies",
+            Self::LiteralTypes => "literal_types",
         }
     }
 }

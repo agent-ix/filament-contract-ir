@@ -58,7 +58,8 @@ pub(super) fn subterms_of(wire: WireTerm<'_>) -> impl Iterator<Item = Subterm<'_
             | BodyTerm::Frame
             | BodyTerm::AbstractionRelation
             | BodyTerm::ImplementationGuarantee
-            | BodyTerm::ComponentComposition,
+            | BodyTerm::ComponentComposition
+            | BodyTerm::ModelCorrespondence,
         )
         | None => ("", &[][..], None),
     };
@@ -119,6 +120,8 @@ pub(super) trait TermSource<'a>: Copy {
     /// Whether this is a literal payload the V2 grammar admits: a boolean, a
     /// string, `null`, or an integer token within the 64-bit range.
     fn literal_value_ok(self) -> bool;
+    /// The value as a nonnegative integer, when its text is one.
+    fn as_u64(self) -> Option<u64>;
     /// Reads this value as a node ID. A `Value` reads through the uncharged
     /// bridge, ignoring `sink`; a [`TermNode`] charges `sink` and reads its
     /// operand slots through `row`.
@@ -213,6 +216,10 @@ impl<'a> TermSource<'a> for &'a Value {
         }
     }
 
+    fn as_u64(self) -> Option<u64> {
+        Value::as_u64(self)
+    }
+
     fn node_id(
         self,
         _sink: &mut dyn ReadStorage,
@@ -298,6 +305,10 @@ impl<'a> TermSource<'a> for TermNode<'a> {
 
     fn literal_value_ok(self) -> bool {
         TermNode::literal_value_ok(self)
+    }
+
+    fn as_u64(self) -> Option<u64> {
+        TermNode::as_u64(self)
     }
 
     fn node_id(

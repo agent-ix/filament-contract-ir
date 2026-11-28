@@ -2166,6 +2166,18 @@ pub struct CheckedLiteralRead<'a> {
     pub value: CheckedLiteralValue<'a>,
 }
 
+/// One compact literal row in a model-correspondence body.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedModelCorrespondenceMember {
+    /// Index into the body's `literal_types` table.
+    pub type_ref: u32,
+    /// Literal category, checked against the exact table type.
+    pub value_kind: LiteralKind,
+    /// Scalar literal payload.
+    pub value: CheckedJson,
+}
+
 fn rational_parts(value: &CheckedJson) -> Option<(Integer, Integer)> {
     let text = value.as_str()?;
     let (numerator, denominator) = text.split_once('/').unwrap_or((text, "1"));
@@ -2300,6 +2312,13 @@ pub enum CheckedTerm {
         populations: Vec<CheckedAbstractionPopulation>,
         /// Frame mappings.
         frames: Vec<CheckedAbstractionFrame>,
+    },
+    /// The closed model correspondence body with a shared literal type table.
+    ModelCorrespondence {
+        /// Distinct target types in canonical encoded-NodeRef order.
+        literal_types: Vec<CheckedNodeId>,
+        /// Values refer to the table by `type_ref`.
+        members: Vec<CheckedModelCorrespondenceMember>,
     },
     /// The closed implementation guarantee body (FSpec FR-490).
     ImplementationGuarantee {
@@ -3505,6 +3524,10 @@ impl CheckedTerm {
                 populations: field(wire, TermField::Populations)?,
                 frames: field(wire, TermField::Frames)?,
             }),
+            TermTag::Known(BodyTerm::ModelCorrespondence) => Ok(Self::ModelCorrespondence {
+                literal_types: field(wire, TermField::LiteralTypes)?,
+                members: field(wire, TermField::Members)?,
+            }),
             TermTag::Known(BodyTerm::ImplementationGuarantee) => {
                 Ok(Self::ImplementationGuarantee {
                     clause: field(wire, TermField::Clause)?,
@@ -3695,6 +3718,21 @@ impl Encode for CheckedTerm {
                             super::refinement::encode_rows(populations, writer)?;
                             writer.name("frames")?;
                             super::refinement::encode_rows(frames, writer)?;
+                        }
+                        Self::ModelCorrespondence {
+                            literal_types,
+                            members,
+                        } => {
+                            writer.name("term")?;
+                            writer.string("model_correspondence")?;
+                            writer.name("literal_types")?;
+                            writer.begin_array()?;
+                            for type_id in literal_types {
+                                type_id.encode_into(writer)?;
+                            }
+                            writer.end_array()?;
+                            writer.name("members")?;
+                            writer.serialize(members)?;
                         }
                         Self::ImplementationGuarantee {
                             clause,
