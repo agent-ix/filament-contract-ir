@@ -2800,7 +2800,7 @@ fn float_equality_fixture(
 
 #[trace("FR-353-AC-2", "FSpec-FR-322-AC-288")]
 #[test]
-fn float_equality_refuses_distinct_widths() {
+fn float_equality_refuses_wrong_width_source_type_reference() {
     let (wire, evidence) = float_equality_fixture("float64", "exact");
     let mut wrong = wire;
     wrong["checked_term_data"]["equality_decisions"][0]["right"]["source_type"] =
@@ -2813,6 +2813,20 @@ fn float_equality_refuses_distinct_widths() {
     assert_eq!(
         refusal.loci[0].path.as_ref().map(|path| path.as_str()),
         Some("/checked_term_data/equality_decisions/0/right/source_type")
+    );
+}
+
+#[trace("FR-353-AC-2", "FSpec-FR-322-AC-288")]
+#[test]
+fn float_equality_refuses_distinct_width_operands_at_the_argument() {
+    let (wire, evidence) = float_equality_fixture("float32", "exact");
+    let result = read_with(&wire, &evidence, CheckedPackageReadLimits::bounded());
+    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+        panic!("different-width actual operands refuse: {result:?}");
+    };
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some("/semantic_graph/nodes/6/body/arguments/1")
     );
 }
 

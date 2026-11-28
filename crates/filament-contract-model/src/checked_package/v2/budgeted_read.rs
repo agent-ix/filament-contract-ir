@@ -31,6 +31,18 @@ pub(super) struct ReadWithBudgetAgainst<'a> {
     pub(super) budget: &'a mut NativeJoinBudget,
 }
 
+struct AdmitWithCatalogArgs<'a> {
+    catalog: super::operation_catalog::CatalogRef,
+    bytes: &'a [u8],
+    limits: CheckedPackageReadLimits,
+    evidence: &'a CheckedPackageEvidence,
+    budget: &'a mut NativeJoinBudget,
+    work_before: super::NativeJoinCharge,
+    storage_before: u64,
+    opaque_law_definitions: bool,
+    allow_unselected_law_definitions: bool,
+}
+
 /// The budget counter a strict read ran out of.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PackageReadResource {
@@ -226,7 +238,7 @@ impl CheckedPackageV2 {
                 return budgeted_outcome(stop, budget);
             }
         };
-        Self::admit_with_catalog(
+        Self::admit_with_catalog(AdmitWithCatalogArgs {
             catalog,
             bytes,
             limits,
@@ -236,7 +248,7 @@ impl CheckedPackageV2 {
             storage_before,
             opaque_law_definitions,
             allow_unselected_law_definitions,
-        )
+        })
     }
 
     /// [`Self::read_with_budget`] against the given result of reading the
@@ -259,7 +271,7 @@ impl CheckedPackageV2 {
         let work_before = budget.consumed();
         let storage_before = budget.read_storage_mark();
         budget.resume();
-        Self::admit_with_catalog(
+        Self::admit_with_catalog(AdmitWithCatalogArgs {
             catalog,
             bytes,
             limits,
@@ -267,22 +279,23 @@ impl CheckedPackageV2 {
             budget,
             work_before,
             storage_before,
-            false,
-            false,
-        )
+            opaque_law_definitions: false,
+            allow_unselected_law_definitions: false,
+        })
     }
 
-    fn admit_with_catalog(
-        catalog: super::operation_catalog::CatalogRef,
-        bytes: &[u8],
-        limits: CheckedPackageReadLimits,
-        evidence: &CheckedPackageEvidence,
-        budget: &mut NativeJoinBudget,
-        work_before: super::NativeJoinCharge,
-        storage_before: u64,
-        opaque_law_definitions: bool,
-        allow_unselected_law_definitions: bool,
-    ) -> CheckedPackageV2BudgetedReadResult {
+    fn admit_with_catalog(args: AdmitWithCatalogArgs<'_>) -> CheckedPackageV2BudgetedReadResult {
+        let AdmitWithCatalogArgs {
+            catalog,
+            bytes,
+            limits,
+            evidence,
+            budget,
+            work_before,
+            storage_before,
+            opaque_law_definitions,
+            allow_unselected_law_definitions,
+        } = args;
         let document = match read_envelope(bytes, limits, budget) {
             Ok(document) => document,
             Err(EnvelopeStop::Failure(stop)) => {

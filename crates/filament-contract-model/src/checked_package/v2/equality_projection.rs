@@ -17,8 +17,8 @@ use crate::checked_package::shared::{
     CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole, CheckedSourceMapEntry,
 };
 use filament_exact::{
-    Integer, IntegerInterval, LimitKind, Location, Meter, NodeKey, Rational, ScalarLimits,
-    TextProfile, TextType, UnitId, ValueType, VariantId,
+    Integer, IntegerInterval, LimitKind, Location, Meter, NodeKey, Rational, RoundingMode,
+    ScalarLimits, TextProfile, TextType, UnitId, ValueType, VariantId,
 };
 use filament_semantic_value::declaration::{
     AdmittedEqualityDecision, EqualityDecisionDescriptor, EqualityEnumDeclarationDescriptor,
@@ -66,7 +66,7 @@ fn float_operand_type<'a, Body>(
     at: Path<'static>,
 ) -> Result<Option<(ScalarTypeForm, &'a str)>, ValidationFailure> {
     let mut current = type_id;
-    let mut rounding = None;
+    let mut rounding = RoundingMode::Exact;
     loop {
         stage_storage::work(meter, &data_site(row, at), 1)?;
         let Some(position) = dispatch_projection::position_of(index, current) else {
@@ -76,7 +76,7 @@ fn float_operand_type<'a, Body>(
             Some(CheckedNodeKind::ScalarType(
                 form @ (ScalarTypeForm::Float32 | ScalarTypeForm::Float64),
             )) => {
-                return Ok(Some((*form, rounding.unwrap_or("exact"))));
+                return Ok(Some((*form, rounding)));
             }
             Some(CheckedNodeKind::BoundedDomain(BoundedDomainForm::FloatRounding)) => {
                 let Some(node) = nodes.get(position) else {
@@ -85,21 +85,22 @@ fn float_operand_type<'a, Body>(
                 let Some(CheckedTerm::Aggregate { members, .. }) = terms.get(position) else {
                     return Ok(None);
                 };
-                let [CheckedTerm::Binding { name, value, .. }] = members.as_slice() else {
+                let [member] = members.as_slice() else {
                     return Ok(None);
                 };
-                if name.as_ref() != "rounding" {
-                    return Ok(None);
-                }
-                let CheckedTerm::Literal { value, .. } = value.as_ref() else {
+                let Some(CheckedTerm::Literal { value, .. }) =
+                    super::structural::typed_binding(member, "rounding")
+                else {
                     return Ok(None);
                 };
-                let Some(parsed_rounding) = value.as_str() else {
+                let Some(rounding_code) = value.as_str() else {
+                    return Ok(None);
+                };
+                let Some(parsed_rounding) = RoundingMode::from_code(rounding_code) else {
                     return Ok(None);
                 };
                 current = &node.semantic_type;
-                // Keep the wrapper's authored rounding string for semantic pair comparison.
-                rounding = Some(parsed_rounding);
+                rounding = parsed_rounding;
             }
             _ => return Ok(None),
         }
