@@ -2130,7 +2130,13 @@ pub(in crate::checked_package::v2) mod tests {
         wire
     }
 
-    fn float_equality_wire() -> (Value, CheckedNodeId, CheckedNodeId) {
+    fn float_equality_wire() -> (
+        Value,
+        CheckedNodeId,
+        CheckedNodeId,
+        CheckedNodeId,
+        CheckedNodeId,
+    ) {
         use super::super::LawRole;
         use super::super::operation_catalog::operation_catalog;
 
@@ -2144,6 +2150,16 @@ pub(in crate::checked_package::v2) mod tests {
         let exact = json!({
             "package":"composite",
             "path":["bounded_domain","float_rounding","exact"],
+            "ordinal":0
+        });
+        let float32 = json!({
+            "package":"composite",
+            "path":["scalar_type","float32"],
+            "ordinal":0
+        });
+        let nearest = json!({
+            "package":"composite",
+            "path":["bounded_domain","float_rounding","nearest-even"],
             "ordinal":0
         });
         let definition = serde_json::to_value(
@@ -2194,6 +2210,27 @@ pub(in crate::checked_package::v2) mod tests {
                         }
                     }]}
                 }),
+                json!({
+                    "node_id":float32,
+                    "schema_version":"filament.checked-semantic-graph/v2",
+                    "node_tag":"scalar_type","semantic_form":"float32",
+                    "semantic_type":float32,"dependencies":[],
+                    "occurrences":[{"role":"generated","ordinal":0}],
+                    "body":{"term":"aggregate","members":[]}
+                }),
+                json!({
+                    "node_id":nearest,
+                    "schema_version":"filament.checked-semantic-graph/v2",
+                    "node_tag":"bounded_domain","semantic_form":"float_rounding",
+                    "semantic_type":float64,"dependencies":[float64],
+                    "occurrences":[{"role":"generated","ordinal":0}],
+                    "body":{"term":"aggregate","members":[{
+                        "term":"binding","name":"rounding","value":{
+                            "term":"literal","type":ids[&'3'],
+                            "value_kind":"text","value":"nearest-even"
+                        }
+                    }]}
+                }),
             ]);
         let source = wire["lock"]["sources"][0].clone();
         wire["source_map"]
@@ -2204,6 +2241,10 @@ pub(in crate::checked_package::v2) mod tests {
                     "regions":[{"source":source,"start":9,"end":10}]}),
                 json!({"node_id":exact,"role":"generated","ordinal":0,
                     "regions":[{"source":source,"start":10,"end":11}]}),
+                json!({"node_id":float32,"role":"generated","ordinal":0,
+                    "regions":[{"source":source,"start":11,"end":12}]}),
+                json!({"node_id":nearest,"role":"generated","ordinal":0,
+                    "regions":[{"source":source,"start":12,"end":13}]}),
             ]);
         wire["checked_term_data"]["equality_decisions"][0] = json!({
             "application":ids[&'6'],
@@ -2217,17 +2258,19 @@ pub(in crate::checked_package::v2) mod tests {
             wire,
             serde_json::from_value(float64).expect("scalar float type id"),
             serde_json::from_value(exact).expect("rounded float type id"),
+            serde_json::from_value(float32).expect("scalar binary32 type id"),
+            serde_json::from_value(nearest).expect("nearest-even type id"),
         )
     }
 
     /// Trace: FR-353-AC-2.
-    #[trace("TC-048", "FR-353-AC-2")]
+    #[trace("TC-048", "FR-353-AC-2", "FR-353-AC-4")]
     #[test]
     fn float_equality_reads_distinct_source_refs_as_one_typed_witness() {
         use filament_exact::{Location, NodeKey, Origin, PathSegment, Role};
         use filament_semantic_value::declaration::EqualitySchedule;
 
-        let (wire, scalar, rounded) = float_equality_wire();
+        let (wire, scalar, rounded, _, _) = float_equality_wire();
         let package = match CheckedPackageV2::read(
             &crate::checked_package::v2::test_support::canonical(&wire),
             CheckedPackageReadLimits::bounded(),
@@ -2262,6 +2305,7 @@ pub(in crate::checked_package::v2) mod tests {
             .expect("one equality decision");
         assert_eq!(retained.left.source_type, scalar);
         assert_eq!(retained.right.source_type, rounded);
+        let mut ample = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let admitted = package
             .admitted_equality(
                 &application,
@@ -2269,15 +2313,83 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &[],
                 &[],
-                &mut super::super::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &mut ample,
             )
             .expect("float witness is reconstructed from each retained source type");
         assert_eq!(admitted.schedule(), EqualitySchedule::Float);
-        let expected_type = filament_exact::ValueType::Float(
-            filament_exact::FloatType::exact(filament_exact::IeeeWidth::Binary64),
-        );
+        let expected_type = filament_exact::ValueType::Float(filament_exact::FloatType::exact(
+            filament_exact::IeeeWidth::Binary64,
+        ));
         assert_eq!(admitted.left().source(), &expected_type);
         assert_eq!(admitted.right().source(), &expected_type);
+        let measured = ample.consumed().work;
+        assert!(measured > 0);
+        let mut exact_budget = super::super::NativeJoinBudget::new(measured, u64::MAX);
+        assert_eq!(
+            package.admitted_equality(
+                &application,
+                &occurrence,
+                std::slice::from_ref(&application_row),
+                &[],
+                &[],
+                &mut exact_budget,
+            ),
+            Ok(admitted)
+        );
+        assert_eq!(exact_budget.consumed().work, measured);
+        let mut one_less = super::super::NativeJoinBudget::new(measured - 1, u64::MAX);
+        let refused = package
+            .admitted_equality(
+                &application,
+                &occurrence,
+                std::slice::from_ref(&application_row),
+                &[],
+                &[],
+                &mut one_less,
+            )
+            .expect_err("one less than the charged float witness read refuses");
+        assert_eq!(
+            refused.code,
+            super::super::AdmittedEqualityReadErrorCode::WorkLimit
+        );
+        assert!(refused.attempted_work > 0);
+        assert_eq!(refused.consumed_work, measured - 1);
+    }
+
+    /// Trace: FR-353-AC-2.
+    #[trace("TC-048", "FR-353-AC-2")]
+    #[test]
+    fn float_equality_refuses_width_and_rounding_mismatches() {
+        use crate::{CheckedPackageV2, CheckedPackageV2ReadResult};
+
+        let (baseline, _, _, float32, nearest) = float_equality_wire();
+        for (name, mismatched_type) in [("width", float32), ("rounding", nearest)] {
+            let mut wire = baseline.clone();
+            wire["checked_term_data"]["equality_decisions"][0]["right"]["source_type"] =
+                json!(mismatched_type.clone());
+            let result = CheckedPackageV2::read(
+                &crate::checked_package::v2::test_support::canonical(&wire),
+                CheckedPackageReadLimits::bounded(),
+                &CheckedPackageEvidence::new(),
+            );
+            let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+                panic!("{name} mismatch must refuse at admission: {result:?}");
+            };
+            assert_eq!(
+                refusal.code,
+                crate::CheckedPackageRefusalCode::InvalidPackage,
+                "{name}"
+            );
+            assert_eq!(
+                refusal.loci[0]
+                    .path
+                    .as_ref()
+                    .expect("primary pointer")
+                    .to_string(),
+                "/checked_term_data/equality_decisions/0/right/source_type",
+                "{name}"
+            );
+        }
     }
 
     /// Trace: FR-353-AC-7, FR-357-AC-6.
