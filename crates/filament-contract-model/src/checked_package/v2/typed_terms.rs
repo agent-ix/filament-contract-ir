@@ -2184,7 +2184,10 @@ fn rational_parts(value: &CheckedJson) -> Option<(Integer, Integer)> {
     Some((numerator.parse().ok()?, denominator.parse().ok()?))
 }
 
-fn literal_value(kind: LiteralKind, value: &CheckedJson) -> Option<CheckedLiteralValue<'_>> {
+pub(super) fn literal_value(
+    kind: LiteralKind,
+    value: &CheckedJson,
+) -> Option<CheckedLiteralValue<'_>> {
     Some(match kind {
         LiteralKind::Boolean => CheckedLiteralValue::Boolean(value.as_bool()?),
         LiteralKind::Integer => {

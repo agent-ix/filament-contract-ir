@@ -4,15 +4,36 @@
 //! literal row. Table references are graph dependencies, and every row is
 //! checked before the reader retains its typed body.
 
+use super::super::terms::TermSource;
 use super::read_charge::charge_node_id_clone;
 use super::term_view::NodeIdRead;
 use super::{BodyTerm, CheckedNodeId, CheckedPackageRefusalCode, LiteralKind};
 use crate::checked_package::common::{
     Ids, ReferenceMember, ReferenceSite, ReferenceVisitor, Trail, ValidationFailure,
 };
-use super::super::terms::TermSource;
 use ix_trace_rs::implements;
-use std::cmp::Ordering;
+use quire_canonical::{to_vec, Limits};
+
+fn node_ref_encoded_bound(id: &CheckedNodeId) -> u128 {
+    let mut bytes = 128_u128.saturating_add((id.package.len() as u128).saturating_mul(6));
+    for segment in &id.path {
+        bytes = bytes.saturating_add(64);
+        match segment {
+            super::CheckedNodePathSegment::Name(name) => {
+                bytes = bytes.saturating_add((name.len() as u128).saturating_mul(6));
+            }
+            super::CheckedNodePathSegment::Node(nested) => {
+                bytes = bytes.saturating_add(node_ref_encoded_bound(nested));
+            }
+            super::CheckedNodePathSegment::Dependency { package, .. } => {
+                bytes = bytes.saturating_add((package.len() as u128).saturating_mul(6));
+            }
+            super::CheckedNodePathSegment::Index(_) | super::CheckedNodePathSegment::Operand(_) => {
+            }
+        }
+    }
+    bytes
+}
 
 /// Validate the compact model-correspondence body and report its type-table
 /// references to graph admission. Storage for the table and usage bitmap is
@@ -67,10 +88,13 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
 
     let usage_bytes = table_len.saturating_mul(std::mem::size_of::<u8>());
     ids.sink
-        .reserve(usage_bytes as u128, ids.site.form("model_correspondence_usage"))
+        .reserve(
+            usage_bytes as u128,
+            ids.site.form("model_correspondence_usage"),
+        )
         .map_err(|_| ids.sink.denial())?;
     let mut used = vec![0_u8; table_len];
-    let mut previous: Option<CheckedNodeId> = None;
+    let mut previous: Option<Vec<u8>> = None;
     let mut work = 1_u64;
     let sink = ids.sink;
     let table_at = at.key("literal_types");
@@ -89,16 +113,23 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
                 entry_at.pointer(),
             ));
         };
-        if let Some(prior) = previous.as_ref() {
-            match prior.cmp(&id) {
-                Ordering::Less => {}
-                Ordering::Equal | Ordering::Greater => {
-                    return Err(ValidationFailure::refused(
-                        CheckedPackageRefusalCode::InvalidSemanticGraph,
-                        entry_at.pointer(),
-                    ));
-                }
-            }
+        let encoded_bound = node_ref_encoded_bound(&id);
+        let Ok(encoded_limit) = u64::try_from(encoded_bound) else {
+            return Err(sink.denial());
+        };
+        sink.reserve(
+            encoded_bound,
+            ids.site.form("model_correspondence_node_ref_order"),
+        )
+        .map_err(|_| sink.denial())?;
+        let encoded = to_vec(&id, Limits::new(encoded_limit)).map_err(|_| {
+            ValidationFailure::refused(CheckedPackageRefusalCode::MalformedWire, entry_at.pointer())
+        })?;
+        if previous.as_ref().is_some_and(|prior| prior >= &encoded) {
+            return Err(ValidationFailure::refused(
+                CheckedPackageRefusalCode::InvalidSemanticGraph,
+                entry_at.pointer(),
+            ));
         }
         charge_node_id_clone(&mut *sink, ids.site, &id)?;
         visit(
@@ -111,8 +142,7 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
             &mut *sink,
             ids.site,
         )?;
-        charge_node_id_clone(&mut *sink, ids.site, &id)?;
-        previous = Some(id.clone());
+        previous = Some(encoded);
         work = work.saturating_add(1);
     }
 
