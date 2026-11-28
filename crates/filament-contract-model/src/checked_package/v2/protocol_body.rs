@@ -21,7 +21,7 @@ use crate::checked_package::shared::{
 use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
 };
-use ix_trace_rs::string_edge;
+use ix_trace_rs::{implements, string_edge};
 #[cfg(test)]
 use serde_json::Value;
 use std::mem::size_of;
@@ -6902,6 +6902,7 @@ pub(super) struct ProtocolPass<'a> {
     pub(super) structural_keys: &'a [std::sync::Arc<CheckedNodeId>],
 }
 
+#[implements("FR-038-AC-285")]
 pub(super) fn validate_protocol_nodes(
     nodes: &[RawSemanticNodeV2],
     kinds: &[CheckedNodeKind],
