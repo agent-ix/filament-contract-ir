@@ -619,6 +619,53 @@ fn at_node(position: usize, suffix: &str) -> String {
     format!("/semantic_graph/nodes/{position}{suffix}")
 }
 
+/// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
+#[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
+#[test]
+fn compact_model_correspondence_body_is_admitted_and_retained() {
+    let literal_type = node_id(INTEGER);
+    let body = json!({
+        "term": "model_correspondence",
+        "literal_types": [literal_type],
+        "members": [{"type_ref": 0, "value_kind": "integer", "value": 7}],
+    });
+    let mut value = relations(std::slice::from_ref(&body));
+    let position = at(&value, &body);
+    value["semantic_graph"]["nodes"][position]["semantic_form"] =
+        json!("model_correspondence");
+    value["semantic_graph"]["nodes"][position]["dependencies"] = json!([node_id(INTEGER)]);
+
+    let package = admitted("the compact model-correspondence body", &value);
+    assert_eq!(
+        serde_json::to_value(&package.graph().nodes[position].body).expect("typed body"),
+        body
+    );
+}
+
+/// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
+#[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
+#[test]
+fn model_correspondence_refuses_repeated_type_literals() {
+    let old_body = json!({
+        "term": "model_correspondence",
+        "members": [{
+            "type": node_id(INTEGER), "value_kind": "integer", "value": 7,
+        }],
+    });
+    let mut value = relations(std::slice::from_ref(&old_body));
+    let position = at(&value, &old_body);
+    value["semantic_graph"]["nodes"][position]["semantic_form"] =
+        json!("model_correspondence");
+    value["semantic_graph"]["nodes"][position]["dependencies"] = json!([node_id(INTEGER)]);
+
+    match read(&value) {
+        CheckedPackageV2ReadResult::Refused(refusal) => {
+            assert_eq!(refusal.code, Code::MalformedWire);
+        }
+        other => panic!("the old repeated-type body must refuse: {other:?}"),
+    }
+}
+
 // AC-1.
 
 /// ACs: FR-346-AC-1
