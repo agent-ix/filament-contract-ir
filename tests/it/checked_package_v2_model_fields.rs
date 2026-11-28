@@ -2730,6 +2730,16 @@ fn float_equality_fixture(
             empty(),
         ));
     }
+    if right_base != "native/float32" {
+        nodes.push(wire_node(
+            "native/float32",
+            "scalar_type",
+            "float32",
+            "native/float32",
+            &[],
+            empty(),
+        ));
+    }
     nodes.extend([
         wire_node(float, "scalar_type", "float64", float, &[], empty()),
         wire_node(text, "scalar_type", "text", text, &[], empty()),
@@ -2791,8 +2801,12 @@ fn float_equality_fixture(
 #[trace("FR-353-AC-2", "FSpec-FR-322-AC-288")]
 #[test]
 fn float_equality_refuses_distinct_widths() {
-    let (wire, evidence) = float_equality_fixture("float32", "exact");
-    let result = read_with(&wire, &evidence, CheckedPackageReadLimits::bounded());
+    let (wire, evidence) = float_equality_fixture("float64", "exact");
+    let mut wrong = wire;
+    wrong["checked_term_data"]["equality_decisions"][0]["right"]["source_type"] =
+        node_id("native/float32");
+    settle(&mut wrong);
+    let result = read_with(&wrong, &evidence, CheckedPackageReadLimits::bounded());
     let CheckedPackageV2ReadResult::Refused(refusal) = result else {
         panic!("different float widths refuse: {result:?}");
     };
