@@ -2779,6 +2779,11 @@ impl CheckedTerm {
                 Self::Aggregate { members, .. } => pending.extend(members),
                 Self::Binding { value, .. } => pending.push(value),
                 Self::ExtensionForm { clauses, .. } => pending.extend(clauses),
+                Self::ModelCorrespondence { members, .. } => {
+                    for member in members {
+                        member.value.detach_from_source(sink, site)?;
+                    }
+                }
                 Self::Reference { .. }
                 | Self::DependencyReference { .. }
                 | Self::Frame { .. }
