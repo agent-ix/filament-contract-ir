@@ -627,7 +627,7 @@ fn compact_model_correspondence_body_is_admitted_and_retained() {
     let body = json!({
         "term": "model_correspondence",
         "literal_types": [literal_type],
-        "members": [{"type_ref": 0, "value_kind": "integer", "value": 7}],
+        "members": [{"type_ref": 0, "value": 7}],
     });
     let mut value = relations(std::slice::from_ref(&body));
     let position = at(&value, &body);
@@ -678,13 +678,19 @@ fn model_correspondence_rejects_closed_shape_and_empty_arrays() {
     let cases = [
         (
             "extra body field",
-            json!({"term":"model_correspondence", "literal_types":[node_id(INTEGER)], "members":[{"type_ref":0,"value_kind":"integer","value":7}], "extra":true}),
+            json!({"term":"model_correspondence", "literal_types":[node_id(INTEGER)], "members":[{"type_ref":0,"value":7}], "extra":true}),
             vec![node_id(INTEGER)],
             "/body",
         ),
         (
+            "repeated member value kind",
+            json!({"term":"model_correspondence", "literal_types":[node_id(INTEGER)], "members":[{"type_ref":0,"value_kind":"integer","value":7}]}),
+            vec![node_id(INTEGER)],
+            "/body/members/0",
+        ),
+        (
             "missing literal_types",
-            json!({"term":"model_correspondence", "members":[{"type_ref":0,"value_kind":"integer","value":7}]}),
+            json!({"term":"model_correspondence", "members":[{"type_ref":0,"value":7}]}),
             vec![],
             "/body",
         ),
@@ -696,7 +702,7 @@ fn model_correspondence_rejects_closed_shape_and_empty_arrays() {
         ),
         (
             "empty literal_types",
-            json!({"term":"model_correspondence", "literal_types":[], "members":[{"type_ref":0,"value_kind":"integer","value":7}]}),
+            json!({"term":"model_correspondence", "literal_types":[], "members":[{"type_ref":0,"value":7}]}),
             vec![],
             "/body/literal_types",
         ),
@@ -708,7 +714,7 @@ fn model_correspondence_rejects_closed_shape_and_empty_arrays() {
         ),
         (
             "non-NodeRef table value",
-            json!({"term":"model_correspondence", "literal_types":["not-a-node-ref"], "members":[{"type_ref":0,"value_kind":"integer","value":7}]}),
+            json!({"term":"model_correspondence", "literal_types":["not-a-node-ref"], "members":[{"type_ref":0,"value":7}]}),
             vec![],
             "/body/literal_types/0",
         ),
@@ -733,7 +739,7 @@ fn model_correspondence_requires_table_ids_to_resolve_to_type_nodes() {
     let body = json!({
         "term": "model_correspondence",
         "literal_types": [node_id(population_a())],
-        "members": [{"type_ref": 0, "value_kind": "integer", "value": 7}],
+        "members": [{"type_ref": 0, "value": 7}],
     });
     let mut value = relations(std::slice::from_ref(&body));
     let position = at(&value, &body);
@@ -757,7 +763,7 @@ fn model_correspondence_requires_unsigned_integer_type_refs() {
         let body = json!({
             "term": "model_correspondence",
             "literal_types": [node_id(INTEGER)],
-            "members": [{"type_ref": type_ref, "value_kind": "integer", "value": 7}],
+            "members": [{"type_ref": type_ref, "value": 7}],
         });
         let mut value = relations(std::slice::from_ref(&body));
         let position = at(&value, &body);
@@ -781,7 +787,7 @@ fn model_correspondence_checks_each_literal_against_its_table_type() {
     let body = json!({
         "term": "model_correspondence",
         "literal_types": [node_id(INTEGER)],
-        "members": [{"type_ref": 0, "value_kind": "text", "value": "7"}],
+        "members": [{"type_ref": 0, "value": "not-an-integer"}],
     });
     let mut value = relations(std::slice::from_ref(&body));
     let position = at(&value, &body);
@@ -789,7 +795,7 @@ fn model_correspondence_checks_each_literal_against_its_table_type() {
     value["semantic_graph"]["nodes"][position]["dependencies"] = json!([node_id(INTEGER)]);
 
     expect(
-        "a text literal cannot use the integer table entry",
+        "an invalid integer payload is refused for its table type",
         &value,
         Code::IllTyped,
         Some(Cause::TypeMismatch),
@@ -803,20 +809,18 @@ fn model_correspondence_checks_each_literal_against_its_table_type() {
 #[test]
 fn model_correspondence_orders_types_by_canonical_encoded_node_ref_bytes() {
     let mut entries = vec![
-        (node_id(INTEGER), "integer", json!(7)),
-        (node_id(&text_key()), "text", json!("seven")),
+        (node_id(INTEGER), json!(7)),
+        (node_id(&text_key()), json!("seven")),
     ];
-    entries.sort_by_key(|(type_id, _, _)| canonical(type_id));
+    entries.sort_by_key(|(type_id, _)| canonical(type_id));
     let literal_types = entries
         .iter()
-        .map(|(type_id, _, _)| type_id.clone())
+        .map(|(type_id, _)| type_id.clone())
         .collect::<Vec<_>>();
     let members = entries
         .iter()
         .enumerate()
-        .map(|(type_ref, (_, value_kind, value))| {
-            json!({"type_ref": type_ref, "value_kind": value_kind, "value": value})
-        })
+        .map(|(type_ref, (_, value))| json!({"type_ref": type_ref, "value": value}))
         .collect::<Vec<_>>();
     let body = json!({
         "term": "model_correspondence",
@@ -826,28 +830,32 @@ fn model_correspondence_orders_types_by_canonical_encoded_node_ref_bytes() {
     let mut value = relations(std::slice::from_ref(&body));
     let position = at(&value, &body);
     value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
-    value["semantic_graph"]["nodes"][position]["dependencies"] = json!(entries
-        .iter()
-        .map(|(type_id, _, _)| type_id.clone())
-        .collect::<Vec<_>>());
+    value["semantic_graph"]["nodes"][position]["dependencies"] = json!(
+        entries
+            .iter()
+            .map(|(type_id, _)| type_id.clone())
+            .collect::<Vec<_>>()
+    );
     admitted("canonical encoded-NodeRef order", &value);
 
     let mut reversed = entries;
     reversed.reverse();
     let bad_body = json!({
         "term": "model_correspondence",
-        "literal_types": reversed.iter().map(|(type_id, _, _)| type_id.clone()).collect::<Vec<_>>(),
-        "members": reversed.iter().enumerate().map(|(type_ref, (_, value_kind, value))| {
-            json!({"type_ref": type_ref, "value_kind": value_kind, "value": value})
+        "literal_types": reversed.iter().map(|(type_id, _)| type_id.clone()).collect::<Vec<_>>(),
+        "members": reversed.iter().enumerate().map(|(type_ref, (_, value))| {
+            json!({"type_ref": type_ref, "value": value})
         }).collect::<Vec<_>>(),
     });
     let mut bad = relations(std::slice::from_ref(&bad_body));
     let position = at(&bad, &bad_body);
     bad["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
-    bad["semantic_graph"]["nodes"][position]["dependencies"] = json!(reversed
-        .iter()
-        .map(|(type_id, _, _)| type_id.clone())
-        .collect::<Vec<_>>());
+    bad["semantic_graph"]["nodes"][position]["dependencies"] = json!(
+        reversed
+            .iter()
+            .map(|(type_id, _)| type_id.clone())
+            .collect::<Vec<_>>()
+    );
     expect(
         "descending canonical type references",
         &bad,
@@ -866,7 +874,7 @@ fn model_correspondence_refuses_duplicate_unused_and_out_of_range_table_rows() {
     let duplicate_body = json!({
         "term": "model_correspondence",
         "literal_types": [integer.clone(), integer.clone()],
-        "members": [{"type_ref": 0, "value_kind": "integer", "value": 7}],
+        "members": [{"type_ref": 0, "value": 7}],
     });
     let mut duplicate = relations(std::slice::from_ref(&duplicate_body));
     let position = at(&duplicate, &duplicate_body);
@@ -884,7 +892,7 @@ fn model_correspondence_refuses_duplicate_unused_and_out_of_range_table_rows() {
     let out_of_range_body = json!({
         "term": "model_correspondence",
         "literal_types": [integer.clone()],
-        "members": [{"type_ref": 1, "value_kind": "integer", "value": 7}],
+        "members": [{"type_ref": 1, "value": 7}],
     });
     let mut out_of_range = relations(std::slice::from_ref(&out_of_range_body));
     let position = at(&out_of_range, &out_of_range_body);
@@ -909,7 +917,7 @@ fn model_correspondence_refuses_duplicate_unused_and_out_of_range_table_rows() {
     let unused_body = json!({
         "term": "model_correspondence",
         "literal_types": types,
-        "members": [{"type_ref": integer_ref, "value_kind": "integer", "value": 7}],
+        "members": [{"type_ref": integer_ref, "value": 7}],
     });
     let mut unused = relations(std::slice::from_ref(&unused_body));
     let position = at(&unused, &unused_body);
@@ -940,7 +948,7 @@ fn model_correspondence_large_member_table_obeys_read_work_budget() {
         "term": "model_correspondence",
         "literal_types": [node_id(INTEGER)],
         "members": (0..512)
-            .map(|_| json!({"type_ref": 0, "value_kind": "integer", "value": 7}))
+            .map(|_| json!({"type_ref": 0, "value": 7}))
             .collect::<Vec<_>>(),
     });
     let mut value = relations(std::slice::from_ref(&body));
@@ -988,7 +996,7 @@ fn model_correspondence_large_type_table_obeys_read_work_budget() {
         .collect::<Vec<_>>();
     literal_types.sort_by_key(canonical);
     let members = (0..literal_types.len())
-        .map(|type_ref| json!({"type_ref": type_ref, "value_kind": "integer", "value": 7}))
+        .map(|type_ref| json!({"type_ref": type_ref, "value": 7}))
         .collect::<Vec<_>>();
     let body = json!({
         "term": "model_correspondence",

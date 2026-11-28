@@ -7,7 +7,7 @@
 use super::super::terms::TermSource;
 use super::read_charge::{charge_node_id_clone, ReadStorage, Site};
 use super::term_view::NodeIdRead;
-use super::{BodyTerm, CheckedNodeId, CheckedPackageRefusalCode, LiteralKind};
+use super::{BodyTerm, CheckedNodeId, CheckedPackageRefusalCode};
 use crate::checked_package::common::{
     Ids, ReferenceMember, ReferenceSite, ReferenceVisitor, Trail, ValidationFailure,
 };
@@ -148,7 +148,7 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
             ids.site.form("model_correspondence_member"),
             &member_at,
         )?;
-        if !member.exact_members(&["type_ref", "value_kind", "value"]) {
+        if !member.exact_members(&["type_ref", "value"]) {
             return Err(ValidationFailure::refused(
                 CheckedPackageRefusalCode::MalformedWire,
                 member_at.pointer(),
@@ -177,14 +177,9 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
             ));
         };
         *used_entry = 1;
-        let kind = member
-            .member("value_kind")
-            .and_then(TermSource::text)
-            .and_then(LiteralKind::from_wire);
-        if kind.is_none()
-            || !member
-                .member("value")
-                .is_some_and(TermSource::literal_value_ok)
+        if !member
+            .member("value")
+            .is_some_and(TermSource::literal_value_ok)
         {
             return Err(ValidationFailure::refused(
                 CheckedPackageRefusalCode::MalformedWire,

@@ -3218,6 +3218,21 @@ pub(super) struct ModelOwners<'m> {
 }
 
 impl<'m> ModelOwners<'m> {
+    #[implements("FSpec-FR-322-AC-553")]
+    pub(super) fn variant_is_enum(&self, key: &CheckedNodeId) -> bool {
+        let Some(owner) = self.owner_by_key(key) else {
+            return false;
+        };
+        if owner.form != DeclarationForm::VariantType {
+            return false;
+        }
+        owner
+            .package
+            .variant_types
+            .get(owner.node)
+            .is_some_and(|cases| cases.values().all(|case| case.payload.is_none()))
+    }
+
     /// The selected variant's family, determined by its retained payload types.
     pub(super) fn variant_family(&self, key: &CheckedNodeId) -> Option<&'static str> {
         let owner = self.owner_by_key(key)?;

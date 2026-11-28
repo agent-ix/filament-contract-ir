@@ -640,6 +640,66 @@ fn operand_position(
 }
 
 #[implements("FSpec-FR-322-AC-553")]
+fn literal_kind_for_type(
+    type_id: &CheckedNodeId,
+    graph: &Graph<'_>,
+    owners: &ModelOwners<'_>,
+) -> Option<LiteralKind> {
+    graph.index.begin_walk();
+    let mut current = type_id;
+    loop {
+        let position = *graph.index.get(current)?;
+        let node = graph.nodes.get(position)?;
+        let kind = *graph.kinds.get(position)?;
+        if !graph.index.first_visit(&node.node_id) {
+            return None;
+        }
+        if kind == CheckedNodeKind::Model(ModelForm::VariantType)
+            && matches!(node.owner.as_ref(), Some(CheckedNodeOwner::Model { .. }))
+        {
+            return owners
+                .variant_is_enum(&node.node_id)
+                .then_some(LiteralKind::Enum);
+        }
+        return match kind {
+            CheckedNodeKind::ScalarType(form) => Some(match form {
+                ScalarTypeForm::Boolean => LiteralKind::Boolean,
+                ScalarTypeForm::Integer => LiteralKind::Integer,
+                ScalarTypeForm::Rational => LiteralKind::Rational,
+                ScalarTypeForm::Decimal => LiteralKind::Decimal,
+                ScalarTypeForm::Float32 => LiteralKind::Float32Bits,
+                ScalarTypeForm::Float64 => LiteralKind::Float64Bits,
+                ScalarTypeForm::Text => LiteralKind::Text,
+                ScalarTypeForm::String => LiteralKind::String,
+                ScalarTypeForm::Uuid => LiteralKind::Uuid,
+                ScalarTypeForm::Timestamp => LiteralKind::Timestamp,
+                ScalarTypeForm::Enum => LiteralKind::Enum,
+                ScalarTypeForm::Unit
+                | ScalarTypeForm::CarriedQuantity
+                | ScalarTypeForm::BoundedQuantity => LiteralKind::Quantity,
+                ScalarTypeForm::Bytes
+                | ScalarTypeForm::JsonObject
+                | ScalarTypeForm::Dimension
+                | ScalarTypeForm::DimensionEquivalence
+                | ScalarTypeForm::CompoundUnit
+                | ScalarTypeForm::ClockReference => return None,
+            }),
+            CheckedNodeKind::CompositeType(CompositeTypeForm::Option) => {
+                Some(LiteralKind::None)
+            }
+            CheckedNodeKind::CompositeType(CompositeTypeForm::Reference) => {
+                Some(LiteralKind::Reference)
+            }
+            CheckedNodeKind::BoundedDomain(_) => {
+                current = &node.semantic_type;
+                continue;
+            }
+            _ => None,
+        };
+    }
+}
+
+#[implements("FSpec-FR-322-AC-553")]
 fn model_correspondence_literal_defect(
     node: &CheckedSemanticNodeV2,
     position: usize,
@@ -674,26 +734,18 @@ fn model_correspondence_literal_defect(
                 member_at.key("type_ref"),
             )));
         };
-        let family = resolve_selected_family(type_id, graph, owners);
-        let fits = match member.value_kind {
-            LiteralKind::Boolean => family == Some("boolean"),
-            LiteralKind::Integer => family == Some("integer"),
-            LiteralKind::Rational => family == Some("rational"),
-            LiteralKind::Quantity => family == Some("quantity"),
-            LiteralKind::Decimal => family == Some("decimal"),
-            LiteralKind::Float32Bits => family == Some("float32"),
-            LiteralKind::Float64Bits => family == Some("float64"),
-            LiteralKind::Text => family == Some("text"),
-            LiteralKind::String => family == Some("string"),
-            LiteralKind::Uuid => family == Some("uuid"),
-            LiteralKind::Timestamp => family == Some("timestamp"),
-            LiteralKind::Enum => matches!(family, Some("enum" | "ordered_enum")),
-            LiteralKind::None => family == Some("option"),
-            LiteralKind::Reference => {
-                family == Some("reference") && reference_literal_target_is_object(type_id, graph)
-            }
+        let Some(value_kind) = literal_kind_for_type(type_id, graph, owners) else {
+            return Ok(Some(ValidationFailure::refused_at(
+                CheckedPackageRefusalCode::IllTyped,
+                member_at.key("value"),
+                Some(CheckedPackageRefusalCause::TypeMismatch),
+                node.node_id.clone(),
+            )));
         };
-        if !fits || super::typed_terms::literal_value(member.value_kind, &member.value).is_none() {
+        if (value_kind == LiteralKind::Reference
+            && !reference_literal_target_is_object(type_id, graph))
+            || super::typed_terms::literal_value(value_kind, &member.value).is_none()
+        {
             return Ok(Some(ValidationFailure::refused_at(
                 CheckedPackageRefusalCode::IllTyped,
                 member_at.key("value"),
@@ -701,7 +753,7 @@ fn model_correspondence_literal_defect(
                 node.node_id.clone(),
             )));
         }
-        if member.value_kind == LiteralKind::Text {
+        if value_kind == LiteralKind::Text {
             match text_literal_membership(type_id, &member.value, graph) {
                 Ok(Some(false)) => {
                     return Ok(Some(ValidationFailure::refused_at(
