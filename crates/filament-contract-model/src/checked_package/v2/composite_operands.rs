@@ -2130,6 +2130,338 @@ pub(in crate::checked_package::v2) mod tests {
         wire
     }
 
+    fn float_equality_wire() -> (
+        Value,
+        CheckedNodeId,
+        CheckedNodeId,
+        CheckedNodeId,
+        CheckedNodeId,
+    ) {
+        use super::super::operation_catalog::operation_catalog;
+        use super::super::LawRole;
+
+        let mut wire = boolean_equality_wire();
+        let ids = &fixture().1;
+        let float64 = json!({
+            "package":"composite",
+            "path":["scalar_type","float64"],
+            "ordinal":0
+        });
+        let exact = json!({
+            "package":"composite",
+            "path":["bounded_domain","float_rounding","exact"],
+            "ordinal":0
+        });
+        let float32 = json!({
+            "package":"composite",
+            "path":["scalar_type","float32"],
+            "ordinal":0
+        });
+        let nearest = json!({
+            "package":"composite",
+            "path":["bounded_domain","float_rounding","nearest-even"],
+            "ordinal":0
+        });
+        let definition = serde_json::to_value(
+            &operation_catalog()
+                .law_role_definitions(LawRole::IeeeProfile)
+                .expect("IEEE profile law")[0],
+        )
+        .expect("law definition");
+        wire["lock"]["definition_selections"] = json!([definition]);
+        wire["semantic_graph"]["nodes"][4]["semantic_type"] = float64.clone();
+        wire["semantic_graph"]["nodes"][7]["semantic_type"] = exact.clone();
+        wire["semantic_graph"]["nodes"][5]["semantic_form"] = json!("call");
+        wire["semantic_graph"]["nodes"][5]["body"]["operator"] = json!("call");
+        wire["semantic_graph"]["nodes"][5]["body"]["operation"] = json!({
+            "identity":"filament.op.ieee.numeric_equal",
+            "laws":[{"role":"ieee_profile","definition":definition}],
+            "mode":null,"member":null,"leaves":[]
+        });
+        wire["semantic_graph"]["nodes"][5]["body"]["arguments"] = json!([
+            {"term":"reference","target":ids[&'5']},
+            {"term":"reference","target":ids[&'8']}
+        ]);
+        let mut dependencies = vec![ids[&'5'].clone(), ids[&'8'].clone()];
+        dependencies.sort();
+        wire["semantic_graph"]["nodes"][5]["dependencies"] = json!(dependencies);
+        wire["semantic_graph"]["nodes"]
+            .as_array_mut()
+            .expect("nodes")
+            .extend([
+                json!({
+                    "node_id":float64,
+                    "schema_version":"filament.checked-semantic-graph/v2",
+                    "node_tag":"scalar_type","semantic_form":"float64",
+                    "semantic_type":float64,"dependencies":[],
+                    "occurrences":[{"role":"generated","ordinal":0}],
+                    "body":{"term":"aggregate","members":[]}
+                }),
+                json!({
+                    "node_id":exact,
+                    "schema_version":"filament.checked-semantic-graph/v2",
+                    "node_tag":"bounded_domain","semantic_form":"float_rounding",
+                    "semantic_type":float64,"dependencies":[float64],
+                    "occurrences":[{"role":"generated","ordinal":0}],
+                    "body":{"term":"aggregate","members":[{
+                        "term":"binding","name":"rounding","value":{
+                            "term":"literal","type":ids[&'3'],
+                            "value_kind":"text","value":"exact"
+                        }
+                    }]}
+                }),
+                json!({
+                    "node_id":float32,
+                    "schema_version":"filament.checked-semantic-graph/v2",
+                    "node_tag":"scalar_type","semantic_form":"float32",
+                    "semantic_type":float32,"dependencies":[],
+                    "occurrences":[{"role":"generated","ordinal":0}],
+                    "body":{"term":"aggregate","members":[]}
+                }),
+                json!({
+                    "node_id":nearest,
+                    "schema_version":"filament.checked-semantic-graph/v2",
+                    "node_tag":"bounded_domain","semantic_form":"float_rounding",
+                    "semantic_type":float64,"dependencies":[float64],
+                    "occurrences":[{"role":"generated","ordinal":0}],
+                    "body":{"term":"aggregate","members":[{
+                        "term":"binding","name":"rounding","value":{
+                            "term":"literal","type":ids[&'3'],
+                            "value_kind":"text","value":"nearest-even"
+                        }
+                    }]}
+                }),
+            ]);
+        let source = wire["lock"]["sources"][0].clone();
+        wire["source_map"]
+            .as_array_mut()
+            .expect("source map")
+            .extend([
+                json!({"node_id":float64,"role":"generated","ordinal":0,
+                    "regions":[{"source":source,"start":9,"end":10}]}),
+                json!({"node_id":exact,"role":"generated","ordinal":0,
+                    "regions":[{"source":source,"start":10,"end":11}]}),
+                json!({"node_id":float32,"role":"generated","ordinal":0,
+                    "regions":[{"source":source,"start":11,"end":12}]}),
+                json!({"node_id":nearest,"role":"generated","ordinal":0,
+                    "regions":[{"source":source,"start":12,"end":13}]}),
+            ]);
+        wire["checked_term_data"]["equality_decisions"][0] = json!({
+            "application":ids[&'6'],
+            "occurrence":{"role":"expression","ordinal":0},
+            "term_path":[],"operator":"equal","schedule":"float",
+            "left":{"operand":0,"source_type":float64,"conversion_target":null},
+            "right":{"operand":1,"source_type":exact,"conversion_target":null},
+            "units":[],"enum_members":[]
+        });
+        (
+            wire,
+            serde_json::from_value(float64).expect("scalar float type id"),
+            serde_json::from_value(exact).expect("rounded float type id"),
+            serde_json::from_value(float32).expect("scalar binary32 type id"),
+            serde_json::from_value(nearest).expect("nearest-even type id"),
+        )
+    }
+
+    /// Trace: FR-353-AC-2.
+    #[trace("TC-048", "FR-353-AC-2", "FR-353-AC-4")]
+    #[test]
+    fn float_equality_reads_distinct_source_refs_as_one_typed_witness() {
+        use filament_exact::{Location, NodeKey, Origin, PathSegment, Role};
+        use filament_semantic_value::declaration::EqualitySchedule;
+
+        let (wire, scalar, rounded, _, _) = float_equality_wire();
+        let package = match CheckedPackageV2::read(
+            &crate::checked_package::v2::test_support::canonical(&wire),
+            CheckedPackageReadLimits::bounded(),
+            &CheckedPackageEvidence::new(),
+        ) {
+            CheckedPackageV2ReadResult::Admitted(package) => *package,
+            other => panic!("mixed-reference exact Float equality must admit: {other:?}"),
+        };
+        let application = id('6');
+        let occurrence = CheckedOccurrence {
+            role: CheckedOccurrenceRole::Expression,
+            ordinal: 0,
+        };
+        let original = NodeKey::new(
+            "composite",
+            vec![PathSegment::Text("float-equality".into())],
+            0,
+        )
+        .expect("producer key");
+        let application_row = super::super::SelectedEqualityApplicationRow::new(
+            application.clone(),
+            occurrence.clone(),
+            serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
+            original.clone(),
+            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+        );
+        let retained = package
+            .checked_term_data()
+            .expect("retained equality sidecar")
+            .equality_decisions
+            .first()
+            .expect("one equality decision");
+        assert_eq!(retained.left.source_type, scalar);
+        assert_eq!(retained.right.source_type, rounded);
+        let mut ample = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let admitted = package
+            .admitted_equality(
+                &application,
+                &occurrence,
+                std::slice::from_ref(&application_row),
+                &[],
+                &[],
+                &mut ample,
+            )
+            .expect("float witness is reconstructed from each retained source type");
+        assert_eq!(admitted.schedule(), EqualitySchedule::Float);
+        let expected_type = filament_exact::ValueType::Float(filament_exact::FloatType::exact(
+            filament_exact::IeeeWidth::Binary64,
+        ));
+        assert_eq!(admitted.left().source(), &expected_type);
+        assert_eq!(admitted.right().source(), &expected_type);
+        let measured = ample.consumed().work;
+        assert!(measured > 0);
+        let mut exact_budget = super::super::NativeJoinBudget::new(measured, u64::MAX);
+        assert_eq!(
+            package.admitted_equality(
+                &application,
+                &occurrence,
+                std::slice::from_ref(&application_row),
+                &[],
+                &[],
+                &mut exact_budget,
+            ),
+            Ok(admitted)
+        );
+        assert_eq!(exact_budget.consumed().work, measured);
+        let mut one_less = super::super::NativeJoinBudget::new(measured - 1, u64::MAX);
+        let refused = package
+            .admitted_equality(
+                &application,
+                &occurrence,
+                std::slice::from_ref(&application_row),
+                &[],
+                &[],
+                &mut one_less,
+            )
+            .expect_err("one less than the charged float witness read refuses");
+        assert_eq!(
+            refused.code,
+            super::super::AdmittedEqualityReadErrorCode::WorkLimit
+        );
+        assert!(refused.attempted_work > 0);
+        assert_eq!(refused.consumed_work, measured - 1);
+    }
+
+    /// Trace: FR-353-AC-2.
+    #[trace("TC-048", "FR-353-AC-2")]
+    #[test]
+    fn float_equality_refuses_width_and_rounding_mismatches() {
+        use crate::{CheckedPackageV2, CheckedPackageV2ReadResult};
+        use filament_exact::{
+            FloatType, IeeeWidth, Location, NodeKey, Origin, PathSegment, Role, RoundingMode,
+            ValueType,
+        };
+
+        let (wire, scalar, rounded, _, _) = float_equality_wire();
+        let package = match CheckedPackageV2::read(
+            &crate::checked_package::v2::test_support::canonical(&wire),
+            CheckedPackageReadLimits::bounded(),
+            &CheckedPackageEvidence::new(),
+        ) {
+            CheckedPackageV2ReadResult::Admitted(package) => *package,
+            other => panic!("the exact mixed-reference package must admit: {other:?}"),
+        };
+        let application = id('6');
+        let occurrence = CheckedOccurrence {
+            role: CheckedOccurrenceRole::Expression,
+            ordinal: 0,
+        };
+        let original = NodeKey::new(
+            "composite",
+            vec![PathSegment::Text("float-equality-mismatch".into())],
+            0,
+        )
+        .expect("producer key");
+        let application_row = super::super::SelectedEqualityApplicationRow::new(
+            application.clone(),
+            occurrence.clone(),
+            serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
+            original.clone(),
+            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+        );
+        let retained = package
+            .checked_term_data()
+            .expect("retained equality sidecar")
+            .equality_decisions
+            .first()
+            .expect("one equality decision");
+        assert_eq!(retained.left.source_type, scalar);
+        assert_eq!(retained.right.source_type, rounded);
+        for (name, right_type) in [
+            ("width", FloatType::exact(IeeeWidth::Binary32)),
+            (
+                "rounding",
+                FloatType::new(IeeeWidth::Binary64, RoundingMode::NearestEven),
+            ),
+        ] {
+            let facts = [
+                (0, scalar.clone(), FloatType::exact(IeeeWidth::Binary64)),
+                (1, rounded.clone(), right_type),
+            ]
+            .into_iter()
+            .map(
+                |(position, structural_node, float_type)| super::super::SelectedEqualityFactRow {
+                    application: original.clone(),
+                    checked_application: application.clone(),
+                    occurrence: occurrence.clone(),
+                    source_map_entry: application_row.source_map_entry.clone(),
+                    structural_key: NodeKey::new(
+                        "composite",
+                        vec![PathSegment::Text(format!("float-source-{position}"))],
+                        0,
+                    )
+                    .expect("source type key"),
+                    owner: package
+                        .node(&structural_node)
+                        .expect("source type node")
+                        .owner
+                        .clone(),
+                    structural_node,
+                    value_type: Some(ValueType::Float(float_type)),
+                    fact: super::super::EqualityFactWitness::OperandType {
+                        position,
+                        role: super::super::EqualityOperandTypeRole::Source,
+                    },
+                },
+            )
+            .collect::<Vec<_>>();
+            let refused = package
+                .admitted_equality(
+                    &application,
+                    &occurrence,
+                    std::slice::from_ref(&application_row),
+                    &facts,
+                    &[],
+                    &mut super::super::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                )
+                .expect_err("a conflicting typed source row must refuse");
+            assert_eq!(
+                refused.code,
+                super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
+                "{name}"
+            );
+            assert_eq!(
+                refused.at.as_deref(),
+                Some(&rounded),
+                "{name} mismatch is located at the right retained source type"
+            );
+        }
+    }
+
     /// Trace: FR-353-AC-7, FR-357-AC-6.
     #[test]
     fn bounded_text_equality_names_missing_text_identity() {
