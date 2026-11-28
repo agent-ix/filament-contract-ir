@@ -530,6 +530,15 @@ impl ReadStorage for Storage<'_, '_, '_> {
         }
     }
 
+    fn charge_work(
+        &mut self,
+        work: u64,
+        _site: ReadSite,
+        at: &mut dyn FnMut() -> crate::checked_package::shared::JsonPointer,
+    ) -> Result<(), ValidationFailure> {
+        self.shared.meter.borrow_mut().charge(work, || at())
+    }
+
     fn denial(&self) -> ValidationFailure {
         self.failure
             .borrow_mut()

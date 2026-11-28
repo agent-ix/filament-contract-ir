@@ -639,10 +639,89 @@ fn operand_position(
     fast.map_or_else(|| index.get(id).copied(), |fast| fast.get(id, index))
 }
 
+#[implements("FSpec-FR-322-AC-553")]
+fn model_correspondence_literal_defect(
+    node: &CheckedSemanticNodeV2,
+    position: usize,
+    term: &CheckedTerm,
+    graph: &Graph<'_>,
+    owners: &ModelOwners<'_>,
+    meter: &mut WorkMeter,
+) -> Result<Option<ValidationFailure>, ValidationFailure> {
+    let CheckedTerm::ModelCorrespondence {
+        literal_types,
+        members,
+    } = term
+    else {
+        return Ok(None);
+    };
+    for (member_index, member) in members.iter().enumerate() {
+        let member_at = node_pointer(position)
+            .key("body")
+            .key("members")
+            .index(member_index);
+        meter.charge(1, || member_at.clone())?;
+        let Ok(type_ref) = usize::try_from(member.type_ref) else {
+            return Ok(Some(ValidationFailure::refused(
+                CheckedPackageRefusalCode::InvalidSemanticGraph,
+                member_at.key("type_ref"),
+            )));
+        };
+        let Some(type_id) = literal_types.get(type_ref) else {
+            // The closed-body reader has already range-checked this index.
+            return Ok(Some(ValidationFailure::refused(
+                CheckedPackageRefusalCode::InvalidSemanticGraph,
+                member_at.key("type_ref"),
+            )));
+        };
+        let family = resolve_selected_family(type_id, graph, owners);
+        let fits = match member.value_kind {
+            LiteralKind::Boolean => family == Some("boolean"),
+            LiteralKind::Integer => family == Some("integer"),
+            LiteralKind::Rational => family == Some("rational"),
+            LiteralKind::Quantity => family == Some("quantity"),
+            LiteralKind::Decimal => family == Some("decimal"),
+            LiteralKind::Float32Bits => family == Some("float32"),
+            LiteralKind::Float64Bits => family == Some("float64"),
+            LiteralKind::Text => family == Some("text"),
+            LiteralKind::String => family == Some("string"),
+            LiteralKind::Uuid => family == Some("uuid"),
+            LiteralKind::Timestamp => family == Some("timestamp"),
+            LiteralKind::Enum => matches!(family, Some("enum" | "ordered_enum")),
+            LiteralKind::None => family == Some("option"),
+            LiteralKind::Reference => {
+                family == Some("reference") && reference_literal_target_is_object(type_id, graph)
+            }
+        };
+        if !fits || super::typed_terms::literal_value(member.value_kind, &member.value).is_none() {
+            return Ok(Some(ValidationFailure::refused_at(
+                CheckedPackageRefusalCode::IllTyped,
+                member_at.key("value"),
+                Some(CheckedPackageRefusalCause::TypeMismatch),
+                node.node_id.clone(),
+            )));
+        }
+        if member.value_kind == LiteralKind::Text {
+            match text_literal_membership(type_id, &member.value, graph) {
+                Ok(Some(false)) => {
+                    return Ok(Some(ValidationFailure::refused_at(
+                        CheckedPackageRefusalCode::IllTyped,
+                        member_at.key("value"),
+                        Some(CheckedPackageRefusalCause::TypeMismatch),
+                        node.node_id.clone(),
+                    )));
+                }
+                Err(failure) => return Err(failure),
+                Ok(Some(true) | None) => {}
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Check each literal type before native payload syntax, including body roots
 /// and arguments in `any_value` positions. The heap stack retains authored
 /// paths and the second pass over native literals preserves type precedence.
-#[implements("FSpec-FR-322-AC-553")]
 fn literal_defect<'t>(
     node: &CheckedSemanticNodeV2,
     position: usize,
@@ -653,86 +732,12 @@ fn literal_defect<'t>(
     let Some(root) = graph.terms.get(position).and_then(Option::as_ref) else {
         return Ok(None);
     };
-    if let CheckedTerm::ModelCorrespondence {
-        literal_types,
-        members,
-    } = root
+    if let Some(failure) =
+        model_correspondence_literal_defect(node, position, root, graph, owners, meter)?
     {
-        for (member_index, member) in members.iter().enumerate() {
-            let Some(type_id) = literal_types.get(member.type_ref as usize) else {
-                // The closed-body reader has already range-checked this index.
-                return Ok(Some(ValidationFailure::refused(
-                    CheckedPackageRefusalCode::InvalidSemanticGraph,
-                    node_pointer(position)
-                        .key("body")
-                        .key("members")
-                        .index(member_index)
-                        .key("type_ref"),
-                )));
-            };
-            let family = resolve_selected_family(type_id, graph, owners);
-            let fits = match member.value_kind {
-                LiteralKind::Boolean => family == Some("boolean"),
-                LiteralKind::Integer => family == Some("integer"),
-                LiteralKind::Rational => family == Some("rational"),
-                LiteralKind::Quantity => family == Some("quantity"),
-                LiteralKind::Decimal => family == Some("decimal"),
-                LiteralKind::Float32Bits => family == Some("float32"),
-                LiteralKind::Float64Bits => family == Some("float64"),
-                LiteralKind::Text => family == Some("text"),
-                LiteralKind::String => family == Some("string"),
-                LiteralKind::Uuid => family == Some("uuid"),
-                LiteralKind::Timestamp => family == Some("timestamp"),
-                LiteralKind::Enum => matches!(family, Some("enum" | "ordered_enum")),
-                LiteralKind::None => family == Some("option"),
-                LiteralKind::Reference => {
-                    family == Some("reference")
-                        && reference_literal_target_is_object(type_id, graph)
-                }
-            };
-            if !fits {
-                return Ok(Some(ValidationFailure::refused_at(
-                    CheckedPackageRefusalCode::IllTyped,
-                    node_pointer(position)
-                        .key("body")
-                        .key("members")
-                        .index(member_index)
-                        .key("value"),
-                    Some(CheckedPackageRefusalCause::TypeMismatch),
-                    node.node_id.clone(),
-                )));
-            }
-            if super::typed_terms::literal_value(member.value_kind, &member.value).is_none() {
-                return Ok(Some(ValidationFailure::refused_at(
-                    CheckedPackageRefusalCode::IllTyped,
-                    node_pointer(position)
-                        .key("body")
-                        .key("members")
-                        .index(member_index)
-                        .key("value"),
-                    Some(CheckedPackageRefusalCause::TypeMismatch),
-                    node.node_id.clone(),
-                )));
-            }
-            if member.value_kind == LiteralKind::Text {
-                match text_literal_membership(type_id, &member.value, graph) {
-                    Ok(Some(false)) => {
-                        return Ok(Some(ValidationFailure::refused_at(
-                            CheckedPackageRefusalCode::IllTyped,
-                            node_pointer(position)
-                                .key("body")
-                                .key("members")
-                                .index(member_index)
-                                .key("value"),
-                            Some(CheckedPackageRefusalCause::TypeMismatch),
-                            node.node_id.clone(),
-                        )));
-                    }
-                    Err(failure) => return Err(failure),
-                    Ok(Some(true) | None) => {}
-                }
-            }
-        }
+        return Ok(Some(failure));
+    }
+    if matches!(root, CheckedTerm::ModelCorrespondence { .. }) {
         return Ok(None);
     }
     // Each term waits with the step that reached it, so a path is built only

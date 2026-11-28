@@ -52,13 +52,13 @@ mod intake;
 mod lock_tables;
 mod lossless;
 mod lower;
+mod model_correspondence;
 mod model_enum_witness;
 mod model_fields;
 mod model_members;
 mod model_occurrence;
 mod model_population_catalog;
 mod model_root;
-mod model_correspondence;
 mod monitor_plan;
 mod native_join_budget;
 mod native_join_storage;
@@ -1468,6 +1468,15 @@ impl read_charge::ReadStorage for WorkMeter<'_> {
             WorkSource::Own { .. } => Ok(()),
             WorkSource::Budget(budget) => budget.reserve(bytes, site),
         }
+    }
+
+    fn charge_work(
+        &mut self,
+        work: u64,
+        _site: read_charge::Site,
+        at: &mut dyn FnMut() -> JsonPointer,
+    ) -> Result<(), ValidationFailure> {
+        self.charge(work, || at())
     }
 
     fn reserve_diagnostic(
@@ -3341,9 +3350,7 @@ fn validate_body<'a, V: TermSource<'a>>(
         BodyGrammar::AbstractionRelation | BodyGrammar::FlatCorrespondence => {
             abstraction::scan_body(node, at, visit, ids)
         }
-        BodyGrammar::ModelCorrespondence => {
-            model_correspondence::scan_body(node, at, visit, ids)
-        }
+        BodyGrammar::ModelCorrespondence => model_correspondence::scan_body(node, at, visit, ids),
         BodyGrammar::Refinement => refinement::validate_body(node, at, visit, ids),
         // `body` is the node's own top-level term, never a nested one, so
         // this is the one call in the module that reports `is_body_root: true`.
@@ -3566,9 +3573,9 @@ fn body_grammar(kind: CheckedNodeKind) -> BodyGrammar {
         K::Correspondence(
             CorrespondenceForm::ImplementationGuarantee | CorrespondenceForm::ComponentComposition,
         ) => BodyGrammar::FlatCorrespondence,
-        K::Correspondence(
-            CorrespondenceForm::ModelCorrespondence,
-        ) => BodyGrammar::ModelCorrespondence,
+        K::Correspondence(CorrespondenceForm::ModelCorrespondence) => {
+            BodyGrammar::ModelCorrespondence
+        }
         K::Correspondence(
             CorrespondenceForm::SourceLocus
             | CorrespondenceForm::BindingRole

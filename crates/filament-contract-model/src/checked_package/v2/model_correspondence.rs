@@ -5,7 +5,7 @@
 //! checked before the reader retains its typed body.
 
 use super::super::terms::TermSource;
-use super::read_charge::charge_node_id_clone;
+use super::read_charge::{charge_node_id_clone, ReadStorage, Site};
 use super::term_view::NodeIdRead;
 use super::{BodyTerm, CheckedNodeId, CheckedPackageRefusalCode, LiteralKind};
 use crate::checked_package::common::{
@@ -53,32 +53,15 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
             at.pointer(),
         ));
     }
-    let Some(table_len) = body
-        .member("literal_types")
-        .and_then(TermSource::items)
-        .map(Iterator::count)
-    else {
-        return Err(ValidationFailure::refused(
-            CheckedPackageRefusalCode::MalformedWire,
-            at.key("literal_types").pointer(),
-        ));
-    };
+    charge_work(ids.sink, ids.site.form("model_correspondence_body"), at)?;
+    let table_len = count_rows(body, "literal_types", at, ids.sink, ids.site)?;
     if table_len == 0 {
         return Err(ValidationFailure::refused(
             CheckedPackageRefusalCode::MalformedWire,
             at.key("literal_types").pointer(),
         ));
     }
-    let Some(members_len) = body
-        .member("members")
-        .and_then(TermSource::items)
-        .map(Iterator::count)
-    else {
-        return Err(ValidationFailure::refused(
-            CheckedPackageRefusalCode::MalformedWire,
-            at.key("members").pointer(),
-        ));
-    };
+    let members_len = count_rows(body, "members", at, ids.sink, ids.site)?;
     if members_len == 0 {
         return Err(ValidationFailure::refused(
             CheckedPackageRefusalCode::MalformedWire,
@@ -95,15 +78,21 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
         .map_err(|_| ids.sink.denial())?;
     let mut used = vec![0_u8; table_len];
     let mut previous: Option<Vec<u8>> = None;
-    let mut work = 1_u64;
     let sink = ids.sink;
     let table_at = at.key("literal_types");
-    let table = body
-        .member("literal_types")
-        .and_then(TermSource::items)
-        .expect("literal_types was counted as an array");
+    let Some(table) = body.member("literal_types").and_then(TermSource::items) else {
+        return Err(ValidationFailure::refused(
+            CheckedPackageRefusalCode::MalformedWire,
+            table_at.pointer(),
+        ));
+    };
     for (index, value) in table.enumerate() {
         let entry_at = table_at.index(index);
+        charge_work(
+            &mut *sink,
+            ids.site.form("model_correspondence_type_table"),
+            &entry_at,
+        )?;
         let parsed = value
             .node_id(&mut *sink, ids.site, ids.row)
             .map_err(|_| sink.denial())?;
@@ -143,16 +132,22 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
             ids.site,
         )?;
         previous = Some(encoded);
-        work = work.saturating_add(1);
     }
 
     let members_at = at.key("members");
-    let members = body
-        .member("members")
-        .and_then(TermSource::items)
-        .expect("members was counted as an array");
+    let Some(members) = body.member("members").and_then(TermSource::items) else {
+        return Err(ValidationFailure::refused(
+            CheckedPackageRefusalCode::MalformedWire,
+            members_at.pointer(),
+        ));
+    };
     for (index, member) in members.enumerate() {
         let member_at = members_at.index(index);
+        charge_work(
+            &mut *sink,
+            ids.site.form("model_correspondence_member"),
+            &member_at,
+        )?;
         if !member.exact_members(&["type_ref", "value_kind", "value"]) {
             return Err(ValidationFailure::refused(
                 CheckedPackageRefusalCode::MalformedWire,
@@ -196,13 +191,53 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
                 member_at.pointer(),
             ));
         }
-        work = work.saturating_add(1);
     }
-    if let Some(index) = used.iter().position(|entry| *entry == 0) {
+    let literal_types_at = at.key("literal_types");
+    for (index, is_used) in used.iter().enumerate() {
+        let entry_at = literal_types_at.index(index);
+        charge_work(
+            &mut *sink,
+            ids.site.form("model_correspondence_table_usage"),
+            &entry_at,
+        )?;
+        if *is_used == 0 {
+            return Err(ValidationFailure::refused(
+                CheckedPackageRefusalCode::InvalidSemanticGraph,
+                entry_at.pointer(),
+            ));
+        }
+    }
+    Ok(0)
+}
+
+fn count_rows<'a, V: TermSource<'a>>(
+    body: V,
+    field: &'static str,
+    at: &Trail<'a>,
+    sink: &mut dyn ReadStorage,
+    site: Site,
+) -> Result<usize, ValidationFailure> {
+    let field_at = at.key(field);
+    let Some(rows) = body.member(field).and_then(TermSource::items) else {
         return Err(ValidationFailure::refused(
-            CheckedPackageRefusalCode::InvalidSemanticGraph,
-            at.key("literal_types").index(index).pointer(),
+            CheckedPackageRefusalCode::MalformedWire,
+            field_at.pointer(),
         ));
+    };
+    let mut count = 0_usize;
+    for (index, _) in rows.enumerate() {
+        let row_at = field_at.index(index);
+        charge_work(sink, site.form("model_correspondence_array_count"), &row_at)?;
+        count = count.saturating_add(1);
     }
-    Ok(work)
+    Ok(count)
+}
+
+fn charge_work(
+    sink: &mut dyn ReadStorage,
+    site: Site,
+    at: &Trail<'_>,
+) -> Result<(), ValidationFailure> {
+    let mut pointer = || at.pointer();
+    sink.charge_work(1, site, &mut pointer)
 }

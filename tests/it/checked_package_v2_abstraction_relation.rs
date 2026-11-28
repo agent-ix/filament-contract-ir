@@ -667,6 +667,116 @@ fn model_correspondence_refuses_repeated_type_literals() {
 /// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
 #[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
 #[test]
+fn model_correspondence_rejects_closed_shape_and_empty_arrays() {
+    let build = |body: &Value, dependencies: Vec<Value>| {
+        let mut value = relations(std::slice::from_ref(body));
+        let position = at(&value, body);
+        value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
+        value["semantic_graph"]["nodes"][position]["dependencies"] = json!(dependencies);
+        (value, position)
+    };
+    let cases = [
+        (
+            "extra body field",
+            json!({"term":"model_correspondence", "literal_types":[node_id(INTEGER)], "members":[{"type_ref":0,"value_kind":"integer","value":7}], "extra":true}),
+            vec![node_id(INTEGER)],
+            "/body",
+        ),
+        (
+            "missing literal_types",
+            json!({"term":"model_correspondence", "members":[{"type_ref":0,"value_kind":"integer","value":7}]}),
+            vec![],
+            "/body",
+        ),
+        (
+            "missing members",
+            json!({"term":"model_correspondence", "literal_types":[node_id(INTEGER)]}),
+            vec![node_id(INTEGER)],
+            "/body",
+        ),
+        (
+            "empty literal_types",
+            json!({"term":"model_correspondence", "literal_types":[], "members":[{"type_ref":0,"value_kind":"integer","value":7}]}),
+            vec![],
+            "/body/literal_types",
+        ),
+        (
+            "empty members",
+            json!({"term":"model_correspondence", "literal_types":[node_id(INTEGER)], "members":[]}),
+            vec![node_id(INTEGER)],
+            "/body/members",
+        ),
+        (
+            "non-NodeRef table value",
+            json!({"term":"model_correspondence", "literal_types":["not-a-node-ref"], "members":[{"type_ref":0,"value_kind":"integer","value":7}]}),
+            vec![],
+            "/body/literal_types/0",
+        ),
+    ];
+    for (case, body, dependencies, suffix) in cases {
+        let (value, position) = build(&body, dependencies);
+        expect(
+            case,
+            &value,
+            Code::MalformedWire,
+            None,
+            &at_node(position, suffix),
+            None,
+        );
+    }
+}
+
+/// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
+#[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
+#[test]
+fn model_correspondence_requires_table_ids_to_resolve_to_type_nodes() {
+    let body = json!({
+        "term": "model_correspondence",
+        "literal_types": [node_id(population_a())],
+        "members": [{"type_ref": 0, "value_kind": "integer", "value": 7}],
+    });
+    let mut value = relations(std::slice::from_ref(&body));
+    let position = at(&value, &body);
+    value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
+    value["semantic_graph"]["nodes"][position]["dependencies"] = json!([node_id(population_a())]);
+    expect(
+        "population node in the literal type table",
+        &value,
+        Code::IllTyped,
+        Some(Cause::TypeMismatch),
+        &at_node(position, "/body/members/0/value"),
+        None,
+    );
+}
+
+/// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
+#[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
+#[test]
+fn model_correspondence_requires_unsigned_integer_type_refs() {
+    for type_ref in [json!("0"), json!(-1)] {
+        let body = json!({
+            "term": "model_correspondence",
+            "literal_types": [node_id(INTEGER)],
+            "members": [{"type_ref": type_ref, "value_kind": "integer", "value": 7}],
+        });
+        let mut value = relations(std::slice::from_ref(&body));
+        let position = at(&value, &body);
+        value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
+        value["semantic_graph"]["nodes"][position]["dependencies"] = json!([node_id(INTEGER)]);
+        expect(
+            "non-unsigned-integer type_ref",
+            &value,
+            Code::MalformedWire,
+            None,
+            &at_node(position, "/body/members/0/type_ref"),
+            None,
+        );
+    }
+}
+
+/// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
+#[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
+#[test]
 fn model_correspondence_checks_each_literal_against_its_table_type() {
     let body = json!({
         "term": "model_correspondence",
@@ -839,7 +949,8 @@ fn model_correspondence_large_member_table_obeys_read_work_budget() {
     value["semantic_graph"]["nodes"][position]["dependencies"] = json!([node_id(INTEGER)]);
     let bytes = canonical(&value);
     let evidence = evidence_with_document(&value, IDENTITY, &domain_document());
-    let mut budget = filament_contract_model::NativeJoinBudget::new(128, u64::MAX);
+    let mut budget = filament_contract_model::NativeJoinBudget::new(128, u64::MAX)
+        .with_read_storage_limit(u64::MAX);
 
     let result = CheckedPackageV2::read_with_budget(
         &bytes,
@@ -847,14 +958,71 @@ fn model_correspondence_large_member_table_obeys_read_work_budget() {
         &evidence,
         &mut budget,
     );
-    assert!(
-        matches!(
-            result,
-            filament_contract_model::CheckedPackageV2BudgetedReadResult::BudgetIncomplete(_)
-                | filament_contract_model::CheckedPackageV2BudgetedReadResult::Exhausted(_)
-        ),
-        "the member table must consume read work: {result:?}"
+    let filament_contract_model::CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) =
+        result
+    else {
+        panic!("member validation must stop on budget work without a package: {result:?}");
+    };
+    assert_eq!(
+        incomplete.denied.resource,
+        filament_contract_model::PackageReadResource::Work
     );
+    assert_eq!(budget.consumed().work, 128);
+    assert!(incomplete.path.as_ref().is_some_and(|path| path
+        .as_str()
+        .starts_with(&at_node(position, "/body/members/"))));
+}
+
+/// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
+#[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
+#[test]
+fn model_correspondence_large_type_table_obeys_read_work_budget() {
+    let mut literal_types = (0..512)
+        .map(|index| {
+            structural_id(
+                IDENTITY,
+                vec![json!("table"), json!(format!("type-{index:04}"))],
+                0,
+            )
+        })
+        .collect::<Vec<_>>();
+    literal_types.sort_by_key(canonical);
+    let members = (0..literal_types.len())
+        .map(|type_ref| json!({"type_ref": type_ref, "value_kind": "integer", "value": 7}))
+        .collect::<Vec<_>>();
+    let body = json!({
+        "term": "model_correspondence",
+        "literal_types": literal_types,
+        "members": members,
+    });
+    let mut value = relations(std::slice::from_ref(&body));
+    let position = at(&value, &body);
+    value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
+    value["semantic_graph"]["nodes"][position]["dependencies"] = body["literal_types"].clone();
+    let bytes = canonical(&value);
+    let evidence = evidence_with_document(&value, IDENTITY, &domain_document());
+    let mut budget = filament_contract_model::NativeJoinBudget::new(128, u64::MAX)
+        .with_read_storage_limit(u64::MAX);
+
+    let result = CheckedPackageV2::read_with_budget(
+        &bytes,
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+        &mut budget,
+    );
+    let filament_contract_model::CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) =
+        result
+    else {
+        panic!("type-table scan must stop on budget work without a package: {result:?}");
+    };
+    assert_eq!(
+        incomplete.denied.resource,
+        filament_contract_model::PackageReadResource::Work
+    );
+    assert_eq!(budget.consumed().work, 128);
+    assert!(incomplete.path.as_ref().is_some_and(|path| path
+        .as_str()
+        .starts_with(&at_node(position, "/body/literal_types/"))));
 }
 
 // AC-1.
