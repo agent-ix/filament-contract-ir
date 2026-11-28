@@ -2680,10 +2680,20 @@ fn strict_reader_rejects_float_equality_conversion_targets() {
 fn float_equality_accepts_distinct_exact_source_type_nodes() {
     let (wire, evidence) = float_equality_fixture("float64", "exact");
     let result = read_with(&wire, &evidence, CheckedPackageReadLimits::bounded());
-    assert!(
-        matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
-        "same-width, same-rounding float source types preserve their distinct NodeRefs: {result:?}"
-    );
+    let CheckedPackageV2ReadResult::Admitted(package) = result else {
+        panic!("same-width, same-rounding float source types admit: {result:?}");
+    };
+    let decision = &package
+        .checked_term_data()
+        .expect("admitted equality decisions")
+        .equality_decisions[0];
+    let left: CheckedNodeId =
+        serde_json::from_value(node_id("native/float64")).expect("left source type ID");
+    let right: CheckedNodeId =
+        serde_json::from_value(node_id("native/float64-exact")).expect("right source type ID");
+    assert_eq!(decision.left.source_type, left);
+    assert_eq!(decision.right.source_type, right);
+    assert_ne!(decision.left.source_type, decision.right.source_type);
 }
 
 fn float_equality_fixture(
@@ -2783,9 +2793,12 @@ fn float_equality_fixture(
 fn float_equality_refuses_distinct_widths() {
     let (wire, evidence) = float_equality_fixture("float32", "exact");
     let result = read_with(&wire, &evidence, CheckedPackageReadLimits::bounded());
-    assert!(
-        matches!(result, CheckedPackageV2ReadResult::Refused(_)),
-        "different float widths cannot share one equality schedule: {result:?}"
+    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+        panic!("different float widths refuse: {result:?}");
+    };
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some("/checked_term_data/equality_decisions/0/right/source_type")
     );
 }
 
@@ -2794,9 +2807,30 @@ fn float_equality_refuses_distinct_widths() {
 fn float_equality_refuses_distinct_rounding_modes() {
     let (wire, evidence) = float_equality_fixture("float64", "nearest-even");
     let result = read_with(&wire, &evidence, CheckedPackageReadLimits::bounded());
-    assert!(
-        matches!(result, CheckedPackageV2ReadResult::Refused(_)),
-        "different float rounding modes cannot share one equality schedule: {result:?}"
+    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+        panic!("different float rounding modes refuse: {result:?}");
+    };
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some("/checked_term_data/equality_decisions/0/right/source_type")
+    );
+}
+
+#[trace("FR-353-AC-2")]
+#[test]
+fn float_equality_refuses_wrong_right_source_type_reference() {
+    let (wire, evidence) = float_equality_fixture("float64", "exact");
+    let mut wrong = wire;
+    wrong["checked_term_data"]["equality_decisions"][0]["right"]["source_type"] =
+        node_id("native/float64");
+    settle(&mut wrong);
+    let result = read_with(&wrong, &evidence, CheckedPackageReadLimits::bounded());
+    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+        panic!("a right source NodeRef that differs from its actual argument refuses: {result:?}");
+    };
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some("/checked_term_data/equality_decisions/0/right/source_type")
     );
 }
 
@@ -2829,14 +2863,16 @@ fn float_equality_mixed_type_resolution_obeys_exact_work_limit() {
     assert!(admits_under(exact), "the exact measured limit admits");
     let mut limits = CheckedPackageReadLimits::bounded();
     limits.work = exact - 1;
-    assert!(
-        matches!(
-            read_with(&wire, &evidence, limits),
-            CheckedPackageV2ReadResult::Incomplete(incomplete)
-                if incomplete.limit_kind == CheckedPackageLimit::Work
-                    && incomplete.limit == exact - 1
-        ),
-        "one less than the exact measured limit stops as work-incomplete"
+    let CheckedPackageV2ReadResult::Incomplete(incomplete) = read_with(&wire, &evidence, limits)
+    else {
+        panic!("one less than the exact measured limit is incomplete");
+    };
+    assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
+    assert_eq!(incomplete.limit, exact - 1);
+    assert_eq!(incomplete.consumed, exact);
+    assert_eq!(
+        incomplete.path.as_ref().map(|path| path.as_str()),
+        Some("/checked_term_data/equality_decisions/0/right")
     );
 }
 

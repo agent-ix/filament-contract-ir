@@ -54,6 +54,7 @@ fn argument_type<'a, Body>(
 }
 
 #[implements("FR-353-AC-2", "FR-353-AC-4")]
+#[ix_trace_rs::string_edge]
 fn float_operand_type<'a, Body>(
     type_id: &CheckedNodeId,
     nodes: &[super::CheckedSemanticNodeV2<Body>],
