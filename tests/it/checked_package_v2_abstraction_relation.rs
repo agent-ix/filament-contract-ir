@@ -619,6 +619,412 @@ fn at_node(position: usize, suffix: &str) -> String {
     format!("/semantic_graph/nodes/{position}{suffix}")
 }
 
+/// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
+#[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
+#[test]
+fn compact_model_correspondence_body_is_admitted_and_retained() {
+    let literal_type = node_id(INTEGER);
+    let body = json!({
+        "term": "model_correspondence",
+        "literal_types": [literal_type],
+        "members": [{"type_ref": 0, "value_kind": "integer", "value": 7}],
+    });
+    let mut value = relations(std::slice::from_ref(&body));
+    let position = at(&value, &body);
+    value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
+    value["semantic_graph"]["nodes"][position]["dependencies"] = json!([node_id(INTEGER)]);
+
+    let package = admitted("the compact model-correspondence body", &value);
+    assert_eq!(
+        serde_json::to_value(&package.graph().nodes[position].body).expect("typed body"),
+        body
+    );
+}
+
+/// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
+#[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
+#[test]
+fn model_correspondence_refuses_repeated_type_literals() {
+    let old_body = json!({
+        "term": "model_correspondence",
+        "members": [{
+            "type": node_id(INTEGER), "value_kind": "integer", "value": 7,
+        }],
+    });
+    let mut value = relations(std::slice::from_ref(&old_body));
+    let position = at(&value, &old_body);
+    value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
+    value["semantic_graph"]["nodes"][position]["dependencies"] = json!([node_id(INTEGER)]);
+
+    match read(&value) {
+        CheckedPackageV2ReadResult::Refused(refusal) => {
+            assert_eq!(refusal.code, Code::MalformedWire);
+        }
+        other => panic!("the old repeated-type body must refuse: {other:?}"),
+    }
+}
+
+/// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
+#[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
+#[test]
+fn model_correspondence_rejects_closed_shape_and_empty_arrays() {
+    let build = |body: &Value, dependencies: Vec<Value>| {
+        let mut value = relations(std::slice::from_ref(body));
+        let position = at(&value, body);
+        value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
+        value["semantic_graph"]["nodes"][position]["dependencies"] = json!(dependencies);
+        (value, position)
+    };
+    let cases = [
+        (
+            "extra body field",
+            json!({"term":"model_correspondence", "literal_types":[node_id(INTEGER)], "members":[{"type_ref":0,"value_kind":"integer","value":7}], "extra":true}),
+            vec![node_id(INTEGER)],
+            "/body",
+        ),
+        (
+            "missing literal_types",
+            json!({"term":"model_correspondence", "members":[{"type_ref":0,"value_kind":"integer","value":7}]}),
+            vec![],
+            "/body",
+        ),
+        (
+            "missing members",
+            json!({"term":"model_correspondence", "literal_types":[node_id(INTEGER)]}),
+            vec![node_id(INTEGER)],
+            "/body",
+        ),
+        (
+            "empty literal_types",
+            json!({"term":"model_correspondence", "literal_types":[], "members":[{"type_ref":0,"value_kind":"integer","value":7}]}),
+            vec![],
+            "/body/literal_types",
+        ),
+        (
+            "empty members",
+            json!({"term":"model_correspondence", "literal_types":[node_id(INTEGER)], "members":[]}),
+            vec![node_id(INTEGER)],
+            "/body/members",
+        ),
+        (
+            "non-NodeRef table value",
+            json!({"term":"model_correspondence", "literal_types":["not-a-node-ref"], "members":[{"type_ref":0,"value_kind":"integer","value":7}]}),
+            vec![],
+            "/body/literal_types/0",
+        ),
+    ];
+    for (case, body, dependencies, suffix) in cases {
+        let (value, position) = build(&body, dependencies);
+        expect(
+            case,
+            &value,
+            Code::MalformedWire,
+            None,
+            &at_node(position, suffix),
+            None,
+        );
+    }
+}
+
+/// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
+#[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
+#[test]
+fn model_correspondence_requires_table_ids_to_resolve_to_type_nodes() {
+    let body = json!({
+        "term": "model_correspondence",
+        "literal_types": [node_id(population_a())],
+        "members": [{"type_ref": 0, "value_kind": "integer", "value": 7}],
+    });
+    let mut value = relations(std::slice::from_ref(&body));
+    let position = at(&value, &body);
+    value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
+    value["semantic_graph"]["nodes"][position]["dependencies"] = json!([node_id(population_a())]);
+    expect(
+        "population node in the literal type table",
+        &value,
+        Code::IllTyped,
+        Some(Cause::TypeMismatch),
+        &at_node(position, "/body/members/0/value"),
+        None,
+    );
+}
+
+/// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
+#[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
+#[test]
+fn model_correspondence_requires_unsigned_integer_type_refs() {
+    for type_ref in [json!("0"), json!(-1)] {
+        let body = json!({
+            "term": "model_correspondence",
+            "literal_types": [node_id(INTEGER)],
+            "members": [{"type_ref": type_ref, "value_kind": "integer", "value": 7}],
+        });
+        let mut value = relations(std::slice::from_ref(&body));
+        let position = at(&value, &body);
+        value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
+        value["semantic_graph"]["nodes"][position]["dependencies"] = json!([node_id(INTEGER)]);
+        expect(
+            "non-unsigned-integer type_ref",
+            &value,
+            Code::MalformedWire,
+            None,
+            &at_node(position, "/body/members/0/type_ref"),
+            None,
+        );
+    }
+}
+
+/// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
+#[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
+#[test]
+fn model_correspondence_checks_each_literal_against_its_table_type() {
+    let body = json!({
+        "term": "model_correspondence",
+        "literal_types": [node_id(INTEGER)],
+        "members": [{"type_ref": 0, "value_kind": "text", "value": "7"}],
+    });
+    let mut value = relations(std::slice::from_ref(&body));
+    let position = at(&value, &body);
+    value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
+    value["semantic_graph"]["nodes"][position]["dependencies"] = json!([node_id(INTEGER)]);
+
+    expect(
+        "a text literal cannot use the integer table entry",
+        &value,
+        Code::IllTyped,
+        Some(Cause::TypeMismatch),
+        &at_node(position, "/body/members/0/value"),
+        None,
+    );
+}
+
+/// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
+#[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
+#[test]
+fn model_correspondence_orders_types_by_canonical_encoded_node_ref_bytes() {
+    let mut entries = vec![
+        (node_id(INTEGER), "integer", json!(7)),
+        (node_id(&text_key()), "text", json!("seven")),
+    ];
+    entries.sort_by_key(|(type_id, _, _)| canonical(type_id));
+    let literal_types = entries
+        .iter()
+        .map(|(type_id, _, _)| type_id.clone())
+        .collect::<Vec<_>>();
+    let members = entries
+        .iter()
+        .enumerate()
+        .map(|(type_ref, (_, value_kind, value))| {
+            json!({"type_ref": type_ref, "value_kind": value_kind, "value": value})
+        })
+        .collect::<Vec<_>>();
+    let body = json!({
+        "term": "model_correspondence",
+        "literal_types": literal_types,
+        "members": members,
+    });
+    let mut value = relations(std::slice::from_ref(&body));
+    let position = at(&value, &body);
+    value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
+    value["semantic_graph"]["nodes"][position]["dependencies"] = json!(entries
+        .iter()
+        .map(|(type_id, _, _)| type_id.clone())
+        .collect::<Vec<_>>());
+    admitted("canonical encoded-NodeRef order", &value);
+
+    let mut reversed = entries;
+    reversed.reverse();
+    let bad_body = json!({
+        "term": "model_correspondence",
+        "literal_types": reversed.iter().map(|(type_id, _, _)| type_id.clone()).collect::<Vec<_>>(),
+        "members": reversed.iter().enumerate().map(|(type_ref, (_, value_kind, value))| {
+            json!({"type_ref": type_ref, "value_kind": value_kind, "value": value})
+        }).collect::<Vec<_>>(),
+    });
+    let mut bad = relations(std::slice::from_ref(&bad_body));
+    let position = at(&bad, &bad_body);
+    bad["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
+    bad["semantic_graph"]["nodes"][position]["dependencies"] = json!(reversed
+        .iter()
+        .map(|(type_id, _, _)| type_id.clone())
+        .collect::<Vec<_>>());
+    expect(
+        "descending canonical type references",
+        &bad,
+        Code::InvalidSemanticGraph,
+        None,
+        &at_node(position, "/body/literal_types/1"),
+        None,
+    );
+}
+
+/// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
+#[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
+#[test]
+fn model_correspondence_refuses_duplicate_unused_and_out_of_range_table_rows() {
+    let integer = node_id(INTEGER);
+    let duplicate_body = json!({
+        "term": "model_correspondence",
+        "literal_types": [integer.clone(), integer.clone()],
+        "members": [{"type_ref": 0, "value_kind": "integer", "value": 7}],
+    });
+    let mut duplicate = relations(std::slice::from_ref(&duplicate_body));
+    let position = at(&duplicate, &duplicate_body);
+    duplicate["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
+    duplicate["semantic_graph"]["nodes"][position]["dependencies"] = json!([integer.clone()]);
+    expect(
+        "duplicate type-table entry",
+        &duplicate,
+        Code::InvalidSemanticGraph,
+        None,
+        &at_node(position, "/body/literal_types/1"),
+        None,
+    );
+
+    let out_of_range_body = json!({
+        "term": "model_correspondence",
+        "literal_types": [integer.clone()],
+        "members": [{"type_ref": 1, "value_kind": "integer", "value": 7}],
+    });
+    let mut out_of_range = relations(std::slice::from_ref(&out_of_range_body));
+    let position = at(&out_of_range, &out_of_range_body);
+    out_of_range["semantic_graph"]["nodes"][position]["semantic_form"] =
+        json!("model_correspondence");
+    out_of_range["semantic_graph"]["nodes"][position]["dependencies"] = json!([integer.clone()]);
+    expect(
+        "out-of-range type_ref",
+        &out_of_range,
+        Code::InvalidSemanticGraph,
+        None,
+        &at_node(position, "/body/members/0/type_ref"),
+        None,
+    );
+
+    let mut types = vec![integer.clone(), node_id(&text_key())];
+    types.sort_by_key(canonical);
+    let integer_ref = types
+        .iter()
+        .position(|type_id| type_id == &integer)
+        .expect("integer type");
+    let unused_body = json!({
+        "term": "model_correspondence",
+        "literal_types": types,
+        "members": [{"type_ref": integer_ref, "value_kind": "integer", "value": 7}],
+    });
+    let mut unused = relations(std::slice::from_ref(&unused_body));
+    let position = at(&unused, &unused_body);
+    unused["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
+    unused["semantic_graph"]["nodes"][position]["dependencies"] =
+        unused_body["literal_types"].clone();
+    let unused_index = unused_body["literal_types"]
+        .as_array()
+        .expect("type table")
+        .iter()
+        .position(|type_id| type_id != &integer)
+        .expect("unused table entry");
+    expect(
+        "unused type-table entry",
+        &unused,
+        Code::InvalidSemanticGraph,
+        None,
+        &at_node(position, &format!("/body/literal_types/{unused_index}")),
+        None,
+    );
+}
+
+/// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
+#[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
+#[test]
+fn model_correspondence_large_member_table_obeys_read_work_budget() {
+    let body = json!({
+        "term": "model_correspondence",
+        "literal_types": [node_id(INTEGER)],
+        "members": (0..512)
+            .map(|_| json!({"type_ref": 0, "value_kind": "integer", "value": 7}))
+            .collect::<Vec<_>>(),
+    });
+    let mut value = relations(std::slice::from_ref(&body));
+    let position = at(&value, &body);
+    value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
+    value["semantic_graph"]["nodes"][position]["dependencies"] = json!([node_id(INTEGER)]);
+    let bytes = canonical(&value);
+    let evidence = evidence_with_document(&value, IDENTITY, &domain_document());
+    let mut budget = filament_contract_model::NativeJoinBudget::new(128, u64::MAX)
+        .with_read_storage_limit(u64::MAX);
+
+    let result = CheckedPackageV2::read_with_budget(
+        &bytes,
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+        &mut budget,
+    );
+    let filament_contract_model::CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) =
+        result
+    else {
+        panic!("member validation must stop on budget work without a package: {result:?}");
+    };
+    assert_eq!(
+        incomplete.denied.resource,
+        filament_contract_model::PackageReadResource::Work
+    );
+    assert_eq!(budget.consumed().work, 128);
+    assert!(incomplete.path.as_ref().is_some_and(|path| path
+        .as_str()
+        .starts_with(&at_node(position, "/body/members/"))));
+}
+
+/// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
+#[trace("FSpec-FR-322-AC-553", "FR-038-AC-495")]
+#[test]
+fn model_correspondence_large_type_table_obeys_read_work_budget() {
+    let mut literal_types = (0..512)
+        .map(|index| {
+            structural_id(
+                IDENTITY,
+                vec![json!("table"), json!(format!("type-{index:04}"))],
+                0,
+            )
+        })
+        .collect::<Vec<_>>();
+    literal_types.sort_by_key(canonical);
+    let members = (0..literal_types.len())
+        .map(|type_ref| json!({"type_ref": type_ref, "value_kind": "integer", "value": 7}))
+        .collect::<Vec<_>>();
+    let body = json!({
+        "term": "model_correspondence",
+        "literal_types": literal_types,
+        "members": members,
+    });
+    let mut value = relations(std::slice::from_ref(&body));
+    let position = at(&value, &body);
+    value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
+    value["semantic_graph"]["nodes"][position]["dependencies"] = body["literal_types"].clone();
+    let bytes = canonical(&value);
+    let evidence = evidence_with_document(&value, IDENTITY, &domain_document());
+    let mut budget = filament_contract_model::NativeJoinBudget::new(128, u64::MAX)
+        .with_read_storage_limit(u64::MAX);
+
+    let result = CheckedPackageV2::read_with_budget(
+        &bytes,
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+        &mut budget,
+    );
+    let filament_contract_model::CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) =
+        result
+    else {
+        panic!("type-table scan must stop on budget work without a package: {result:?}");
+    };
+    assert_eq!(
+        incomplete.denied.resource,
+        filament_contract_model::PackageReadResource::Work
+    );
+    assert_eq!(budget.consumed().work, 128);
+    assert!(incomplete.path.as_ref().is_some_and(|path| path
+        .as_str()
+        .starts_with(&at_node(position, "/body/literal_types/"))));
+}
+
 // AC-1.
 
 /// ACs: FR-346-AC-1
@@ -932,17 +1338,28 @@ fn tc_225_an_occurrence_role_or_another_form_off_the_relation_refuses() {
         &at_node(n, "/occurrences/1/role"),
         None,
     );
-    for form in ["model_correspondence", "source_locus"] {
-        let carried = mutated(value.clone(), n, |node| node["semantic_form"] = json!(form));
-        expect(
-            "another form carrying the body",
-            &carried,
-            Code::InvalidSemanticGraph,
-            None,
-            &at_node(n, "/body"),
-            None,
-        );
-    }
+    let model_correspondence = mutated(value.clone(), n, |node| {
+        node["semantic_form"] = json!("model_correspondence");
+    });
+    expect(
+        "a model-correspondence node with an abstraction-relation body",
+        &model_correspondence,
+        Code::MalformedWire,
+        None,
+        &at_node(n, "/body"),
+        None,
+    );
+    let source_locus = mutated(value, n, |node| {
+        node["semantic_form"] = json!("source_locus")
+    });
+    expect(
+        "a source-locus node carrying the abstraction-relation body",
+        &source_locus,
+        Code::InvalidSemanticGraph,
+        None,
+        &at_node(n, "/body"),
+        None,
+    );
 }
 
 /// A relation node whose body root is `root`, keyed and joined as an

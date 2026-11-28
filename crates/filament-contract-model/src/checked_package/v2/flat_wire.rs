@@ -558,7 +558,9 @@ pub(super) fn check(
                 };
                 super::hybrid::check_wire(node, form, position, &mut meter.budget())
             }
-            BodyGrammar::AbstractionRelation | BodyGrammar::FlatCorrespondence => {
+            BodyGrammar::AbstractionRelation
+            | BodyGrammar::FlatCorrespondence
+            | BodyGrammar::ModelCorrespondence => {
                 if body.kind() == Some(BodyTerm::Application) {
                     check_term(
                         body,
@@ -1101,6 +1103,7 @@ impl<'a, V: TermSource<'a>> Walk for Flat<'a, '_, V> {
                 | BodyTerm::DependencyReference
                 | BodyTerm::Frame
                 | BodyTerm::AbstractionRelation
+                | BodyTerm::ModelCorrespondence
                 | BodyTerm::ImplementationGuarantee
                 | BodyTerm::ComponentComposition,
             )
@@ -1153,6 +1156,7 @@ fn aggregate_stratum<'a>(aggregate: impl TermSource<'a>) -> Place {
                 | BodyTerm::Application
                 | BodyTerm::Frame
                 | BodyTerm::AbstractionRelation
+                | BodyTerm::ModelCorrespondence
                 | BodyTerm::ImplementationGuarantee
                 | BodyTerm::ComponentComposition,
             )

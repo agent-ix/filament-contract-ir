@@ -7,10 +7,12 @@
 
 use super::budgeted_read::denial;
 use super::native_join_budget::{
-    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
+    NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
+    PackageReadStage,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedOperandEntry;
+use crate::checked_package::shared::JsonPointer;
 use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment};
 use std::cell::{RefCell, RefMut};
 use std::sync::Arc;
@@ -59,6 +61,15 @@ pub(in crate::checked_package) trait ReadStorage {
     /// Admits `bytes` of heap about to be requested at `site`, or refuses.
     fn reserve(&mut self, bytes: u128, site: Site) -> Result<(), Denied>;
 
+    /// Charges validation work before processing a wire row. The pointer is
+    /// built only when the charge fails.
+    fn charge_work(
+        &mut self,
+        work: u64,
+        site: Site,
+        at: &mut dyn FnMut() -> JsonPointer,
+    ) -> Result<(), ValidationFailure>;
+
     /// Pays an owned outcome before construction. Unmetered sinks need only
     /// reserve; actual native budgets also retain its paid/pending identity.
     fn reserve_diagnostic(
@@ -81,6 +92,27 @@ impl ReadStorage for NativeJoinBudget {
             Ok(())
         } else {
             Err(Denied)
+        }
+    }
+
+    fn charge_work(
+        &mut self,
+        work: u64,
+        site: Site,
+        at: &mut dyn FnMut() -> JsonPointer,
+    ) -> Result<(), ValidationFailure> {
+        let previous = self.active_locus();
+        self.set_active_locus(Some(site.locus()));
+        let admitted = self.charge(NativeJoinChargeKind::Work, u128::from(work));
+        self.set_active_locus(previous);
+        if admitted {
+            Ok(())
+        } else {
+            Err(ValidationFailure::Budget(super::BudgetStop {
+                resource: super::PackageReadResource::Work,
+                amount: u128::from(work),
+                path: Some(at()),
+            }))
         }
     }
 

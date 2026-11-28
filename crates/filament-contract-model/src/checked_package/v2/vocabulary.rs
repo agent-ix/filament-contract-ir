@@ -379,6 +379,7 @@ closed_vocabulary! {
         AbstractionRelation => "abstraction_relation",
         ImplementationGuarantee => "implementation_guarantee",
         ComponentComposition => "component_composition",
+        ModelCorrespondence => "model_correspondence",
     }
 }
 

@@ -459,6 +459,7 @@ impl<'s> TermWalk<'_, '_, '_, 's, '_> {
             }
             BodyTerm::Frame
             | BodyTerm::AbstractionRelation
+            | BodyTerm::ModelCorrespondence
             | BodyTerm::ImplementationGuarantee
             | BodyTerm::ComponentComposition => Err(self.invalid(None)),
         }
@@ -527,6 +528,15 @@ impl ReadStorage for Storage<'_, '_, '_> {
                 Err(ReadDenied)
             }
         }
+    }
+
+    fn charge_work(
+        &mut self,
+        work: u64,
+        _site: ReadSite,
+        at: &mut dyn FnMut() -> crate::checked_package::shared::JsonPointer,
+    ) -> Result<(), ValidationFailure> {
+        self.shared.meter.borrow_mut().charge(work, || at())
     }
 
     fn denial(&self) -> ValidationFailure {

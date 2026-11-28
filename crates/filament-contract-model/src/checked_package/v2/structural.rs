@@ -2244,6 +2244,7 @@ pub(super) fn collect_application_dependencies(
             | CheckedTerm::DependencyReference { .. }
             | CheckedTerm::Frame { .. }
             | CheckedTerm::AbstractionRelation { .. }
+            | CheckedTerm::ModelCorrespondence { .. }
             | CheckedTerm::ImplementationGuarantee { .. }
             | CheckedTerm::ComponentComposition { .. }
             | CheckedTerm::Refinement { .. }

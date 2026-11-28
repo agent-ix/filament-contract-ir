@@ -52,6 +52,7 @@ mod intake;
 mod lock_tables;
 mod lossless;
 mod lower;
+mod model_correspondence;
 mod model_enum_witness;
 mod model_fields;
 mod model_members;
@@ -1467,6 +1468,15 @@ impl read_charge::ReadStorage for WorkMeter<'_> {
             WorkSource::Own { .. } => Ok(()),
             WorkSource::Budget(budget) => budget.reserve(bytes, site),
         }
+    }
+
+    fn charge_work(
+        &mut self,
+        work: u64,
+        _site: read_charge::Site,
+        at: &mut dyn FnMut() -> JsonPointer,
+    ) -> Result<(), ValidationFailure> {
+        self.charge(work, || at())
     }
 
     fn reserve_diagnostic(
@@ -3340,6 +3350,7 @@ fn validate_body<'a, V: TermSource<'a>>(
         BodyGrammar::AbstractionRelation | BodyGrammar::FlatCorrespondence => {
             abstraction::scan_body(node, at, visit, ids)
         }
+        BodyGrammar::ModelCorrespondence => model_correspondence::scan_body(node, at, visit, ids),
         BodyGrammar::Refinement => refinement::validate_body(node, at, visit, ids),
         // `body` is the node's own top-level term, never a nested one, so
         // this is the one call in the module that reports `is_body_root: true`.
@@ -3392,6 +3403,8 @@ enum BodyGrammar {
     /// FR-038: flat and closed like the abstraction relation body, read by
     /// their own step.
     FlatCorrespondence,
+    /// The compact, type-table model correspondence body from FSpec FR-322.
+    ModelCorrespondence,
     /// The closed refinement body of FR-375.
     Refinement,
     /// The closed nested hybrid model, mode or transition shape.
@@ -3560,9 +3573,11 @@ fn body_grammar(kind: CheckedNodeKind) -> BodyGrammar {
         K::Correspondence(
             CorrespondenceForm::ImplementationGuarantee | CorrespondenceForm::ComponentComposition,
         ) => BodyGrammar::FlatCorrespondence,
+        K::Correspondence(CorrespondenceForm::ModelCorrespondence) => {
+            BodyGrammar::ModelCorrespondence
+        }
         K::Correspondence(
             CorrespondenceForm::SourceLocus
-            | CorrespondenceForm::ModelCorrespondence
             | CorrespondenceForm::BindingRole
             | CorrespondenceForm::ProfileCorrespondence,
         ) => BodyGrammar::Term,
@@ -4236,7 +4251,8 @@ fn validate_graph<'w>(
             | BodyGrammar::Probabilistic
             | BodyGrammar::Hybrid
             | BodyGrammar::AbstractionRelation
-            | BodyGrammar::FlatCorrespondence => validate_body(
+            | BodyGrammar::FlatCorrespondence
+            | BodyGrammar::ModelCorrespondence => validate_body(
                 kind,
                 TermNode::of(&bodies[position]),
                 TermNode::of(&bodies[position]),
@@ -4321,7 +4337,9 @@ fn validate_graph<'w>(
             Err(ValidationFailure::Refused(_))
                 if matches!(
                     body_grammar(kind),
-                    BodyGrammar::AbstractionRelation | BodyGrammar::FlatCorrespondence
+                    BodyGrammar::AbstractionRelation
+                        | BodyGrammar::FlatCorrespondence
+                        | BodyGrammar::ModelCorrespondence
                 ) =>
             {
                 None

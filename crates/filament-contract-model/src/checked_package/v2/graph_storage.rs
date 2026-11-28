@@ -87,6 +87,15 @@ impl ReadStorage for MeterSink<'_, '_> {
         })
     }
 
+    fn charge_work(
+        &mut self,
+        work: u64,
+        _site: Site,
+        at: &mut dyn FnMut() -> crate::checked_package::shared::JsonPointer,
+    ) -> Result<(), ValidationFailure> {
+        self.meter.charge(work, || at())
+    }
+
     fn denial(&self) -> ValidationFailure {
         ReadStorage::denial(&*self.meter)
     }

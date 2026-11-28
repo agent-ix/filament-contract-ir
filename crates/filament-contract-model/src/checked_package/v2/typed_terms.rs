@@ -2166,13 +2166,28 @@ pub struct CheckedLiteralRead<'a> {
     pub value: CheckedLiteralValue<'a>,
 }
 
+/// One compact literal row in a model-correspondence body.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedModelCorrespondenceMember {
+    /// Index into the body's `literal_types` table.
+    pub type_ref: u32,
+    /// Literal category, checked against the exact table type.
+    pub value_kind: LiteralKind,
+    /// Scalar literal payload.
+    pub value: CheckedJson,
+}
+
 fn rational_parts(value: &CheckedJson) -> Option<(Integer, Integer)> {
     let text = value.as_str()?;
     let (numerator, denominator) = text.split_once('/').unwrap_or((text, "1"));
     Some((numerator.parse().ok()?, denominator.parse().ok()?))
 }
 
-fn literal_value(kind: LiteralKind, value: &CheckedJson) -> Option<CheckedLiteralValue<'_>> {
+pub(super) fn literal_value(
+    kind: LiteralKind,
+    value: &CheckedJson,
+) -> Option<CheckedLiteralValue<'_>> {
     Some(match kind {
         LiteralKind::Boolean => CheckedLiteralValue::Boolean(value.as_bool()?),
         LiteralKind::Integer => {
@@ -2300,6 +2315,13 @@ pub enum CheckedTerm {
         populations: Vec<CheckedAbstractionPopulation>,
         /// Frame mappings.
         frames: Vec<CheckedAbstractionFrame>,
+    },
+    /// The closed model correspondence body with a shared literal type table.
+    ModelCorrespondence {
+        /// Distinct target types in canonical encoded-NodeRef order.
+        literal_types: Vec<CheckedNodeId>,
+        /// Values refer to the table by `type_ref`.
+        members: Vec<CheckedModelCorrespondenceMember>,
     },
     /// The closed implementation guarantee body (FSpec FR-490).
     ImplementationGuarantee {
@@ -2936,6 +2958,14 @@ impl CheckedTerm {
                         node,
                     )))?;
                 }
+                Self::ModelCorrespondence { literal_types, .. } => {
+                    for type_id in literal_types {
+                        traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
+                            SelectedTermEdge::Type,
+                            type_id,
+                        )))?;
+                    }
+                }
                 Self::Frame { .. }
                 | Self::AbstractionRelation { .. }
                 | Self::ImplementationGuarantee { .. }
@@ -3012,6 +3042,7 @@ impl CheckedTerm {
             | Self::DependencyReference { .. }
             | Self::Frame { .. }
             | Self::AbstractionRelation { .. }
+            | Self::ModelCorrespondence { .. }
             | Self::ImplementationGuarantee { .. }
             | Self::ComponentComposition { .. } => {}
         }
@@ -3118,6 +3149,11 @@ impl CheckedTerm {
                     replace(&mut frame.context, old, new);
                 }
             }
+            Self::ModelCorrespondence { literal_types, .. } => {
+                for type_id in literal_types {
+                    replace(type_id, old, new);
+                }
+            }
             Self::ImplementationGuarantee { .. } | Self::ComponentComposition { .. } => {
                 super::guarantee_terms::replace_node_ids(self, old, new);
             }
@@ -3208,6 +3244,9 @@ impl CheckedTerm {
                         for object in objects.iter_mut().rev() {
                             work.push(NodeMapWork::Id(&mut object.type_id));
                         }
+                    }
+                    Self::ModelCorrespondence { literal_types, .. } => {
+                        work.extend(literal_types.iter_mut().rev().map(NodeMapWork::Id));
                     }
                     Self::ExtensionForm { clauses, .. } => {
                         work.extend(clauses.iter_mut().rev().map(NodeMapWork::Term));
@@ -3505,6 +3544,10 @@ impl CheckedTerm {
                 populations: field(wire, TermField::Populations)?,
                 frames: field(wire, TermField::Frames)?,
             }),
+            TermTag::Known(BodyTerm::ModelCorrespondence) => Ok(Self::ModelCorrespondence {
+                literal_types: field(wire, TermField::LiteralTypes)?,
+                members: field(wire, TermField::Members)?,
+            }),
             TermTag::Known(BodyTerm::ImplementationGuarantee) => {
                 Ok(Self::ImplementationGuarantee {
                     clause: field(wire, TermField::Clause)?,
@@ -3695,6 +3738,32 @@ impl Encode for CheckedTerm {
                             super::refinement::encode_rows(populations, writer)?;
                             writer.name("frames")?;
                             super::refinement::encode_rows(frames, writer)?;
+                        }
+                        Self::ModelCorrespondence {
+                            literal_types,
+                            members,
+                        } => {
+                            writer.name("term")?;
+                            writer.string("model_correspondence")?;
+                            writer.name("literal_types")?;
+                            writer.begin_array()?;
+                            for type_id in literal_types {
+                                type_id.encode_into(writer)?;
+                            }
+                            writer.end_array()?;
+                            writer.name("members")?;
+                            writer.begin_array()?;
+                            for member in members {
+                                writer.begin_object()?;
+                                writer.name("type_ref")?;
+                                writer.integer(i128::from(member.type_ref))?;
+                                writer.name("value_kind")?;
+                                writer.serialize(&member.value_kind)?;
+                                writer.name("value")?;
+                                member.value.encode_into(writer)?;
+                                writer.end_object()?;
+                            }
+                            writer.end_array()?;
                         }
                         Self::ImplementationGuarantee {
                             clause,
@@ -5324,6 +5393,7 @@ mod tests {
                 CheckedTerm::AbstractionRelation { .. } => "abstraction_relation",
                 CheckedTerm::ImplementationGuarantee { .. } => "implementation_guarantee",
                 CheckedTerm::ComponentComposition { .. } => "component_composition",
+                CheckedTerm::ModelCorrespondence { .. } => "model_correspondence",
                 CheckedTerm::Refinement { .. } => "refinement",
                 CheckedTerm::ExtensionForm { .. } => "extension_form",
                 CheckedTerm::OperationAnchorBody(_) => "operation_anchor_body",

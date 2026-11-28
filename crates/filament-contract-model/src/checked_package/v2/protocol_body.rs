@@ -5009,6 +5009,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                     | CheckedTerm::DependencyReference { .. }
                     | CheckedTerm::Frame { .. }
                     | CheckedTerm::AbstractionRelation { .. }
+                    | CheckedTerm::ModelCorrespondence { .. }
                     | CheckedTerm::ImplementationGuarantee { .. }
                     | CheckedTerm::ComponentComposition { .. }
                     | CheckedTerm::Refinement { .. }

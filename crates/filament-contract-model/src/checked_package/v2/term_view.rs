@@ -277,6 +277,7 @@ impl<'d> TermNode<'d> {
                 | BodyTerm::DependencyReference
                 | BodyTerm::Frame
                 | BodyTerm::AbstractionRelation
+                | BodyTerm::ModelCorrespondence
                 | BodyTerm::ImplementationGuarantee
                 | BodyTerm::ComponentComposition,
             )
@@ -1556,6 +1557,10 @@ fn decode_term<'d>(
             objects: decode_vec_field(context, term, TermField::Objects)?,
             populations: decode_vec_field(context, term, TermField::Populations)?,
             frames: decode_vec_field(context, term, TermField::Frames)?,
+        }),
+        TermTag::Known(BodyTerm::ModelCorrespondence) => Ok(CheckedTerm::ModelCorrespondence {
+            literal_types: decode_vec_field(context, term, TermField::LiteralTypes)?,
+            members: decode_vec_field(context, term, TermField::Members)?,
         }),
         TermTag::ExtensionForm => Ok(CheckedTerm::ExtensionForm {
             definition: decode_field(context, term, TermField::Definition)?,

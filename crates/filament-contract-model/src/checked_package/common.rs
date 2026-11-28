@@ -1095,6 +1095,7 @@ fn validate_one<'a, V: TermSource<'a>>(
         // never a nested term and never the body of a node of another form.
         BodyTerm::Frame
         | BodyTerm::AbstractionRelation
+        | BodyTerm::ModelCorrespondence
         | BodyTerm::ImplementationGuarantee
         | BodyTerm::ComponentComposition => Err(invalid(at)),
     }
@@ -1204,6 +1205,7 @@ pub(in crate::checked_package) enum TermField {
     Relies,
     LivenessDependencies,
     Supplies,
+    LiteralTypes,
 }
 
 impl TermField {
@@ -1244,6 +1246,7 @@ impl TermField {
             Self::Relies => "relies",
             Self::LivenessDependencies => "liveness_dependencies",
             Self::Supplies => "supplies",
+            Self::LiteralTypes => "literal_types",
         }
     }
 }
