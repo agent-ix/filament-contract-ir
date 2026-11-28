@@ -1537,8 +1537,8 @@ pub(in crate::checked_package::v2) mod tests {
         wire
     }
 
-    fn selected_model_dimension_equivalence_wire(
-    ) -> (Value, CheckedNodeId, CheckedNodeId, Vec<(String, Value)>) {
+    fn selected_model_dimension_equivalence_wire()
+    -> (Value, CheckedNodeId, CheckedNodeId, Vec<(String, Value)>) {
         use super::super::CheckedNodePathSegment as Segment;
 
         let models = [
@@ -1861,8 +1861,8 @@ pub(in crate::checked_package::v2) mod tests {
             ("acme/flow", selected[1].1),
         ] {
             let mut invalid = wire.clone();
-            invalid["semantic_graph"]["nodes"][equivalence_position]["body"]
-                ["dimension_node_ids"][0] = json!({"package":package,"node":node});
+            invalid["semantic_graph"]["nodes"][equivalence_position]["body"]["dimension_node_ids"]
+                [0] = json!({"package":package,"node":node});
             let refused = CheckedPackageV2::read(
                 &crate::checked_package::v2::test_support::canonical(&invalid),
                 CheckedPackageReadLimits::bounded(),
@@ -2067,8 +2067,8 @@ pub(in crate::checked_package::v2) mod tests {
     }
 
     fn bounded_text_equality_wire() -> Value {
-        use super::super::operation_catalog::operation_catalog;
         use super::super::LawRole;
+        use super::super::operation_catalog::operation_catalog;
 
         let mut wire = boolean_equality_wire();
         let ids = &fixture().1;
@@ -2361,33 +2361,103 @@ pub(in crate::checked_package::v2) mod tests {
     #[test]
     fn float_equality_refuses_width_and_rounding_mismatches() {
         use crate::{CheckedPackageV2, CheckedPackageV2ReadResult};
+        use filament_exact::{
+            FloatType, IeeeWidth, Location, NodeKey, Origin, PathSegment, Role, RoundingMode,
+            ValueType,
+        };
 
-        let (baseline, _, _, float32, nearest) = float_equality_wire();
-        for (name, mismatched_type) in [("width", float32), ("rounding", nearest)] {
-            let mut wire = baseline.clone();
-            wire["checked_term_data"]["equality_decisions"][0]["right"]["source_type"] =
-                json!(mismatched_type.clone());
-            let result = CheckedPackageV2::read(
-                &crate::checked_package::v2::test_support::canonical(&wire),
-                CheckedPackageReadLimits::bounded(),
-                &CheckedPackageEvidence::new(),
-            );
-            let CheckedPackageV2ReadResult::Refused(refusal) = result else {
-                panic!("{name} mismatch must refuse at admission: {result:?}");
-            };
+        let (wire, scalar, rounded, _, _) = float_equality_wire();
+        let package = match CheckedPackageV2::read(
+            &crate::checked_package::v2::test_support::canonical(&wire),
+            CheckedPackageReadLimits::bounded(),
+            &CheckedPackageEvidence::new(),
+        ) {
+            CheckedPackageV2ReadResult::Admitted(package) => *package,
+            other => panic!("the exact mixed-reference package must admit: {other:?}"),
+        };
+        let application = id('6');
+        let occurrence = CheckedOccurrence {
+            role: CheckedOccurrenceRole::Expression,
+            ordinal: 0,
+        };
+        let original = NodeKey::new(
+            "composite",
+            vec![PathSegment::Text("float-equality-mismatch".into())],
+            0,
+        )
+        .expect("producer key");
+        let application_row = super::super::SelectedEqualityApplicationRow::new(
+            application.clone(),
+            occurrence.clone(),
+            serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
+            original.clone(),
+            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+        );
+        let retained = package
+            .checked_term_data()
+            .expect("retained equality sidecar")
+            .equality_decisions
+            .first()
+            .expect("one equality decision");
+        assert_eq!(retained.left.source_type, scalar);
+        assert_eq!(retained.right.source_type, rounded);
+        for (name, right_type) in [
+            ("width", FloatType::exact(IeeeWidth::Binary32)),
+            (
+                "rounding",
+                FloatType::new(IeeeWidth::Binary64, RoundingMode::NearestEven),
+            ),
+        ] {
+            let facts = [
+                (0, scalar.clone(), FloatType::exact(IeeeWidth::Binary64)),
+                (1, rounded.clone(), right_type),
+            ]
+            .into_iter()
+            .map(
+                |(position, structural_node, float_type)| super::super::SelectedEqualityFactRow {
+                    application: original.clone(),
+                    checked_application: application.clone(),
+                    occurrence: occurrence.clone(),
+                    source_map_entry: application_row.source_map_entry.clone(),
+                    structural_key: NodeKey::new(
+                        "composite",
+                        vec![PathSegment::Text(format!("float-source-{position}"))],
+                        0,
+                    )
+                    .expect("source type key"),
+                    owner: package
+                        .node(&structural_node)
+                        .expect("source type node")
+                        .owner
+                        .clone(),
+                    structural_node,
+                    value_type: Some(ValueType::Float(float_type)),
+                    fact: super::super::EqualityFactWitness::OperandType {
+                        position,
+                        role: super::super::EqualityOperandTypeRole::Source,
+                    },
+                },
+            )
+            .collect::<Vec<_>>();
+            let refused = package
+                .admitted_equality(
+                    &application,
+                    &occurrence,
+                    std::slice::from_ref(&application_row),
+                    &facts,
+                    &[],
+                    &mut super::super::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                )
+                .expect_err("a conflicting typed source row must refuse");
             assert_eq!(
-                refusal.code,
-                crate::CheckedPackageRefusalCode::InvalidPackage,
+                refused.code,
+                super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
                 "{name}"
             );
             assert_eq!(
-                refusal.loci[0]
-                    .path
-                    .as_ref()
-                    .expect("primary pointer")
-                    .to_string(),
-                "/checked_term_data/equality_decisions/0/right/source_type",
-                "{name}"
+                refused.at.as_deref(),
+                Some(&rounded),
+                "{name} mismatch is located at the right retained source type"
             );
         }
     }
