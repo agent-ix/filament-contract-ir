@@ -470,7 +470,7 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
         "unexpected paired catalog result: {paired_catalog_result:?}"
     );
 
-    let mut lock_only = wire;
+    let mut lock_only = wire.clone();
     lock_only["lock"]["definition_selections"][law_row] = ceiling;
     let lock_only_bytes = canonical(&lock_only);
     let lock_only_evidence = evidence_for(&lock_only);
@@ -539,13 +539,14 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
             | filament_contract_model::CheckedPackageBudgetedDispatchResult::Exhausted(_)
     ));
 
-    let mut wrong_role = paired;
+    let mut wrong_role = wire;
     let profile = json!({
         "authority": "agent-ix",
         "identity": "filament.value.complete/v1",
     });
+    // Leave the operation law untouched so the catalog-bound structural
+    // fallback can identify the profile placed in a law-selection row.
     wrong_role["lock"]["definition_selections"][law_row] = profile.clone();
-    *wrong_role.pointer_mut(&law_path).expect("division law") = profile.clone();
     let wrong_role_bytes = canonical(&wrong_role);
     let wrong_role_evidence = evidence_for(&wrong_role);
     let mut catalog = DefinitionCatalog::new();
@@ -553,27 +554,28 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
         authority: "agent-ix".into(),
         identity: "filament.fixture.definition.selection/v1".into(),
     });
-    let profile_ref = CheckedArtifactRef {
+    catalog.insert_profile(CheckedArtifactRef {
         authority: "agent-ix".into(),
         identity: "filament.value.complete/v1".into(),
-    };
-    catalog.insert_extension(profile_ref.clone());
-    catalog.insert_profile(profile_ref.clone());
-    catalog.insert_extension(profile_ref);
-    assert!(matches!(
-        read_checked_package_with_catalog(
-            &wrong_role_bytes,
-            limits,
-            &wrong_role_evidence,
-            &catalog,
+    });
+    let wrong_role_result = read_checked_package_with_catalog(
+        &wrong_role_bytes,
+        limits,
+        &wrong_role_evidence,
+        &catalog,
+    );
+    assert!(
+        matches!(
+            &wrong_role_result,
+            filament_contract_model::CheckedPackageDispatchResult::Refused(refusal)
+                if refusal.code == CheckedPackageRefusalCode::UnknownProfile
+                    && refusal.cause == Some(CheckedPackageRefusalCause::WrongSelectionRole)
+                    && refusal.loci[0].path.as_ref().is_some_and(|path| {
+                        path.as_str() == format!("/lock/definition_selections/{law_row}")
+                    })
         ),
-        filament_contract_model::CheckedPackageDispatchResult::Refused(refusal)
-            if refusal.code == CheckedPackageRefusalCode::UnknownProfile
-                && refusal.cause == Some(CheckedPackageRefusalCause::WrongSelectionRole)
-                && refusal.loci[0].path.as_ref().is_some_and(|path| {
-                    path.as_str() == format!("/lock/definition_selections/{law_row}")
-                })
-    ));
+        "unexpected wrong-role result: {wrong_role_result:?}"
+    );
 }
 
 fn assert_catalogue_application_round_trip(package: &Value) {
