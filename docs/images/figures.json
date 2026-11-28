@@ -1,4 +1,34 @@
 {
+  "data": {
+    "required_member_names": {
+      "from": "regex",
+      "path": "crates/filament-contract-model/src/checked_package/v2/mod.rs",
+      "pattern": "(?m)^    ([a-z_]+): [A-Z] => (?:fixed|nested|elements),",
+      "group": 1,
+      "all": true,
+      "join": " · "
+    },
+    "required_members_match_reader": {
+      "from": "expect",
+      "of": "required_member_names",
+      "equals": "contract_version · name · lock · semantic_graph · source_map · capability_report · diagnostics"
+    },
+    "optional_envelope_fields": {
+      "from": "regex",
+      "path": "crates/filament-contract-model/src/checked_package/v2/mod.rs",
+      "pattern": "(?s)struct CheckedPackageEnvelope[^\\{]*\\{(.*?)\\n        \\}",
+      "group": 1
+    },
+    "optional_member_names": {
+      "from": "expr",
+      "value": "join(findall(optional_envelope_fields, \"\\n            ([a-z_]+): Option<\"), \" · \" )"
+    },
+    "optional_members_match_reader": {
+      "from": "expect",
+      "of": "optional_member_names",
+      "equals": "refinement_step_rows · checked_term_data · temporal_bindings · temporal_clause_names · claim_names · protocol_correlation_occurrences · schedulability_claims · requirement_items · path_condition_frames · operation_effects · operation_bodies"
+    }
+  },
   "figures": [
     {
       "id": "hero",
