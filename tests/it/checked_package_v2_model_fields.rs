@@ -2673,6 +2673,88 @@ fn strict_reader_rejects_float_equality_conversion_targets() {
     );
 }
 
+/// The two source type references remain distinct when both resolve to one
+/// exact Float64 type and the producer selects the float equality schedule.
+#[trace("FR-353-AC-1", "FR-353-AC-2", "FSpec-FR-322-AC-288")]
+#[test]
+fn float_equality_accepts_distinct_exact_source_type_nodes() {
+    let selected = document(vec![]);
+    let (mut wire, evidence, _) = self::package(&selected, &[], &[]);
+    let float = "native/float64";
+    let exact = "native/float64-exact";
+    let boolean = "native/boolean";
+    let text = "native/text";
+    let equality = "selected/mixed-float-equality";
+    let ieee_profile = json!({
+        "authority":"agent-ix",
+        "identity":"filament.value.ieee754-2019-default/v1"
+    });
+    wire["lock"]["definition_selections"] = json!([ieee_profile.clone()]);
+    wire["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .extend([
+            wire_node(float, "scalar_type", "float64", float, &[], empty()),
+            wire_node(text, "scalar_type", "text", text, &[], empty()),
+            wire_node(boolean, "scalar_type", "boolean", boolean, &[], empty()),
+            wire_node(
+                exact,
+                "bounded_domain",
+                "float_rounding",
+                float,
+                &[float, text],
+                json!({"term":"aggregate", "members":[{
+                    "term":"binding", "name":"rounding", "value":{
+                        "term":"literal", "type":node_id(text),
+                        "value_kind":"text", "value":"exact"
+                    }
+                }]}),
+            ),
+        ]);
+    let mut equality_node = wire_node(
+        equality,
+        "expression",
+        "call",
+        boolean,
+        &[float, exact],
+        json!({"term":"application", "operator":"call",
+        "operation":{"identity":"filament.op.ieee.numeric_equal",
+            "laws":[{"role":"ieee_profile", "definition":ieee_profile}], "mode":null,
+            "member":null, "leaves":[]},
+        "result_type":node_id(boolean),
+        "arguments":[
+            {"term":"literal", "type":node_id(float),
+                "value_kind":"float64_bits", "value":"3ff0000000000000"},
+            {"term":"literal", "type":node_id(exact),
+                "value_kind":"float64_bits", "value":"4000000000000000"}
+        ]}),
+    );
+    equality_node["occurrences"] = json!([{"role":"expression", "ordinal":0}]);
+    wire["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .push(equality_node);
+    wire["checked_term_data"] = json!({
+        "equality_decisions":[{
+            "application":node_id(equality),
+            "occurrence":{"role":"expression", "ordinal":0},
+            "term_path":[], "operator":"equal", "schedule":"float",
+            "left":{"operand":0, "source_type":node_id(float), "conversion_target":null},
+            "right":{"operand":1, "source_type":node_id(exact), "conversion_target":null},
+            "units":[], "enum_members":[]
+        }],
+        "protocol_locations":[], "dispatch_tables":[], "body_locations": [],
+        "probabilistic_claims":[]
+    });
+    settle(&mut wire);
+
+    let result = read_with(&wire, &evidence, CheckedPackageReadLimits::bounded());
+    assert!(
+        matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
+        "same-width, same-rounding float source types preserve their distinct NodeRefs: {result:?}"
+    );
+}
+
 /// A flattened field set cannot stand in for an authored redefinition link.
 #[test]
 fn selected_runtime_types_refuse_unprojected_object_redefinition() {
