@@ -21,6 +21,7 @@ use super::{WorkMeter, WorkSource};
 use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
+use ix_trace_rs::implements;
 use std::cmp::Ordering;
 
 /// The value of the package being validated when a request is made.
@@ -87,13 +88,14 @@ impl ReadStorage for MeterSink<'_, '_> {
         })
     }
 
+    #[implements("FR-038-AC-504")]
     fn charge_work(
         &mut self,
         work: u64,
         _site: Site,
         at: &mut dyn FnMut() -> crate::checked_package::shared::JsonPointer,
     ) -> Result<(), ValidationFailure> {
-        self.meter.charge(work, || at())
+        self.meter.charge(work, at)
     }
 
     fn denial(&self) -> ValidationFailure {

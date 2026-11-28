@@ -1470,13 +1470,14 @@ impl read_charge::ReadStorage for WorkMeter<'_> {
         }
     }
 
+    #[implements("FR-038-AC-508")]
     fn charge_work(
         &mut self,
         work: u64,
         _site: read_charge::Site,
         at: &mut dyn FnMut() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
-        self.charge(work, || at())
+        self.charge(work, at)
     }
 
     fn reserve_diagnostic(
