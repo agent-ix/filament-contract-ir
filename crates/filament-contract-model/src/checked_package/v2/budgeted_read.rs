@@ -20,6 +20,17 @@ use crate::checked_package::shared::{
 use ix_trace_rs::trace;
 use quire_canonical::{Document, ReadError, Reservation, ReservationDenied};
 
+/// Inputs to the test-only strict read against a pre-read catalog result.
+#[cfg(test)]
+pub(super) struct ReadWithBudgetAgainst<'a> {
+    pub(super) catalog:
+        &'static Result<super::operation_catalog::OperationCatalog, CatalogReadError>,
+    pub(super) bytes: &'a [u8],
+    pub(super) limits: CheckedPackageReadLimits,
+    pub(super) evidence: &'a CheckedPackageEvidence,
+    pub(super) budget: &'a mut NativeJoinBudget,
+}
+
 /// The budget counter a strict read ran out of.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PackageReadResource {
@@ -232,12 +243,15 @@ impl CheckedPackageV2 {
     /// operation catalog: an unreadable catalog returns before any charge.
     #[cfg(test)]
     pub(super) fn read_with_budget_against(
-        catalog: &'static Result<super::operation_catalog::OperationCatalog, CatalogReadError>,
-        bytes: &[u8],
-        limits: CheckedPackageReadLimits,
-        evidence: &CheckedPackageEvidence,
-        budget: &mut NativeJoinBudget,
+        args: ReadWithBudgetAgainst<'_>,
     ) -> CheckedPackageV2BudgetedReadResult {
+        let ReadWithBudgetAgainst {
+            catalog,
+            bytes,
+            limits,
+            evidence,
+            budget,
+        } = args;
         let catalog = match super::operation_catalog::available(catalog) {
             Ok(catalog) => catalog,
             Err(error) => return CheckedPackageV2BudgetedReadResult::CatalogUnavailable(error),
@@ -366,7 +380,13 @@ impl CheckedPackageV2 {
     ) -> CheckedPackageV2ReadResult {
         let mut budget =
             NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
-        let outcome = Self::read_with_budget_against(catalog, bytes, limits, evidence, &mut budget);
+        let outcome = Self::read_with_budget_against(ReadWithBudgetAgainst {
+            catalog,
+            bytes,
+            limits,
+            evidence,
+            budget: &mut budget,
+        });
         Self::unbudgeted_result(outcome, limits, &budget)
     }
 
