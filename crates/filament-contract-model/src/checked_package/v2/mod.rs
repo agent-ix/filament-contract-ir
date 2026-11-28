@@ -4045,7 +4045,7 @@ fn validate_declaration_names(
             .iter()
             .zip(&declaration.qualified_name)
             .all(
-                |(part, name)| matches!(part, CheckedNodePathSegment::Name(value) if value == name),
+                |(part, name)| matches!(part, CheckedNodePathSegment::Name(value) if value.as_ref() == name.as_ref()),
             );
         let has_protocol_owner_operand = matches!(
             kinds.get(position),

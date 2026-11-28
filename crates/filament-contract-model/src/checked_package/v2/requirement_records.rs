@@ -1950,7 +1950,7 @@ fn operand_slot_for_id(
 }
 
 fn path_name(value: impl Into<Box<str>>) -> CheckedNodePathSegment {
-    CheckedNodePathSegment::Name(value.into())
+    CheckedNodePathSegment::Name(std::sync::Arc::from(value.into()))
 }
 
 fn path_operand(slot: u64, row: &[CheckedOperandEntry]) -> Option<CheckedNodePathSegment> {
