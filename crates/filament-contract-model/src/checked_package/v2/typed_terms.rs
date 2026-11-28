@@ -544,7 +544,7 @@ impl CheckedApplicationOperationRecord {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, FixedShape)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CheckedOperationLawWire {
     pub(super) role: Box<str>,
@@ -3749,7 +3749,18 @@ impl Encode for CheckedTerm {
                             }
                             writer.end_array()?;
                             writer.name("members")?;
-                            writer.serialize(members)?;
+                            writer.begin_array()?;
+                            for member in members {
+                                writer.begin_object()?;
+                                writer.name("type_ref")?;
+                                writer.integer(i128::from(member.type_ref))?;
+                                writer.name("value_kind")?;
+                                writer.serialize(&member.value_kind)?;
+                                writer.name("value")?;
+                                member.value.encode_into(writer)?;
+                                writer.end_object()?;
+                            }
+                            writer.end_array()?;
                         }
                         Self::ImplementationGuarantee {
                             clause,
@@ -5379,6 +5390,7 @@ mod tests {
                 CheckedTerm::AbstractionRelation { .. } => "abstraction_relation",
                 CheckedTerm::ImplementationGuarantee { .. } => "implementation_guarantee",
                 CheckedTerm::ComponentComposition { .. } => "component_composition",
+                CheckedTerm::ModelCorrespondence { .. } => "model_correspondence",
                 CheckedTerm::Refinement { .. } => "refinement",
                 CheckedTerm::ExtensionForm { .. } => "extension_form",
                 CheckedTerm::OperationAnchorBody(_) => "operation_anchor_body",

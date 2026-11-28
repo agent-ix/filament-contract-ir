@@ -32,26 +32,32 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
             at.pointer(),
         ));
     }
-    let Some(table) = body.member("literal_types").and_then(TermSource::items) else {
+    let Some(table_len) = body
+        .member("literal_types")
+        .and_then(TermSource::items)
+        .map(Iterator::count)
+    else {
         return Err(ValidationFailure::refused(
             CheckedPackageRefusalCode::MalformedWire,
             at.key("literal_types").pointer(),
         ));
     };
-    let table_len = table.count();
     if table_len == 0 {
         return Err(ValidationFailure::refused(
             CheckedPackageRefusalCode::MalformedWire,
             at.key("literal_types").pointer(),
         ));
     }
-    let Some(members) = body.member("members").and_then(TermSource::items) else {
+    let Some(members_len) = body
+        .member("members")
+        .and_then(TermSource::items)
+        .map(Iterator::count)
+    else {
         return Err(ValidationFailure::refused(
             CheckedPackageRefusalCode::MalformedWire,
             at.key("members").pointer(),
         ));
     };
-    let members_len = members.count();
     if members_len == 0 {
         return Err(ValidationFailure::refused(
             CheckedPackageRefusalCode::MalformedWire,
@@ -66,9 +72,14 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
     let mut used = vec![0_u8; table_len];
     let mut previous: Option<CheckedNodeId> = None;
     let mut work = 1_u64;
-    let mut sink = ids.sink;
+    let sink = ids.sink;
+    let table_at = at.key("literal_types");
+    let table = body
+        .member("literal_types")
+        .and_then(TermSource::items)
+        .expect("literal_types was counted as an array");
     for (index, value) in table.enumerate() {
-        let entry_at = at.key("literal_types").index(index);
+        let entry_at = table_at.index(index);
         let parsed = value
             .node_id(&mut *sink, ids.site, ids.row)
             .map_err(|_| sink.denial())?;
@@ -105,8 +116,13 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
         work = work.saturating_add(1);
     }
 
+    let members_at = at.key("members");
+    let members = body
+        .member("members")
+        .and_then(TermSource::items)
+        .expect("members was counted as an array");
     for (index, member) in members.enumerate() {
-        let member_at = at.key("members").index(index);
+        let member_at = members_at.index(index);
         if !member.exact_members(&["type_ref", "value_kind", "value"]) {
             return Err(ValidationFailure::refused(
                 CheckedPackageRefusalCode::MalformedWire,
