@@ -55,16 +55,16 @@ fn argument_type<'a, Body>(
 
 #[implements("FR-353-AC-2", "FR-353-AC-4")]
 #[ix_trace_rs::string_edge]
-fn float_operand_type<'a, Body>(
+fn float_operand_type<Body>(
     type_id: &CheckedNodeId,
     nodes: &[super::CheckedSemanticNodeV2<Body>],
     kinds: &[CheckedNodeKind],
     index: &[(&CheckedNodeId, usize)],
-    terms: &'a [CheckedTerm],
+    terms: &[CheckedTerm],
     meter: &mut WorkMeter,
     row: usize,
     at: Path<'static>,
-) -> Result<Option<(ScalarTypeForm, &'a str)>, ValidationFailure> {
+) -> Result<Option<(ScalarTypeForm, RoundingMode)>, ValidationFailure> {
     let mut current = type_id;
     let mut rounding = RoundingMode::Exact;
     loop {
