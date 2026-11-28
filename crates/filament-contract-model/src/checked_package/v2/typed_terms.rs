@@ -544,7 +544,7 @@ impl CheckedApplicationOperationRecord {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, FixedShape)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CheckedOperationLawWire {
     pub(super) role: Box<str>,
@@ -2167,7 +2167,7 @@ pub struct CheckedLiteralRead<'a> {
 }
 
 /// One compact literal row in a model-correspondence body.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, FixedShape)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedModelCorrespondenceMember {
     /// Index into the body's `literal_types` table.
