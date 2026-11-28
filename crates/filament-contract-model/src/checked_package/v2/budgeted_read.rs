@@ -20,6 +20,29 @@ use crate::checked_package::shared::{
 use ix_trace_rs::trace;
 use quire_canonical::{Document, ReadError, Reservation, ReservationDenied};
 
+/// Inputs to the test-only strict read against a pre-read catalog result.
+#[cfg(test)]
+pub(super) struct ReadWithBudgetAgainst<'a> {
+    pub(super) catalog:
+        &'static Result<super::operation_catalog::OperationCatalog, CatalogReadError>,
+    pub(super) bytes: &'a [u8],
+    pub(super) limits: CheckedPackageReadLimits,
+    pub(super) evidence: &'a CheckedPackageEvidence,
+    pub(super) budget: &'a mut NativeJoinBudget,
+}
+
+struct AdmitWithCatalogArgs<'a> {
+    catalog: super::operation_catalog::CatalogRef,
+    bytes: &'a [u8],
+    limits: CheckedPackageReadLimits,
+    evidence: &'a CheckedPackageEvidence,
+    budget: &'a mut NativeJoinBudget,
+    work_before: super::NativeJoinCharge,
+    storage_before: u64,
+    opaque_law_definitions: bool,
+    allow_unselected_law_definitions: bool,
+}
+
 /// The budget counter a strict read ran out of.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PackageReadResource {
@@ -227,7 +250,7 @@ impl CheckedPackageV2 {
                 return budgeted_outcome(stop, budget);
             }
         };
-        Self::admit_with_catalog(
+        Self::admit_with_catalog(AdmitWithCatalogArgs {
             catalog,
             bytes,
             limits,
@@ -237,19 +260,22 @@ impl CheckedPackageV2 {
             storage_before,
             opaque_law_definitions,
             allow_unselected_law_definitions,
-        )
+        })
     }
 
     /// [`Self::read_with_budget`] against the given result of reading the
     /// operation catalog: an unreadable catalog returns before any charge.
     #[cfg(test)]
     pub(super) fn read_with_budget_against(
-        catalog: &'static Result<super::operation_catalog::OperationCatalog, CatalogReadError>,
-        bytes: &[u8],
-        limits: CheckedPackageReadLimits,
-        evidence: &CheckedPackageEvidence,
-        budget: &mut NativeJoinBudget,
+        args: ReadWithBudgetAgainst<'_>,
     ) -> CheckedPackageV2BudgetedReadResult {
+        let ReadWithBudgetAgainst {
+            catalog,
+            bytes,
+            limits,
+            evidence,
+            budget,
+        } = args;
         let catalog = match super::operation_catalog::available(catalog) {
             Ok(catalog) => catalog,
             Err(error) => return CheckedPackageV2BudgetedReadResult::CatalogUnavailable(error),
@@ -257,7 +283,7 @@ impl CheckedPackageV2 {
         let work_before = budget.consumed();
         let storage_before = budget.read_storage_mark();
         budget.resume();
-        Self::admit_with_catalog(
+        Self::admit_with_catalog(AdmitWithCatalogArgs {
             catalog,
             bytes,
             limits,
@@ -265,23 +291,23 @@ impl CheckedPackageV2 {
             budget,
             work_before,
             storage_before,
-            false,
-            false,
-        )
+            opaque_law_definitions: false,
+            allow_unselected_law_definitions: false,
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn admit_with_catalog(
-        catalog: super::operation_catalog::CatalogRef,
-        bytes: &[u8],
-        limits: CheckedPackageReadLimits,
-        evidence: &CheckedPackageEvidence,
-        budget: &mut NativeJoinBudget,
-        work_before: super::NativeJoinCharge,
-        storage_before: u64,
-        opaque_law_definitions: bool,
-        allow_unselected_law_definitions: bool,
-    ) -> CheckedPackageV2BudgetedReadResult {
+    fn admit_with_catalog(args: AdmitWithCatalogArgs<'_>) -> CheckedPackageV2BudgetedReadResult {
+        let AdmitWithCatalogArgs {
+            catalog,
+            bytes,
+            limits,
+            evidence,
+            budget,
+            work_before,
+            storage_before,
+            opaque_law_definitions,
+            allow_unselected_law_definitions,
+        } = args;
         let document = match read_envelope(bytes, limits, budget) {
             Ok(document) => document,
             Err(EnvelopeStop::Failure(stop)) => {
@@ -379,7 +405,13 @@ impl CheckedPackageV2 {
     ) -> CheckedPackageV2ReadResult {
         let mut budget =
             NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
-        let outcome = Self::read_with_budget_against(catalog, bytes, limits, evidence, &mut budget);
+        let outcome = Self::read_with_budget_against(ReadWithBudgetAgainst {
+            catalog,
+            bytes,
+            limits,
+            evidence,
+            budget: &mut budget,
+        });
         Self::unbudgeted_result(outcome, limits, &budget)
     }
 

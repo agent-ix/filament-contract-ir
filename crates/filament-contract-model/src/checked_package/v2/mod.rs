@@ -1824,17 +1824,17 @@ impl CheckedPackageV2 {
             selected_documents,
             lowering_facts,
             structural_keys,
-        } = validate(
-            &catalog,
-            &wire,
-            &bodies,
-            &document,
+        } = validate(ValidationArgs {
+            catalog: &catalog,
+            wire: &wire,
+            bodies: &bodies,
+            document: &document,
             limits,
             evidence,
             budget,
             opaque_law_definitions,
             allow_unselected_law_definitions,
-        )?;
+        })?;
         let site = |form| read_charge::Site::new(PackageReadStage::Retained, 0, form);
         let selections = &wire.lock.dependency_selections;
         let mut direct_dependencies: Vec<Arc<CheckedPackageV2>> =
@@ -2408,18 +2408,30 @@ struct ValidatedGraph<'w> {
     source_map_checked: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn validate(
-    catalog: &operation_catalog::OperationCatalog,
-    wire: &RawCheckedPackageWireV2,
-    bodies: &[CheckedJson],
-    document: &quire_canonical::Document,
+struct ValidationArgs<'a> {
+    catalog: &'a operation_catalog::OperationCatalog,
+    wire: &'a RawCheckedPackageWireV2,
+    bodies: &'a [CheckedJson],
+    document: &'a quire_canonical::Document,
     limits: CheckedPackageReadLimits,
-    evidence: &CheckedPackageEvidence,
-    budget: &mut NativeJoinBudget,
+    evidence: &'a CheckedPackageEvidence,
+    budget: &'a mut NativeJoinBudget,
     opaque_law_definitions: bool,
     allow_unselected_law_definitions: bool,
-) -> Result<ValidatedPackage, ValidationFailure> {
+}
+
+fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFailure> {
+    let ValidationArgs {
+        catalog,
+        wire,
+        bodies,
+        document,
+        limits,
+        evidence,
+        budget,
+        opaque_law_definitions,
+        allow_unselected_law_definitions,
+    } = args;
     check_package_header(wire, &mut WorkMeter::over(budget))?;
     // The body grammar is strict wire validation: a body outside it refuses
     // here, before any identity is recomputed (FR-038-AC-116).
