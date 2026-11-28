@@ -24,6 +24,7 @@ use crate::checked_package::common::{
 };
 use crate::checked_package::shared::{CheckedNodeId, CheckedPackageRefusalCode};
 use filament_walk::{walk_reserved, Children, Denied, Reservation, Walk};
+use ix_trace_rs::implements;
 use quire_canonical::{Node, NodeRef};
 use std::cell::RefCell;
 use std::mem::size_of;
@@ -530,13 +531,14 @@ impl ReadStorage for Storage<'_, '_, '_> {
         }
     }
 
+    #[implements("FR-038-AC-506")]
     fn charge_work(
         &mut self,
         work: u64,
         _site: ReadSite,
         at: &mut dyn FnMut() -> crate::checked_package::shared::JsonPointer,
     ) -> Result<(), ValidationFailure> {
-        self.shared.meter.borrow_mut().charge(work, || at())
+        self.shared.meter.borrow_mut().charge(work, at)
     }
 
     fn denial(&self) -> ValidationFailure {
