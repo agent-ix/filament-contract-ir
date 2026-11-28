@@ -5,12 +5,12 @@
 //! checked before the reader retains its typed body.
 
 use super::read_charge::{charge_node_id_clone, Site};
-use super::term_view::TermNode;
+use super::term_view::{NodeIdRead, TermNode};
 use super::{BodyTerm, CheckedNodeId, CheckedPackageRefusalCode, LiteralKind};
 use crate::checked_package::common::{
-    Ids, ReferenceMember, ReferenceSite, ReferenceVisitor, TermSource, Trail, ValidationFailure,
+    Ids, ReferenceMember, ReferenceSite, ReferenceVisitor, Trail, ValidationFailure,
 };
-use crate::checked_package::terms::NodeIdRead;
+use super::super::terms::TermSource;
 use std::cmp::Ordering;
 
 /// Validate the compact model-correspondence body and report its type-table
