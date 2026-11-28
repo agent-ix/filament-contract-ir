@@ -2319,8 +2319,10 @@ pub enum CheckedTerm {
     /// The closed model correspondence body with a shared literal type table.
     ModelCorrespondence {
         /// Distinct target types in canonical encoded-NodeRef order.
+        #[serde(deserialize_with = "super::document_de::exact_vec")]
         literal_types: Vec<CheckedNodeId>,
         /// Values refer to the table by `type_ref`.
+        #[serde(deserialize_with = "super::document_de::exact_vec")]
         members: Vec<CheckedModelCorrespondenceMember>,
     },
     /// The closed implementation guarantee body (FSpec FR-490).
