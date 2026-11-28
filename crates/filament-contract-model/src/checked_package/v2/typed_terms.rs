@@ -2167,7 +2167,7 @@ pub struct CheckedLiteralRead<'a> {
 }
 
 /// One compact literal row in a model-correspondence body.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, FixedShape)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedModelCorrespondenceMember {
     /// Index into the body's `literal_types` table.
@@ -2955,6 +2955,14 @@ impl CheckedTerm {
                         node,
                     )))?;
                 }
+                Self::ModelCorrespondence { literal_types, .. } => {
+                    for type_id in literal_types {
+                        traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
+                            SelectedTermEdge::Type,
+                            type_id,
+                        )))?;
+                    }
+                }
                 Self::Frame { .. }
                 | Self::AbstractionRelation { .. }
                 | Self::ImplementationGuarantee { .. }
@@ -3031,6 +3039,7 @@ impl CheckedTerm {
             | Self::DependencyReference { .. }
             | Self::Frame { .. }
             | Self::AbstractionRelation { .. }
+            | Self::ModelCorrespondence { .. }
             | Self::ImplementationGuarantee { .. }
             | Self::ComponentComposition { .. } => {}
         }
@@ -3137,6 +3146,11 @@ impl CheckedTerm {
                     replace(&mut frame.context, old, new);
                 }
             }
+            Self::ModelCorrespondence { literal_types, .. } => {
+                for type_id in literal_types {
+                    replace(type_id, old, new);
+                }
+            }
             Self::ImplementationGuarantee { .. } | Self::ComponentComposition { .. } => {
                 super::guarantee_terms::replace_node_ids(self, old, new);
             }
@@ -3227,6 +3241,9 @@ impl CheckedTerm {
                         for object in objects.iter_mut().rev() {
                             work.push(NodeMapWork::Id(&mut object.type_id));
                         }
+                    }
+                    Self::ModelCorrespondence { literal_types, .. } => {
+                        work.extend(literal_types.iter_mut().rev().map(NodeMapWork::Id));
                     }
                     Self::ExtensionForm { clauses, .. } => {
                         work.extend(clauses.iter_mut().rev().map(NodeMapWork::Term));

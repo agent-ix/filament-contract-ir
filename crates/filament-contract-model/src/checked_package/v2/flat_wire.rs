@@ -1103,6 +1103,7 @@ impl<'a, V: TermSource<'a>> Walk for Flat<'a, '_, V> {
                 | BodyTerm::DependencyReference
                 | BodyTerm::Frame
                 | BodyTerm::AbstractionRelation
+                | BodyTerm::ModelCorrespondence
                 | BodyTerm::ImplementationGuarantee
                 | BodyTerm::ComponentComposition,
             )
@@ -1155,6 +1156,7 @@ fn aggregate_stratum<'a>(aggregate: impl TermSource<'a>) -> Place {
                 | BodyTerm::Application
                 | BodyTerm::Frame
                 | BodyTerm::AbstractionRelation
+                | BodyTerm::ModelCorrespondence
                 | BodyTerm::ImplementationGuarantee
                 | BodyTerm::ComponentComposition,
             )

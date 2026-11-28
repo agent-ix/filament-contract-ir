@@ -1095,6 +1095,7 @@ fn validate_one<'a, V: TermSource<'a>>(
         // never a nested term and never the body of a node of another form.
         BodyTerm::Frame
         | BodyTerm::AbstractionRelation
+        | BodyTerm::ModelCorrespondence
         | BodyTerm::ImplementationGuarantee
         | BodyTerm::ComponentComposition => Err(invalid(at)),
     }

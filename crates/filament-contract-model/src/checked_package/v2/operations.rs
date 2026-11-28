@@ -832,6 +832,7 @@ fn literal_defect<'t>(
             | CheckedTerm::DependencyReference { .. }
             | CheckedTerm::Frame { .. }
             | CheckedTerm::AbstractionRelation { .. }
+            | CheckedTerm::ModelCorrespondence { .. }
             | CheckedTerm::ImplementationGuarantee { .. }
             | CheckedTerm::ComponentComposition { .. }
             | CheckedTerm::Refinement { .. }
@@ -2828,6 +2829,7 @@ fn argument_family(
         CheckedTerm::DependencyReference { .. }
         | CheckedTerm::Frame { .. }
         | CheckedTerm::AbstractionRelation { .. }
+        | CheckedTerm::ModelCorrespondence { .. }
         | CheckedTerm::ImplementationGuarantee { .. }
         | CheckedTerm::ComponentComposition { .. }
         | CheckedTerm::Refinement { .. }

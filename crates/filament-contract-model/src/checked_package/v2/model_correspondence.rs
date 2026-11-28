@@ -4,18 +4,20 @@
 //! literal row. Table references are graph dependencies, and every row is
 //! checked before the reader retains its typed body.
 
-use super::read_charge::{charge_node_id_clone, Site};
-use super::term_view::{NodeIdRead, TermNode};
+use super::read_charge::charge_node_id_clone;
+use super::term_view::NodeIdRead;
 use super::{BodyTerm, CheckedNodeId, CheckedPackageRefusalCode, LiteralKind};
 use crate::checked_package::common::{
     Ids, ReferenceMember, ReferenceSite, ReferenceVisitor, Trail, ValidationFailure,
 };
 use super::super::terms::TermSource;
+use ix_trace_rs::implements;
 use std::cmp::Ordering;
 
 /// Validate the compact model-correspondence body and report its type-table
 /// references to graph admission. Storage for the table and usage bitmap is
 /// reserved before either allocation.
+#[implements("FSpec-FR-322-AC-553")]
 pub(super) fn scan_body<'a, V: TermSource<'a>>(
     body: V,
     at: &Trail<'a>,
@@ -57,18 +59,18 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
         ));
     }
 
-    let usage_bytes = table_len.saturating_mul(std::mem::size_of::<bool>());
+    let usage_bytes = table_len.saturating_mul(std::mem::size_of::<u8>());
     ids.sink
         .reserve(usage_bytes as u128, ids.site.form("model_correspondence_usage"))
         .map_err(|_| ids.sink.denial())?;
-    let mut used = vec![false; table_len];
+    let mut used = vec![0_u8; table_len];
     let mut previous: Option<CheckedNodeId> = None;
     let mut work = 1_u64;
     let mut sink = ids.sink;
     for (index, value) in table.enumerate() {
         let entry_at = at.key("literal_types").index(index);
         let parsed = value
-            .node_id(&mut **sink, ids.site, ids.row)
+            .node_id(&mut *sink, ids.site, ids.row)
             .map_err(|_| sink.denial())?;
         let NodeIdRead::Id(id) = parsed else {
             return Err(ValidationFailure::refused(
@@ -87,7 +89,7 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
                 }
             }
         }
-        charge_node_id_clone(&mut **sink, ids.site, &id)?;
+        charge_node_id_clone(&mut *sink, ids.site, &id)?;
         visit(
             id.clone(),
             ReferenceSite {
@@ -95,10 +97,10 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
                 is_body_root: false,
             },
             &entry_at,
-            &mut **sink,
+            &mut *sink,
             ids.site,
         )?;
-        charge_node_id_clone(&mut **sink, ids.site, &id)?;
+        charge_node_id_clone(&mut *sink, ids.site, &id)?;
         previous = Some(id.clone());
         work = work.saturating_add(1);
     }
@@ -117,7 +119,11 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
                 member_at.key("type_ref").pointer(),
             ));
         };
-        let Ok(type_ref) = usize::try_from(raw_type_ref) else {
+        let Ok(type_ref) = u32::try_from(raw_type_ref)
+            .ok()
+            .and_then(|type_ref| usize::try_from(type_ref).ok())
+            .ok_or(())
+        else {
             return Err(ValidationFailure::refused(
                 CheckedPackageRefusalCode::MalformedWire,
                 member_at.key("type_ref").pointer(),
@@ -129,7 +135,7 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
                 member_at.key("type_ref").pointer(),
             ));
         };
-        *used_entry = true;
+        *used_entry = 1;
         let kind = member
             .member("value_kind")
             .and_then(TermSource::text)
@@ -146,7 +152,7 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
         }
         work = work.saturating_add(1);
     }
-    if let Some(index) = used.iter().position(|entry| !entry) {
+    if let Some(index) = used.iter().position(|entry| *entry == 0) {
         return Err(ValidationFailure::refused(
             CheckedPackageRefusalCode::InvalidSemanticGraph,
             at.key("literal_types").index(index).pointer(),

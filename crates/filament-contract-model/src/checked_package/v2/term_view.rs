@@ -277,6 +277,7 @@ impl<'d> TermNode<'d> {
                 | BodyTerm::DependencyReference
                 | BodyTerm::Frame
                 | BodyTerm::AbstractionRelation
+                | BodyTerm::ModelCorrespondence
                 | BodyTerm::ImplementationGuarantee
                 | BodyTerm::ComponentComposition,
             )

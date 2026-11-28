@@ -459,6 +459,7 @@ impl<'s> TermWalk<'_, '_, '_, 's, '_> {
             }
             BodyTerm::Frame
             | BodyTerm::AbstractionRelation
+            | BodyTerm::ModelCorrespondence
             | BodyTerm::ImplementationGuarantee
             | BodyTerm::ComponentComposition => Err(self.invalid(None)),
         }
