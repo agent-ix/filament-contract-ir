@@ -17,8 +17,8 @@ use crate::checked_package::shared::{
     CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole, CheckedSourceMapEntry,
 };
 use filament_exact::{
-    Integer, IntegerInterval, LimitKind, Location, Meter, NodeKey, Rational, ScalarLimits,
-    TextProfile, TextType, UnitId, ValueType, VariantId,
+    Integer, IntegerInterval, LimitKind, Location, Meter, NodeKey, Rational, RoundingMode,
+    ScalarLimits, TextProfile, TextType, UnitId, ValueType, VariantId,
 };
 use filament_semantic_value::declaration::{
     AdmittedEqualityDecision, EqualityDecisionDescriptor, EqualityEnumDeclarationDescriptor,
@@ -29,6 +29,7 @@ use filament_semantic_value::reader_admission::{
     mint_admitted_equality_decision, EqualityMaterializationCode, EqualityMaterializationError,
     EqualityMaterializationLocus, ReaderSeal,
 };
+use ix_trace_rs::implements;
 use std::collections::BTreeSet;
 
 fn argument_type<'a, Body>(
@@ -52,32 +53,56 @@ fn argument_type<'a, Body>(
     }
 }
 
+#[implements("FR-353-AC-2", "FR-353-AC-4")]
+#[ix_trace_rs::string_edge]
 fn float_operand_type<Body>(
     type_id: &CheckedNodeId,
     nodes: &[super::CheckedSemanticNodeV2<Body>],
     kinds: &[CheckedNodeKind],
     index: &[(&CheckedNodeId, usize)],
+    terms: &[CheckedTerm],
     meter: &mut WorkMeter,
     row: usize,
     at: Path<'static>,
-) -> Result<bool, ValidationFailure> {
+) -> Result<Option<(ScalarTypeForm, RoundingMode)>, ValidationFailure> {
     let mut current = type_id;
+    let mut rounding = RoundingMode::Exact;
     loop {
         stage_storage::work(meter, &data_site(row, at), 1)?;
         let Some(position) = dispatch_projection::position_of(index, current) else {
-            return Ok(false);
+            return Ok(None);
         };
         match kinds.get(position) {
             Some(CheckedNodeKind::ScalarType(
-                ScalarTypeForm::Float32 | ScalarTypeForm::Float64,
-            )) => return Ok(true),
+                form @ (ScalarTypeForm::Float32 | ScalarTypeForm::Float64),
+            )) => {
+                return Ok(Some((*form, rounding)));
+            }
             Some(CheckedNodeKind::BoundedDomain(BoundedDomainForm::FloatRounding)) => {
                 let Some(node) = nodes.get(position) else {
-                    return Ok(false);
+                    return Ok(None);
+                };
+                let Some(CheckedTerm::Aggregate { members, .. }) = terms.get(position) else {
+                    return Ok(None);
+                };
+                let [member] = members.as_slice() else {
+                    return Ok(None);
+                };
+                let Some(CheckedTerm::Literal { value, .. }) =
+                    super::structural::typed_binding(member, "rounding")
+                else {
+                    return Ok(None);
+                };
+                let Some(rounding_code) = value.as_str() else {
+                    return Ok(None);
+                };
+                let Some(parsed_rounding) = RoundingMode::from_code(rounding_code) else {
+                    return Ok(None);
                 };
                 current = &node.semantic_type;
+                rounding = parsed_rounding;
             }
-            _ => return Ok(false),
+            _ => return Ok(None),
         }
     }
 }
@@ -159,6 +184,7 @@ pub(super) fn equality_operator(identity: &str) -> Option<CheckedEqualityOperato
 }
 
 /// Join each raw decision to the admitted application's own node and occurrence.
+#[implements("FR-353-AC-2", "FR-353-AC-4")]
 pub(super) fn validate<Body>(
     data: &CheckedTermDataV2,
     wire: &CheckedPackageWireV2<Body>,
@@ -282,14 +308,11 @@ pub(super) fn validate<Body>(
         if actual_operator != decision.operator {
             return Err(invalid(meter, row.key("operator")));
         }
-        if decision.schedule == super::CheckedEqualitySchedule::Float
-            && decision.left.source_type != decision.right.source_type
-        {
-            return Err(invalid(meter, row.key("right").key("source_type")));
-        }
         if arguments.len() != 2 {
             return Err(invalid(meter, row.key("application")));
         }
+        let mut left_float_type = None;
+        let mut right_float_type = None;
         for (ordinal, operand) in [&decision.left, &decision.right].into_iter().enumerate() {
             let at = row.key(if ordinal == 0 { "left" } else { "right" });
             stage_storage::work(meter, &data_site(row_index, at), 1)?;
@@ -310,14 +333,34 @@ pub(super) fn validate<Body>(
             if *source_type != operand.source_type {
                 return Err(invalid(meter, at.key("source_type")));
             }
-            if decision.schedule == super::CheckedEqualitySchedule::Float
-                && !float_operand_type(source_type, nodes, kinds, &index, meter, row_index, at)?
-            {
-                return Err(invalid(meter, at.key("source_type")));
+            if decision.schedule == super::CheckedEqualitySchedule::Float {
+                let Some(float_type) = float_operand_type(
+                    source_type,
+                    nodes,
+                    kinds,
+                    &index,
+                    terms,
+                    meter,
+                    row_index,
+                    at,
+                )?
+                else {
+                    return Err(invalid(meter, at.key("source_type")));
+                };
+                if ordinal == 0 {
+                    left_float_type = Some(float_type);
+                } else {
+                    right_float_type = Some(float_type);
+                }
             }
             if conversion_target != operand.conversion_target.as_ref() {
                 return Err(invalid(meter, at.key("conversion_target")));
             }
+        }
+        if decision.schedule == super::CheckedEqualitySchedule::Float
+            && left_float_type != right_float_type
+        {
+            return Err(invalid(meter, row.key("right").key("source_type")));
         }
     }
     Ok(())

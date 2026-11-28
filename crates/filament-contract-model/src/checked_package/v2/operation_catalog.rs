@@ -618,11 +618,13 @@ mod tests {
             Box::leak(Box::new(read_catalog(&edited.to_string())));
         let mut budget = NativeJoinBudget::new(5, 6).with_read_storage_limit(7);
         let result = CheckedPackageV2::read_with_budget_against(
-            unreadable,
-            b"not even a package",
-            CheckedPackageReadLimits::bounded(),
-            &CheckedPackageEvidence::default(),
-            &mut budget,
+            super::super::budgeted_read::ReadWithBudgetAgainst {
+                catalog: unreadable,
+                bytes: b"not even a package",
+                limits: CheckedPackageReadLimits::bounded(),
+                evidence: &CheckedPackageEvidence::default(),
+                budget: &mut budget,
+            },
         );
         assert!(matches!(
             result,

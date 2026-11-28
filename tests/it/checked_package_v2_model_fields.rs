@@ -2673,6 +2673,237 @@ fn strict_reader_rejects_float_equality_conversion_targets() {
     );
 }
 
+/// The two source type references remain distinct when both resolve to one
+/// exact Float64 type and the producer selects the float equality schedule.
+#[trace("FR-353-AC-1", "FR-353-AC-2", "FSpec-FR-322-AC-288")]
+#[test]
+fn float_equality_accepts_distinct_exact_source_type_nodes() {
+    let (wire, evidence) = float_equality_fixture("float64", "exact");
+    let result = read_with(&wire, &evidence, CheckedPackageReadLimits::bounded());
+    let CheckedPackageV2ReadResult::Admitted(package) = result else {
+        panic!("same-width, same-rounding float source types admit: {result:?}");
+    };
+    let decision = &package
+        .checked_term_data()
+        .expect("admitted equality decisions")
+        .equality_decisions[0];
+    let left: CheckedNodeId =
+        serde_json::from_value(node_id("native/float64")).expect("left source type ID");
+    let right: CheckedNodeId =
+        serde_json::from_value(node_id("native/float64-exact")).expect("right source type ID");
+    assert_eq!(decision.left.source_type, left);
+    assert_eq!(decision.right.source_type, right);
+    assert_ne!(decision.left.source_type, decision.right.source_type);
+}
+
+fn float_equality_fixture(
+    right_width: &str,
+    right_rounding: &str,
+) -> (Value, CheckedPackageEvidence) {
+    let selected = document(vec![]);
+    let (mut wire, evidence, _) = self::package(&selected, &[], &[]);
+    let float = "native/float64";
+    let exact = "native/float64-exact";
+    let right_base = if right_width == "float32" {
+        "native/float32"
+    } else {
+        float
+    };
+    let boolean = "native/boolean";
+    let text = "native/text";
+    let equality = "selected/mixed-float-equality";
+    let ieee_profile = json!({
+        "authority":"agent-ix",
+        "identity":"filament.value.ieee754-2019-default/v1"
+    });
+    wire["lock"]["definition_selections"] = json!([ieee_profile.clone()]);
+    let nodes = wire["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes");
+    if right_base != float {
+        nodes.push(wire_node(
+            right_base,
+            "scalar_type",
+            right_width,
+            right_base,
+            &[],
+            empty(),
+        ));
+    }
+    if right_base != "native/float32" {
+        nodes.push(wire_node(
+            "native/float32",
+            "scalar_type",
+            "float32",
+            "native/float32",
+            &[],
+            empty(),
+        ));
+    }
+    nodes.extend([
+        wire_node(float, "scalar_type", "float64", float, &[], empty()),
+        wire_node(text, "scalar_type", "text", text, &[], empty()),
+        wire_node(boolean, "scalar_type", "boolean", boolean, &[], empty()),
+        wire_node(
+            exact,
+            "bounded_domain",
+            "float_rounding",
+            right_base,
+            &[right_base, text],
+            json!({"term":"aggregate", "members":[{
+                "term":"binding", "name":"rounding", "value":{
+                    "term":"literal", "type":node_id(text),
+                    "value_kind":"text", "value":right_rounding
+                }
+            }]}),
+        ),
+    ]);
+    let mut equality_node = wire_node(
+        equality,
+        "expression",
+        "call",
+        boolean,
+        &[float, exact],
+        json!({"term":"application", "operator":"call",
+        "operation":{"identity":"filament.op.ieee.numeric_equal",
+            "laws":[{"role":"ieee_profile", "definition":ieee_profile}], "mode":null,
+            "member":null, "leaves":[]},
+        "result_type":node_id(boolean),
+        "arguments":[
+            {"term":"literal", "type":node_id(float),
+                "value_kind":"float64_bits", "value":"3ff0000000000000"},
+            {"term":"literal", "type":node_id(exact),
+                "value_kind":if right_width == "float32" { "float32_bits" } else { "float64_bits" },
+                "value":if right_width == "float32" { "40000000" } else { "4000000000000000" }}
+        ]}),
+    );
+    equality_node["occurrences"] = json!([{"role":"expression", "ordinal":0}]);
+    wire["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .push(equality_node);
+    wire["checked_term_data"] = json!({
+        "equality_decisions":[{
+            "application":node_id(equality),
+            "occurrence":{"role":"expression", "ordinal":0},
+            "term_path":[], "operator":"equal", "schedule":"float",
+            "left":{"operand":0, "source_type":node_id(float), "conversion_target":null},
+            "right":{"operand":1, "source_type":node_id(exact), "conversion_target":null},
+            "units":[], "enum_members":[]
+        }],
+        "protocol_locations":[], "dispatch_tables":[], "body_locations": [],
+        "probabilistic_claims":[]
+    });
+    settle(&mut wire);
+    (wire, evidence)
+}
+
+#[trace("FR-353-AC-2", "FSpec-FR-322-AC-288")]
+#[test]
+fn float_equality_refuses_wrong_width_source_type_reference() {
+    let (wire, evidence) = float_equality_fixture("float64", "exact");
+    let mut wrong = wire;
+    wrong["checked_term_data"]["equality_decisions"][0]["right"]["source_type"] =
+        node_id("native/float32");
+    settle(&mut wrong);
+    let result = read_with(&wrong, &evidence, CheckedPackageReadLimits::bounded());
+    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+        panic!("different float widths refuse: {result:?}");
+    };
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some("/checked_term_data/equality_decisions/0/right/source_type")
+    );
+}
+
+#[trace("FR-353-AC-2", "FSpec-FR-322-AC-288")]
+#[test]
+fn float_equality_refuses_distinct_width_operands_at_the_argument() {
+    let (wire, evidence) = float_equality_fixture("float32", "exact");
+    let result = read_with(&wire, &evidence, CheckedPackageReadLimits::bounded());
+    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+        panic!("different-width actual operands refuse: {result:?}");
+    };
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some("/semantic_graph/nodes/6/body/arguments/1")
+    );
+}
+
+#[trace("FR-353-AC-2", "FSpec-FR-322-AC-288")]
+#[test]
+fn float_equality_refuses_distinct_rounding_modes() {
+    let (wire, evidence) = float_equality_fixture("float64", "nearest-even");
+    let result = read_with(&wire, &evidence, CheckedPackageReadLimits::bounded());
+    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+        panic!("different float rounding modes refuse: {result:?}");
+    };
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some("/checked_term_data/equality_decisions/0/right/source_type")
+    );
+}
+
+#[trace("FR-353-AC-2")]
+#[test]
+fn float_equality_refuses_wrong_right_source_type_reference() {
+    let (wire, evidence) = float_equality_fixture("float64", "exact");
+    let mut wrong = wire;
+    wrong["checked_term_data"]["equality_decisions"][0]["right"]["source_type"] =
+        node_id("native/float64");
+    settle(&mut wrong);
+    let result = read_with(&wrong, &evidence, CheckedPackageReadLimits::bounded());
+    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+        panic!("a right source NodeRef that differs from its actual argument refuses: {result:?}");
+    };
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some("/checked_term_data/equality_decisions/0/right/source_type")
+    );
+}
+
+#[trace("FR-353-AC-4")]
+#[test]
+fn float_equality_mixed_type_resolution_obeys_exact_work_limit() {
+    let (wire, evidence) = float_equality_fixture("float64", "exact");
+    let admits_under = |work| {
+        let mut limits = CheckedPackageReadLimits::bounded();
+        limits.work = work;
+        matches!(
+            read_with(&wire, &evidence, limits),
+            CheckedPackageV2ReadResult::Admitted(_)
+        )
+    };
+    let (mut low, mut high) = (0, CheckedPackageReadLimits::bounded().work);
+    assert!(
+        admits_under(high),
+        "bounded work admits this focused fixture"
+    );
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if admits_under(middle) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    let exact = high;
+    assert!(admits_under(exact), "the exact measured limit admits");
+    let mut limits = CheckedPackageReadLimits::bounded();
+    limits.work = exact - 1;
+    let CheckedPackageV2ReadResult::Incomplete(incomplete) = read_with(&wire, &evidence, limits)
+    else {
+        panic!("one less than the exact measured limit is incomplete");
+    };
+    assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
+    assert_eq!(incomplete.limit, exact - 1);
+    assert_eq!(incomplete.consumed, exact);
+    assert_eq!(
+        incomplete.path.as_ref().map(|path| path.as_str()),
+        Some("/checked_term_data/equality_decisions/0/right")
+    );
+}
+
 /// A flattened field set cannot stand in for an authored redefinition link.
 #[test]
 fn selected_runtime_types_refuse_unprojected_object_redefinition() {
