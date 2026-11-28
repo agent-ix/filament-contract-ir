@@ -17,8 +17,8 @@ use crate::checked_package::shared::{
     CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole, CheckedSourceMapEntry,
 };
 use filament_exact::{
-    Integer, IntegerInterval, LimitKind, Location, Meter, NodeKey, Rational, RoundingMode,
-    ScalarLimits, TextProfile, TextType, UnitId, ValueType, VariantId,
+    FloatType, IeeeWidth, Integer, IntegerInterval, LimitKind, Location, Meter, NodeKey, Rational,
+    RoundingMode, ScalarLimits, TextProfile, TextType, UnitId, ValueType, VariantId,
 };
 use filament_semantic_value::declaration::{
     AdmittedEqualityDecision, EqualityDecisionDescriptor, EqualityEnumDeclarationDescriptor,
@@ -528,6 +528,8 @@ pub enum EqualityWitnessKind {
     Application,
     /// Original descriptor of a Text type.
     TextType,
+    /// Semantic float width and rounding resolved from its retained source node.
+    FloatType,
     /// Original identity or descriptor of a Plan operand type.
     PlanType,
     /// Original identity of a quantity type.
@@ -884,6 +886,89 @@ fn exact_type(
     }
 }
 
+#[implements("FR-353-AC-2", "FR-353-AC-4")]
+fn float_value_type(
+    package: &CheckedPackageV2,
+    application: &CheckedNodeId,
+    type_id: &CheckedNodeId,
+    work: &mut NativeJoinBudget,
+) -> Result<ValueType, AdmittedEqualityReadError> {
+    let mut current = type_id.clone();
+    let mut rounding = RoundingMode::Exact;
+    loop {
+        charge_work(work, application, &current)?;
+        let Some(position) = package.node_position(&current) else {
+            return Err(missing_witness(
+                application,
+                &current,
+                EqualityWitnessKind::FloatType,
+                work,
+            ));
+        };
+        match package.kinds.get(position) {
+            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Float32)) => {
+                return Ok(ValueType::Float(FloatType::new(
+                    IeeeWidth::Binary32,
+                    rounding,
+                )));
+            }
+            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Float64)) => {
+                return Ok(ValueType::Float(FloatType::new(
+                    IeeeWidth::Binary64,
+                    rounding,
+                )));
+            }
+            Some(CheckedNodeKind::BoundedDomain(BoundedDomainForm::FloatRounding)) => {
+                let rounding_mode = package
+                    .term_at(position)
+                    .and_then(|term| match term {
+                        super::CheckedTerm::Aggregate { members, .. } => {
+                            members.iter().find_map(|member| {
+                                super::structural::typed_binding(member, "rounding")
+                            })
+                        }
+                        _ => None,
+                    })
+                    .and_then(|term| match term {
+                        super::CheckedTerm::Literal { value, .. } => value.as_str(),
+                        _ => None,
+                    })
+                    .and_then(RoundingMode::from_code);
+                let Some(rounding_mode) = rounding_mode else {
+                    return Err(read_error(
+                        work,
+                        AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
+                        application,
+                        &current,
+                        0,
+                    ));
+                };
+                let Some(node) = package.wire.semantic_graph.nodes.get(position) else {
+                    return Err(read_error(
+                        work,
+                        AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
+                        application,
+                        &current,
+                        0,
+                    ));
+                };
+                rounding = rounding_mode;
+                current = node.semantic_type.clone();
+            }
+            _ => {
+                return Err(read_error(
+                    work,
+                    AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
+                    application,
+                    &current,
+                    0,
+                ));
+            }
+        }
+    }
+}
+
+#[implements("FR-353-AC-2", "FR-353-AC-4")]
 fn operand_type(
     package: &CheckedPackageV2,
     application: &CheckedNodeId,
@@ -895,13 +980,15 @@ fn operand_type(
     work: &mut NativeJoinBudget,
 ) -> Result<ValueType, AdmittedEqualityReadError> {
     let witness = match decision.schedule {
-        super::CheckedEqualitySchedule::Float => EqualityWitnessKind::PlanType,
+        super::CheckedEqualitySchedule::Float => EqualityWitnessKind::FloatType,
         super::CheckedEqualitySchedule::Text => EqualityWitnessKind::TextType,
         super::CheckedEqualitySchedule::Enum => EqualityWitnessKind::EnumDeclaration,
         super::CheckedEqualitySchedule::Quantity => EqualityWitnessKind::QuantityType,
         super::CheckedEqualitySchedule::Plan => EqualityWitnessKind::PlanType,
     };
-    let primitive_plan = if decision.schedule == super::CheckedEqualitySchedule::Plan {
+    let primitive_type = if decision.schedule == super::CheckedEqualitySchedule::Float {
+        Some(float_value_type(package, application, type_id, work)?)
+    } else if decision.schedule == super::CheckedEqualitySchedule::Plan {
         match exact_type(package, application, type_id, work) {
             Ok(value) => Some(value),
             Err(error)
@@ -927,7 +1014,7 @@ fn operand_type(
         }
     }
     if !has_fact {
-        if let Some(projected) = primitive_plan {
+        if let Some(projected) = primitive_type {
             return Ok(projected);
         }
     }
@@ -981,7 +1068,7 @@ fn operand_type(
             0,
         ));
     }
-    if let Some(projected) = primitive_plan {
+    if let Some(projected) = primitive_type {
         if projected != *value {
             return Err(read_error(
                 work,
