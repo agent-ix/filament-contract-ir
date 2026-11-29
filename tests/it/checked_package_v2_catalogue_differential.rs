@@ -438,7 +438,10 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
             .as_ref(),
         ceiling["identity"].as_str().expect("opaque law identity")
     );
-    let node = package.graph().node(div_node).expect("division node exists");
+    let node = package
+        .graph()
+        .node(div_node)
+        .expect("division node exists");
     let CheckedTerm::Application { operation, .. } = &node.resolved_node().body else {
         panic!("division node body is an application");
     };
