@@ -1102,6 +1102,14 @@ fn boundary_control_rejects_copied_owner_types_parsers_callbacks_and_trust_flags
     ] {
         assert!(!boundary(source).is_empty(), "callback control {source}");
     }
+    assert!(boundary(
+        "pub trait AdmissionHook { fn validate(&self, check: &dyn Fn(&str) -> bool); }"
+    )
+    .contains("trait callback validate"));
+    assert!(boundary(
+        "trait InternalAdmissionHook { fn validate(&self, check: &dyn Fn(&str) -> bool); }"
+    )
+    .is_empty());
     for owner in ["CheckedSemanticNodeV2", "CheckedTerm"] {
         let source = format!(
             "impl {owner} {{ pub fn map_node_ids(&mut self, map: impl FnMut(&CheckedNodeId) -> Option<CheckedNodeId>) {{}} }}"
