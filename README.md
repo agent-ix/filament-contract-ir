@@ -150,6 +150,13 @@ iterative walks over deep terms, and
 [filament-verification-contracts](https://github.com/agent-ix/filament-verification-contracts)
 for the checked-operation catalogue.
 
+## Dependency versions
+
+Before the alpha cut, pin each Agent IX Git dependency to a full commit revision
+from `main`. Package-manager pins are also allowed where published. At the cut,
+per-crate release tags become the supported form. Existing tags remain and may
+lag `main`; check the latest tag before choosing one.
+
 ## Building and testing
 
 ```bash
