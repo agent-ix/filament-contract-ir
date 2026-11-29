@@ -8,14 +8,15 @@ use crate::support::checked_package::{
     all_families_read_work, canonical, evidence_for, v2_all_families,
 };
 use filament_contract_model::{
+    initialize_operation_catalog, read_checked_package_with_budget,
     CheckedPackageBudgetedDispatchResult, CheckedPackageEvidence, CheckedPackageLimit,
     CheckedPackagePendingOutcome, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2BudgetedReadResult, CheckedPackageV2ReadResult, NativeJoinBudget,
     NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource, PackageReadResource,
-    PackageReadStage, initialize_operation_catalog, read_checked_package_with_budget,
+    PackageReadStage,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 fn bytes() -> Vec<u8> {
     canonical(&v2_all_families())
@@ -192,11 +193,9 @@ fn read_storage_counter_api_and_dispatch() {
     let mut unlimited = NativeJoinBudget::unlimited();
     let locus = envelope_locus(PackageReadStage::Graph, "x");
     for _ in 0..2 {
-        assert!(
-            unlimited
-                .accounted_charge(NativeJoinChargeKind::Work, u128::from(u64::MAX), locus)
-                .is_ok()
-        );
+        assert!(unlimited
+            .accounted_charge(NativeJoinChargeKind::Work, u128::from(u64::MAX), locus)
+            .is_ok());
     }
     assert_eq!(unlimited.consumed().work, u64::MAX);
     assert_eq!(unlimited.first_unpaid(), None);

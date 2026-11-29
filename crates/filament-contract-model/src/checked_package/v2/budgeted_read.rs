@@ -11,7 +11,7 @@ use super::{
     PackageReadStage, ValidationFailure,
 };
 use crate::checked_package::common::{
-    JSON_NESTING_LIMIT, Step, Trail, exceeds, refuse_bytes_exceeded,
+    exceeds, refuse_bytes_exceeded, Step, Trail, JSON_NESTING_LIMIT,
 };
 use crate::checked_package::shared::{
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
