@@ -2172,9 +2172,7 @@ pub struct CheckedLiteralRead<'a> {
 pub struct CheckedModelCorrespondenceMember {
     /// Index into the body's `literal_types` table.
     pub type_ref: u32,
-    /// Literal category, checked against the exact table type.
-    pub value_kind: LiteralKind,
-    /// Scalar literal payload.
+    /// Scalar literal payload, whose kind is determined by the referenced type.
     pub value: CheckedJson,
 }
 
@@ -3585,6 +3583,7 @@ impl CheckedTerm {
 
 impl Encode for CheckedTerm {
     #[implements("FR-051-AC-4")]
+    #[implements("FSpec-FR-322-AC-553")]
     fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
         enum Action<'a> {
             Term(&'a CheckedTerm),
@@ -3759,8 +3758,6 @@ impl Encode for CheckedTerm {
                                 writer.begin_object()?;
                                 writer.name("type_ref")?;
                                 writer.integer(i128::from(member.type_ref))?;
-                                writer.name("value_kind")?;
-                                writer.serialize(&member.value_kind)?;
                                 writer.name("value")?;
                                 member.value.encode_into(writer)?;
                                 writer.end_object()?;

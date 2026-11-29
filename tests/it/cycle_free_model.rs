@@ -900,6 +900,7 @@ fn node_id_map_callback(signature: &syn::Signature) -> bool {
 struct Boundary {
     violations: BTreeSet<String>,
     impl_owner: Option<String>,
+    public_trait: bool,
 }
 impl<'ast> Visit<'ast> for Boundary {
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
@@ -952,7 +953,7 @@ impl<'ast> Visit<'ast> for Boundary {
         visit::visit_impl_item_fn(self, item);
     }
     fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
-        if admission_callback(&item.sig) {
+        if self.public_trait && admission_callback(&item.sig) {
             self.violations
                 .insert(format!("trait callback {}", item.sig.ident));
         }
@@ -962,7 +963,12 @@ impl<'ast> Visit<'ast> for Boundary {
         if item.ident.to_string().ends_with("Validator") {
             self.violations.insert(item.ident.to_string());
         }
+        let previous = std::mem::replace(
+            &mut self.public_trait,
+            matches!(item.vis, syn::Visibility::Public(_)),
+        );
         visit::visit_item_trait(self, item);
+        self.public_trait = previous;
     }
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
         if item.attrs.iter().any(|attr| {
@@ -1096,6 +1102,14 @@ fn boundary_control_rejects_copied_owner_types_parsers_callbacks_and_trust_flags
     ] {
         assert!(!boundary(source).is_empty(), "callback control {source}");
     }
+    assert!(boundary(
+        "pub trait AdmissionHook { fn validate(&self, check: &dyn Fn(&str) -> bool); }"
+    )
+    .contains("trait callback validate"));
+    assert!(boundary(
+        "trait InternalAdmissionHook { fn validate(&self, check: &dyn Fn(&str) -> bool); }"
+    )
+    .is_empty());
     for owner in ["CheckedSemanticNodeV2", "CheckedTerm"] {
         let source = format!(
             "impl {owner} {{ pub fn map_node_ids(&mut self, map: impl FnMut(&CheckedNodeId) -> Option<CheckedNodeId>) {{}} }}"
