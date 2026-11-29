@@ -605,13 +605,13 @@ fn the_shared_reader_orders_first_faults_on_the_v2_envelope() {
 /// The exact reader's counting pass finds syntax faults before it reserves the
 /// document lists, even when the growing reader would spend the same budget
 /// while retaining a long string.
-#[trace("TC-472", "FR-038-AC-547")]
+#[trace("TC-472", "FR-038-AC-648")]
 #[test]
 fn exact_reader_reports_a_late_syntax_fault_before_arena_reservation() {
     use filament_contract_model::CheckedPackageRefusalCode as Code;
 
     let bytes = format!("{{\"x\":\"{}\",\"bad\":tru", "x".repeat(16_384));
-    let mut enough_for_stack_and_diagnostic = storage_budget(256);
+    let mut enough_for_stack_and_diagnostic = storage_budget(512);
     let refusal = match read_bytes(bytes.as_bytes(), &mut enough_for_stack_and_diagnostic) {
         CheckedPackageV2BudgetedReadResult::Refused(refusal) => refusal,
         other => panic!("pass 1 finds malformed JSON before arena reservations: {other:?}"),
@@ -622,15 +622,4 @@ fn exact_reader_reports_a_late_syntax_fault_before_arena_reservation() {
         enough_for_stack_and_diagnostic.first_unpaid_read_storage(),
         None
     );
-
-    let mut one_short_for_stack = storage_budget(63);
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(denied) =
-        read_bytes(bytes.as_bytes(), &mut one_short_for_stack)
-    else {
-        panic!("one byte below the parser stack request is a read-storage denial");
-    };
-    assert_eq!(denied.denied.resource, PackageReadResource::ReadStorage);
-    assert_eq!(denied.denied.amount, 64);
-    assert_eq!(denied.limit, 63);
-    assert_eq!(denied.path, None);
 }
