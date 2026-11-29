@@ -8325,7 +8325,7 @@ fn refinement_catalog_joins_owned_finish_without_a_step_row() {
         .expect("the clause path resolves");
     assert_eq!(admitted_key, structural_fixture_id(&clause_key));
     assert_eq!(
-        serde_json::to_value(&round_trip_clause.wire_owner_model()).expect("owner edge"),
+        serde_json::to_value(round_trip_clause.wire_owner_model()).expect("owner edge"),
         object_b
     );
     let round_trip_refinement = round_trip

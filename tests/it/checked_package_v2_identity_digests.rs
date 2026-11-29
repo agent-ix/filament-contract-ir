@@ -302,7 +302,7 @@ fn structural_id_and_complete_body_survive_reading() {
     assert_eq!(package.name(), "test/families");
     assert_eq!(package.graph().node_count(), 1);
     assert_eq!(nodes[0]["node_id"], expected);
-    let retained = serde_json::to_value(&package.graph().node(0).expect("graph position exists"))
+    let retained = serde_json::to_value(package.graph().node(0).expect("graph position exists"))
         .expect("retained node");
     assert_eq!(retained["node_id"], expected);
     assert_eq!(retained["body"], nodes[0]["body"]);

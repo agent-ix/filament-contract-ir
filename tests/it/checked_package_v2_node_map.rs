@@ -937,7 +937,7 @@ fn hundred_thousand_node_position_remap_preserves_admitted_references() {
             .expect("graph position exists")
             .to_owned_wire();
         assert_eq!(node.dependencies.len(), 1);
-        assert_eq!(node.dependencies.first().as_deref(), Some(previous));
+        assert_eq!(node.dependencies.first(), Some(previous));
         assert!(matches!(&node.body, CheckedTerm::Reference { target } if target == previous));
     }
     for position in [0, LENGTH / 2, LENGTH - 1] {

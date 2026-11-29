@@ -165,7 +165,7 @@ fn protocol_reference_reads_both_protocol_target_forms_and_rekeys_on_retarget() 
     assert_eq!(
         CheckedNodeKind::decode(
             filament_contract_model::CheckedNodeTag::Protocol,
-            &first
+            first
                 .graph()
                 .node(position)
                 .expect("graph position exists")

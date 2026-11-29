@@ -528,7 +528,7 @@ fn native_scalar_comparisons_keep_distinct_types_and_operands() {
             for key in [
                 node_id(&left),
                 node_id(&right),
-                serde_json::to_value(&graph.node(at).expect("graph position exists").node_id())
+                serde_json::to_value(graph.node(at).expect("graph position exists").node_id())
                     .expect("application id"),
             ] {
                 assert!(admitted.source_map().iter().any(|entry| {

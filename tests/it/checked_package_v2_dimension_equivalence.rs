@@ -168,7 +168,7 @@ fn selected_dimension_operand_admits_and_retains_package_form() {
     else {
         panic!("directly selected foreign dimension must admit");
     };
-    let retained = serde_json::to_value(&admitted.graph().node(3).expect("graph position exists"))
+    let retained = serde_json::to_value(admitted.graph().node(3).expect("graph position exists"))
         .expect("retained node");
     assert_eq!(
         retained["body"]["dimension_node_ids"],
@@ -318,7 +318,7 @@ fn typed_equivalence_retains_complete_structural_node() {
     let CheckedPackageV2ReadResult::Admitted(admitted) = read(&wire) else {
         panic!("well-formed equivalence package must admit");
     };
-    let retained = serde_json::to_value(&admitted.graph().node(3).expect("graph position exists"))
+    let retained = serde_json::to_value(admitted.graph().node(3).expect("graph position exists"))
         .expect("retained node");
     let expected = &crate::support::checked_package::wire_form(&wire)["semantic_graph"]["nodes"][3];
     assert_eq!(&retained, expected);
