@@ -8,15 +8,14 @@ use crate::support::checked_package::{
     all_families_read_work, canonical, evidence_for, v2_all_families,
 };
 use filament_contract_model::{
-    initialize_operation_catalog, read_checked_package_with_budget,
     CheckedPackageBudgetedDispatchResult, CheckedPackageEvidence, CheckedPackageLimit,
     CheckedPackagePendingOutcome, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2BudgetedReadResult, CheckedPackageV2ReadResult, NativeJoinBudget,
     NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource, PackageReadResource,
-    PackageReadStage,
+    PackageReadStage, initialize_operation_catalog, read_checked_package_with_budget,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn bytes() -> Vec<u8> {
     canonical(&v2_all_families())
@@ -193,9 +192,11 @@ fn read_storage_counter_api_and_dispatch() {
     let mut unlimited = NativeJoinBudget::unlimited();
     let locus = envelope_locus(PackageReadStage::Graph, "x");
     for _ in 0..2 {
-        assert!(unlimited
-            .accounted_charge(NativeJoinChargeKind::Work, u128::from(u64::MAX), locus)
-            .is_ok());
+        assert!(
+            unlimited
+                .accounted_charge(NativeJoinChargeKind::Work, u128::from(u64::MAX), locus)
+                .is_ok()
+        );
     }
     assert_eq!(unlimited.consumed().work, u64::MAX);
     assert_eq!(unlimited.first_unpaid(), None);
@@ -599,4 +600,41 @@ fn the_shared_reader_orders_first_faults_on_the_v2_envelope() {
     );
     // Whitespace makes valid JSON non-canonical, after every grammar fault.
     assert_eq!(refused(b"{ }"), (Code::NoncanonicalWire, None));
+}
+
+/// The exact reader's counting pass finds syntax faults before it reserves the
+/// document lists, even when the growing reader would spend the same budget
+/// while retaining a long string.
+#[trace("TC-472", "FR-038-AC-545")]
+#[test]
+fn exact_reader_reports_a_late_syntax_fault_before_arena_reservation() {
+    use filament_contract_model::CheckedPackageRefusalCode as Code;
+
+    let bytes = format!("{{\"x\":\"{}\",\"bad\":tru", "x".repeat(16_384));
+    let mut enough_for_stack_and_diagnostic = storage_budget(256);
+    let CheckedPackageV2BudgetedReadResult::Refused(refusal) =
+        read_bytes(bytes.as_bytes(), &mut enough_for_stack_and_diagnostic)
+    else {
+        panic!("pass 1 finds malformed JSON before arena reservations");
+    };
+    assert_eq!(refusal.code, Code::MalformedWire);
+    assert_eq!(refusal.loci[0].path, None);
+    assert_eq!(
+        enough_for_stack_and_diagnostic.first_unpaid_read_storage(),
+        None
+    );
+
+    let mut one_short_for_stack = storage_budget(63);
+    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(denied) =
+        read_bytes(bytes.as_bytes(), &mut one_short_for_stack)
+    else {
+        panic!("one byte below the parser stack request is a read-storage denial");
+    };
+    assert_eq!(denied.denied.resource, PackageReadResource::ReadStorage);
+    assert_eq!(denied.denied.amount, 64);
+    assert_eq!(denied.limit, 63);
+    assert_eq!(
+        denied.locus,
+        envelope_locus(PackageReadStage::Envelope, "package_bytes")
+    );
 }
