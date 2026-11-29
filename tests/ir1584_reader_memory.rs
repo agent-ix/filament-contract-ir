@@ -249,7 +249,7 @@ fn measure(
     let CheckedPackageV2BudgetedReadResult::Admitted(package) = result else {
         panic!("the chain admits: {result:?}");
     };
-    assert_eq!(package.graph().nodes.len(), nodes);
+    assert_eq!(package.graph().node_count(), nodes);
     drop(package);
     Measured {
         package_bytes: bytes.len() as u64,

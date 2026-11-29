@@ -635,10 +635,8 @@ fn compact_model_correspondence_body_is_admitted_and_retained() {
     value["semantic_graph"]["nodes"][position]["dependencies"] = json!([node_id(INTEGER)]);
 
     let package = admitted("the compact model-correspondence body", &value);
-    assert_eq!(
-        serde_json::to_value(&package.graph().nodes[position].body).expect("typed body"),
-        body
-    );
+    let node = package.graph().node(position).expect("position exists");
+    assert_eq!(serde_json::to_value(&node.resolved_node().body).expect("typed body"), body);
 }
 
 /// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.

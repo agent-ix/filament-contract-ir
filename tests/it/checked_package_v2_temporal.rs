@@ -3680,10 +3680,11 @@ fn tcb_14_a_finite_hyper_body_profile_is_the_one_its_rows_are_checked_against() 
 fn a_finite_hyper_body_profile_survives_write_then_read() {
     let (package, at) = finite_clock_fixture();
     let admitted = admitted("a finite hyperproperty", &package);
+    let graph = admitted.graph().to_owned_wire();
     let encoded = filament_contract_model::encode_checked_package_v2(
         admitted.name(),
         admitted.lock(),
-        admitted.graph(),
+        &graph,
         filament_contract_model::CheckedPackageSourceCorrespondenceRef {
             source_map: admitted.source_map(),
             refinement_step_rows: admitted.refinement_step_rows(),

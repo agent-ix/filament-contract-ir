@@ -3542,9 +3542,9 @@ fn fspec_object_owned_clause_admits_on_its_owner_operand_path() {
         panic!("the published owned clause admits: {result:?}");
     };
     let clause = clause_position(&package);
-    let node = &admitted.graph().nodes[clause];
+    let node = admitted.graph().node(clause).expect("clause position exists");
     let resolved = admitted
-        .resolve_node_held(clause, &node.node_id)
+        .resolve_node_held(clause, &node.resolved_node().node_id)
         .expect("the clause path resolves");
     let [CheckedNodePathSegment::Name(module), CheckedNodePathSegment::Name(declaration), CheckedNodePathSegment::Node(operand)] =
         resolved.path.as_slice()
