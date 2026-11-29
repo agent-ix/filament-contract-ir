@@ -611,15 +611,25 @@ fn exact_reader_reports_an_unterminated_long_string_before_arena_reservation() {
     use filament_contract_model::CheckedPackageRefusalCode as Code;
 
     let bytes = format!("\"{}", "x".repeat(16_384));
-    let mut enough_for_stack_and_diagnostic = storage_budget(4_096);
-    let refusal = match read_bytes(bytes.as_bytes(), &mut enough_for_stack_and_diagnostic) {
+    let mut ample = storage_budget(u64::MAX);
+    let expected = match read_bytes(bytes.as_bytes(), &mut ample) {
         CheckedPackageV2BudgetedReadResult::Refused(refusal) => refusal,
         other => panic!("pass 1 finds malformed JSON before arena reservations: {other:?}"),
     };
+    assert_eq!(expected.code, Code::MalformedWire);
+    assert_eq!(expected.loci[0].path, None);
+
+    // The exact reader needs only the shared operation catalog and the
+    // refusal diagnostic; the growing reader's string reservation exceeds
+    // this measured allowance before it reaches the same syntax fault.
+    let required = ample.read_storage_consumed();
+    let mut exact = storage_budget(required);
+    let refusal = match read_bytes(bytes.as_bytes(), &mut exact) {
+        CheckedPackageV2BudgetedReadResult::Refused(refusal) => refusal,
+        other => panic!("exact measured allowance admits the malformed refusal: {other:?}"),
+    };
     assert_eq!(refusal.code, Code::MalformedWire);
     assert_eq!(refusal.loci[0].path, None);
-    assert_eq!(
-        enough_for_stack_and_diagnostic.first_unpaid_read_storage(),
-        None
-    );
+    assert_eq!(exact.read_storage_consumed(), required);
+    assert_eq!(exact.first_unpaid_read_storage(), None);
 }

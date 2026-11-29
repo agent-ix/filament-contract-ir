@@ -919,7 +919,7 @@ fn envelope_failure(
     EnvelopeStop::Failure(failure)
 }
 
-#[implements("FR-038-AC-547")]
+#[implements("FR-038-AC-648")]
 pub(in crate::checked_package) fn read_envelope(
     bytes: &[u8],
     limits: CheckedPackageReadLimits,
