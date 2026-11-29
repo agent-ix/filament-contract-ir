@@ -735,6 +735,9 @@ fn canonical_verdict(
             | Error::WideIntegerMagnitudeAboveMaximum(_)
             | Error::NonFiniteNumber(_),
         ) => CanonicalVerdict::Noncanonical,
+        // The in-order writer refuses a member that would need sorting; the
+        // input is valid JSON but is not its own canonical encoding.
+        Err(Error::MemberOrder { .. }) => CanonicalVerdict::Noncanonical,
         Err(Error::Internal { .. }) if found.is_some() => CanonicalVerdict::Noncanonical,
         // FR-038's other encoder refusals of the document: the fixed object
         // buffer bound, and the encoder's own faults (the comparing sink
@@ -957,7 +960,7 @@ pub(in crate::checked_package) fn read_envelope(
     };
     let found = std::cell::Cell::new(None);
     let mut reservation = RecordingReservation::new(budget);
-    let encoded = quire_canonical::encode_with_reservation(
+    let encoded = quire_canonical::encode_in_order_with_reservation(
         &mut sink,
         &PackageDocument {
             document: &document,

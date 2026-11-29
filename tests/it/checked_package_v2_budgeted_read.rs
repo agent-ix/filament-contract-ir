@@ -599,6 +599,9 @@ fn the_shared_reader_orders_first_faults_on_the_v2_envelope() {
     );
     // Whitespace makes valid JSON non-canonical, after every grammar fault.
     assert_eq!(refused(b"{ }"), (Code::NoncanonicalWire, None));
+    // The in-order canonical writer refuses rather than buffering and sorting
+    // an otherwise valid object whose names arrive out of order.
+    assert_eq!(refused(br#"{"b":1,"a":2}"#), (Code::NoncanonicalWire, None));
 }
 
 /// The exact reader's counting pass finds syntax faults before it reserves the
