@@ -612,10 +612,9 @@ fn exact_reader_reports_a_late_syntax_fault_before_arena_reservation() {
 
     let bytes = format!("{{\"x\":\"{}\",\"bad\":tru", "x".repeat(16_384));
     let mut enough_for_stack_and_diagnostic = storage_budget(256);
-    let CheckedPackageV2BudgetedReadResult::Refused(refusal) =
-        read_bytes(bytes.as_bytes(), &mut enough_for_stack_and_diagnostic)
-    else {
-        panic!("pass 1 finds malformed JSON before arena reservations");
+    let refusal = match read_bytes(bytes.as_bytes(), &mut enough_for_stack_and_diagnostic) {
+        CheckedPackageV2BudgetedReadResult::Refused(refusal) => refusal,
+        other => panic!("pass 1 finds malformed JSON before arena reservations: {other:?}"),
     };
     assert_eq!(refusal.code, Code::MalformedWire);
     assert_eq!(refusal.loci[0].path, None);
