@@ -4826,10 +4826,10 @@ mod tests {
     }
 
     use super::{
-        term_ordinals, CheckedApplicationOperationForm, CheckedFieldReadForm, CheckedIntervalEnd,
-        CheckedOperationInterval, CheckedOperationRational, CheckedTypeArgumentAlias,
-        CheckedCompactModelCorrespondenceMember, CheckedLiteralValue,
-        CheckedModelCorrespondenceMember, LiteralKind, StateClauseKind,
+        term_ordinals, CheckedApplicationOperationForm, CheckedCompactModelCorrespondenceMember,
+        CheckedFieldReadForm, CheckedIntervalEnd, CheckedLiteralValue,
+        CheckedModelCorrespondenceMember, CheckedOperationInterval, CheckedOperationRational,
+        CheckedTypeArgumentAlias, LiteralKind, StateClauseKind,
     };
     use super::{
         ApplicationOperator, CheckedApplicationOperation, CheckedBindingName,
