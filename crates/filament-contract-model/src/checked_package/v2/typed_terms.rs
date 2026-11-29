@@ -2202,12 +2202,11 @@ impl<V: Encode + ?Sized> Encode for CheckedCompactModelCorrespondenceMember<'_, 
 impl Encode for CheckedModelCorrespondenceMember {
     #[implements("FSpec-FR-322-AC-553")]
     fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
-        writer.begin_object()?;
-        writer.name("type_ref")?;
-        writer.serialize(&self.type_ref)?;
-        writer.name("value")?;
-        self.value.encode_into(writer)?;
-        writer.end_object()
+        CheckedCompactModelCorrespondenceMember {
+            type_ref: self.type_ref,
+            value: &self.value,
+        }
+        .encode_into(writer)
     }
 }
 
