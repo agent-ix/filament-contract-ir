@@ -11,7 +11,7 @@
 //! - the live heap peak during the read;
 //! - the heap the admitted package retains.
 //!
-//! It also requires every requested byte to be charged. With
+//! It also keeps unpaid requested bytes within FR-038-AC-511's fixed 4096-byte bound. With
 //! `test-support`, an ignored lane prints the same figures by read stage,
 //! attributing each charge, and the live peak reached while its stage was
 //! active, through the native budget observer.
@@ -274,10 +274,10 @@ const RETAINED_CEILING: f64 = 9.0;
 /// capacity steps, not growth.
 const DOUBLING_SLACK: f64 = 0.05;
 
-/// FR-038 read storage is truthful (every requested byte is charged) and
+/// FR-038 read storage stays within the fixed unpaid-byte bound and is
 /// linear: the charged, peak and retained multiples stay under their
 /// ceilings and do not grow when the package doubles.
-#[trace("TC-048", "FR-038-AC-214")]
+#[trace("TC-048", "FR-038-AC-511")]
 #[test]
 fn reader_memory_multiples_stay_under_ceilings_and_do_not_grow_with_size() {
     let _one = MEASURING
@@ -286,9 +286,11 @@ fn reader_memory_multiples_stay_under_ceilings_and_do_not_grow_with_size() {
     let small = measure(4_000, |read| read());
     let large = measure(8_000, |read| read());
     for measured in [&small, &large] {
-        assert_eq!(
-            measured.requested, measured.charged,
-            "every requested byte is charged"
+        assert!(
+            measured.requested.saturating_sub(measured.charged) <= 4096,
+            "requested {} bytes against {} charged, above the 4096-byte unpaid bound",
+            measured.requested,
+            measured.charged,
         );
         let (charged, peak, retained) = measured.multiples();
         eprintln!(
@@ -546,17 +548,17 @@ mod by_stage {
     fn arena_bytes(root: quire_canonical::NodeRef<'_>, source_len: usize) -> u64 {
         let (mut slots, mut items, mut members, mut text) = (0u64, 0u64, 0u64, 0u64);
         let (range_bytes, item_bytes, member_bytes) = if u32::try_from(source_len).is_ok() {
-            (8, 4, 12)
+            (8_u64, 4_u64, 12_u64)
         } else if u64::try_from(source_len).is_ok_and(|value| value < (1_u64 << 40)) {
-            (10, 5, 15)
+            (10_u64, 5_u64, 15_u64)
         } else {
             (
-                2 * std::mem::size_of::<usize>(),
-                std::mem::size_of::<usize>(),
-                3 * std::mem::size_of::<usize>(),
+                2 * std::mem::size_of::<usize>() as u64,
+                std::mem::size_of::<usize>() as u64,
+                3 * std::mem::size_of::<usize>() as u64,
             )
         };
-        let slot_bytes = range_bytes + std::mem::size_of::<u8>();
+        let slot_bytes = range_bytes + std::mem::size_of::<u8>() as u64;
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
             slots += 1;
@@ -579,7 +581,7 @@ mod by_stage {
                 _ => {}
             }
         }
-        slots * slot_bytes as u64 + items * item_bytes + members * member_bytes + text
+        slots * slot_bytes + items * item_bytes + members * member_bytes + text
     }
 
     /// Prints the package document's retained bytes, its exact arena size,
