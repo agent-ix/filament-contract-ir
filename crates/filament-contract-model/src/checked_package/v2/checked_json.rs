@@ -482,7 +482,8 @@ pub(super) fn encode_node_noting<S: Sink + ?Sized>(
     const MAXIMUM_INTEGER: u128 = 1 << 53;
     enum Task<'d> {
         Value(NodeRef<'d>),
-        Name(&'d str),
+        Array(Items<'d>),
+        Object(Members<'d>),
         EndArray,
         EndObject,
     }
@@ -513,20 +514,19 @@ pub(super) fn encode_node_noting<S: Sink + ?Sized>(
                 Node::String(text) => writer.string(text)?,
                 Node::Array(items) => {
                     writer.begin_array()?;
-                    let start = tasks.len();
-                    writer.reserve_list(&mut tasks, items.len().saturating_add(1))?;
+                    writer.reserve_list(&mut tasks, 2)?;
                     tasks.push(Task::EndArray);
-                    tasks.extend(items.map(Task::Value));
-                    tasks.get_mut(start + 1..).unwrap_or_default().reverse();
+                    tasks.push(Task::Array(items));
                 }
                 Node::Object(members) => {
                     // serde_json reads an object whose first member is this
                     // private name as a number, so two byte strings would
                     // decode to one package: the spelling is not canonical.
-                    let mut members = members.peekable();
+                    let members = members;
                     if members
-                        .peek()
-                        .is_some_and(|(name, _)| *name == SERDE_JSON_NUMBER_TOKEN)
+                        .clone()
+                        .next()
+                        .is_some_and(|(name, _)| name == SERDE_JSON_NUMBER_TOKEN)
                     {
                         *found = Some(NoncanonicalValue::SerdeJsonNumberToken);
                         return Err(CanonicalError::Internal {
@@ -534,20 +534,26 @@ pub(super) fn encode_node_noting<S: Sink + ?Sized>(
                         });
                     }
                     writer.begin_object()?;
-                    let start = tasks.len();
-                    writer.reserve_list(
-                        &mut tasks,
-                        members.len().saturating_mul(2).saturating_add(1),
-                    )?;
+                    writer.reserve_list(&mut tasks, 2)?;
                     tasks.push(Task::EndObject);
-                    for (name, member) in members {
-                        tasks.push(Task::Name(name));
-                        tasks.push(Task::Value(member));
-                    }
-                    tasks.get_mut(start + 1..).unwrap_or_default().reverse();
+                    tasks.push(Task::Object(members));
                 }
             },
-            Task::Name(name) => writer.name(name)?,
+            Task::Array(mut items) => {
+                if let Some(value) = items.next() {
+                    writer.reserve_list(&mut tasks, 2)?;
+                    tasks.push(Task::Array(items));
+                    tasks.push(Task::Value(value));
+                }
+            }
+            Task::Object(mut members) => {
+                if let Some((name, member)) = members.next() {
+                    writer.reserve_list(&mut tasks, 2)?;
+                    writer.name(name)?;
+                    tasks.push(Task::Object(members));
+                    tasks.push(Task::Value(member));
+                }
+            }
             Task::EndArray => writer.end_array()?,
             Task::EndObject => writer.end_object()?,
         }
