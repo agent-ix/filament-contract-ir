@@ -11,13 +11,13 @@ use super::{
     PackageReadStage, ValidationFailure,
 };
 use crate::checked_package::common::{
-    exceeds, refuse_bytes_exceeded, Step, Trail, JSON_NESTING_LIMIT,
+    JSON_NESTING_LIMIT, Step, Trail, exceeds, refuse_bytes_exceeded,
 };
 use crate::checked_package::shared::{
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageRefusalCode, JsonPointer,
 };
-use ix_trace_rs::trace;
+use ix_trace_rs::{implements, trace};
 use quire_canonical::{Document, ReadError, Reservation, ReservationDenied};
 
 /// Inputs to the test-only strict read against a pre-read catalog result.
@@ -919,6 +919,7 @@ fn envelope_failure(
     EnvelopeStop::Failure(failure)
 }
 
+#[implements("FR-038-AC-547")]
 pub(in crate::checked_package) fn read_envelope(
     bytes: &[u8],
     limits: CheckedPackageReadLimits,
@@ -929,7 +930,7 @@ pub(in crate::checked_package) fn read_envelope(
     }
     at_stage(budget, PackageReadStage::Envelope, "package_bytes");
     let mut reservation = RecordingReservation::new(budget);
-    let read = quire_canonical::read_with_reservation(bytes, limits.bytes, &mut reservation);
+    let read = quire_canonical::read_exact_with_reservation(bytes, limits.bytes, &mut reservation);
     let admitted = reservation.last_admitted;
     let document = match read {
         Ok(document) => document,
@@ -940,7 +941,7 @@ pub(in crate::checked_package) fn read_envelope(
                 bytes.len(),
                 admitted,
                 budget,
-            ))
+            ));
         }
     };
     // The reservation-backed reader has already checked syntax and duplicate
