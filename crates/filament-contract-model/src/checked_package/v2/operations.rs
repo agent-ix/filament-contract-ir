@@ -684,9 +684,7 @@ fn literal_kind_for_type(
                 | ScalarTypeForm::CompoundUnit
                 | ScalarTypeForm::ClockReference => return None,
             }),
-            CheckedNodeKind::CompositeType(CompositeTypeForm::Option) => {
-                Some(LiteralKind::None)
-            }
+            CheckedNodeKind::CompositeType(CompositeTypeForm::Option) => Some(LiteralKind::None),
             CheckedNodeKind::CompositeType(CompositeTypeForm::Reference) => {
                 Some(LiteralKind::Reference)
             }

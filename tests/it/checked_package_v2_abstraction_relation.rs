@@ -830,12 +830,10 @@ fn model_correspondence_orders_types_by_canonical_encoded_node_ref_bytes() {
     let mut value = relations(std::slice::from_ref(&body));
     let position = at(&value, &body);
     value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
-    value["semantic_graph"]["nodes"][position]["dependencies"] = json!(
-        entries
-            .iter()
-            .map(|(type_id, _)| type_id.clone())
-            .collect::<Vec<_>>()
-    );
+    value["semantic_graph"]["nodes"][position]["dependencies"] = json!(entries
+        .iter()
+        .map(|(type_id, _)| type_id.clone())
+        .collect::<Vec<_>>());
     admitted("canonical encoded-NodeRef order", &value);
 
     let mut reversed = entries;
@@ -850,12 +848,10 @@ fn model_correspondence_orders_types_by_canonical_encoded_node_ref_bytes() {
     let mut bad = relations(std::slice::from_ref(&bad_body));
     let position = at(&bad, &bad_body);
     bad["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
-    bad["semantic_graph"]["nodes"][position]["dependencies"] = json!(
-        reversed
-            .iter()
-            .map(|(type_id, _)| type_id.clone())
-            .collect::<Vec<_>>()
-    );
+    bad["semantic_graph"]["nodes"][position]["dependencies"] = json!(reversed
+        .iter()
+        .map(|(type_id, _)| type_id.clone())
+        .collect::<Vec<_>>());
     expect(
         "descending canonical type references",
         &bad,
