@@ -607,10 +607,10 @@ fn the_shared_reader_orders_first_faults_on_the_v2_envelope() {
 /// while retaining a long string.
 #[trace("TC-472", "FR-038-AC-648")]
 #[test]
-fn exact_reader_reports_a_late_syntax_fault_before_arena_reservation() {
+fn exact_reader_reports_an_unterminated_long_string_before_arena_reservation() {
     use filament_contract_model::CheckedPackageRefusalCode as Code;
 
-    let bytes = format!("{{\"x\":\"{}\",\"bad\":tru", "x".repeat(16_384));
+    let bytes = format!("\"{}", "x".repeat(16_384));
     let mut enough_for_stack_and_diagnostic = storage_budget(4_096);
     let refusal = match read_bytes(bytes.as_bytes(), &mut enough_for_stack_and_diagnostic) {
         CheckedPackageV2BudgetedReadResult::Refused(refusal) => refusal,
