@@ -605,7 +605,7 @@ fn the_shared_reader_orders_first_faults_on_the_v2_envelope() {
 /// The exact reader's counting pass finds syntax faults before it reserves the
 /// document lists, even when the growing reader would spend the same budget
 /// while retaining a long string.
-#[trace("TC-472", "FR-038-AC-545")]
+#[trace("TC-472", "FR-038-AC-547")]
 #[test]
 fn exact_reader_reports_a_late_syntax_fault_before_arena_reservation() {
     use filament_contract_model::CheckedPackageRefusalCode as Code;
@@ -633,8 +633,5 @@ fn exact_reader_reports_a_late_syntax_fault_before_arena_reservation() {
     assert_eq!(denied.denied.resource, PackageReadResource::ReadStorage);
     assert_eq!(denied.denied.amount, 64);
     assert_eq!(denied.limit, 63);
-    assert_eq!(
-        denied.locus,
-        envelope_locus(PackageReadStage::Envelope, "package_bytes")
-    );
+    assert_eq!(denied.path, None);
 }
