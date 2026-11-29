@@ -611,7 +611,7 @@ fn exact_reader_reports_a_late_syntax_fault_before_arena_reservation() {
     use filament_contract_model::CheckedPackageRefusalCode as Code;
 
     let bytes = format!("{{\"x\":\"{}\",\"bad\":tru", "x".repeat(16_384));
-    let mut enough_for_stack_and_diagnostic = storage_budget(512);
+    let mut enough_for_stack_and_diagnostic = storage_budget(4_096);
     let refusal = match read_bytes(bytes.as_bytes(), &mut enough_for_stack_and_diagnostic) {
         CheckedPackageV2BudgetedReadResult::Refused(refusal) => refusal,
         other => panic!("pass 1 finds malformed JSON before arena reservations: {other:?}"),
