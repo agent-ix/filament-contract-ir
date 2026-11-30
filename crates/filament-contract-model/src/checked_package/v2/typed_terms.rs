@@ -5,8 +5,9 @@
 //! has bounded term depth, so serde's recursion here is independent of input
 //! byte length.
 
-use super::checked_json::CheckedJson;
-use super::read_charge::{ReadStorage, Site};
+use super::checked_json::{CheckedJson, PayloadVisit};
+use super::native_join_budget::NativeJoinBudget;
+use super::read_charge;
 #[cfg(test)]
 use super::BodyTerm;
 use super::{
@@ -260,16 +261,16 @@ fn projected_members_equal(left: MemberProjection<'_>, right: MemberProjection<'
 }
 
 impl CheckedApplicationOperationRecord {
-    pub(super) fn detach_json_payloads(
+    fn visit_json_payloads(
         &mut self,
-        sink: &mut dyn ReadStorage,
-        site: Site,
+        budget: &mut NativeJoinBudget,
+        visit: &mut PayloadVisit<'_>,
     ) -> Result<(), ValidationFailure> {
         if let Some(member) = &mut self.member {
-            member.detach_from_source(sink, site)?;
+            visit(budget, member)?;
         }
         if let Some(malformed) = &mut self.malformed {
-            malformed.detach_from_source(sink, site)?;
+            visit(budget, malformed)?;
         }
         Ok(())
     }
@@ -1585,12 +1586,12 @@ fn decode_optional_decimal_integer<'de, D: Deserializer<'de>>(
 }
 
 impl CheckedApplicationOperation {
-    pub(super) fn detach_json_payloads(
+    fn visit_json_payloads(
         &mut self,
-        sink: &mut dyn ReadStorage,
-        site: Site,
+        budget: &mut NativeJoinBudget,
+        visit: &mut PayloadVisit<'_>,
     ) -> Result<(), ValidationFailure> {
-        self.record.detach_json_payloads(sink, site)
+        self.record.visit_json_payloads(budget, visit)
     }
 
     /// Construct the catalogued state-clause operation without a JSON payload.
@@ -2793,40 +2794,55 @@ pub(super) enum SelectedTermTraversal<'a> {
 }
 
 impl CheckedTerm {
-    pub(super) fn detach_json_payloads(
-        &mut self,
-        sink: &mut dyn ReadStorage,
-        site: Site,
+    /// Visits every JSON payload handle the terms retain, in one fixed order.
+    /// The one worklist is charged at `site` before each growth.
+    pub(super) fn visit_json_payloads(
+        terms: &mut [Self],
+        budget: &mut NativeJoinBudget,
+        site: read_charge::Site,
+        visit: &mut PayloadVisit<'_>,
     ) -> Result<(), ValidationFailure> {
-        let mut pending = vec![self];
-        while let Some(term) = pending.pop() {
-            match term {
-                Self::Literal { value, .. } => value.detach_from_source(sink, site)?,
-                Self::Application {
-                    operation,
-                    arguments,
-                    ..
-                } => {
-                    operation.detach_json_payloads(sink, site)?;
-                    pending.extend(arguments);
-                }
-                Self::Aggregate { members, .. } => pending.extend(members),
-                Self::Binding { value, .. } => pending.push(value),
-                Self::ExtensionForm { clauses, .. } => pending.extend(clauses),
-                Self::ModelCorrespondence { members, .. } => {
-                    for member in members {
-                        member.value.detach_from_source(sink, site)?;
+        let mut pending: Vec<&mut Self> = Vec::new();
+        for root in terms {
+            read_charge::push(budget, site, &mut pending, root)?;
+            while let Some(term) = pending.pop() {
+                match term {
+                    Self::Literal { value, .. } => visit(budget, value)?,
+                    Self::Application {
+                        operation,
+                        arguments,
+                        ..
+                    } => {
+                        operation.visit_json_payloads(budget, visit)?;
+                        read_charge::reserve(budget, site, &mut pending, arguments.len())?;
+                        pending.extend(arguments);
                     }
+                    Self::Aggregate { members, .. } => {
+                        read_charge::reserve(budget, site, &mut pending, members.len())?;
+                        pending.extend(members);
+                    }
+                    Self::Binding { value, .. } => {
+                        read_charge::push(budget, site, &mut pending, value)?;
+                    }
+                    Self::ExtensionForm { clauses, .. } => {
+                        read_charge::reserve(budget, site, &mut pending, clauses.len())?;
+                        pending.extend(clauses);
+                    }
+                    Self::ModelCorrespondence { members, .. } => {
+                        for member in members {
+                            visit(budget, &mut member.value)?;
+                        }
+                    }
+                    Self::Reference { .. }
+                    | Self::DependencyReference { .. }
+                    | Self::Frame { .. }
+                    | Self::AbstractionRelation { .. }
+                    | Self::ImplementationGuarantee { .. }
+                    | Self::ComponentComposition { .. }
+                    | Self::Refinement { .. }
+                    | Self::NominalBody(_)
+                    | Self::OperationAnchorBody(_) => {}
                 }
-                Self::Reference { .. }
-                | Self::DependencyReference { .. }
-                | Self::Frame { .. }
-                | Self::AbstractionRelation { .. }
-                | Self::ImplementationGuarantee { .. }
-                | Self::ComponentComposition { .. }
-                | Self::Refinement { .. }
-                | Self::NominalBody(_)
-                | Self::OperationAnchorBody(_) => {}
             }
         }
         Ok(())
@@ -3729,7 +3745,11 @@ impl Encode for CheckedTerm {
             writer.end_object()
         }
 
-        let mut actions = vec![Action::Term(self)];
+        // The worklist is asked of the writer's reservation, so a metered
+        // caller is charged for it.
+        let mut actions = Vec::new();
+        writer.reserve_list(&mut actions, 1)?;
+        actions.push(Action::Term(self));
         while let Some(action) = actions.pop() {
             match action {
                 Action::EndArray => writer.end_array()?,
@@ -3750,6 +3770,7 @@ impl Encode for CheckedTerm {
                 }
                 Action::Term(term) => {
                     writer.begin_object()?;
+                    writer.reserve_list(&mut actions, 1)?;
                     actions.push(Action::EndObject);
                     match term {
                         Self::Literal {
@@ -3788,8 +3809,10 @@ impl Encode for CheckedTerm {
                             result_type.encode_into(writer)?;
                             writer.name("arguments")?;
                             writer.begin_array()?;
+                            writer.reserve_list(&mut actions, 1)?;
                             actions.push(Action::EndArray);
                             for argument in arguments.iter().rev() {
+                                writer.reserve_list(&mut actions, 1)?;
                                 actions.push(Action::Term(argument));
                             }
                         }
@@ -3802,10 +3825,13 @@ impl Encode for CheckedTerm {
                             writer.name("members")?;
                             writer.begin_array()?;
                             if let Some(profile) = temporal_profile {
+                                writer.reserve_list(&mut actions, 1)?;
                                 actions.push(Action::TemporalProfile(profile));
                             }
+                            writer.reserve_list(&mut actions, 1)?;
                             actions.push(Action::EndArray);
                             for member in members.iter().rev() {
+                                writer.reserve_list(&mut actions, 1)?;
                                 actions.push(Action::Term(member));
                             }
                         }
@@ -3823,6 +3849,7 @@ impl Encode for CheckedTerm {
                                 binder.encode_into(writer)?;
                             }
                             writer.name("value")?;
+                            writer.reserve_list(&mut actions, 1)?;
                             actions.push(Action::Term(value));
                         }
                         Self::DependencyReference { package, node } => {
@@ -3994,8 +4021,10 @@ impl Encode for CheckedTerm {
                             writer.string(node_kind)?;
                             writer.name("clauses")?;
                             writer.begin_array()?;
+                            writer.reserve_list(&mut actions, 1)?;
                             actions.push(Action::EndArray);
                             for clause in clauses.iter().rev() {
+                                writer.reserve_list(&mut actions, 1)?;
                                 actions.push(Action::Term(clause));
                             }
                         }
@@ -4081,11 +4110,14 @@ impl Encode for CheckedTerm {
                             writer.string("aggregate")?;
                             writer.name("members")?;
                             writer.begin_array()?;
+                            writer.reserve_list(&mut actions, 1)?;
                             actions.push(Action::EndArray);
                             if let Some(point) = &body.execution_point {
+                                writer.reserve_list(&mut actions, 1)?;
                                 actions.push(Action::ExecutionPoint(point));
                             }
                             for member in body.members.iter().rev() {
+                                writer.reserve_list(&mut actions, 1)?;
                                 actions.push(Action::Term(member));
                             }
                         }

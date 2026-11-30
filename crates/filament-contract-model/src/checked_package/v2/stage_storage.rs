@@ -449,23 +449,12 @@ fn diagnostic(
     }
 }
 
-/// The heap a clone of `id` requests: its package name, its path and each
-/// name in it. Shared children are counted by reference and request nothing.
+/// The heap a clone of `id` requests: its path. Its texts and children are
+/// shared by reference and request nothing.
 pub(super) fn node_id_clone_bytes(id: &CheckedNodeId) -> usize {
-    id.path.iter().fold(
-        id.package.len().saturating_add(
-            id.path
-                .len()
-                .saturating_mul(size_of::<CheckedNodePathSegment>()),
-        ),
-        |total, segment| match segment {
-            CheckedNodePathSegment::Name(name) => total.saturating_add(name.len()),
-            CheckedNodePathSegment::Dependency { package, .. } => {
-                total.saturating_add(package.len())
-            }
-            _ => total,
-        },
-    )
+    id.path
+        .len()
+        .saturating_mul(size_of::<CheckedNodePathSegment>())
 }
 
 /// The canonical writer's reservation, charged to a meter at one site. A

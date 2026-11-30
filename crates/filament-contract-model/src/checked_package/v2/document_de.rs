@@ -63,6 +63,9 @@ pub(in crate::checked_package) fn take_node_id() -> Option<CheckedNodeId> {
     NODE_ID.with(|slot| slot.borrow_mut().take())
 }
 
+/// The name under which a shared string announces its one allocation.
+pub(in crate::checked_package) const ARC_STR_TOKEN: &str = "$quire::ArcStr";
+
 /// The name under which a boxed value announces its allocation.
 const BOX_TOKEN: &str = "$quire::Box";
 
@@ -798,6 +801,13 @@ impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
                 ..self
             });
         }
+        if name == ARC_STR_TOKEN {
+            if let Node::String(text) = self.node.node() {
+                self.context
+                    .charge(crate::checked_package::shared::arc_str_bytes(text.len()))?;
+            }
+            return visitor.visit_newtype_struct(self);
+        }
         if name == BOX_TOKEN {
             let bytes = BOX_BYTES.with(Cell::get);
             return visitor.visit_newtype_struct(AfterBoxValue { value: self, bytes });
@@ -1089,7 +1099,10 @@ impl<'de> MapAccess<'de> for ResolvedSlot<'_, 'de> {
                 seed.deserialize(operand.node.into_deserializer())
             }
             (1, CheckedOperandEntry::Dependency(operand)) => {
-                self.context.charge(operand.package.len())?;
+                self.context
+                    .charge(crate::checked_package::shared::arc_str_bytes(
+                        operand.package.len(),
+                    ))?;
                 seed.deserialize(serde::de::value::BorrowedStrDeserializer::new(
                     operand.package.as_ref(),
                 ))

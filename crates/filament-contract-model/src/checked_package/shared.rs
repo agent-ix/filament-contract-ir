@@ -7,82 +7,57 @@
 
 use quire_canonical::{Encode, Error as CanonicalError, FixedShape, Sink, Writer};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
-use std::collections::HashSet;
 use std::sync::Arc;
 
-thread_local! {
-    static CHECKED_PACKAGE_STRINGS: RefCell<Option<HashSet<Arc<str>>>> = const { RefCell::new(None) };
+/// The bytes one shared `Arc<str>` of `len` text bytes requests: the strong
+/// and weak counts and the text, rounded up to the counts' alignment.
+pub(crate) const fn arc_str_bytes(len: usize) -> usize {
+    let header = 2 * std::mem::size_of::<usize>();
+    let align = std::mem::align_of::<usize>();
+    header.saturating_add(len).saturating_add(align - 1) / align * align
 }
 
-/// Scopes wire-string sharing to one package read. The intern table is
-/// discarded at the end of the read while the graph IDs retain their Arcs.
-pub(crate) struct CheckedPackageStringInterner {
-    clear_on_drop: bool,
-}
-
-impl CheckedPackageStringInterner {
-    pub(crate) fn scope() -> Self {
-        let clear_on_drop = CHECKED_PACKAGE_STRINGS.with(|strings| {
-            let mut strings = strings.borrow_mut();
-            if strings.is_some() {
-                false
-            } else {
-                *strings = Some(HashSet::new());
-                true
-            }
-        });
-        Self { clear_on_drop }
-    }
-}
-
-impl Drop for CheckedPackageStringInterner {
-    fn drop(&mut self) {
-        if self.clear_on_drop {
-            CHECKED_PACKAGE_STRINGS.with(|strings| *strings.borrow_mut() = None);
-        }
-    }
-}
-
-/// The bytes an `Arc<str>` holds beyond its text: the strong and weak counts.
-/// A charge for a shared string is its text plus this.
-pub(crate) const ARC_STR_HEADER: usize = 2 * std::mem::size_of::<usize>();
-
-pub(crate) fn intern_checked_package_string(value: &str) -> Arc<str> {
-    CHECKED_PACKAGE_STRINGS.with(|strings| {
-        let mut strings = strings.borrow_mut();
-        let Some(strings) = strings.as_mut() else {
-            return Arc::from(value);
-        };
-        if let Some(shared) = strings.get(value) {
-            return Arc::clone(shared);
-        }
-        let shared: Arc<str> = Arc::from(value);
-        strings.insert(Arc::clone(&shared));
-        shared
-    })
-}
-
-fn intern_checked_package_string_owned(value: String) -> Arc<str> {
-    CHECKED_PACKAGE_STRINGS.with(|strings| {
-        let mut strings = strings.borrow_mut();
-        let Some(strings) = strings.as_mut() else {
-            return Arc::from(value);
-        };
-        if let Some(shared) = strings.get(value.as_str()) {
-            return Arc::clone(shared);
-        }
-        let shared: Arc<str> = Arc::from(value);
-        strings.insert(Arc::clone(&shared));
-        shared
-    })
-}
-
-fn deserialize_interned_arc_str<'de, D>(deserializer: D) -> Result<Arc<str>, D::Error>
+/// A shared string member. The wire decode charges its one block before the
+/// string is built; any other deserializer passes straight through.
+pub(crate) fn deserialize_arc_str<'de, D>(deserializer: D) -> Result<Arc<str>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    String::deserialize(deserializer).map(intern_checked_package_string_owned)
+    struct Shared;
+    impl<'de> serde::de::Visitor<'de> for Shared {
+        type Value = Arc<str>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a string")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Arc<str>, E> {
+            Ok(Arc::from(value))
+        }
+
+        fn visit_newtype_struct<D2: serde::Deserializer<'de>>(
+            self,
+            inner: D2,
+        ) -> Result<Arc<str>, D2::Error> {
+            inner.deserialize_str(self)
+        }
+    }
+    deserializer.deserialize_newtype_struct(
+        crate::checked_package::v2::document_de::ARC_STR_TOKEN,
+        Shared,
+    )
+}
+
+/// [`deserialize_arc_str`] for an optional member.
+pub(crate) fn deserialize_optional_arc_str<'de, D>(
+    deserializer: D,
+) -> Result<Option<Arc<str>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    struct Shared(#[serde(deserialize_with = "deserialize_arc_str")] Arc<str>);
+    Option::<Shared>::deserialize(deserializer).map(|value| value.map(|Shared(text)| text))
 }
 
 /// Caller-supplied, exact ceilings for a checked-package read.
@@ -777,7 +752,7 @@ impl<'de> Deserialize<'de> for CheckedOperandEntry {
 #[serde(deny_unknown_fields)]
 pub struct CheckedDependencyOperand {
     /// The selected dependency's identity.
-    #[serde(deserialize_with = "deserialize_interned_arc_str")]
+    #[serde(deserialize_with = "deserialize_arc_str")]
     pub package: std::sync::Arc<str>,
     /// The position in that dependency's graph.
     pub node: u64,
@@ -800,14 +775,10 @@ impl<'de> Deserialize<'de> for CheckedNodePathSegment {
                 f.write_str("a flat path segment")
             }
             fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                Ok(CheckedNodePathSegment::Name(intern_checked_package_string(
-                    value,
-                )))
+                Ok(CheckedNodePathSegment::Name(value.into()))
             }
             fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
-                Ok(CheckedNodePathSegment::Name(
-                    intern_checked_package_string_owned(value),
-                ))
+                Ok(CheckedNodePathSegment::Name(value.into()))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let first = map
@@ -815,8 +786,7 @@ impl<'de> Deserialize<'de> for CheckedNodePathSegment {
                     .ok_or_else(|| serde::de::Error::missing_field("node"))?;
                 let (node, package, operand) = match first {
                     Field::Package => {
-                        let package =
-                            intern_checked_package_string_owned(map.next_value::<String>()?);
+                        let package = Arc::<str>::from(map.next_value::<String>()?);
                         if map.next_key::<Field>()? != Some(Field::Node) {
                             return Err(serde::de::Error::missing_field("node"));
                         }
@@ -826,9 +796,9 @@ impl<'de> Deserialize<'de> for CheckedNodePathSegment {
                         let node = map.next_value::<u64>()?;
                         let next = map.next_key::<Field>()?;
                         let package = match (first, next) {
-                            (Field::Node, Some(Field::Package)) => Some(
-                                intern_checked_package_string_owned(map.next_value::<String>()?),
-                            ),
+                            (Field::Node, Some(Field::Package)) => {
+                                Some(Arc::<str>::from(map.next_value::<String>()?))
+                            }
                             (_, None) => None,
                             _ => {
                                 return Err(serde::de::Error::custom(
@@ -996,7 +966,7 @@ impl<'de> Deserialize<'de> for CheckedNodeId {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct WireNodeId {
-            #[serde(deserialize_with = "deserialize_interned_arc_str")]
+            #[serde(deserialize_with = "deserialize_arc_str")]
             package: std::sync::Arc<str>,
             path: Vec<CheckedNodePathSegment>,
             ordinal: u64,
@@ -1637,51 +1607,6 @@ pub(crate) mod checked_node_comparisons {
 
     pub(crate) fn count() -> u64 {
         COUNT.with(Cell::get)
-    }
-}
-
-#[cfg(test)]
-mod scoped_node_id_string_interner_tests {
-    use super::{CheckedNodeId, CheckedNodePathSegment, CheckedOperandEntry};
-    use std::sync::Arc;
-
-    #[test]
-    fn repeated_wire_spellings_share_arcs_only_inside_the_read_scope() {
-        let first: CheckedNodeId = serde_json::from_value(serde_json::json!({
-            "package":"shared", "path":["shared"], "ordinal":0
-        }))
-        .expect("first flat node ID");
-        let (second, dependency) = {
-            let _scope = super::CheckedPackageStringInterner::scope();
-            let first: CheckedNodeId = serde_json::from_value(serde_json::json!({
-                "package":"shared", "path":["shared"], "ordinal":0
-            }))
-            .expect("first scoped node ID");
-            let second: CheckedNodeId = serde_json::from_value(serde_json::json!({
-                "package":"shared", "path":["shared"], "ordinal":1
-            }))
-            .expect("second scoped node ID");
-            let dependency: CheckedOperandEntry = serde_json::from_value(serde_json::json!({
-                "package":"shared", "node":0
-            }))
-            .expect("dependency operand");
-            let CheckedNodePathSegment::Name(name) = &first.path[0] else {
-                panic!("path spelling remains a name");
-            };
-            assert!(Arc::ptr_eq(&first.package, name));
-            let CheckedOperandEntry::Dependency(dependency_ref) = &dependency else {
-                panic!("dependency shape remains classified as dependency");
-            };
-            assert!(Arc::ptr_eq(&first.package, &second.package));
-            assert!(Arc::ptr_eq(name, &dependency_ref.package));
-            (second, dependency)
-        };
-
-        assert!(!Arc::ptr_eq(&first.package, &second.package));
-        let CheckedOperandEntry::Dependency(dependency_ref) = dependency else {
-            panic!("dependency shape remains classified as dependency");
-        };
-        assert!(Arc::ptr_eq(&second.package, &dependency_ref.package));
     }
 }
 

@@ -452,20 +452,10 @@ impl<'b> WorkMeter<'b> {
         Ok(id.clone())
     }
 
-    /// Charges the memory `id` holds (as a copy of it would).
+    /// Charges the memory a copy of `id` requests: its path.
     pub(super) fn charge_id_memory(&mut self, id: &CheckedNodeId) -> Result<(), ValidationFailure> {
         use crate::checked_package::shared::CheckedNodePathSegment as Segment;
-        let mut bytes = id
-            .path
-            .len()
-            .saturating_mul(std::mem::size_of::<Segment>())
-            .saturating_add(id.package.len());
-        for segment in &id.path {
-            if let Segment::Name(name) | Segment::Dependency { package: name, .. } = segment {
-                bytes = bytes.saturating_add(name.len());
-            }
-        }
-        self.reserve(bytes)
+        self.reserve(id.path.len().saturating_mul(std::mem::size_of::<Segment>()))
     }
 
     /// A vector of `count` copies of `value`, charged first.

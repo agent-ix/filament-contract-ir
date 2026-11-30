@@ -248,27 +248,15 @@ pub(super) fn push_charged<T>(
     Ok(())
 }
 
-/// Charges the owned buffers a `CheckedNodeId::clone` requests.
+/// Charges the one buffer a `CheckedNodeId::clone` requests, its path. Its
+/// texts and operand nodes are shared.
 pub(super) fn charge_node_id_clone(
     sink: &mut dyn ReadStorage,
     site: Site,
     id: &CheckedNodeId,
 ) -> Result<(), ValidationFailure> {
-    let names = id.path.iter().fold(0_u128, |total, segment| match segment {
-        CheckedNodePathSegment::Name(name) => total.saturating_add(name.len() as u128),
-        CheckedNodePathSegment::Dependency { package, .. } => {
-            total.saturating_add(package.len() as u128)
-        }
-        CheckedNodePathSegment::Node(_)
-        | CheckedNodePathSegment::Index(_)
-        | CheckedNodePathSegment::Operand(_) => total,
-    });
-    let bytes = (id.package.len() as u128)
-        .saturating_add(
-            (id.path.len() as u128)
-                .saturating_mul(std::mem::size_of::<CheckedNodePathSegment>() as u128),
-        )
-        .saturating_add(names);
+    let bytes = (id.path.len() as u128)
+        .saturating_mul(std::mem::size_of::<CheckedNodePathSegment>() as u128);
     sink.reserve(bytes, site).map_err(|_| sink.denial())
 }
 

@@ -82,7 +82,7 @@ name = "conformance_fsl_ir1052"
 path = "tests/conformance_fsl_ir1052.rs"
 test = false
 
-# FR-038-AC-214: 177 MB fixture and three isolated reader processes.
+# FR-038-AC-214: 77.6 MB fixture and three isolated reader processes.
 # Explicitly invoked for the memory gate, excluded from ordinary `make test`.
 [[test]]
 name = "ir575_reader_memory"

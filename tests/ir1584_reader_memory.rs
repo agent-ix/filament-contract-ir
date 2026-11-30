@@ -11,7 +11,7 @@
 //! - the live heap peak during the read;
 //! - the heap the admitted package retains.
 //!
-//! It also keeps unpaid requested bytes within FR-038-AC-511's fixed 4096-byte bound. With
+//! It also requires every requested byte to be charged. With
 //! `test-support`, an ignored lane prints the same figures by read stage,
 //! attributing each charge, and the live peak reached while its stage was
 //! active, through the native budget observer.
@@ -274,10 +274,10 @@ const RETAINED_CEILING: f64 = 9.0;
 /// capacity steps, not growth.
 const DOUBLING_SLACK: f64 = 0.05;
 
-/// FR-038 read storage stays within the fixed unpaid-byte bound and is
+/// FR-038 read storage is truthful (every requested byte is charged) and
 /// linear: the charged, peak and retained multiples stay under their
 /// ceilings and do not grow when the package doubles.
-#[trace("TC-048", "FR-038-AC-511")]
+#[trace("TC-048", "FR-038-AC-214", "FR-038-AC-511")]
 #[test]
 fn reader_memory_multiples_stay_under_ceilings_and_do_not_grow_with_size() {
     let _one = MEASURING
@@ -286,11 +286,9 @@ fn reader_memory_multiples_stay_under_ceilings_and_do_not_grow_with_size() {
     let small = measure(4_000, |read| read());
     let large = measure(8_000, |read| read());
     for measured in [&small, &large] {
-        assert!(
-            measured.requested.saturating_sub(measured.charged) <= 4096,
-            "requested {} bytes against {} charged, above the 4096-byte unpaid bound",
-            measured.requested,
-            measured.charged,
+        assert_eq!(
+            measured.requested, measured.charged,
+            "every requested byte is charged"
         );
         let (charged, peak, retained) = measured.multiples();
         eprintln!(

@@ -345,9 +345,8 @@ use super::shared::{
     CheckedArtifactRef, CheckedCapability, CheckedNodeId, CheckedNodePathSegment,
     CheckedNodeTableDebug, CheckedOccurrence, CheckedOccurrenceRole, CheckedOperandEntry,
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
-    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageStringInterner,
-    CheckedSelection, CheckedSourceMapEntry, CheckedSourceRef, CheckedSourceRegion, ForeignNodeKey,
-    JsonPointer,
+    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedSelection, CheckedSourceMapEntry,
+    CheckedSourceRef, CheckedSourceRegion, ForeignNodeKey, JsonPointer,
 };
 use super::terms::TermSource;
 use lock_tables::{
@@ -2082,7 +2081,6 @@ impl CheckedPackageV2 {
         opaque_law_definitions: bool,
         allow_unselected_law_definitions: bool,
     ) -> Result<Self, ValidationFailure> {
-        let _string_interner = CheckedPackageStringInterner::scope();
         let document = budgeted_read::share_document(document, budget)?;
         let package = TermNode::from_ref(document.root());
         let version_path = stage_storage::Path::root().key("contract_version");
@@ -2155,15 +2153,15 @@ impl CheckedPackageV2 {
             allow_unselected_law_definitions,
         })?;
         let detach_site = read_charge::Site::new(PackageReadStage::Retained, 0, "json_payload");
-        for term in &mut validated.terms {
-            term.detach_json_payloads(budget, detach_site)?;
-        }
-        for entry in &mut wire.diagnostics.entries {
-            for detail in &mut entry.details {
-                detail.detach_from_source(budget, detach_site)?;
+        let terms = &mut validated.terms;
+        let entries = &mut wire.diagnostics.entries;
+        checked_json::detach_payloads(&document, budget, detach_site, &mut |budget, visit| {
+            CheckedTerm::visit_json_payloads(terms, budget, detach_site, visit)?;
+            for detail in entries.iter_mut().flat_map(|entry| &mut entry.details) {
+                visit(budget, detail)?;
             }
-        }
-        drop(_string_interner);
+            Ok(())
+        })?;
         let ValidatedPackage {
             kinds,
             schedulability_claim_index,
@@ -4196,46 +4194,71 @@ fn decode_node_kind<Body>(
 }
 
 /// The document form of a retained typed body, for the structural comparison
-/// of an imported node against the importer's wire body. Segments serialize as
-/// the forms `TermNode::node_id_in` reads (`{"node":i}`, `{"operand":k}`,
-/// `{"package":p,"node":n}`) and integers keep their written digits, so
-/// `equivalent_values` sees the selected body as it saw the wire body.
+/// of an imported node against the importer's wire body: the body's canonical
+/// encoding, so segments are the forms `TermNode::node_id_in` reads
+/// (`{"node":i}`, `{"operand":k}`, `{"package":p,"node":n}`) and
+/// `equivalent_values` sees the selected body as it saw the wire body. The
+/// encoder and the reader keep heap work stacks, so a deep body does not
+/// recurse.
 ///
-/// The serialized length is counted without allocating and charged (work and
-/// read storage) before the bytes and the parsed document are built. A body
-/// that cannot be written or read back is a refusal, never a mismatch.
+/// Every request of the encoder, the byte buffer and the reader is charged to
+/// read storage before it is made; no work is charged. A body that cannot be
+/// written or read back is a refusal, never a mismatch.
+#[ix_trace_rs::implements("FR-038-AC-650")]
 fn selected_body_document(
     body: &CheckedTerm,
     position: usize,
     meter: &mut WorkMeter,
 ) -> Result<quire_canonical::Document, ValidationFailure> {
-    // The bytes plus the parsed document's token tables: measured at about
-    // seven bytes per serialized byte, rounded up.
-    const BYTES_PER_SERIALIZED_BYTE: u128 = 8;
-    struct Count(u64);
-    impl std::io::Write for Count {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = self.0.saturating_add(bytes.len() as u64);
-            Ok(bytes.len())
+    struct Paid<'p, 'm> {
+        meter: &'p mut WorkMeter<'m>,
+        site: read_charge::Site,
+        denied: bool,
+    }
+    impl quire_canonical::Reservation for Paid<'_, '_> {
+        fn reserve(&mut self, bytes: usize) -> Result<(), quire_canonical::ReservationDenied> {
+            read_charge::ReadStorage::reserve(self.meter, bytes as u128, self.site).map_err(|_| {
+                self.denied = true;
+                quire_canonical::ReservationDenied
+            })
         }
-        fn flush(&mut self) -> std::io::Result<()> {
+    }
+    struct Count(usize);
+    impl quire_canonical::Sink for Count {
+        fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), quire_canonical::Error> {
+            self.0 = self.0.saturating_add(bytes.len());
             Ok(())
         }
     }
-    let at = || node_pointer(position).key("body");
-    let malformed = || refuse(CheckedPackageRefusalCode::MalformedWire, at());
-    let mut count = Count(0);
-    serde_json::to_writer(&mut count, body).map_err(|_| malformed())?;
-    meter.charge(count.0, at)?;
-    let site = read_charge::Site::new(PackageReadStage::Graph, position, "import_body");
-    read_charge::ReadStorage::reserve(
+    let mut paid = Paid {
         meter,
-        u128::from(count.0).saturating_mul(BYTES_PER_SERIALIZED_BYTE),
-        site,
-    )
-    .map_err(|_| read_charge::ReadStorage::denial(meter))?;
-    let bytes = serde_json::to_vec(body).map_err(|_| malformed())?;
-    quire_canonical::read(&bytes, u64::MAX).map_err(|_| malformed())
+        site: read_charge::Site::new(PackageReadStage::Graph, position, "import_body"),
+        denied: false,
+    };
+    let limits = quire_canonical::Limits::new(u64::MAX);
+    let stop = |paid: &Paid<'_, '_>| {
+        if paid.denied {
+            read_charge::ReadStorage::denial(paid.meter)
+        } else {
+            refuse(
+                CheckedPackageRefusalCode::MalformedWire,
+                node_pointer(position).key("body"),
+            )
+        }
+    };
+    let mut count = Count(0);
+    if quire_canonical::encode_with_reservation(&mut count, body, limits, &mut paid).is_err() {
+        return Err(stop(&paid));
+    }
+    if quire_canonical::Reservation::reserve(&mut paid, count.0).is_err() {
+        return Err(stop(&paid));
+    }
+    let mut held = Vec::with_capacity(count.0);
+    if quire_canonical::encode_with_reservation(&mut held, body, limits, &mut paid).is_err() {
+        return Err(stop(&paid));
+    }
+    quire_canonical::read_exact_with_reservation(&held, u64::MAX, &mut paid)
+        .map_err(|_| stop(&paid))
 }
 
 /// Compare a selected import's complete content after resolving each graph-
@@ -7761,8 +7784,9 @@ mod imported_body_document_tests {
 
     /// An imported body is compared as its retained typed term, written back
     /// out. That must decide as the wire body did, for operand slots resolved
-    /// through the node's row, dependency segments, and integers past 2^53.
-    #[trace("TC-048", "FR-038-AC-558")]
+    /// through the node's row, dependency segments, and the largest integers
+    /// canonical encoding admits.
+    #[trace("TC-048", "FR-038-AC-650")]
     #[test]
     fn an_imported_body_decides_the_same_as_its_wire_document() {
         let key = |n: u64| {
@@ -7856,7 +7880,7 @@ mod imported_body_document_tests {
             .expect("typed comparison");
             (on_wire, on_typed)
         };
-        let big = 9_007_199_254_740_993_i64;
+        let big = 9_007_199_254_740_990_i64;
         let slots = body(json!({"operand":0}), big, json!({"operand":1}));
         let indexed = body(json!({"node":3}), big, json!({"package":"dep","node":5}));
         // Same body and rows: match, whichever spelling each side uses.
@@ -7871,23 +7895,58 @@ mod imported_body_document_tests {
             decide(&slots, &row(3, 5), &slots, &row(3, 6)),
             (false, false)
         );
-        // An integer past 2^53 differs in its last digit.
+        // An integer next to 2^53 differs in its last digit.
         let off = body(json!({"operand":0}), big + 1, json!({"operand":1}));
         assert_eq!(decide(&slots, &row(3, 5), &off, &row(3, 5)), (false, false));
     }
 
-    #[trace("TC-048", "FR-038-AC-558")]
+    /// The encoding and the parse charge exactly what they request, charge no
+    /// work, stop before a request one byte short, and do not recurse on a
+    /// deep body.
+    #[trace("TC-472", "FR-038-AC-650", "FR-038-AC-511")]
     #[test]
     fn the_selected_body_document_is_paid_for_before_it_is_built() {
-        let body = CheckedTerm::Reference {
+        let mut body = CheckedTerm::Reference {
             target: test_support::node_id('1'),
         };
+        for _ in 0..100_000 {
+            body = CheckedTerm::Binding {
+                name: "x".into(),
+                binder: None,
+                value: Box::new(body),
+            };
+        }
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut meter = WorkMeter::over(&mut budget);
-            selected_body_document(&body, 7, &mut meter).map(|_| ())
+            let mut result = None;
+            let allocated = allocation_counter::measure(|| {
+                let mut meter = WorkMeter::over(&mut budget);
+                result = Some(selected_body_document(&body, 7, &mut meter));
+            });
+            (result.expect("ran"), budget, allocated.bytes_total)
         };
-        assert!(run(u64::MAX).is_ok());
-        assert!(matches!(run(0), Err(ValidationFailure::Budget(_))));
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(256 * 1024)
+                .spawn_scoped(scope, || {
+                    let (result, budget, allocated) = run(u64::MAX);
+                    let document = result.expect("document");
+                    let required = budget.read_storage_consumed();
+                    assert_eq!(allocated, required);
+                    assert_eq!(budget.consumed().work, 0);
+                    drop(document);
+                    let (result, budget, allocated) = run(required - 1);
+                    assert!(matches!(result, Err(ValidationFailure::Budget(_))));
+                    assert!(budget.first_unpaid_read_storage().is_some());
+                    assert!(allocated <= required - 1 + 4096);
+                })
+                .expect("small-stack thread")
+                .join()
+                .expect("a deep body encodes and reads without recursion");
+        });
+        // Dropping a chain this deep recurses; unwind it by hand.
+        while let CheckedTerm::Binding { value, .. } = body {
+            body = *value;
+        }
     }
 }

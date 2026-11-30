@@ -727,18 +727,11 @@ pub(super) fn resolve_id_charged(
     keys: &[Arc<super::CheckedNodeId>],
     meter: &mut super::WorkMeter,
 ) -> Result<Option<super::CheckedNodeId>, ValidationFailure> {
-    let mut bytes = wire
+    // Only the path is new: the texts are shared with `wire`.
+    let bytes = wire
         .path
         .len()
-        .saturating_mul(std::mem::size_of::<CheckedNodePathSegment>())
-        .saturating_add(wire.package.len());
-    for segment in &wire.path {
-        if let CheckedNodePathSegment::Name(name)
-        | CheckedNodePathSegment::Dependency { package: name, .. } = segment
-        {
-            bytes = bytes.saturating_add(name.len());
-        }
-    }
+        .saturating_mul(std::mem::size_of::<CheckedNodePathSegment>());
     meter.reserve(bytes)?;
     Ok(resolve_id(wire, keys))
 }
@@ -1041,7 +1034,6 @@ fn rebuild_keys_with_failure<'a>(
         for segment in &source.path {
             path.push(match segment {
                 CheckedNodePathSegment::Name(name) => {
-                    read_charge::charge(budget, at, name.len() as u128)?;
                     CheckedNodePathSegment::Name(Arc::clone(name))
                 }
                 CheckedNodePathSegment::Node(key) => CheckedNodePathSegment::Node(Arc::clone(key)),
@@ -1057,7 +1049,6 @@ fn rebuild_keys_with_failure<'a>(
                 }
             });
         }
-        read_charge::charge(budget, at, source.package.len() as u128)?;
         let package = Arc::clone(&source.package);
         keys[node] = Some(read_charge::new_arc(
             budget,
@@ -1524,20 +1515,18 @@ pub(super) fn resolve_slots(
     let rows = &graph.operand_rows;
     for (position, ((node, row), body)) in graph.nodes.iter_mut().zip(rows).zip(bodies).enumerate()
     {
-        let row_site = Site::new(PackageReadStage::WireChecks, position, "owner_schema");
-        let mut to_index = |id: &mut super::CheckedNodeId| {
-            resolve_id_operand_slots(id, row, |package| {
-                read_charge::charge(budget, row_site, package.len() as u128)?;
-                Ok(crate::checked_package::shared::intern_checked_package_string(package))
-            })
+        let to_index = |id: &mut super::CheckedNodeId| {
+            let Ok(()) = resolve_id_operand_slots(id, row, |package| {
+                Ok::<_, std::convert::Infallible>(Arc::clone(package))
+            });
         };
-        to_index(&mut node.node_id)?;
-        to_index(&mut node.semantic_type)?;
+        to_index(&mut node.node_id);
+        to_index(&mut node.semantic_type);
         for id in &mut node.dependencies {
-            to_index(id)?;
+            to_index(id);
         }
         if let Some(id) = node.owner_model.as_mut() {
-            to_index(id)?;
+            to_index(id);
         }
         // Walk the document-backed body with the same charged worklist the
         // slot rewrite used. IDs stay in the shared document and resolve
@@ -1549,11 +1538,11 @@ pub(super) fn resolve_slots(
 }
 
 /// Rewrites operand-slot path segments through the holder's row. The caller
-/// supplies the dependency-package clone operation so it can charge first.
+/// supplies the dependency-package copy, which shares the row's string.
 pub(super) fn resolve_id_operand_slots<E>(
     id: &mut super::CheckedNodeId,
     row: &[CheckedOperandEntry],
-    mut dependency_package: impl FnMut(&str) -> Result<Arc<str>, E>,
+    mut dependency_package: impl FnMut(&Arc<str>) -> Result<Arc<str>, E>,
 ) -> Result<(), E> {
     for segment in &mut id.path {
         if let Some(resolved) = resolve_operand_segment(segment, row, &mut dependency_package)? {
@@ -1568,7 +1557,7 @@ pub(super) fn resolve_id_operand_slots<E>(
 pub(super) fn resolve_operand_segment<E>(
     segment: &CheckedNodePathSegment,
     row: &[CheckedOperandEntry],
-    mut dependency_package: impl FnMut(&str) -> Result<Arc<str>, E>,
+    mut dependency_package: impl FnMut(&Arc<str>) -> Result<Arc<str>, E>,
 ) -> Result<Option<CheckedNodePathSegment>, E> {
     let CheckedNodePathSegment::Operand(slot) = segment else {
         return Ok(None);

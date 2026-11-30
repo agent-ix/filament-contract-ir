@@ -1781,23 +1781,7 @@ impl<'w, 'b> Budget<'w, 'b> {
         id: &CheckedNodeId,
         form: &'static str,
     ) -> Result<CheckedNodeId, ValidationFailure> {
-        let bytes = id
-            .package
-            .len()
-            .saturating_add(
-                id.path
-                    .len()
-                    .saturating_mul(std::mem::size_of::<CheckedNodePathSegment>()),
-            )
-            .saturating_add(
-                id.path
-                    .iter()
-                    .map(|part| match part {
-                        CheckedNodePathSegment::Name(text) => text.len(),
-                        _ => 0,
-                    })
-                    .sum::<usize>(),
-            );
+        let bytes = node_id_bytes(id);
         self.request(bytes, form)?;
         Ok(id.clone())
     }
@@ -1812,17 +1796,17 @@ impl<'w, 'b> Budget<'w, 'b> {
         Ok(Box::from(text))
     }
 
-    /// A shared copy of `text`, requested first and interned for this package read.
+    /// A shared copy of `text`, requested first.
     pub(super) fn shared_text(
         &mut self,
         text: &str,
         form: &'static str,
     ) -> Result<std::sync::Arc<str>, ValidationFailure> {
         self.request(
-            text.len() + crate::checked_package::shared::ARC_STR_HEADER,
+            crate::checked_package::shared::arc_str_bytes(text.len()),
             form,
         )?;
-        Ok(crate::checked_package::shared::intern_checked_package_string(text))
+        Ok(std::sync::Arc::from(text))
     }
 }
 

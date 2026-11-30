@@ -2903,9 +2903,7 @@ pub(super) fn retain_frames(
 fn resolve_holder_id(id: CheckedNodeId, row: &[CheckedOperandEntry]) -> CheckedNodeId {
     let mut resolved = id;
     let result = super::node_index::resolve_id_operand_slots(&mut resolved, row, |package| {
-        Ok::<_, std::convert::Infallible>(
-            crate::checked_package::shared::intern_checked_package_string(package),
-        )
+        Ok::<_, std::convert::Infallible>(std::sync::Arc::clone(package))
     });
     match result {
         Ok(()) => resolved,

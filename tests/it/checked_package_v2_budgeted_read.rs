@@ -604,34 +604,34 @@ fn the_shared_reader_orders_first_faults_on_the_v2_envelope() {
     assert_eq!(refused(br#"{"b":1,"a":2}"#), (Code::NoncanonicalWire, None));
 }
 
-/// The exact reader's counting pass finds syntax faults before it reserves the
-/// document lists, even when the growing reader would spend the same budget
-/// while retaining a long string.
+/// The exact reader's counting pass finds a syntax fault before it reserves a
+/// document list, so an unterminated string costs the same read storage
+/// whatever its length. A reader that grows its text list while it reads
+/// charges more for the longer string and fails this.
 #[trace("TC-472", "FR-038-AC-648")]
 #[test]
-fn exact_reader_reports_an_unterminated_long_string_before_arena_reservation() {
+fn an_unterminated_string_is_refused_at_a_charge_independent_of_its_length() {
     use filament_contract_model::CheckedPackageRefusalCode as Code;
 
-    let bytes = format!("\"{}", "x".repeat(16_384));
-    let mut ample = storage_budget(u64::MAX);
-    let expected = match read_bytes(bytes.as_bytes(), &mut ample) {
-        CheckedPackageV2BudgetedReadResult::Refused(refusal) => refusal,
-        other => panic!("pass 1 finds malformed JSON before arena reservations: {other:?}"),
+    // The refusal and charge of an unterminated string of `length` bytes,
+    // under `limit` bytes of read storage.
+    let refused = |length: usize, limit: u64| {
+        let bytes = format!("\"{}", "x".repeat(length));
+        let mut budget = storage_budget(limit);
+        let refusal = match read_bytes(bytes.as_bytes(), &mut budget) {
+            CheckedPackageV2BudgetedReadResult::Refused(refusal) => refusal,
+            other => panic!("{length}: pass 1 refuses before any list: {other:?}"),
+        };
+        assert_eq!(refusal.code, Code::MalformedWire, "{length}");
+        assert_eq!(refusal.loci[0].path, None, "{length}");
+        assert_eq!(budget.first_unpaid_read_storage(), None, "{length}");
+        budget.read_storage_consumed()
     };
-    assert_eq!(expected.code, Code::MalformedWire);
-    assert_eq!(expected.loci[0].path, None);
 
-    // The exact reader needs only the shared operation catalog and the
-    // refusal diagnostic; the growing reader's string reservation exceeds
-    // this measured allowance before it reaches the same syntax fault.
-    let required = ample.read_storage_consumed();
-    let mut exact = storage_budget(required);
-    let refusal = match read_bytes(bytes.as_bytes(), &mut exact) {
-        CheckedPackageV2BudgetedReadResult::Refused(refusal) => refusal,
-        other => panic!("exact measured allowance admits the malformed refusal: {other:?}"),
-    };
-    assert_eq!(refusal.code, Code::MalformedWire);
-    assert_eq!(refusal.loci[0].path, None);
-    assert_eq!(exact.read_storage_consumed(), required);
-    assert_eq!(exact.first_unpaid_read_storage(), None);
+    // One byte of string: the operation-catalog read and the diagnostic.
+    let baseline = refused(1, u64::MAX);
+    for length in [16_384, 262_144] {
+        assert_eq!(refused(length, u64::MAX), baseline, "{length}");
+        assert_eq!(refused(length, baseline), baseline, "{length}");
+    }
 }

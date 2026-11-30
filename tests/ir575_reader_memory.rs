@@ -31,14 +31,14 @@ fn generous_limits(nodes: usize) -> CheckedPackageReadLimits {
 
 /// Generate the AC-214 fixture in a process separate from every measured read.
 /// Set `IR575_FIXTURE_PATH` to the owned temporary output path. Ignored so a
-/// routine suite never generates a 177 MB document.
+/// routine suite never generates a 77.6 MB document.
 #[trace("TC-048", "FR-038-AC-214")]
 #[test]
 #[ignore]
 fn tc_048_ir575_generate_reader_peak_fixture() {
     let path = std::env::var("IR575_FIXTURE_PATH").expect("IR575_FIXTURE_PATH");
     let (bytes, _) = v2_reference_chain(100_000);
-    assert_eq!(bytes.len(), 176_923_194, "fixed AC-214 fixture identity");
+    assert_eq!(bytes.len(), 77_560_862, "fixed AC-214 fixture identity");
     std::fs::write(&path, &bytes).expect("write fixture");
     eprintln!("fixture_bytes={} path={path}", bytes.len());
 }
@@ -67,7 +67,7 @@ fn tc_048_ir575_reader_only_peak() {
     assert_eq!(std::env::consts::ARCH, "x86_64");
     let path = std::env::var("IR575_FIXTURE_PATH").expect("IR575_FIXTURE_PATH");
     let bytes = std::fs::read(&path).expect("read prebuilt fixture");
-    assert_eq!(bytes.len(), 176_923_194, "fixed AC-214 fixture identity");
+    assert_eq!(bytes.len(), 77_560_862, "fixed AC-214 fixture identity");
     let base = v2_all_families();
     let evidence = evidence_for(&base);
     let total = 100_000
@@ -75,7 +75,7 @@ fn tc_048_ir575_reader_only_peak() {
             .as_array()
             .expect("nodes")
             .len();
-    assert_eq!(total, 100_022);
+    assert_eq!(total, 100_026);
     drop(base);
 
     let (baseline_rss, baseline_hwm) = proc_memory_kib();

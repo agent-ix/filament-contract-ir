@@ -171,15 +171,21 @@ impl<'de> Deserialize<'de> for WireNodeId {
 #[serde(deny_unknown_fields)]
 struct BorrowedNode {
     node_id: WireNodeId,
+    #[serde(deserialize_with = "crate::checked_package::shared::deserialize_arc_str")]
     schema_version: Arc<str>,
+    #[serde(deserialize_with = "crate::checked_package::shared::deserialize_arc_str")]
     node_tag: Arc<str>,
+    #[serde(deserialize_with = "crate::checked_package::shared::deserialize_arc_str")]
     semantic_form: Arc<str>,
     semantic_type: WireNodeId,
     #[serde(deserialize_with = "super::document_de::exact_vec")]
     dependencies: Vec<WireNodeId>,
     #[serde(deserialize_with = "super::document_de::exact_vec")]
     occurrences: Vec<CheckedOccurrence>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "crate::checked_package::shared::deserialize_optional_arc_str"
+    )]
     recursion_group: Option<Arc<str>>,
     #[serde(default, deserialize_with = "present_nullable")]
     declaration: Option<Option<CheckedDeclaration>>,

@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `CheckedJson`: an owned handle to one value of a
-//! `quire_canonical::Document`, detached to its own subtree bytes after
-//! package admission.
+//! `CheckedJson`: an owned handle to one value of a shared
+//! `quire_canonical::Document`.
 //!
 //! The strict read builds every handle from the one package document it
 //! retains, so a literal's value and a diagnostic's details are not copied
-//! into a tree. Implements: FR-038 "The `CheckedJson` payload type".
+//! into a tree. At the end of admission the retained payloads are extracted
+//! into one document holding only their subtrees, so the package document is
+//! dropped. Implements: FR-038 "The `CheckedJson` payload type".
 
-use super::read_charge::{ReadStorage, Site};
+use super::read_charge;
+use super::NativeJoinBudget;
 use crate::checked_package::common::ValidationFailure;
+use ix_trace_rs::implements;
 use quire_canonical::{
     Document, Encode, Error as CanonicalError, Items, Limits, Members, Node, NodeId, NodeRef,
-    ReadError, Sink, Writer,
+    ReadError, Reservation, Sink, Writer,
 };
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -58,101 +61,74 @@ impl fmt::Display for CheckedJsonError {
 
 impl std::error::Error for CheckedJsonError {}
 
-/// A cheap-to-clone handle to one JSON value.
+/// A cheap-to-clone handle to one JSON value of a shared document.
 ///
 /// Two handles are equal when their values have equal canonical encodings,
-/// whatever document or node they name. Admission-time handles borrow the
-/// package document; retained handles are detached to subtree bytes and parse
-/// a small document only when an accessor needs one.
+/// whatever document or node they name.
 #[derive(Clone)]
 pub struct CheckedJson {
-    storage: Arc<JsonStorage>,
+    document: Arc<Document>,
     node: NodeId,
 }
 
-enum JsonStorage {
-    Shared(Arc<Document>),
-    Compact {
-        bytes: Box<[u8]>,
-        document: std::sync::OnceLock<Arc<Document>>,
-    },
-}
+/// Visits one retained handle, with the budget the visit charges.
+pub(super) type PayloadVisit<'v> =
+    dyn FnMut(&mut NativeJoinBudget, &mut CheckedJson) -> Result<(), ValidationFailure> + 'v;
 
-/// Writes the value's JSON text: each number as it was written, each string and
-/// name re-escaped. The walk keeps its own work stack, which `reserve` is asked
-/// for before every growth (a scalar needs none), so the read can charge it.
-/// Called once to count and once to write.
-fn write_lexical_subtree<W: std::io::Write>(
-    root: NodeRef<'_>,
-    out: &mut W,
-    reserve: &mut dyn FnMut(usize) -> Result<(), ()>,
-) -> Result<(), ()> {
-    enum Task<'a> {
-        Value(NodeRef<'a>),
-        Items(Items<'a>, bool),
-        Members(Members<'a>, bool),
-    }
-    fn put<'a>(
-        stack: &mut Vec<Task<'a>>,
-        task: Task<'a>,
-        reserve: &mut dyn FnMut(usize) -> Result<(), ()>,
-    ) -> Result<(), ()> {
-        if stack.len() == stack.capacity() {
-            let target = stack.capacity().saturating_mul(2).max(4);
-            reserve(target.saturating_mul(std::mem::size_of::<Task<'a>>()))?;
-            stack
-                .try_reserve_exact(target - stack.len())
-                .map_err(|_| ())?;
+/// Copies the subtrees the retained handles name out of `source` into one
+/// document holding only them, and rebinds every handle to its copy, so
+/// `source` can be dropped. No later access parses or allocates.
+///
+/// `walk` visits every retained handle, in the same order each time it is
+/// called. The root list, the copy and its shared handle are each charged
+/// before they are requested.
+#[implements("FR-038-AC-649")]
+pub(super) fn detach_payloads(
+    source: &Arc<Document>,
+    budget: &mut NativeJoinBudget,
+    site: read_charge::Site,
+    walk: &mut dyn FnMut(
+        &mut NativeJoinBudget,
+        &mut PayloadVisit<'_>,
+    ) -> Result<(), ValidationFailure>,
+) -> Result<(), ValidationFailure> {
+    let mut roots: Vec<NodeId> = Vec::new();
+    walk(budget, &mut |budget, handle| {
+        if Arc::ptr_eq(&handle.document, source) {
+            read_charge::push(budget, site, &mut roots, handle.node)?;
         }
-        stack.push(task);
         Ok(())
+    })?;
+    if roots.is_empty() {
+        return Ok(());
     }
-    let io = |result: std::io::Result<()>| result.map_err(|_| ());
-    let json = |result: serde_json::Result<()>| result.map_err(|_| ());
-    let mut stack: Vec<Task<'_>> = Vec::new();
-    put(&mut stack, Task::Value(root), reserve)?;
-    while let Some(task) = stack.pop() {
-        match task {
-            Task::Value(node) => match node.node() {
-                Node::Null => io(out.write_all(b"null"))?,
-                Node::Bool(false) => io(out.write_all(b"false"))?,
-                Node::Bool(true) => io(out.write_all(b"true"))?,
-                Node::Number(number) => io(out.write_all(number.text().as_bytes()))?,
-                Node::String(text) => json(serde_json::to_writer(&mut *out, text))?,
-                Node::Array(items) => {
-                    io(out.write_all(b"["))?;
-                    put(&mut stack, Task::Items(items, true), reserve)?;
-                }
-                Node::Object(members) => {
-                    io(out.write_all(b"{"))?;
-                    put(&mut stack, Task::Members(members, true), reserve)?;
-                }
-            },
-            Task::Items(mut items, first) => match items.next() {
-                Some(item) => {
-                    if !first {
-                        io(out.write_all(b","))?;
-                    }
-                    put(&mut stack, Task::Items(items, false), reserve)?;
-                    put(&mut stack, Task::Value(item), reserve)?;
-                }
-                None => io(out.write_all(b"]"))?,
-            },
-            Task::Members(mut members, first) => match members.next() {
-                Some((name, value)) => {
-                    if !first {
-                        io(out.write_all(b","))?;
-                    }
-                    json(serde_json::to_writer(&mut *out, name))?;
-                    io(out.write_all(b":"))?;
-                    put(&mut stack, Task::Members(members, false), reserve)?;
-                    put(&mut stack, Task::Value(value), reserve)?;
-                }
-                None => io(out.write_all(b"}"))?,
-            },
+    struct Paid<'b>(&'b mut NativeJoinBudget);
+    impl Reservation for Paid<'_> {
+        fn reserve(&mut self, bytes: usize) -> Result<(), quire_canonical::ReservationDenied> {
+            if self.0.charge_read_storage(bytes as u128) {
+                Ok(())
+            } else {
+                Err(quire_canonical::ReservationDenied)
+            }
         }
     }
-    Ok(())
+    budget.set_active_locus(Some(site.locus()));
+    // The ids are the source's own, so the one failure left is a refused or
+    // failed request.
+    let (copy, copies) = source
+        .extract_with_reservation(&roots, &mut Paid(budget))
+        .map_err(|_| super::budgeted_read::denial(budget))?;
+    let copy = read_charge::new_arc(budget, site, copy)?;
+    let mut copies = copies.into_iter();
+    walk(budget, &mut |_, handle| {
+        if Arc::ptr_eq(&handle.document, source) {
+            if let Some(node) = copies.next() {
+                handle.document = Arc::clone(&copy);
+                handle.node = node;
+            }
+        }
+        Ok(())
+    })
 }
 
 /// An outer semantic-node body retained only while admission validators read
@@ -192,80 +168,13 @@ impl<'de> Deserialize<'de> for RootBodyHandle {
 impl CheckedJson {
     /// The document this handle names a value of.
     pub(in crate::checked_package) fn document(&self) -> &Arc<Document> {
-        match self.storage.as_ref() {
-            JsonStorage::Shared(document) => document,
-            JsonStorage::Compact { bytes, document } => document.get_or_init(|| {
-                // `Compact` storage is built only by `detach_from_source`, from the
-                // lexical text of a node of a document the reader accepted (the
-                // same numbers, strings re-escaped, no deeper), so it reads back;
-                // no package content reaches this failure.
-                let read = quire_canonical::read(bytes, u64::MAX);
-                debug_assert!(
-                    read.is_ok(),
-                    "compact JSON bytes are a subtree of an accepted document"
-                );
-                Arc::new(read.expect("compact JSON bytes are a subtree of an accepted document"))
-            }),
-        }
+        &self.document
     }
 
-    /// A shared-document handle, used by the read while validators still need
-    /// to borrow the package document.
+    /// The handle for `node` of `document`. Used by the read, which builds
+    /// each handle from the package document it retains.
     pub(in crate::checked_package) fn new(document: Arc<Document>, node: NodeId) -> Self {
-        Self {
-            storage: Arc::new(JsonStorage::Shared(document)),
-            node,
-        }
-    }
-
-    /// Replaces the borrow of the package document with a copy of this value's
-    /// own bytes, so the document can be dropped.
-    ///
-    /// The copy, and the handle that holds it, are charged to `sink` before they
-    /// are built. The handles that reach this call name disjoint subtrees of the
-    /// one package document (a literal's value, an operation record's member, a
-    /// malformed record, a diagnostic detail; none contains another), so the
-    /// copies sum to at most the document's bytes. Cloned handles share one copy.
-    pub(super) fn detach_from_source(
-        &mut self,
-        sink: &mut dyn ReadStorage,
-        site: Site,
-    ) -> Result<(), ValidationFailure> {
-        let JsonStorage::Shared(document) = self.storage.as_ref() else {
-            return Ok(());
-        };
-        let root_id = document.root().id();
-        let subtree = document.node(self.node).unwrap_or_else(|| document.root());
-        struct Count(usize);
-        impl std::io::Write for Count {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0 = self.0.saturating_add(bytes.len());
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut count = Count(0);
-        let mut paid = |bytes: usize| sink.reserve(bytes as u128, site).map_err(|_| ());
-        write_lexical_subtree(subtree, &mut count, &mut paid).map_err(|()| sink.denial())?;
-        let held = count
-            .0
-            .saturating_add(std::mem::size_of::<JsonStorage>() + 2 * std::mem::size_of::<usize>());
-        sink.reserve(held as u128, site)
-            .map_err(|_| sink.denial())?;
-        let mut bytes = Vec::with_capacity(count.0);
-        write_lexical_subtree(subtree, &mut bytes, &mut |bytes| {
-            sink.reserve(bytes as u128, site).map_err(|_| ())
-        })
-        .map_err(|()| sink.denial())?;
-        let bytes = bytes.into_boxed_slice();
-        self.node = root_id;
-        self.storage = Arc::new(JsonStorage::Compact {
-            bytes,
-            document: std::sync::OnceLock::new(),
-        });
-        Ok(())
+        Self { document, node }
     }
 
     pub(super) fn root_body(document: Arc<Document>, node: NodeId) -> RootBodyHandle {
@@ -345,12 +254,9 @@ impl CheckedJson {
     pub fn node(&self) -> NodeRef<'_> {
         // The id was produced by this document; the fallback keeps a handle
         // total without a panic path.
-        match self.storage.as_ref() {
-            JsonStorage::Shared(document) => {
-                document.node(self.node).unwrap_or_else(|| document.root())
-            }
-            JsonStorage::Compact { .. } => self.document().root(),
-        }
+        self.document
+            .node(self.node)
+            .unwrap_or_else(|| self.document.root())
     }
 
     /// The string the value is, borrowed from the document.
@@ -839,6 +745,63 @@ mod tests {
     use ix_trace_rs::trace;
     use serde_json::json;
 
+    /// Admission keeps only the payloads: the copy holds none of the rest of
+    /// the package document, which is released, every request of the copy is
+    /// charged, and reading a retained payload afterwards allocates nothing.
+    #[trace("TC-472", "FR-038-AC-649")]
+    #[test]
+    fn retained_payloads_are_copied_once_and_the_package_document_is_released() {
+        let package = serde_json::to_vec(&json!({
+            "graph": vec!["unretained"; 1_000],
+            "payloads": [{"k": [1, "two"]}, "three"],
+        }))
+        .expect("package bytes");
+        let source = Arc::new(quire_canonical::read(&package, u64::MAX).expect("document"));
+        let payloads = source.root().get("payloads").expect("payloads");
+        let Node::Array(items) = payloads.node() else {
+            panic!("payloads is an array");
+        };
+        let mut handles: Vec<_> = items
+            .map(|item| CheckedJson::new(Arc::clone(&source), item.id()))
+            .collect();
+        let site = read_charge::Site::new(crate::PackageReadStage::Retained, 0, "json_payload");
+        let detach = |handles: &mut [CheckedJson], budget: &mut NativeJoinBudget| {
+            detach_payloads(&source, budget, site, &mut |budget, visit| {
+                handles
+                    .iter_mut()
+                    .try_for_each(|handle| visit(budget, handle))
+            })
+        };
+
+        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut detached = handles.clone();
+        let mut outcome = None;
+        let allocated =
+            allocation_counter::measure(|| outcome = Some(detach(&mut detached, &mut budget)));
+        outcome.expect("ran").expect("detaches");
+        let required = budget.read_storage_consumed();
+        assert_eq!(allocated.bytes_total, required);
+
+        let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required - 1);
+        assert!(matches!(
+            detach(&mut handles, &mut short),
+            Err(ValidationFailure::Budget(_))
+        ));
+        assert!(short.first_unpaid_read_storage().is_some());
+        drop(handles);
+
+        assert!(Arc::ptr_eq(&detached[0].document, &detached[1].document));
+        assert!(detached[0].document.retained_bytes() < source.retained_bytes() / 10);
+        assert_eq!(Arc::strong_count(&source), 1, "no handle keeps the package");
+        drop(source);
+        let read = allocation_counter::measure(|| {
+            let member = detached[0].node().get("k").expect("member");
+            assert!(matches!(member.node(), Node::Array(items) if items.len() == 2));
+            assert!(matches!(detached[1].node().node(), Node::String("three")));
+        });
+        assert_eq!(read.count_total, 0);
+    }
+
     #[trace("TC-048", "FR-038-AC-79", "FR-038-AC-514")]
     #[test]
     fn serializable_payload_refuses_large_integers_before_binary64_rounding() {
@@ -909,12 +872,15 @@ mod tests {
         };
         assert_eq!(value.number_text(), Some("9007199254740993"));
         assert_eq!(value.as_u64(), Some(9_007_199_254_740_993));
-        value
-            .detach_from_source(
-                &mut crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX),
-                Site::new(crate::PackageReadStage::Retained, 0, "json_payload"),
-            )
-            .expect("an unlimited budget pays");
+        let source = Arc::clone(value.document());
+        detach_payloads(
+            &source,
+            &mut crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX),
+            read_charge::Site::new(crate::PackageReadStage::Retained, 0, "json_payload"),
+            &mut |budget, visit| visit(budget, &mut value),
+        )
+        .expect("an unlimited budget pays");
+        assert!(!Arc::ptr_eq(&source, value.document()));
         assert_eq!(value.number_text(), Some("9007199254740993"));
         assert_eq!(value.as_u64(), Some(9_007_199_254_740_993));
         assert!(matches!(
