@@ -35,6 +35,8 @@
 //! `CheckedOccurrenceRole`) are already enums on the wire type and are not
 //! repeated here.
 
+use ix_trace_rs::implements;
+
 /// Declares one closed wire vocabulary: the enum, its exhaustive wire
 /// mapping, and every member in schema order.
 macro_rules! closed_vocabulary {
@@ -344,6 +346,7 @@ closed_vocabulary! {
 
 closed_vocabulary! {
     /// The closed V2 lock selection role.
+    #[implements("FR-038-AC-653")]
     pub CheckedSelectionRole {
         Language => "language",
         Edition => "edition",
@@ -351,6 +354,7 @@ closed_vocabulary! {
         BindingContract => "binding_contract",
         TemporalProfile => "temporal_profile",
         ProtocolProfile => "protocol_profile",
+        AssuranceProfile => "assurance_profile",
     }
 }
 
