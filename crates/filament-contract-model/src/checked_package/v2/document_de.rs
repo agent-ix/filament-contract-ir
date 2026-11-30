@@ -1680,4 +1680,53 @@ mod nested_box_storage_tests {
             "abc"
         );
     }
+
+    /// A frame grant's declaration holds the name table's blocks, and its
+    /// dependency operand segment the row's block, for the package name.
+    #[trace("TC-472", "FR-038-AC-651")]
+    #[test]
+    fn a_frame_grants_node_id_shares_the_table_and_row_blocks() {
+        use super::DecodeContext;
+        use crate::checked_package::shared::{
+            CheckedDependencyOperand, CheckedNodePathSegment, CheckedOperandEntry,
+        };
+        use crate::checked_package::v2::CheckedFrameModification;
+        use crate::checked_package::PackageReadStage;
+        use serde::Deserialize;
+
+        let bytes = br#"{"declaration":{"ordinal":0,"package":"own","path":["a",{"operand":0}]},"kind":"relationship"}"#;
+        let document = Arc::new(quire_canonical::read(bytes, u64::MAX).expect("reads"));
+        let shared: Arc<str> = Arc::from("selected/dependency");
+        let row = [CheckedOperandEntry::Dependency(CheckedDependencyOperand {
+            package: Arc::clone(&shared),
+            node: 3,
+        })];
+        let mut budget = NativeJoinBudget::unlimited();
+        let locus =
+            super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "term").locus();
+        let site = super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "name_table");
+        let names = super::super::name_table::NameTable::build(&document, &mut budget, site)
+            .expect("the table builds");
+        let own = names.find("own").expect("the package name is held");
+        let step = names.find("a").expect("the path name is held");
+        budget.set_names(names);
+        let context = DecodeContext::at_locus(&document, &mut budget, locus).with_operand_row(&row);
+        let decoded = CheckedFrameModification::deserialize(context.value_at(document.root()));
+        budget = context.finish();
+        drop(budget);
+        let Ok(CheckedFrameModification::Relationship { declaration }) = decoded else {
+            panic!("decodes a relationship grant: {decoded:?}");
+        };
+        assert!(Arc::ptr_eq(&declaration.package, &own));
+        let Some(CheckedNodePathSegment::Name(name)) = declaration.path.first() else {
+            panic!("the first segment is a name: {declaration:?}");
+        };
+        assert!(Arc::ptr_eq(name, &step));
+        let Some(CheckedNodePathSegment::Dependency { package, node }) = declaration.path.get(1)
+        else {
+            panic!("the slot is a dependency segment: {declaration:?}");
+        };
+        assert_eq!(*node, 3);
+        assert!(Arc::ptr_eq(package, &shared), "the row's block, not a copy");
+    }
 }

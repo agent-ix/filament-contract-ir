@@ -4130,8 +4130,8 @@ impl Encode for CheckedTerm {
 }
 
 /// One frame write grant.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CheckedFrameModification {
     /// A relationship declaration.
     Relationship {
@@ -4147,6 +4147,53 @@ pub enum CheckedFrameModification {
         /// The write scope.
         scope: CheckedFieldScope,
     },
+}
+
+// Read as a plain struct: a derived tagged enum buffers its members, which
+// copies a node ID's names out of the read's shared blocks.
+impl<'de> Deserialize<'de> for CheckedFrameModification {
+    #[implements("FR-038-AC-651")]
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Kind {
+            Relationship,
+            Field,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Grant {
+            kind: Kind,
+            declaration: CheckedNodeId,
+            #[serde(default, deserialize_with = "present")]
+            name: Option<Box<str>>,
+            #[serde(default, deserialize_with = "present")]
+            scope: Option<CheckedFieldScope>,
+        }
+        // A member that is written holds a value: `null` is refused.
+        fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+            deserializer: D,
+        ) -> Result<Option<T>, D::Error> {
+            T::deserialize(deserializer).map(Some)
+        }
+        let Grant {
+            kind,
+            declaration,
+            name,
+            scope,
+        } = Grant::deserialize(deserializer)?;
+        match (kind, name, scope) {
+            (Kind::Relationship, None, None) => Ok(Self::Relationship { declaration }),
+            (Kind::Field, Some(name), Some(scope)) => Ok(Self::Field {
+                declaration,
+                name,
+                scope,
+            }),
+            _ => Err(serde::de::Error::custom(
+                "frame grant members do not match its kind",
+            )),
+        }
+    }
 }
 
 /// The scope of one frame field grant.
