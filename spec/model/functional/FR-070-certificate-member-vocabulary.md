@@ -31,7 +31,11 @@ FR-331-AC-46. Its
 closure is computed from `$defs.ProbabilityCertificate` and
 `$defs.ZoneCertificate` and their certificate-owned definitions:
 `CertificateIdentity`, `DbmBound`, `ComponentReason`, `RefinementPart`, and
-`ProbabilityProductKey`. Shared value definitions and the nested
+`ProbabilityProductKey`, `LegacyProbabilityCertificate`,
+`DelayLongRunCertificate`, `DelayLongRunObjective`, `DelayLongRunRealization`,
+`DelayLongRunAnchor`, `DelayLongRunValueRow`, `DelayLongRunPolicyRow`,
+`DelayLongRunAction`, `DelayLongRunPostState`, and `DelayLongRunRawKey`.
+Shared value definitions and the nested
 `TaskProductCertificate` evidence schema do not contribute member names,
 as FR-331's Certificate member row specifies.
 
