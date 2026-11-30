@@ -39,25 +39,26 @@ fn certificate_properties(
     let object = schema
         .as_object()
         .ok_or("certificate schema node must be an object")?;
-    if !object.is_empty() && ![
-        "$ref",
-        "properties",
-        "items",
-        "prefixItems",
-        "oneOf",
-        "anyOf",
-        "allOf",
-        "if",
-        "then",
-        "else",
-        "not",
-        "type",
-        "const",
-        "enum",
-        "required",
-    ]
-    .iter()
-    .any(|keyword| object.contains_key(*keyword))
+    if !object.is_empty()
+        && ![
+            "$ref",
+            "properties",
+            "items",
+            "prefixItems",
+            "oneOf",
+            "anyOf",
+            "allOf",
+            "if",
+            "then",
+            "else",
+            "not",
+            "type",
+            "const",
+            "enum",
+            "required",
+        ]
+        .iter()
+        .any(|keyword| object.contains_key(*keyword))
     {
         return Err("certificate schema node has no schema keyword".into());
     }
@@ -239,7 +240,10 @@ fn certificate_property_walks_closed_tuples_and_unconstrained_slots() {
     let mut names = BTreeSet::new();
     certificate_properties(&schema, &serde_json::Map::new(), &mut names)
         .expect("closed tuple and boolean schemas are supported");
-    assert_eq!(names, BTreeSet::from(["anchor".to_owned(), "policy".to_owned()]));
+    assert_eq!(
+        names,
+        BTreeSet::from(["anchor".to_owned(), "policy".to_owned()])
+    );
 }
 
 #[trace("FR-070-AC-1", "FR-070-AC-4", "FR-331-AC-46")]
@@ -272,7 +276,9 @@ fn typed_certificate_members_transport_published_malformed_rejections() {
             .iter()
             .copied()
             .find(|member| member.as_str() == name)
-            .unwrap_or_else(|| panic!("published rejection member {name} has no typed representation"));
+            .unwrap_or_else(|| {
+                panic!("published rejection member {name} has no typed representation")
+            });
         // Locus serialization belongs to the consumer; the model supplies its spelling.
         let wire = serde_json::to_vec(&json!({
             "type": "certificate-rejected",
@@ -281,13 +287,27 @@ fn typed_certificate_members_transport_published_malformed_rejections() {
         }))
         .expect("certificate rejection encodes");
         let decoded: Value = serde_json::from_slice(&wire).expect("certificate rejection decodes");
-        assert_eq!(decoded["at"]["member"], name, "typed spelling changed in transport");
-        assert!(validator.is_valid(&decoded), "schema refused typed rejection at {name}");
+        assert_eq!(
+            decoded["at"]["member"], name,
+            "typed spelling changed in transport"
+        );
+        assert!(
+            validator.is_valid(&decoded),
+            "schema refused typed rejection at {name}"
+        );
     }
 
-    for name in ["initial", "initials[0]", "position", "refinement_name", "refinement.node"] {
+    for name in [
+        "initial",
+        "initials[0]",
+        "position",
+        "refinement_name",
+        "refinement.node",
+    ] {
         assert!(
-            CertificateMember::ALL.iter().all(|member| member.as_str() != name),
+            CertificateMember::ALL
+                .iter()
+                .all(|member| member.as_str() != name),
             "non-member {name} has a typed representation"
         );
         assert!(
