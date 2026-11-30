@@ -429,6 +429,7 @@ pub(super) fn check_wire(
 /// predicate expression"): one `parts` binding, each part a `predicate`
 /// reference followed by bare references, and no declaration. A body defect
 /// refuses at the node's `body`.
+#[implements("FR-038-AC-648")]
 pub(super) fn check_clock_predicate_wire(
     node: &CheckedSemanticNodeV2,
     position: usize,
@@ -931,6 +932,7 @@ use super::{
     StateForm, TemporalForm, TemporalProfile, ValueForm, WorkMeter,
 };
 use crate::checked_package::shared::CheckedPackageRefusalCause;
+use ix_trace_rs::implements;
 use std::cmp::Ordering;
 
 fn typed_members(term: &CheckedTerm) -> &[CheckedTerm] {
@@ -2451,6 +2453,7 @@ fn quantity_key<'g>(
 /// source regions therefore cannot decide the order of a shared term.
 /// `active` marks the positions on the current reference path, all clear on
 /// entry and on return.
+#[implements("FR-038-AC-650")]
 fn term_key<'g>(
     graph: &Graph<'g>,
     term: Option<&'g CheckedTerm>,
@@ -3188,6 +3191,7 @@ fn not_above(meter: &mut WorkMeter, at: Path) -> ValidationFailure {
 /// is not itself a `clock_predicate`, `clock_constraint` targets, and strictly
 /// ascending constraints and parts (FSpec FR-475-AC-7, FR-322-AC-556). Returns
 /// the constraints the parts name, in id order.
+#[implements("FR-038-AC-649", "FR-038-AC-650")]
 fn check_clock_predicates<'g>(
     graph: &Graph<'g>,
     meter: &mut WorkMeter,
@@ -3607,6 +3611,7 @@ impl super::CheckedPackageV2 {
 }
 
 /// Join the retained timed roots, members and local typed targets in structural ID order.
+#[implements("FR-038-AC-651")]
 #[ix_trace_rs::string_edge]
 pub(super) fn validate_models<'a>(
     nodes: &'a [CheckedSemanticNodeV2],
