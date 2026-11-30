@@ -518,6 +518,10 @@ struct Storage<'x, 'm, 'b> {
 }
 
 impl ReadStorage for Storage<'_, '_, '_> {
+    fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
+        ReadStorage::known_name(&**self.shared.meter.borrow(), text)
+    }
+
     fn reserve(&mut self, bytes: u128, _site: ReadSite) -> Result<(), ReadDenied> {
         let site = Site::new(self.stage, self.index, FORM, Position::Trail(self.at));
         let mut meter = self.shared.meter.borrow_mut();

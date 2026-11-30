@@ -14,6 +14,7 @@ use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::JsonPointer;
 use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment};
+use ix_trace_rs::implements;
 use std::cell::{RefCell, RefMut};
 use std::sync::Arc;
 
@@ -83,9 +84,34 @@ pub(in crate::checked_package) trait ReadStorage {
 
     /// The stop that ends the read after this sink refused a request.
     fn denial(&self) -> ValidationFailure;
+
+    /// The read's shared block holding `text`, when it has one.
+    fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>>;
+}
+
+/// A shared copy of `text`: the read's own block when its name table holds the
+/// text, which requests nothing, else one new block charged first.
+#[implements("FR-038-AC-651")]
+pub(super) fn shared_text<S: ReadStorage + ?Sized>(
+    sink: &mut S,
+    site: Site,
+    text: &str,
+) -> Result<std::sync::Arc<str>, Denied> {
+    if let Some(shared) = sink.known_name(text) {
+        return Ok(shared);
+    }
+    sink.reserve(
+        crate::checked_package::shared::arc_str_bytes(text.len()) as u128,
+        site,
+    )?;
+    Ok(std::sync::Arc::from(text))
 }
 
 impl ReadStorage for NativeJoinBudget {
+    fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
+        NativeJoinBudget::known_name(self, text)
+    }
+
     fn reserve(&mut self, bytes: u128, site: Site) -> Result<(), Denied> {
         self.set_active_locus(Some(site.locus()));
         if self.charge_read_storage(bytes) {

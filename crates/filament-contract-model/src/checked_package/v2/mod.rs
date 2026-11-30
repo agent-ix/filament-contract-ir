@@ -60,6 +60,7 @@ mod model_occurrence;
 mod model_population_catalog;
 mod model_root;
 mod monitor_plan;
+mod name_table;
 mod native_join_budget;
 mod native_join_storage;
 mod natural;
@@ -1776,6 +1777,13 @@ enum WorkSource<'b> {
 }
 
 impl read_charge::ReadStorage for WorkMeter<'_> {
+    fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
+        match &self.source {
+            WorkSource::Own { .. } => None,
+            WorkSource::Budget(budget) => budget.known_name(text),
+        }
+    }
+
     /// Heap requests charge the caller's budget; a meter with a limit of its
     /// own (lowering, unit tests) holds no read-storage account.
     fn reserve(&mut self, bytes: u128, site: read_charge::Site) -> Result<(), read_charge::Denied> {
@@ -2071,8 +2079,32 @@ impl CheckedPackageV2 {
     }
 
     /// Admits the package from the document `budgeted_read::read_envelope`
-    /// built: the grammar and canonical proof of the package bytes.
+    /// built, the grammar and canonical proof of the package bytes, holding
+    /// the document's name table for exactly the span of the admission.
+    #[implements("FR-038-AC-651")]
     fn admit_document(
+        catalog: operation_catalog::CatalogRef,
+        document: quire_canonical::Document,
+        limits: CheckedPackageReadLimits,
+        evidence: &CheckedPackageEvidence,
+        budget: &mut NativeJoinBudget,
+        opaque_law_definitions: bool,
+        allow_unselected_law_definitions: bool,
+    ) -> Result<Self, ValidationFailure> {
+        let admitted = Self::admit_named_document(
+            catalog,
+            document,
+            limits,
+            evidence,
+            budget,
+            opaque_law_definitions,
+            allow_unselected_law_definitions,
+        );
+        budget.set_names(Default::default());
+        admitted
+    }
+
+    fn admit_named_document(
         catalog: operation_catalog::CatalogRef,
         document: quire_canonical::Document,
         limits: CheckedPackageReadLimits,
@@ -2134,6 +2166,12 @@ impl CheckedPackageV2 {
                 stage_storage::Refusal::new(CheckedPackageRefusalCode::MalformedWire, path),
             ));
         }
+        let names = name_table::NameTable::build(
+            &document,
+            budget,
+            read_charge::Site::new(PackageReadStage::WireDecode, 0, "name_table"),
+        )?;
+        budget.set_names(names);
         let (mut wire, bodies) = intake::decode_borrowed_wire(&document, budget)
             .map_err(|failure| classify_dependency_entry_shape(failure, &document))?;
         intake::check_lossless_source(&document, &wire, budget)?;

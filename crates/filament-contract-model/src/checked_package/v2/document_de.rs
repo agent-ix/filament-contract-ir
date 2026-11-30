@@ -66,6 +66,16 @@ pub(in crate::checked_package) fn take_node_id() -> Option<CheckedNodeId> {
 /// The name under which a shared string announces its one allocation.
 pub(in crate::checked_package) const ARC_STR_TOKEN: &str = "$quire::ArcStr";
 
+thread_local! {
+    static ARC_STR: RefCell<Option<Arc<str>>> = const { RefCell::new(None) };
+}
+
+/// The shared block the deserializer just handed to the `Deserialize` call it
+/// is answering on this thread.
+pub(in crate::checked_package) fn take_arc_str() -> Option<Arc<str>> {
+    ARC_STR.with(|slot| slot.borrow_mut().take())
+}
+
 /// The name under which a boxed value announces its allocation.
 const BOX_TOKEN: &str = "$quire::Box";
 
@@ -572,6 +582,10 @@ struct NodeIdStorage<'c, 'd> {
     context: &'c DecodeContext<'d>,
 }
 impl super::read_charge::ReadStorage for NodeIdStorage<'_, '_> {
+    fn known_name(&self, text: &str) -> Option<Arc<str>> {
+        self.context.budget.borrow().known_name(text)
+    }
+
     fn reserve(
         &mut self,
         bytes: u128,
@@ -803,6 +817,11 @@ impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
         }
         if name == ARC_STR_TOKEN {
             if let Node::String(text) = self.node.node() {
+                let shared = self.context.budget.borrow().known_name(text);
+                if let Some(shared) = shared {
+                    ARC_STR.with(|slot| *slot.borrow_mut() = Some(shared));
+                    return visitor.visit_unit();
+                }
                 self.context
                     .charge(crate::checked_package::shared::arc_str_bytes(text.len()))?;
             }

@@ -35,6 +35,12 @@ where
             Ok(Arc::from(value))
         }
 
+        // The document deserializer's own block for a text it already holds.
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Arc<str>, E> {
+            crate::checked_package::v2::document_de::take_arc_str()
+                .ok_or_else(|| E::custom("missing shared text"))
+        }
+
         fn visit_newtype_struct<D2: serde::Deserializer<'de>>(
             self,
             inner: D2,

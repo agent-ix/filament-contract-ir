@@ -65,6 +65,37 @@ fn budgeted_read_matches_the_unbudgeted_read_and_records_its_deltas() {
     assert_eq!(budget.first_unpaid_read_storage(), None);
 }
 
+/// Node identities of an admitted package that spell one package name hold one
+/// block, as do equal path names.
+#[trace("TC-472", "FR-038-AC-651")]
+#[test]
+fn admitted_node_identities_share_one_block_per_name() {
+    use filament_contract_model::CheckedNodePathSegment as Segment;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    let mut budget = NativeJoinBudget::unlimited();
+    let CheckedPackageV2BudgetedReadResult::Admitted(package) = read_with(&mut budget) else {
+        panic!("the fixture admits under an unlimited budget");
+    };
+    let mut blocks: BTreeMap<String, Arc<str>> = BTreeMap::new();
+    let mut repeats = 0;
+    for node in package.graph().nodes() {
+        let id = node.node_id().into_owned();
+        let names = id.path.iter().filter_map(|segment| match segment {
+            Segment::Name(name) => Some(name),
+            _ => None,
+        });
+        for text in std::iter::once(&id.package).chain(names) {
+            if let Some(first) = blocks.insert(text.to_string(), Arc::clone(text)) {
+                assert!(Arc::ptr_eq(&first, text), "{text} has two blocks");
+                repeats += 1;
+            }
+        }
+    }
+    assert!(repeats > 0, "the fixture repeats a name");
+}
+
 /// One work unit below the requirement stops at the same value the unbudgeted
 /// read reports, as a budget denial.
 #[trace("TC-472", "FR-038-AC-495", "FR-038-AC-510")]

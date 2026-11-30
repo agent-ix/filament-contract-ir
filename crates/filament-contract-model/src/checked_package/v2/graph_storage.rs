@@ -81,6 +81,10 @@ struct MeterSink<'a, 'b> {
 }
 
 impl ReadStorage for MeterSink<'_, '_> {
+    fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
+        ReadStorage::known_name(&*self.meter, text)
+    }
+
     fn reserve(&mut self, bytes: u128, _site: Site) -> Result<(), Denied> {
         self.meter.reserve_as(bytes, None).map_err(|failure| {
             self.failure = Some(failure);

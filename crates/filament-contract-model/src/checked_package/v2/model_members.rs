@@ -1802,6 +1802,9 @@ impl<'w, 'b> Budget<'w, 'b> {
         text: &str,
         form: &'static str,
     ) -> Result<std::sync::Arc<str>, ValidationFailure> {
+        if let Some(shared) = super::read_charge::ReadStorage::known_name(&*self.meter, text) {
+            return Ok(shared);
+        }
         self.request(
             crate::checked_package::shared::arc_str_bytes(text.len()),
             form,
