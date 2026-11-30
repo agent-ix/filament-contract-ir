@@ -5,6 +5,7 @@
 //! source/occurrence records that the current reader and its lowering
 //! pipeline both use unchanged.
 
+use ix_trace_rs::implements;
 use quire_canonical::{Encode, Error as CanonicalError, FixedShape, Sink, Writer};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -2004,6 +2005,7 @@ pub struct CheckedSourceRef {
 }
 
 /// A selected definition-role identity.
+#[implements("FR-038-AC-653")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, FixedShape)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedSelection {

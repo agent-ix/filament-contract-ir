@@ -351,6 +351,7 @@ closed_vocabulary! {
         BindingContract => "binding_contract",
         TemporalProfile => "temporal_profile",
         ProtocolProfile => "protocol_profile",
+        AssuranceProfile => "assurance_profile",
     }
 }
 

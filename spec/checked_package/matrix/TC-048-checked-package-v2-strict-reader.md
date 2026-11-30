@@ -21,6 +21,8 @@ relationships:
     type: verifies
   - target: ix://agent-ix/filament-contract-ir/FR-038-AC-643
     type: verifies
+  - target: ix://agent-ix/filament-contract-ir/FR-038-AC-653
+    type: verifies
   - target: ix://agent-ix/filament-specification/FR-322-AC-551
     type: verifies
   - target: ix://agent-ix/filament-specification/FR-322-AC-552
@@ -560,6 +562,10 @@ The catalogue's `result: member` entries with `member: type_argument` are
 ## Selections bind by name (FR-038-AC-62 through FR-038-AC-64)
 
 Read a package whose lock has exactly `sources`, `edition`, `profile_selections`, `definition_selections`, `required_features` and `dependency_selections`, with every direct dependency selection exactly `{identity}`. Supply each dependency under a matching nonempty package `name` and require admission. Extra `package_id`, `version`, `digest`, `identity_preimage` or model-selection members refuse `unknown_member` at the first extra member; missing or empty required names refuse at the closed-wire stage. A missing package refuses `missing_import`/`missing-selection`, and unequal complete packages under one selected name through a diamond refuse `invalid_package`/`conflicting-definition`.
+
+## Assurance profile selection role (FR-038-AC-653)
+
+Starting from an admitted positive V2 package, add `{definition: {authority: "agent-ix", identity: "filament.assurance.certified/v1"}, role: "assurance_profile"}` to `lock.profile_selections`. Read it through `CheckedPackageV2::read`; require admission and assert that the typed selection retains `CheckedSelectionRole::AssuranceProfile` and the exact definition. Encode the admitted package through the public canonical writer and compare the exact role spelling. Change only the role to an unlisted string and require `malformed_wire` at `/lock/profile_selections/0/role`.
 
 ## Catalog words (FR-038-AC-65, FR-038-AC-67 through FR-038-AC-69, FR-038-AC-519)
 

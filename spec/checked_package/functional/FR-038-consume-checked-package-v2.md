@@ -23,6 +23,8 @@ relationships:
     type: references
   - target: ix://agent-ix/filament-specification/FR-322
     type: references
+  - target: ix://agent-ix/filament-specification/FR-001
+    type: references
   - target: ix://agent-ix/filament-specification/FR-322-AC-385
     type: references
   - target: ix://agent-ix/filament-specification/FR-322-AC-479
@@ -647,6 +649,14 @@ operation member's `kind`, a mode's `kind`) is not one of these enums: the
 body validators read it from the JSON at the wire edge. Admission retains the
 validated body-reference adjacency and term counts for lowering; lowering
 uses those admitted facts rather than parsing a body again for each request.
+
+The V2 lock selection-role vocabulary is exactly `language`, `edition`,
+`profile`, `binding_contract`, `temporal_profile`, `protocol_profile` and
+`assurance_profile`. The final role carries the assurance source-profile
+selection defined by FSpec FR-001 and stored in FR-322's
+`lock.profile_selections`; the public `CheckedSelectionRole` type decodes,
+retains and encodes it as `AssuranceProfile` / `assurance_profile`. Other
+role strings remain `malformed_wire` at their `role` value.
 
 The node-family vocabulary includes `hybrid` with exactly the
 `hybrid_model`, `hybrid_mode` and `hybrid_transition` forms of FSpec FR-481.
@@ -7471,6 +7481,7 @@ the minimum the read uses.
 | FR-038-AC-650 | The constraints of a part listed by the FR-322-AC-265 key, and the parts listed by their key nodes in ascending node-id order, are admitted; the reverse order and a repeated member refuse `invalid_semantic_graph` with no cause at the first member not above its predecessor. Of two parts over one predicate, the one naming the constraint whose node id sorts first comes first, even when the FR-322-AC-265 key orders the constraints the other way. Over `x or x` at the node id `binary`/`a-or` and `x and x` at `binary`/`b-and`, under the same constraints, the `a-or` part first is admitted and the `b-and` part first is refused. `clock_predicate_part_order` compares the predicate node, then the constraint nodes in turn, and puts a proper prefix first. | Test (TC-048; FSpec FR-322-AC-556, TC-1767-CP-03) |
 | FR-038-AC-651 | A probabilistic claim whose `from`, `until`, `predicate`, `left`, `right` or `activation` `each` `guard` slot references a `clock_predicate` is admitted, and a constraint of the timed model that only a `clock_predicate` part names does not refuse as unnamed. | Test (TC-048; FSpec FR-640-AC-13) |
 | FR-038-AC-652 | A `clock_reset` condition, a `clock_guard` part predicate, a `time_invariant` predicate and a `when` `urgency` predicate that is a Boolean `expression` other than a `clock_predicate` is admitted, and each of the four referencing a `clock_predicate` refuses `invalid_package`/`timed-node-reference` at that reference. | Test (TC-048; FSpec FR-475) |
+| FR-038-AC-653 | V2 lock round-trip retains the assurance profile selection as `CheckedSelectionRole::AssuranceProfile` with definition `{authority: agent-ix, identity: filament.assurance.certified/v1}` and canonical wire role `assurance_profile`; the reader refuses every unlisted role string as `malformed_wire` at `/role`. | Test (TC-048; FSpec FR-001, FR-322) |
 
 
 FR-038-AC-66 is retired and its ID is not reused (ADR-0056). It required that every

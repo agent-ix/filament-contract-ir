@@ -15,7 +15,7 @@ use filament_contract_model::{
     read_checked_package, CheckedOccurrenceRole, CheckedPackageDispatchResult,
     CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
-    CheckedPackageV2ReadResult, ExactTypeProjectionErrorCode, ExpressionForm,
+    CheckedPackageV2ReadResult, CheckedSelectionRole, ExactTypeProjectionErrorCode, ExpressionForm,
     SelectedExactIdentities,
 };
 use filament_exact::{IntegerInterval, ValueType};
@@ -1127,6 +1127,61 @@ fn tc_048_enum_member_case_must_match_its_typed_declaration() {
     assert_eq!(
         refusal.loci[0].path.as_ref().map(ToString::to_string),
         Some("/semantic_graph/nodes/0/body/value".to_owned()),
+    );
+}
+
+/// The assurance profile selection is decoded, retained and emitted by the
+/// shared checked-package role vocabulary.
+#[trace("TC-048", "FR-038-AC-653")]
+#[test]
+fn tc_048_assurance_profile_selection_round_trips_through_checked_lock() {
+    let mut document = v2_all_families();
+    let selections = document["lock"]["profile_selections"]
+        .as_array_mut()
+        .expect("profile selections");
+    let selection_index = selections.len();
+    selections.push(json!({
+        "definition": {
+            "authority": "agent-ix",
+            "identity": "filament.assurance.certified/v1"
+        },
+        "role": "assurance_profile"
+    }));
+
+    let package = admitted(&document);
+    let selection = package
+        .lock()
+        .profile_selections
+        .iter()
+        .find(|selection| {
+            selection.definition.identity.as_ref() == "filament.assurance.certified/v1"
+        })
+        .expect("assurance selection retained");
+    assert_eq!(selection.role, CheckedSelectionRole::AssuranceProfile);
+    assert_eq!(
+        selection.definition.authority.as_ref(),
+        "agent-ix",
+        "the reader retains the selected assurance authority",
+    );
+
+    let encoded_lock =
+        quire_canonical::to_vec(package.lock(), quire_canonical::Limits::new(u64::MAX))
+            .expect("typed lock encodes");
+    let encoded_lock: Value = serde_json::from_slice(&encoded_lock).expect("encoded lock JSON");
+    assert_eq!(
+        encoded_lock["profile_selections"][selection_index]["role"], "assurance_profile",
+        "canonical encoding preserves the exact selection role",
+    );
+
+    let mut unknown_role = document;
+    unknown_role["lock"]["profile_selections"][selection_index]["role"] = json!("assurance_policy");
+    assert_eq!(
+        refused(&unknown_role, &evidence_for(&unknown_role)),
+        refusal(
+            CheckedPackageRefusalCode::MalformedWire,
+            &format!("/lock/profile_selections/{selection_index}/role"),
+        ),
+        "unlisted selection roles remain closed-wire refusals",
     );
 }
 
