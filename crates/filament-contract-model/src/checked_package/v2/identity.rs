@@ -747,6 +747,12 @@ impl NominalBody {
             })?;
             let fields = value.as_object().ok_or_else(|| malformed(path.clone()))?;
             if !exact_members(fields, &["numerator", "denominator"]) {
+                if !fields.contains_key("numerator") {
+                    return Err(malformed(path.clone().key("numerator")));
+                }
+                if !fields.contains_key("denominator") {
+                    return Err(malformed(path.clone().key("denominator")));
+                }
                 return Err(malformed(path));
             }
             let numerator = fields
@@ -759,24 +765,12 @@ impl NominalBody {
                         integer_magnitude(number).is_some()
                     }
                 })
-                .ok_or_else(|| {
-                    if member == "root_scale" {
-                        malformed(node_path())
-                    } else {
-                        malformed(path.clone().key("numerator"))
-                    }
-                })?;
+                .ok_or_else(|| malformed(path.clone().key("numerator")))?;
             let denominator = fields
                 .get("denominator")
                 .and_then(Value::as_str)
                 .filter(|number| positive_integer(number))
-                .ok_or_else(|| {
-                    if member == "root_scale" {
-                        malformed(node_path())
-                    } else {
-                        malformed(path.clone().key("denominator"))
-                    }
-                })?;
+                .ok_or_else(|| malformed(path.clone().key("denominator")))?;
             Ok(CheckedRational {
                 numerator: numerator.into(),
                 denominator: denominator.into(),
@@ -892,8 +886,9 @@ impl NominalBody {
     /// operand slots read through `row`. Every list, name, number text and ID
     /// the body keeps is charged to the meter before it is allocated, and
     /// the same first defect is refused at the same body-relative path, with
-    /// a missing or invalid root scale attributed to the owning node.
+    /// precisely locating malformed scale components.
     #[ix_trace_rs::string_edge]
+    #[implements("FR-063-AC-5")]
     pub(super) fn from_document(
         body: TermNode<'_>,
         row: &[CheckedOperandEntry],
@@ -935,11 +930,13 @@ impl NominalBody {
                 }));
             }
             if !value.exact_members(&["numerator", "denominator"]) {
-                return Err(malformed(if member == "root_scale" {
-                    node_path()
-                } else {
-                    path()
-                }));
+                if value.get("numerator").is_none() {
+                    return Err(malformed(path().key("numerator")));
+                }
+                if value.get("denominator").is_none() {
+                    return Err(malformed(path().key("denominator")));
+                }
+                return Err(malformed(path()));
             }
             let numerator = value
                 .get("numerator")
@@ -951,24 +948,12 @@ impl NominalBody {
                         integer_magnitude(number).is_some()
                     }
                 })
-                .ok_or_else(|| {
-                    if member == "root_scale" {
-                        malformed(node_path())
-                    } else {
-                        malformed(path().key("numerator"))
-                    }
-                })?;
+                .ok_or_else(|| malformed(path().key("numerator")))?;
             let denominator = value
                 .get("denominator")
                 .and_then(TermNode::as_str)
                 .filter(|number| positive_integer(number))
-                .ok_or_else(|| {
-                    if member == "root_scale" {
-                        malformed(node_path())
-                    } else {
-                        malformed(path().key("denominator"))
-                    }
-                })?;
+                .ok_or_else(|| malformed(path().key("denominator")))?;
             Ok(CheckedRational {
                 numerator: meter.boxed_str(numerator)?,
                 denominator: meter.boxed_str(denominator)?,

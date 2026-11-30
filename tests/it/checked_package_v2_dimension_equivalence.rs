@@ -374,30 +374,48 @@ fn malformed_equivalence_root_scale_container_refuses_at_its_node() {
 fn malformed_equivalence_shape_refuses_at_its_node() {
     let base = package();
     type Case = (fn(&mut Value), &'static str);
-    let cases: [Case; 7] = [
+    let cases: [Case; 9] = [
         (
             |v: &mut Value| {
                 v["semantic_graph"]["nodes"][3]["body"]["root_scale"]["numerator"] = json!("0");
             },
-            "/semantic_graph/nodes/3",
+            "/semantic_graph/nodes/3/body/root_scale/numerator",
         ),
         (
             |v: &mut Value| {
                 v["semantic_graph"]["nodes"][3]["body"]["root_scale"]["numerator"] = json!("-1");
             },
-            "/semantic_graph/nodes/3",
+            "/semantic_graph/nodes/3/body/root_scale/numerator",
         ),
         (
             |v: &mut Value| {
                 v["semantic_graph"]["nodes"][3]["body"]["root_scale"]["denominator"] = json!("0");
             },
-            "/semantic_graph/nodes/3",
+            "/semantic_graph/nodes/3/body/root_scale/denominator",
         ),
         (
             |v: &mut Value| {
                 v["semantic_graph"]["nodes"][3]["body"]["root_scale"]["denominator"] = json!("-1");
             },
-            "/semantic_graph/nodes/3",
+            "/semantic_graph/nodes/3/body/root_scale/denominator",
+        ),
+        (
+            |v: &mut Value| {
+                v["semantic_graph"]["nodes"][3]["body"]["root_scale"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("numerator");
+            },
+            "/semantic_graph/nodes/3/body/root_scale/numerator",
+        ),
+        (
+            |v: &mut Value| {
+                v["semantic_graph"]["nodes"][3]["body"]["root_scale"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("denominator");
+            },
+            "/semantic_graph/nodes/3/body/root_scale/denominator",
         ),
         (
             |v: &mut Value| {
