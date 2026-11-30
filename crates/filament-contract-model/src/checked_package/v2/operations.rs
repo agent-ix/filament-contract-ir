@@ -2309,6 +2309,7 @@ fn check_type_argument_alias(
 
 #[allow(clippy::too_many_arguments)] // The event walk marks outlive each application.
 #[ix_trace_rs::string_edge]
+#[implements("FR-038-AC-24", "FR-019-AC-15")]
 fn operation_defect(
     application: Application<'_>,
     graph: &Graph<'_>,
@@ -2360,7 +2361,7 @@ fn operation_defect(
     let Some(operation) = OperationWire::from_record(operation_value.record(), meter)? else {
         return Ok(Some(ValidationFailure::refused(
             CheckedPackageRefusalCode::InvalidSemanticGraph,
-            application.body(&["operation", "identity"]),
+            application.body(&["operation"]),
         )));
     };
     work_at_path(
