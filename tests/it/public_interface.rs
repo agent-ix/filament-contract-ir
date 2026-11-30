@@ -1051,6 +1051,18 @@ fn tc_058_model_root_exports_exactly_the_documented_public_items() {
         .any(|line| line == "pub mod selected_population;"));
 }
 
+#[trace("TC-058", "FR-019-AC-5")]
+#[test]
+fn tc_058_borrowed_correspondence_encoder_is_available_from_the_model_root() {
+    let literal = "literal";
+    let member = filament_contract_model::CheckedCompactModelCorrespondenceMember {
+        type_ref: 2,
+        value: literal,
+    };
+    assert_eq!(member.type_ref, 2);
+    assert_eq!(member.value, literal);
+}
+
 fn fsl_package(package: &Value) -> bool {
     let name = package["name"].as_str().expect("package name");
     name.starts_with("fsl-")
