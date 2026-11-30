@@ -4150,7 +4150,8 @@ pub enum CheckedFrameModification {
 }
 
 // Read as a plain struct: a derived tagged enum buffers its members, which
-// copies a node ID's names out of the read's shared blocks.
+// copies a node ID's names out of the read's shared blocks. The kind is
+// checked inside the map visit, so a refusal is located at the grant.
 impl<'de> Deserialize<'de> for CheckedFrameModification {
     #[implements("FR-038-AC-651")]
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -4176,23 +4177,48 @@ impl<'de> Deserialize<'de> for CheckedFrameModification {
         ) -> Result<Option<T>, D::Error> {
             T::deserialize(deserializer).map(Some)
         }
-        let Grant {
-            kind,
-            declaration,
-            name,
-            scope,
-        } = Grant::deserialize(deserializer)?;
-        match (kind, name, scope) {
-            (Kind::Relationship, None, None) => Ok(Self::Relationship { declaration }),
-            (Kind::Field, Some(name), Some(scope)) => Ok(Self::Field {
-                declaration,
-                name,
-                scope,
-            }),
-            _ => Err(serde::de::Error::custom(
-                "frame grant members do not match its kind",
-            )),
+        struct GrantVisitor;
+        impl<'de> serde::de::Visitor<'de> for GrantVisitor {
+            type Value = CheckedFrameModification;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("one closed frame grant")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<CheckedFrameModification, A::Error> {
+                // A member the grant's kind does not declare is unknown.
+                const RELATIONSHIP: &[&str] = &["kind", "declaration"];
+                let Grant {
+                    kind,
+                    declaration,
+                    name,
+                    scope,
+                } = Grant::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                match (kind, name, scope) {
+                    (Kind::Relationship, None, None) => {
+                        Ok(CheckedFrameModification::Relationship { declaration })
+                    }
+                    (Kind::Relationship, Some(_), _) => {
+                        Err(serde::de::Error::unknown_field("name", RELATIONSHIP))
+                    }
+                    (Kind::Relationship, None, Some(_)) => {
+                        Err(serde::de::Error::unknown_field("scope", RELATIONSHIP))
+                    }
+                    (Kind::Field, Some(name), Some(scope)) => Ok(CheckedFrameModification::Field {
+                        declaration,
+                        name,
+                        scope,
+                    }),
+                    (Kind::Field, ..) => {
+                        Err(serde::de::Error::custom("a field grant lacks a member"))
+                    }
+                }
+            }
         }
+        deserializer.deserialize_map(GrantVisitor)
     }
 }
 

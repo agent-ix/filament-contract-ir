@@ -17,6 +17,20 @@ pub(crate) const fn arc_str_bytes(len: usize) -> usize {
     header.saturating_add(len).saturating_add(align - 1) / align * align
 }
 
+/// [`deserialize_arc_str`] for a map value read by hand.
+struct SharedText;
+
+impl<'de> serde::de::DeserializeSeed<'de> for SharedText {
+    type Value = std::sync::Arc<str>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_arc_str(deserializer)
+    }
+}
+
 /// A shared string member. The wire decode charges its one block before the
 /// string is built; any other deserializer passes straight through.
 pub(crate) fn deserialize_arc_str<'de, D>(deserializer: D) -> Result<Arc<str>, D::Error>
@@ -792,7 +806,7 @@ impl<'de> Deserialize<'de> for CheckedNodePathSegment {
                     .ok_or_else(|| serde::de::Error::missing_field("node"))?;
                 let (node, package, operand) = match first {
                     Field::Package => {
-                        let package = Arc::<str>::from(map.next_value::<String>()?);
+                        let package = map.next_value_seed(SharedText)?;
                         if map.next_key::<Field>()? != Some(Field::Node) {
                             return Err(serde::de::Error::missing_field("node"));
                         }
@@ -803,7 +817,7 @@ impl<'de> Deserialize<'de> for CheckedNodePathSegment {
                         let next = map.next_key::<Field>()?;
                         let package = match (first, next) {
                             (Field::Node, Some(Field::Package)) => {
-                                Some(Arc::<str>::from(map.next_value::<String>()?))
+                                Some(map.next_value_seed(SharedText)?)
                             }
                             (_, None) => None,
                             _ => {
