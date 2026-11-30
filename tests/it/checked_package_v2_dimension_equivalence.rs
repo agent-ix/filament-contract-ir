@@ -347,7 +347,7 @@ fn missing_equivalence_root_scale_refuses_at_its_node() {
 
 #[trace("TC-048", "FR-063-AC-7")]
 #[test]
-fn malformed_equivalence_root_scale_container_refuses_at_its_node() {
+fn malformed_equivalence_root_scale_container_refuses_at_its_field() {
     let base = package();
 
     let mut non_object = base.clone();
@@ -365,7 +365,7 @@ fn malformed_equivalence_root_scale_container_refuses_at_its_node() {
         &extra_member,
         Code::MalformedWire,
         None,
-        "/semantic_graph/nodes/3",
+        "/semantic_graph/nodes/3/body/root_scale",
     );
 }
 
