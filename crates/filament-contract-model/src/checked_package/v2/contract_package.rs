@@ -2332,6 +2332,7 @@ fn optional_typed(
 }
 
 #[ix_trace_rs::string_edge]
+#[implements("FR-038-AC-653")]
 fn validate_shapes(value: &Value) -> Result<(), ValidationFailure> {
     let root = JsonPointer::root();
     let top = shape(
