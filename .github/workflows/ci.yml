@@ -41,8 +41,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/quire-check-lock"
-          gh release download -R agent-ix/quire-cli -p 'quire-*-x86_64-unknown-linux-musl.tar.gz' -D "$RUNNER_TEMP/quire-check-lock"
-          tar -xzf "$RUNNER_TEMP"/quire-check-lock/quire-*-x86_64-unknown-linux-musl.tar.gz -C "$RUNNER_TEMP/quire-check-lock"
+          gh release download -R agent-ix/quire-cli -p 'quire-[0-9]*-x86_64-unknown-linux-musl.tar.gz' -D "$RUNNER_TEMP/quire-check-lock"
+          tar -xzf "$RUNNER_TEMP"/quire-check-lock/quire-[0-9]*-x86_64-unknown-linux-musl.tar.gz -C "$RUNNER_TEMP/quire-check-lock"
           chmod +x "$RUNNER_TEMP/quire-check-lock/quire"
 
       - name: Install declared minimum Rust toolchain
@@ -81,8 +81,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/quire-check-lock"
-          gh release download -R agent-ix/quire-cli -p 'quire-*-x86_64-unknown-linux-musl.tar.gz' -D "$RUNNER_TEMP/quire-check-lock"
-          tar -xzf "$RUNNER_TEMP"/quire-check-lock/quire-*-x86_64-unknown-linux-musl.tar.gz -C "$RUNNER_TEMP/quire-check-lock"
+          gh release download -R agent-ix/quire-cli -p 'quire-[0-9]*-x86_64-unknown-linux-musl.tar.gz' -D "$RUNNER_TEMP/quire-check-lock"
+          tar -xzf "$RUNNER_TEMP"/quire-check-lock/quire-[0-9]*-x86_64-unknown-linux-musl.tar.gz -C "$RUNNER_TEMP/quire-check-lock"
           chmod +x "$RUNNER_TEMP/quire-check-lock/quire"
       - name: Check dependency policy and lock coherence
         run: make deny QUIRE="${{ runner.temp }}/quire-check-lock/quire"
