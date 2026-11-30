@@ -747,6 +747,12 @@ impl NominalBody {
             })?;
             let fields = value.as_object().ok_or_else(|| malformed(path.clone()))?;
             if !exact_members(fields, &["numerator", "denominator"]) {
+                if !fields.contains_key("numerator") {
+                    return Err(malformed(path.clone().key("numerator")));
+                }
+                if !fields.contains_key("denominator") {
+                    return Err(malformed(path.clone().key("denominator")));
+                }
                 return Err(malformed(path));
             }
             let numerator = fields
@@ -759,24 +765,12 @@ impl NominalBody {
                         integer_magnitude(number).is_some()
                     }
                 })
-                .ok_or_else(|| {
-                    if member == "root_scale" {
-                        malformed(node_path())
-                    } else {
-                        malformed(path.clone().key("numerator"))
-                    }
-                })?;
+                .ok_or_else(|| malformed(path.clone().key("numerator")))?;
             let denominator = fields
                 .get("denominator")
                 .and_then(Value::as_str)
                 .filter(|number| positive_integer(number))
-                .ok_or_else(|| {
-                    if member == "root_scale" {
-                        malformed(node_path())
-                    } else {
-                        malformed(path.clone().key("denominator"))
-                    }
-                })?;
+                .ok_or_else(|| malformed(path.clone().key("denominator")))?;
             Ok(CheckedRational {
                 numerator: numerator.into(),
                 denominator: denominator.into(),
@@ -892,8 +886,9 @@ impl NominalBody {
     /// operand slots read through `row`. Every list, name, number text and ID
     /// the body keeps is charged to the meter before it is allocated, and
     /// the same first defect is refused at the same body-relative path, with
-    /// a missing or invalid root scale attributed to the owning node.
+    /// precisely locating malformed scale components.
     #[ix_trace_rs::string_edge]
+    #[implements("FR-063-AC-5")]
     pub(super) fn from_document(
         body: TermNode<'_>,
         row: &[CheckedOperandEntry],
@@ -935,11 +930,13 @@ impl NominalBody {
                 }));
             }
             if !value.exact_members(&["numerator", "denominator"]) {
-                return Err(malformed(if member == "root_scale" {
-                    node_path()
-                } else {
-                    path()
-                }));
+                if value.get("numerator").is_none() {
+                    return Err(malformed(path().key("numerator")));
+                }
+                if value.get("denominator").is_none() {
+                    return Err(malformed(path().key("denominator")));
+                }
+                return Err(malformed(path()));
             }
             let numerator = value
                 .get("numerator")
@@ -951,24 +948,12 @@ impl NominalBody {
                         integer_magnitude(number).is_some()
                     }
                 })
-                .ok_or_else(|| {
-                    if member == "root_scale" {
-                        malformed(node_path())
-                    } else {
-                        malformed(path().key("numerator"))
-                    }
-                })?;
+                .ok_or_else(|| malformed(path().key("numerator")))?;
             let denominator = value
                 .get("denominator")
                 .and_then(TermNode::as_str)
                 .filter(|number| positive_integer(number))
-                .ok_or_else(|| {
-                    if member == "root_scale" {
-                        malformed(node_path())
-                    } else {
-                        malformed(path().key("denominator"))
-                    }
-                })?;
+                .ok_or_else(|| malformed(path().key("denominator")))?;
             Ok(CheckedRational {
                 numerator: meter.boxed_str(numerator)?,
                 denominator: meter.boxed_str(denominator)?,
@@ -3896,15 +3881,14 @@ mod tests {
         let malformed = json!({"term":"dimension_equivalence",
             "dimension_node_ids":[first,second],
             "root_scale":{"numerator":"0","denominator":"1"}});
-        // A read refuses a non-positive scale at the equivalence node that
-        // holds the body (FR-063-AC-7).
+        // A zero numerator is malformed at its exact wire field (FR-063-AC-7).
         let body_at = JsonPointer::parse("/semantic_graph/nodes/0/body").expect("body pointer");
         assert!(matches!(
             NominalBody::from_value(&malformed, body_at),
             Err(ValidationFailure::Refused(refusal))
                 if refusal.code == CheckedPackageRefusalCode::MalformedWire
                     && refusal.loci[0].path.as_ref().is_some_and(
-                        |path| path.as_str() == "/semantic_graph/nodes/0"
+                        |path| path.as_str() == "/semantic_graph/nodes/0/body/root_scale/numerator"
                     )
         ));
     }
