@@ -4,9 +4,11 @@
 //! FR-070: model certificate members against FSpec's published schema.
 
 use super::*;
+use filament_contract_model::CertificateMember;
+use jsonschema::{Draft, JSONSchema};
 use std::collections::BTreeSet;
 
-const CERTIFICATE_DEFINITIONS: [&str; 7] = [
+const CERTIFICATE_DEFINITIONS: [&str; 17] = [
     "ProbabilityCertificate",
     "ZoneCertificate",
     "CertificateIdentity",
@@ -14,6 +16,16 @@ const CERTIFICATE_DEFINITIONS: [&str; 7] = [
     "ComponentReason",
     "RefinementPart",
     "ProbabilityProductKey",
+    "LegacyProbabilityCertificate",
+    "DelayLongRunCertificate",
+    "DelayLongRunObjective",
+    "DelayLongRunRealization",
+    "DelayLongRunAnchor",
+    "DelayLongRunValueRow",
+    "DelayLongRunPolicyRow",
+    "DelayLongRunAction",
+    "DelayLongRunPostState",
+    "DelayLongRunRawKey",
 ];
 
 fn certificate_properties(
@@ -21,13 +33,17 @@ fn certificate_properties(
     definitions: &serde_json::Map<String, Value>,
     names: &mut BTreeSet<String>,
 ) -> Result<(), String> {
+    if schema.is_boolean() {
+        return Ok(());
+    }
     let object = schema
         .as_object()
         .ok_or("certificate schema node must be an object")?;
-    if ![
+    if !object.is_empty() && ![
         "$ref",
         "properties",
         "items",
+        "prefixItems",
         "oneOf",
         "anyOf",
         "allOf",
@@ -73,7 +89,7 @@ fn certificate_properties(
     if let Some(items) = object.get("items") {
         certificate_properties(items, definitions, names)?;
     }
-    for alternative in ["oneOf", "anyOf", "allOf"] {
+    for alternative in ["oneOf", "anyOf", "allOf", "prefixItems"] {
         if let Some(branches) = object.get(alternative) {
             for branch in branches
                 .as_array()
@@ -207,4 +223,80 @@ fn certificate_property_walks_conditional_schemas() {
         names,
         BTreeSet::from(["part".to_owned(), "transition".to_owned()])
     );
+}
+
+#[trace("FR-070-AC-2")]
+#[test]
+fn certificate_property_walks_closed_tuples_and_unconstrained_slots() {
+    let schema = serde_json::json!({
+        "prefixItems": [
+            {},
+            {"properties": {"anchor": {"type": "integer"}}}
+        ],
+        "items": false,
+        "properties": {"policy": false}
+    });
+    let mut names = BTreeSet::new();
+    certificate_properties(&schema, &serde_json::Map::new(), &mut names)
+        .expect("closed tuple and boolean schemas are supported");
+    assert_eq!(names, BTreeSet::from(["anchor".to_owned(), "policy".to_owned()]));
+}
+
+#[trace("FR-070-AC-1", "FR-070-AC-4", "FR-331-AC-46")]
+#[test]
+fn typed_certificate_members_transport_published_malformed_rejections() {
+    let root = std::env::var(SPECIFICATION_DIR)
+        .ok()
+        .filter(|root| !root.is_empty())
+        .unwrap_or_else(|| {
+            panic!("{SPECIFICATION_DIR} must name a filament-specification checkout")
+        });
+    let schema = read_json(&Path::new(&root).join("proposals/backend-provider-v1/schema.json"))
+        .expect("FSpec backend-provider schema");
+    let branch = schema["$defs"]["CertificateRejected"]["oneOf"]
+        .as_array()
+        .expect("published certificate rejection branches")
+        .iter()
+        .find(|branch| {
+            branch["properties"]["rule"]["const"] == "malformed"
+                && branch["properties"]["at"]["properties"]["member"].is_object()
+        })
+        .expect("published malformed certificate member branch");
+    let validator = JSONSchema::options()
+        .with_draft(Draft::Draft202012)
+        .compile(branch)
+        .expect("published malformed certificate member schema compiles");
+
+    for name in malformed_member_enum(&schema).expect("published member enum") {
+        let member = CertificateMember::ALL
+            .iter()
+            .copied()
+            .find(|member| member.as_str() == name)
+            .unwrap_or_else(|| panic!("published rejection member {name} has no typed representation"));
+        // Locus serialization belongs to the consumer; the model supplies its spelling.
+        let wire = serde_json::to_vec(&json!({
+            "type": "certificate-rejected",
+            "rule": "malformed",
+            "at": {"member": member.as_str()}
+        }))
+        .expect("certificate rejection encodes");
+        let decoded: Value = serde_json::from_slice(&wire).expect("certificate rejection decodes");
+        assert_eq!(decoded["at"]["member"], name, "typed spelling changed in transport");
+        assert!(validator.is_valid(&decoded), "schema refused typed rejection at {name}");
+    }
+
+    for name in ["initial", "initials[0]", "position", "refinement_name", "refinement.node"] {
+        assert!(
+            CertificateMember::ALL.iter().all(|member| member.as_str() != name),
+            "non-member {name} has a typed representation"
+        );
+        assert!(
+            !validator.is_valid(&json!({
+                "type": "certificate-rejected",
+                "rule": "malformed",
+                "at": {"member": name}
+            })),
+            "schema admitted non-member {name}"
+        );
+    }
 }

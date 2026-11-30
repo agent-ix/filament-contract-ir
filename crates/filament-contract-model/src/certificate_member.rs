@@ -91,6 +91,20 @@ certificate_members! {
     Value => "value",
     ZeroWeight => "zero_weight",
     Zone => "zone",
+    Profile => "profile",
+    Optimization => "optimization",
+    Fairness => "fairness",
+    PredicateStates => "predicate_states",
+    Timed => "timed",
+    Route => "route",
+    Unit => "unit",
+    Semantics => "semantics",
+    Reading => "reading",
+    Projection => "projection",
+    Realization => "realization",
+    Scope => "scope",
+    Anchor => "anchor",
+    Anchors => "anchors",
 }
 
 #[cfg(test)]
