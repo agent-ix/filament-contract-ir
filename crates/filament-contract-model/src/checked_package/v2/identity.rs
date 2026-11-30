@@ -899,8 +899,9 @@ impl NominalBody {
     /// [`Self::from_value`] over a node of the retained document, whose
     /// operand slots read through `row`. Every list, name, number text and ID
     /// the body keeps is charged to the meter before it is allocated, and
-    /// the same first defect is refused at the same body-relative path, with
-    /// precisely locating malformed scale components.
+    /// the same first defect is refused at the same path: a body-relative member
+    /// path, except that a `root_scale` value defect and a `dimension_node_ids`
+    /// length other than two refuse at the owning node (FR-322-AC-268).
     #[ix_trace_rs::string_edge]
     #[implements("FR-063-AC-5")]
     pub(super) fn from_document(
@@ -3852,7 +3853,7 @@ mod tests {
         ));
     }
 
-    #[trace("TC-048", "FR-038-AC-5", "FR-063-AC-7")]
+    #[trace("TC-048", "FR-038-AC-5")]
     #[test]
     fn merged_fspec_structural_nominal_fixture_reads() {
         let Some(root) = std::env::var_os("FILAMENT_SPECIFICATION_DIR") else {

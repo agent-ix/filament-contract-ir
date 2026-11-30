@@ -376,7 +376,7 @@ fn malformed_equivalence_root_scale_container_refuses_at_its_field() {
 fn malformed_equivalence_shape_refuses_at_its_node() {
     let base = package();
     type Case = (fn(&mut Value), &'static str);
-    let cases: [Case; 9] = [
+    let cases: [Case; 10] = [
         (
             |v: &mut Value| {
                 v["semantic_graph"]["nodes"][3]["body"]["root_scale"]["numerator"] = json!("0");
@@ -423,6 +423,14 @@ fn malformed_equivalence_shape_refuses_at_its_node() {
             |v: &mut Value| {
                 v["semantic_graph"]["nodes"][3]["body"]["dimension_node_ids"] =
                     json!([v["semantic_graph"]["nodes"][1]["node_id"]]);
+            },
+            "/semantic_graph/nodes/3",
+        ),
+        (
+            |v: &mut Value| {
+                let id = v["semantic_graph"]["nodes"][1]["node_id"].clone();
+                v["semantic_graph"]["nodes"][3]["body"]["dimension_node_ids"] =
+                    json!([id.clone(), id.clone(), id]);
             },
             "/semantic_graph/nodes/3",
         ),
