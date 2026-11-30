@@ -3,6 +3,8 @@
 
 //! Certificate member names for the malformed certificate rejection locus (FR-070).
 
+use ix_trace_rs::implements;
+
 macro_rules! certificate_members {
     ($( $variant:ident => $spelling:literal, )+) => {
         /// A member of a probability or zone certificate named by a malformed-certificate rejection.
@@ -16,6 +18,7 @@ macro_rules! certificate_members {
             pub const ALL: &'static [Self] = &[$( Self::$variant, )+];
 
             /// The exact member name in the backend-provider certificate schema.
+            #[implements("FR-070-AC-1", "FR-070-AC-4")]
             pub fn as_str(self) -> &'static str {
                 match self {
                     $( Self::$variant => $spelling, )+
