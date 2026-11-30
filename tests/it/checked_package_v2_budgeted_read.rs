@@ -65,6 +65,37 @@ fn budgeted_read_matches_the_unbudgeted_read_and_records_its_deltas() {
     assert_eq!(budget.first_unpaid_read_storage(), None);
 }
 
+/// Node identities of an admitted package that spell one package name hold one
+/// block, as do equal path names.
+#[trace("TC-472", "FR-038-AC-651")]
+#[test]
+fn admitted_node_identities_share_one_block_per_name() {
+    use filament_contract_model::CheckedNodePathSegment as Segment;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    let mut budget = NativeJoinBudget::unlimited();
+    let CheckedPackageV2BudgetedReadResult::Admitted(package) = read_with(&mut budget) else {
+        panic!("the fixture admits under an unlimited budget");
+    };
+    let mut blocks: BTreeMap<String, Arc<str>> = BTreeMap::new();
+    let mut repeats = 0;
+    for node in package.graph().nodes() {
+        let id = node.node_id().into_owned();
+        let names = id.path.iter().filter_map(|segment| match segment {
+            Segment::Name(name) => Some(name),
+            _ => None,
+        });
+        for text in std::iter::once(&id.package).chain(names) {
+            if let Some(first) = blocks.insert(text.to_string(), Arc::clone(text)) {
+                assert!(Arc::ptr_eq(&first, text), "{text} has two blocks");
+                repeats += 1;
+            }
+        }
+    }
+    assert!(repeats > 0, "the fixture repeats a name");
+}
+
 /// One work unit below the requirement stops at the same value the unbudgeted
 /// read reports, as a budget denial.
 #[trace("TC-472", "FR-038-AC-495", "FR-038-AC-510")]
@@ -599,4 +630,39 @@ fn the_shared_reader_orders_first_faults_on_the_v2_envelope() {
     );
     // Whitespace makes valid JSON non-canonical, after every grammar fault.
     assert_eq!(refused(b"{ }"), (Code::NoncanonicalWire, None));
+    // The in-order canonical writer refuses rather than buffering and sorting
+    // an otherwise valid object whose names arrive out of order.
+    assert_eq!(refused(br#"{"b":1,"a":2}"#), (Code::NoncanonicalWire, None));
+}
+
+/// The exact reader's counting pass finds a syntax fault before it reserves a
+/// document list, so an unterminated string costs the same read storage
+/// whatever its length. A reader that grows its text list while it reads
+/// charges more for the longer string and fails this.
+#[trace("TC-472", "FR-038-AC-648")]
+#[test]
+fn an_unterminated_string_is_refused_at_a_charge_independent_of_its_length() {
+    use filament_contract_model::CheckedPackageRefusalCode as Code;
+
+    // The refusal and charge of an unterminated string of `length` bytes,
+    // under `limit` bytes of read storage.
+    let refused = |length: usize, limit: u64| {
+        let bytes = format!("\"{}", "x".repeat(length));
+        let mut budget = storage_budget(limit);
+        let refusal = match read_bytes(bytes.as_bytes(), &mut budget) {
+            CheckedPackageV2BudgetedReadResult::Refused(refusal) => refusal,
+            other => panic!("{length}: pass 1 refuses before any list: {other:?}"),
+        };
+        assert_eq!(refusal.code, Code::MalformedWire, "{length}");
+        assert_eq!(refusal.loci[0].path, None, "{length}");
+        assert_eq!(budget.first_unpaid_read_storage(), None, "{length}");
+        budget.read_storage_consumed()
+    };
+
+    // One byte of string: the operation-catalog read and the diagnostic.
+    let baseline = refused(1, u64::MAX);
+    for length in [16_384, 262_144] {
+        assert_eq!(refused(length, u64::MAX), baseline, "{length}");
+        assert_eq!(refused(length, baseline), baseline, "{length}");
+    }
 }

@@ -81,6 +81,10 @@ struct MeterSink<'a, 'b> {
 }
 
 impl ReadStorage for MeterSink<'_, '_> {
+    fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
+        ReadStorage::known_name(&*self.meter, text)
+    }
+
     fn reserve(&mut self, bytes: u128, _site: Site) -> Result<(), Denied> {
         self.meter.reserve_as(bytes, None).map_err(|failure| {
             self.failure = Some(failure);
@@ -452,20 +456,10 @@ impl<'b> WorkMeter<'b> {
         Ok(id.clone())
     }
 
-    /// Charges the memory `id` holds (as a copy of it would).
+    /// Charges the memory a copy of `id` requests: its path.
     pub(super) fn charge_id_memory(&mut self, id: &CheckedNodeId) -> Result<(), ValidationFailure> {
         use crate::checked_package::shared::CheckedNodePathSegment as Segment;
-        let mut bytes = id
-            .path
-            .len()
-            .saturating_mul(std::mem::size_of::<Segment>())
-            .saturating_add(id.package.len());
-        for segment in &id.path {
-            if let Segment::Name(name) | Segment::Dependency { package: name, .. } = segment {
-                bytes = bytes.saturating_add(name.len());
-            }
-        }
-        self.reserve(bytes)
+        self.reserve(id.path.len().saturating_mul(std::mem::size_of::<Segment>()))
     }
 
     /// A vector of `count` copies of `value`, charged first.

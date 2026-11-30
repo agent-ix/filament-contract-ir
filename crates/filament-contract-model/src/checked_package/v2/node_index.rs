@@ -727,18 +727,11 @@ pub(super) fn resolve_id_charged(
     keys: &[Arc<super::CheckedNodeId>],
     meter: &mut super::WorkMeter,
 ) -> Result<Option<super::CheckedNodeId>, ValidationFailure> {
-    let mut bytes = wire
+    // Only the path is new: the texts are shared with `wire`.
+    let bytes = wire
         .path
         .len()
-        .saturating_mul(std::mem::size_of::<CheckedNodePathSegment>())
-        .saturating_add(wire.package.len());
-    for segment in &wire.path {
-        if let CheckedNodePathSegment::Name(name)
-        | CheckedNodePathSegment::Dependency { package: name, .. } = segment
-        {
-            bytes = bytes.saturating_add(name.len());
-        }
-    }
+        .saturating_mul(std::mem::size_of::<CheckedNodePathSegment>());
     meter.reserve(bytes)?;
     Ok(resolve_id(wire, keys))
 }
@@ -1041,7 +1034,7 @@ fn rebuild_keys_with_failure<'a>(
         for segment in &source.path {
             path.push(match segment {
                 CheckedNodePathSegment::Name(name) => {
-                    CheckedNodePathSegment::Name(read_charge::boxed_str(budget, at, name)?)
+                    CheckedNodePathSegment::Name(Arc::clone(name))
                 }
                 CheckedNodePathSegment::Node(key) => CheckedNodePathSegment::Node(Arc::clone(key)),
                 CheckedNodePathSegment::Index(_)
@@ -1056,7 +1049,7 @@ fn rebuild_keys_with_failure<'a>(
                 }
             });
         }
-        let package = read_charge::boxed_str(budget, at, &source.package)?;
+        let package = Arc::clone(&source.package);
         keys[node] = Some(read_charge::new_arc(
             budget,
             at,
@@ -1522,19 +1515,18 @@ pub(super) fn resolve_slots(
     let rows = &graph.operand_rows;
     for (position, ((node, row), body)) in graph.nodes.iter_mut().zip(rows).zip(bodies).enumerate()
     {
-        let row_site = Site::new(PackageReadStage::WireChecks, position, "owner_schema");
-        let mut to_index = |id: &mut super::CheckedNodeId| {
-            resolve_id_operand_slots(id, row, |package| {
-                read_charge::boxed_str(budget, row_site, package)
-            })
+        let to_index = |id: &mut super::CheckedNodeId| {
+            let Ok(()) = resolve_id_operand_slots(id, row, |package| {
+                Ok::<_, std::convert::Infallible>(Arc::clone(package))
+            });
         };
-        to_index(&mut node.node_id)?;
-        to_index(&mut node.semantic_type)?;
+        to_index(&mut node.node_id);
+        to_index(&mut node.semantic_type);
         for id in &mut node.dependencies {
-            to_index(id)?;
+            to_index(id);
         }
         if let Some(id) = node.owner_model.as_mut() {
-            to_index(id)?;
+            to_index(id);
         }
         // Walk the document-backed body with the same charged worklist the
         // slot rewrite used. IDs stay in the shared document and resolve
@@ -1546,11 +1538,11 @@ pub(super) fn resolve_slots(
 }
 
 /// Rewrites operand-slot path segments through the holder's row. The caller
-/// supplies the dependency-package clone operation so it can charge first.
+/// supplies the dependency-package copy, which shares the row's string.
 pub(super) fn resolve_id_operand_slots<E>(
     id: &mut super::CheckedNodeId,
     row: &[CheckedOperandEntry],
-    mut dependency_package: impl FnMut(&str) -> Result<Box<str>, E>,
+    mut dependency_package: impl FnMut(&Arc<str>) -> Result<Arc<str>, E>,
 ) -> Result<(), E> {
     for segment in &mut id.path {
         if let Some(resolved) = resolve_operand_segment(segment, row, &mut dependency_package)? {
@@ -1565,7 +1557,7 @@ pub(super) fn resolve_id_operand_slots<E>(
 pub(super) fn resolve_operand_segment<E>(
     segment: &CheckedNodePathSegment,
     row: &[CheckedOperandEntry],
-    mut dependency_package: impl FnMut(&str) -> Result<Box<str>, E>,
+    mut dependency_package: impl FnMut(&Arc<str>) -> Result<Arc<str>, E>,
 ) -> Result<Option<CheckedNodePathSegment>, E> {
     let CheckedNodePathSegment::Operand(slot) = segment else {
         return Ok(None);
@@ -1675,25 +1667,27 @@ pub(super) fn holds_slot(id: &super::CheckedNodeId) -> bool {
         .any(|segment| matches!(segment, CheckedNodePathSegment::Operand(_)))
 }
 
-/// The wire form of a resolved graph: each node-held id written with the
-/// operand slots its node's row names its operands by.
-pub(super) fn slot_graph(graph: &super::CheckedSemanticGraphV2) -> super::CheckedSemanticGraphV2 {
-    let mut out = graph.clone();
-    for (node, row) in out.nodes.iter_mut().zip(&graph.operand_rows) {
-        node.map_node_ids(|id| {
-            let held = id.path.iter().any(|segment| {
-                matches!(
-                    segment,
-                    CheckedNodePathSegment::Index(_) | CheckedNodePathSegment::Dependency { .. }
-                )
-            });
-            held.then(|| {
-                let mut restored = id.clone();
-                restore_slots(&mut restored, row);
-                restored
-            })
+/// The wire form of one resolved node: each node-held ID is written with the
+/// operand slot its row names. Callers should project only nodes they own or
+/// serialize, rather than clone the complete graph.
+pub(super) fn slot_node(
+    node: &super::CheckedSemanticNodeV2,
+    row: &[super::CheckedOperandEntry],
+) -> super::CheckedSemanticNodeV2 {
+    let mut out = node.clone();
+    out.map_node_ids(|id| {
+        let held = id.path.iter().any(|segment| {
+            matches!(
+                segment,
+                CheckedNodePathSegment::Index(_) | CheckedNodePathSegment::Dependency { .. }
+            )
         });
-    }
+        held.then(|| {
+            let mut restored = id.clone();
+            restore_slots(&mut restored, row);
+            restored
+        })
+    });
     out
 }
 

@@ -344,8 +344,7 @@ impl<'d> TermNode<'d> {
             }
         }
         let valid = !package.is_empty() && path.len() != 0 && ordinal <= MAXIMUM;
-        sink.reserve(package.len() as u128, site)?;
-        let package: Box<str> = package.into();
+        let package = super::read_charge::shared_text(sink, site, package)?;
         sink.reserve(
             (path.len() as u128)
                 .saturating_mul(std::mem::size_of::<CheckedNodePathSegment>() as u128),
@@ -355,22 +354,19 @@ impl<'d> TermNode<'d> {
         for segment in path {
             segments.push(match segment.segment_form() {
                 Some(SegmentForm::Name(name)) => {
-                    sink.reserve(name.len() as u128, site)?;
-                    CheckedNodePathSegment::Name(name.into())
+                    CheckedNodePathSegment::Name(super::read_charge::shared_text(sink, site, name)?)
                 }
                 Some(SegmentForm::Node(index)) => CheckedNodePathSegment::Index(index),
                 Some(SegmentForm::Operand(slot)) => {
                     let segment = CheckedNodePathSegment::Operand(slot);
                     super::node_index::resolve_operand_segment(&segment, row, |package| {
-                        sink.reserve(package.len() as u128, site)?;
-                        Ok::<_, Denied>(package.into())
+                        Ok::<_, Denied>(std::sync::Arc::clone(package))
                     })?
                     .unwrap_or(segment)
                 }
                 Some(SegmentForm::Dependency(package, node)) => {
-                    sink.reserve(package.len() as u128, site)?;
                     CheckedNodePathSegment::Dependency {
-                        package: package.into(),
+                        package: super::read_charge::shared_text(sink, site, package)?,
                         node,
                     }
                 }

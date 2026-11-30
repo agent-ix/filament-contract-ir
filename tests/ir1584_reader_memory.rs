@@ -249,7 +249,7 @@ fn measure(
     let CheckedPackageV2BudgetedReadResult::Admitted(package) = result else {
         panic!("the chain admits: {result:?}");
     };
-    assert_eq!(package.graph().nodes.len(), nodes);
+    assert_eq!(package.graph().node_count(), nodes);
     drop(package);
     Measured {
         package_bytes: bytes.len() as u64,
@@ -277,7 +277,7 @@ const DOUBLING_SLACK: f64 = 0.05;
 /// FR-038 read storage is truthful (every requested byte is charged) and
 /// linear: the charged, peak and retained multiples stay under their
 /// ceilings and do not grow when the package doubles.
-#[trace("TC-048", "FR-038-AC-214")]
+#[trace("TC-048", "FR-038-AC-214", "FR-038-AC-511")]
 #[test]
 fn reader_memory_multiples_stay_under_ceilings_and_do_not_grow_with_size() {
     let _one = MEASURING
@@ -546,17 +546,17 @@ mod by_stage {
     fn arena_bytes(root: quire_canonical::NodeRef<'_>, source_len: usize) -> u64 {
         let (mut slots, mut items, mut members, mut text) = (0u64, 0u64, 0u64, 0u64);
         let (range_bytes, item_bytes, member_bytes) = if u32::try_from(source_len).is_ok() {
-            (8, 4, 12)
+            (8_u64, 4_u64, 12_u64)
         } else if u64::try_from(source_len).is_ok_and(|value| value < (1_u64 << 40)) {
-            (10, 5, 15)
+            (10_u64, 5_u64, 15_u64)
         } else {
             (
-                2 * std::mem::size_of::<usize>(),
-                std::mem::size_of::<usize>(),
-                3 * std::mem::size_of::<usize>(),
+                2 * std::mem::size_of::<usize>() as u64,
+                std::mem::size_of::<usize>() as u64,
+                3 * std::mem::size_of::<usize>() as u64,
             )
         };
-        let slot_bytes = range_bytes + std::mem::size_of::<u8>();
+        let slot_bytes = range_bytes + std::mem::size_of::<u8>() as u64;
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
             slots += 1;
@@ -579,7 +579,7 @@ mod by_stage {
                 _ => {}
             }
         }
-        slots * slot_bytes as u64 + items * item_bytes + members * member_bytes + text
+        slots * slot_bytes + items * item_bytes + members * member_bytes + text
     }
 
     /// Prints the package document's retained bytes, its exact arena size,

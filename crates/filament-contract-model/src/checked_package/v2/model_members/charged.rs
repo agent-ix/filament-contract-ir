@@ -308,17 +308,10 @@ pub(in crate::checked_package::v2) const fn arc_str_bytes(len: usize) -> usize {
     (2 * std::mem::size_of::<usize>() + len).next_multiple_of(std::mem::align_of::<usize>())
 }
 
-/// The bytes cloning `id` requests: its package text, its path vector at the
-/// exact length and each path name. A shared operand node is not copied.
+/// The bytes cloning `id` requests: its path vector at the exact length. Its
+/// texts and operand nodes are shared, not copied.
 pub(in crate::checked_package::v2) fn node_id_bytes(id: &CheckedNodeId) -> usize {
-    id.path.iter().fold(
-        id.package.len() + id.path.len() * std::mem::size_of::<CheckedNodePathSegment>(),
-        |total, segment| match segment {
-            CheckedNodePathSegment::Name(name) => total + name.len(),
-            CheckedNodePathSegment::Dependency { package, .. } => total + package.len(),
-            _ => total,
-        },
-    )
+    id.path.len() * std::mem::size_of::<CheckedNodePathSegment>()
 }
 
 /// The bytes [`super::declaration_id`] requests for the node `node`.
@@ -327,11 +320,11 @@ pub(in crate::checked_package::v2) fn declaration_id_bytes(
     form: super::DeclarationForm,
     node: &str,
 ) -> usize {
-    identity.len()
+    arc_str_bytes(identity.len())
         + 3 * std::mem::size_of::<CheckedNodePathSegment>()
-        + form.tag().len()
-        + form.form().len()
-        + node.len()
+        + arc_str_bytes(form.tag().len())
+        + arc_str_bytes(form.form().len())
+        + arc_str_bytes(node.len())
 }
 
 /// The bytes cloning a selected type reference requests.

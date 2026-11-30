@@ -99,7 +99,7 @@ impl CheckedPackageV2 {
             .node_index
             .node(&self.wire.semantic_graph.nodes, function)
             .ok_or(CheckedBodyLocationReadError::MissingFunction)?;
-        if function.package != self.wire.name
+        if function.package.as_ref() != self.wire.name.as_ref()
             || !matches!(self.kinds.get(position), Some(CheckedNodeKind::Function(_)))
         {
             return Err(CheckedBodyLocationReadError::MissingFunction);
@@ -111,7 +111,8 @@ impl CheckedPackageV2 {
             .get(position)
             .and_then(|node| body_binding(&node.body))
             .ok_or(CheckedBodyLocationReadError::MissingFunction)?;
-        let Some(start) = start.filter(|start| start.package == self.wire.name) else {
+        let Some(start) = start.filter(|start| start.package.as_ref() == self.wire.name.as_ref())
+        else {
             return Ok(cursor);
         };
         cursor.charge(1)?;
@@ -284,7 +285,7 @@ impl<'a> CheckedBodyLocations<'a> {
                 Task::Term(term) => match term {
                     CheckedTerm::Reference { target } => {
                         self.charge(1)?;
-                        if target.package == self.package.wire.name {
+                        if target.package.as_ref() == self.package.wire.name.as_ref() {
                             if let Some(position) = self
                                 .package
                                 .node_index
@@ -405,7 +406,7 @@ mod tests {
             timed_model_roots: Vec::new(),
             node_index: std::sync::Arc::new(super::super::retained_node_index(&wire)),
             structural_keys: Vec::new(),
-            slot_graph: Default::default(),
+            slot_view: std::sync::Arc::new(std::sync::OnceLock::new()),
             source_index: std::sync::Arc::new(super::super::retained_source_index(&wire)),
             lowering_facts: Vec::new(),
             wire: std::sync::Arc::new(wire),
@@ -417,7 +418,6 @@ mod tests {
             closure_index: Default::default(),
             catalog: super::super::operation_catalog::owned_operation_catalog(),
             admission_binding: Default::default(),
-            body_documents: Vec::new(),
         }
         .retain_original_admission()
     }

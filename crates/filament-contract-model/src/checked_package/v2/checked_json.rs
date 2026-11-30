@@ -4,11 +4,17 @@
 //!
 //! The strict read builds every handle from the one package document it
 //! retains, so a literal's value and a diagnostic's details are not copied
-//! into a tree. Implements: FR-038 "The `CheckedJson` payload type".
+//! into a tree. At the end of admission the retained payloads are extracted
+//! into one document holding only their subtrees, so the package document is
+//! dropped. Implements: FR-038 "The `CheckedJson` payload type".
 
+use super::read_charge;
+use super::NativeJoinBudget;
+use crate::checked_package::common::ValidationFailure;
+use ix_trace_rs::implements;
 use quire_canonical::{
-    Document, Encode, Error as CanonicalError, Limits, Node, NodeId, NodeRef, ReadError, Sink,
-    Writer,
+    Document, Encode, Error as CanonicalError, Items, Limits, Members, Node, NodeId, NodeRef,
+    ReadError, Reservation, Sink, Writer,
 };
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -20,9 +26,12 @@ use std::sync::Arc;
 /// The name under which the read's document deserializer hands out a handle
 /// instead of a copied value.
 pub(super) const CHECKED_JSON_TOKEN: &str = "$quire::CheckedJson";
+pub(super) const ROOT_BODY_TOKEN: &str = "$quire::RootBodyHandle";
 
 thread_local! {
     static OFFERED: std::cell::RefCell<Option<CheckedJson>> =
+        const { std::cell::RefCell::new(None) };
+    static OFFERED_BODY: std::cell::RefCell<Option<RootBodyHandle>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -62,6 +71,100 @@ pub struct CheckedJson {
     node: NodeId,
 }
 
+/// Visits one retained handle, with the budget the visit charges.
+pub(super) type PayloadVisit<'v> =
+    dyn FnMut(&mut NativeJoinBudget, &mut CheckedJson) -> Result<(), ValidationFailure> + 'v;
+
+/// Copies the subtrees the retained handles name out of `source` into one
+/// document holding only them, and rebinds every handle to its copy, so
+/// `source` can be dropped. No later access parses or allocates.
+///
+/// `walk` visits every retained handle, in the same order each time it is
+/// called. The root list, the copy and its shared handle are each charged
+/// before they are requested.
+#[implements("FR-038-AC-649")]
+pub(super) fn detach_payloads(
+    source: &Arc<Document>,
+    budget: &mut NativeJoinBudget,
+    site: read_charge::Site,
+    walk: &mut dyn FnMut(
+        &mut NativeJoinBudget,
+        &mut PayloadVisit<'_>,
+    ) -> Result<(), ValidationFailure>,
+) -> Result<(), ValidationFailure> {
+    let mut roots: Vec<NodeId> = Vec::new();
+    walk(budget, &mut |budget, handle| {
+        if Arc::ptr_eq(&handle.document, source) {
+            read_charge::push(budget, site, &mut roots, handle.node)?;
+        }
+        Ok(())
+    })?;
+    if roots.is_empty() {
+        return Ok(());
+    }
+    struct Paid<'b>(&'b mut NativeJoinBudget);
+    impl Reservation for Paid<'_> {
+        fn reserve(&mut self, bytes: usize) -> Result<(), quire_canonical::ReservationDenied> {
+            if self.0.charge_read_storage(bytes as u128) {
+                Ok(())
+            } else {
+                Err(quire_canonical::ReservationDenied)
+            }
+        }
+    }
+    budget.set_active_locus(Some(site.locus()));
+    // The ids are the source's own, so the one failure left is a refused or
+    // failed request.
+    let (copy, copies) = source
+        .extract_with_reservation(&roots, &mut Paid(budget))
+        .map_err(|_| super::budgeted_read::denial(budget))?;
+    let copy = read_charge::new_arc(budget, site, copy)?;
+    let mut copies = copies.into_iter();
+    walk(budget, &mut |_, handle| {
+        if Arc::ptr_eq(&handle.document, source) {
+            if let Some(node) = copies.next() {
+                handle.document = Arc::clone(&copy);
+                handle.node = node;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// An outer semantic-node body retained only while admission validators read
+/// directly from the package document.
+pub(super) struct RootBodyHandle(CheckedJson);
+
+impl RootBodyHandle {
+    pub(super) fn into_checked_json(self) -> CheckedJson {
+        self.0
+    }
+
+    fn offer(handle: Self) {
+        OFFERED_BODY.with(|slot| *slot.borrow_mut() = Some(handle));
+    }
+}
+
+impl<'de> Deserialize<'de> for RootBodyHandle {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Body;
+        impl<'de> serde::de::Visitor<'de> for Body {
+            type Value = RootBodyHandle;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a root semantic-node body handle")
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                OFFERED_BODY
+                    .with(|slot| slot.borrow_mut().take())
+                    .ok_or_else(|| E::custom("no root body handle was offered"))
+            }
+        }
+        deserializer.deserialize_newtype_struct(ROOT_BODY_TOKEN, Body)
+    }
+}
+
 impl CheckedJson {
     /// The document this handle names a value of.
     pub(in crate::checked_package) fn document(&self) -> &Arc<Document> {
@@ -72,6 +175,14 @@ impl CheckedJson {
     /// each handle from the package document it retains.
     pub(in crate::checked_package) fn new(document: Arc<Document>, node: NodeId) -> Self {
         Self { document, node }
+    }
+
+    pub(super) fn root_body(document: Arc<Document>, node: NodeId) -> RootBodyHandle {
+        RootBodyHandle(Self::new(document, node))
+    }
+
+    pub(super) fn offer_root_body(handle: RootBodyHandle) {
+        RootBodyHandle::offer(handle);
     }
 
     /// A handle for a scalar literal payload, read as written: a number the
@@ -277,7 +388,8 @@ pub(super) fn encode_node_noting<S: Sink + ?Sized>(
     const MAXIMUM_INTEGER: u128 = 1 << 53;
     enum Task<'d> {
         Value(NodeRef<'d>),
-        Name(&'d str),
+        Array(Items<'d>),
+        Object(Members<'d>),
         EndArray,
         EndObject,
     }
@@ -308,20 +420,18 @@ pub(super) fn encode_node_noting<S: Sink + ?Sized>(
                 Node::String(text) => writer.string(text)?,
                 Node::Array(items) => {
                     writer.begin_array()?;
-                    let start = tasks.len();
-                    writer.reserve_list(&mut tasks, items.len().saturating_add(1))?;
+                    writer.reserve_list(&mut tasks, 2)?;
                     tasks.push(Task::EndArray);
-                    tasks.extend(items.map(Task::Value));
-                    tasks.get_mut(start + 1..).unwrap_or_default().reverse();
+                    tasks.push(Task::Array(items));
                 }
                 Node::Object(members) => {
                     // serde_json reads an object whose first member is this
                     // private name as a number, so two byte strings would
                     // decode to one package: the spelling is not canonical.
-                    let mut members = members.peekable();
                     if members
-                        .peek()
-                        .is_some_and(|(name, _)| *name == SERDE_JSON_NUMBER_TOKEN)
+                        .clone()
+                        .next()
+                        .is_some_and(|(name, _)| name == SERDE_JSON_NUMBER_TOKEN)
                     {
                         *found = Some(NoncanonicalValue::SerdeJsonNumberToken);
                         return Err(CanonicalError::Internal {
@@ -329,20 +439,26 @@ pub(super) fn encode_node_noting<S: Sink + ?Sized>(
                         });
                     }
                     writer.begin_object()?;
-                    let start = tasks.len();
-                    writer.reserve_list(
-                        &mut tasks,
-                        members.len().saturating_mul(2).saturating_add(1),
-                    )?;
+                    writer.reserve_list(&mut tasks, 2)?;
                     tasks.push(Task::EndObject);
-                    for (name, member) in members {
-                        tasks.push(Task::Name(name));
-                        tasks.push(Task::Value(member));
-                    }
-                    tasks.get_mut(start + 1..).unwrap_or_default().reverse();
+                    tasks.push(Task::Object(members));
                 }
             },
-            Task::Name(name) => writer.name(name)?,
+            Task::Array(mut items) => {
+                if let Some(value) = items.next() {
+                    writer.reserve_list(&mut tasks, 2)?;
+                    tasks.push(Task::Array(items));
+                    tasks.push(Task::Value(value));
+                }
+            }
+            Task::Object(mut members) => {
+                if let Some((name, member)) = members.next() {
+                    writer.reserve_list(&mut tasks, 2)?;
+                    writer.name(name)?;
+                    tasks.push(Task::Object(members));
+                    tasks.push(Task::Value(member));
+                }
+            }
             Task::EndArray => writer.end_array()?,
             Task::EndObject => writer.end_object()?,
         }
@@ -629,6 +745,63 @@ mod tests {
     use ix_trace_rs::trace;
     use serde_json::json;
 
+    /// Admission keeps only the payloads: the copy holds none of the rest of
+    /// the package document, which is released, every request of the copy is
+    /// charged, and reading a retained payload afterwards allocates nothing.
+    #[trace("TC-472", "FR-038-AC-649")]
+    #[test]
+    fn retained_payloads_are_copied_once_and_the_package_document_is_released() {
+        let package = serde_json::to_vec(&json!({
+            "graph": vec!["unretained"; 1_000],
+            "payloads": [{"k": [1, "two"]}, "three"],
+        }))
+        .expect("package bytes");
+        let source = Arc::new(quire_canonical::read(&package, u64::MAX).expect("document"));
+        let payloads = source.root().get("payloads").expect("payloads");
+        let Node::Array(items) = payloads.node() else {
+            panic!("payloads is an array");
+        };
+        let mut handles: Vec<_> = items
+            .map(|item| CheckedJson::new(Arc::clone(&source), item.id()))
+            .collect();
+        let site = read_charge::Site::new(crate::PackageReadStage::Retained, 0, "json_payload");
+        let detach = |handles: &mut [CheckedJson], budget: &mut NativeJoinBudget| {
+            detach_payloads(&source, budget, site, &mut |budget, visit| {
+                handles
+                    .iter_mut()
+                    .try_for_each(|handle| visit(budget, handle))
+            })
+        };
+
+        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut detached = handles.clone();
+        let mut outcome = None;
+        let allocated =
+            allocation_counter::measure(|| outcome = Some(detach(&mut detached, &mut budget)));
+        outcome.expect("ran").expect("detaches");
+        let required = budget.read_storage_consumed();
+        assert_eq!(allocated.bytes_total, required);
+
+        let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required - 1);
+        assert!(matches!(
+            detach(&mut handles, &mut short),
+            Err(ValidationFailure::Budget(_))
+        ));
+        assert!(short.first_unpaid_read_storage().is_some());
+        drop(handles);
+
+        assert!(Arc::ptr_eq(&detached[0].document, &detached[1].document));
+        assert!(detached[0].document.retained_bytes() < source.retained_bytes() / 10);
+        assert_eq!(Arc::strong_count(&source), 1, "no handle keeps the package");
+        drop(source);
+        let read = allocation_counter::measure(|| {
+            let member = detached[0].node().get("k").expect("member");
+            assert!(matches!(member.node(), Node::Array(items) if items.len() == 2));
+            assert!(matches!(detached[1].node().node(), Node::String("three")));
+        });
+        assert_eq!(read.count_total, 0);
+    }
+
     #[trace("TC-048", "FR-038-AC-79", "FR-038-AC-514")]
     #[test]
     fn serializable_payload_refuses_large_integers_before_binary64_rounding() {
@@ -694,9 +867,20 @@ mod tests {
             ordinal: 0,
         };
         let term = CheckedTerm::literal_integer(type_id, 9_007_199_254_740_993);
-        let CheckedTerm::Literal { value, .. } = term else {
+        let CheckedTerm::Literal { mut value, .. } = term else {
             panic!("an integer constructor produces a literal");
         };
+        assert_eq!(value.number_text(), Some("9007199254740993"));
+        assert_eq!(value.as_u64(), Some(9_007_199_254_740_993));
+        let source = Arc::clone(value.document());
+        detach_payloads(
+            &source,
+            &mut crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX),
+            read_charge::Site::new(crate::PackageReadStage::Retained, 0, "json_payload"),
+            &mut |budget, visit| visit(budget, &mut value),
+        )
+        .expect("an unlimited budget pays");
+        assert!(!Arc::ptr_eq(&source, value.document()));
         assert_eq!(value.number_text(), Some("9007199254740993"));
         assert_eq!(value.as_u64(), Some(9_007_199_254_740_993));
         assert!(matches!(

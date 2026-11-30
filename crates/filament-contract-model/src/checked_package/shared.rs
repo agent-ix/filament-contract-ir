@@ -7,6 +7,78 @@
 
 use quire_canonical::{Encode, Error as CanonicalError, FixedShape, Sink, Writer};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+/// The bytes one shared `Arc<str>` of `len` text bytes requests: the strong
+/// and weak counts and the text, rounded up to the counts' alignment.
+pub(crate) const fn arc_str_bytes(len: usize) -> usize {
+    let header = 2 * std::mem::size_of::<usize>();
+    let align = std::mem::align_of::<usize>();
+    header.saturating_add(len).saturating_add(align - 1) / align * align
+}
+
+/// [`deserialize_arc_str`] for a map value read by hand.
+struct SharedText;
+
+impl<'de> serde::de::DeserializeSeed<'de> for SharedText {
+    type Value = std::sync::Arc<str>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_arc_str(deserializer)
+    }
+}
+
+/// A shared string member. The wire decode charges its one block before the
+/// string is built; any other deserializer passes straight through.
+pub(crate) fn deserialize_arc_str<'de, D>(deserializer: D) -> Result<Arc<str>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Shared;
+    impl<'de> serde::de::Visitor<'de> for Shared {
+        type Value = Arc<str>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a string")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Arc<str>, E> {
+            Ok(Arc::from(value))
+        }
+
+        // The document deserializer's own block for a text it already holds.
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Arc<str>, E> {
+            crate::checked_package::v2::document_de::take_arc_str()
+                .ok_or_else(|| E::custom("missing shared text"))
+        }
+
+        fn visit_newtype_struct<D2: serde::Deserializer<'de>>(
+            self,
+            inner: D2,
+        ) -> Result<Arc<str>, D2::Error> {
+            inner.deserialize_str(self)
+        }
+    }
+    deserializer.deserialize_newtype_struct(
+        crate::checked_package::v2::document_de::ARC_STR_TOKEN,
+        Shared,
+    )
+}
+
+/// [`deserialize_arc_str`] for an optional member.
+pub(crate) fn deserialize_optional_arc_str<'de, D>(
+    deserializer: D,
+) -> Result<Option<Arc<str>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    struct Shared(#[serde(deserialize_with = "deserialize_arc_str")] Arc<str>);
+    Option::<Shared>::deserialize(deserializer).map(|value| value.map(|Shared(text)| text))
+}
 
 /// Caller-supplied, exact ceilings for a checked-package read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -634,7 +706,7 @@ pub struct CheckedArtifactLocator {
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum CheckedNodePathSegment {
     /// An authored or derived path spelling.
-    Name(Box<str>),
+    Name(std::sync::Arc<str>),
     /// An operand node's structural identity.
     Node(std::sync::Arc<CheckedNodeId>),
     /// A document-held graph index on the V2 wire, before key resolution.
@@ -648,7 +720,7 @@ pub enum CheckedNodePathSegment {
     /// only as a row entry, never as a path segment.
     Dependency {
         /// The selected dependency whose graph `node` indexes.
-        package: Box<str>,
+        package: std::sync::Arc<str>,
         /// The position in that dependency's graph.
         node: u64,
     },
@@ -700,7 +772,8 @@ impl<'de> Deserialize<'de> for CheckedOperandEntry {
 #[serde(deny_unknown_fields)]
 pub struct CheckedDependencyOperand {
     /// The selected dependency's identity.
-    pub package: Box<str>,
+    #[serde(deserialize_with = "deserialize_arc_str")]
+    pub package: std::sync::Arc<str>,
     /// The position in that dependency's graph.
     pub node: u64,
 }
@@ -733,7 +806,7 @@ impl<'de> Deserialize<'de> for CheckedNodePathSegment {
                     .ok_or_else(|| serde::de::Error::missing_field("node"))?;
                 let (node, package, operand) = match first {
                     Field::Package => {
-                        let package = map.next_value::<Box<str>>()?;
+                        let package = map.next_value_seed(SharedText)?;
                         if map.next_key::<Field>()? != Some(Field::Node) {
                             return Err(serde::de::Error::missing_field("node"));
                         }
@@ -744,7 +817,7 @@ impl<'de> Deserialize<'de> for CheckedNodePathSegment {
                         let next = map.next_key::<Field>()?;
                         let package = match (first, next) {
                             (Field::Node, Some(Field::Package)) => {
-                                Some(map.next_value::<Box<str>>()?)
+                                Some(map.next_value_seed(SharedText)?)
                             }
                             (_, None) => None,
                             _ => {
@@ -808,7 +881,7 @@ impl Serialize for CheckedNodePathSegment {
 #[serde(deny_unknown_fields)]
 pub struct CheckedNodeId {
     /// The name of the owning package.
-    pub package: Box<str>,
+    pub package: std::sync::Arc<str>,
     /// Nonempty declared or derived path.
     pub path: Vec<CheckedNodePathSegment>,
     /// Position among nodes sharing the package and path.
@@ -913,7 +986,8 @@ impl<'de> Deserialize<'de> for CheckedNodeId {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct WireNodeId {
-            package: Box<str>,
+            #[serde(deserialize_with = "deserialize_arc_str")]
+            package: std::sync::Arc<str>,
             path: Vec<CheckedNodePathSegment>,
             ordinal: u64,
         }

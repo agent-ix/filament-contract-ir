@@ -143,9 +143,21 @@ pub struct NativeJoinBudget {
     pending_outcome: Option<super::CheckedPackagePendingOutcome>,
     /// The refusal or `incomplete` outcome whose diagnostic a stage has paid.
     paid_outcome: Option<super::CheckedPackagePendingOutcome>,
+    /// The shared identity texts of the read in progress; empty outside one.
+    names: super::name_table::NameTable,
 }
 
 impl NativeJoinBudget {
+    /// Holds `names` as the read's shared texts, or drops them when empty.
+    pub(super) fn set_names(&mut self, names: super::name_table::NameTable) {
+        self.names = names;
+    }
+
+    /// The read's shared block holding `text`, when it has one.
+    pub(super) fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
+        self.names.find(text)
+    }
+
     /// Exact test-only capture of every caller-budget field, without a
     /// production Clone contract or reconstructed accounting state.
     #[cfg(feature = "test-support")]
@@ -167,6 +179,7 @@ impl NativeJoinBudget {
             prepaid_diagnostic: self.prepaid_diagnostic,
             pending_outcome: self.pending_outcome,
             paid_outcome: self.paid_outcome,
+            names: Default::default(),
         }
     }
 
@@ -204,6 +217,7 @@ impl NativeJoinBudget {
             prepaid_diagnostic: None,
             pending_outcome: None,
             paid_outcome: None,
+            names: Default::default(),
         }
     }
 

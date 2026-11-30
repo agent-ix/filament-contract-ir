@@ -8,8 +8,8 @@ use crate::support::checked_package::{
     v2_all_families,
 };
 use filament_contract_model::{
-    encode_checked_package_v2, CheckedOperationEffectRow, CheckedPackageLimit,
-    CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
+    encode_checked_package_v2, CheckedFrameModification, CheckedOperationEffectRow,
+    CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
     CheckedPackageRefusalCode as Code, CheckedPackageSidecarsRef,
     CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
 };
@@ -153,6 +153,34 @@ fn explicit_null_and_empty_carrier_refuse_at_member() {
     }
 }
 
+/// Serde reports the member as unknown; the sidecar publishes every closed
+/// shape fault under `operation_effects` as `malformed_wire`.
+#[trace("TC-977", "FR-038-AC-407")]
+#[test]
+fn a_relationship_grant_carrying_a_field_member_is_refused() {
+    for (member, value) in [("name", "balance"), ("scope", "every-object")] {
+        let mut entry = json!({"kind":"relationship","declaration":node_id("fixture/1515")});
+        entry[member] = json!(value);
+        let error = serde_json::from_value::<CheckedFrameModification>(entry.clone())
+            .expect_err("a relationship grant declares no such member");
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("unknown field `{member}`")),
+            "{error}"
+        );
+
+        let mut wire = present();
+        wire["operation_effects"][0]["effect"]["modifies"] = json!([entry]);
+        refusal(
+            &wire,
+            Code::MalformedWire,
+            None,
+            "/operation_effects/0/effect/modifies/0",
+        );
+    }
+}
+
 #[trace("TC-977", "FR-038-AC-407")]
 #[test]
 fn similarly_named_unknown_top_level_member_stays_unknown() {
@@ -224,7 +252,7 @@ fn admitted_effect_rows_round_trip_through_typed_writer() {
     let encoded = encode_checked_package_v2(
         wire["name"].as_str().expect("package name"),
         admitted.lock(),
-        admitted.graph(),
+        &admitted.graph().to_owned_wire(),
         CheckedPackageSourceCorrespondenceRef {
             source_map: admitted.source_map(),
             refinement_step_rows: admitted.refinement_step_rows(),

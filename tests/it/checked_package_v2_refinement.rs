@@ -440,7 +440,7 @@ fn selected_process_persistence_state_and_record_keep_owner_and_reference_identi
         let id: filament_contract_model::CheckedNodeId =
             serde_json::from_value(node["node_id"].clone()).expect("id");
         assert!(
-            admitted.graph().nodes.iter().any(|node| node.node_id == id),
+            admitted.graph().nodes().any(|node| *node.node_id() == id),
             "{form} must retain its selected key"
         );
     }
@@ -490,11 +490,11 @@ fn selected_process_persistence_state_and_record_keep_owner_and_reference_identi
         let id: filament_contract_model::CheckedNodeId =
             serde_json::from_value(node["node_id"].clone()).expect("id");
         assert!(
-            again.graph().nodes.iter().any(|node| node.node_id == id),
+            again.graph().nodes().any(|node| *node.node_id() == id),
             "{form}: first reread identity"
         );
         assert!(
-            third.graph().nodes.iter().any(|node| node.node_id == id),
+            third.graph().nodes().any(|node| *node.node_id() == id),
             "{form}: second reread identity"
         );
     }
@@ -7274,7 +7274,7 @@ fn refinement_occurrences_follow_proof_eligibility_and_step_count() {
         };
         let owner = &admitted.resolved_graph().nodes[position];
         assert_eq!(
-            admitted.graph().nodes.len(),
+            admitted.graph().node_count(),
             package["semantic_graph"]["nodes"]
                 .as_array()
                 .expect("nodes")
@@ -8316,24 +8316,22 @@ fn refinement_catalog_joins_owned_finish_without_a_step_row() {
     );
     let (clause_position, round_trip_clause) = round_trip
         .graph()
-        .nodes
-        .iter()
+        .nodes()
         .enumerate()
-        .find(|(_, node)| node.semantic_form.as_ref() == "protocol_clause")
+        .find(|(_, node)| node.semantic_form().as_ref() == "protocol_clause")
         .expect("admitted clause");
     let admitted_key = round_trip
         .resolve_node_held(clause_position, &round_trip_clause.node_id)
         .expect("the clause path resolves");
     assert_eq!(admitted_key, structural_fixture_id(&clause_key));
     assert_eq!(
-        serde_json::to_value(&round_trip_clause.owner_model).expect("owner edge"),
+        serde_json::to_value(round_trip_clause.wire_owner_model()).expect("owner edge"),
         object_b
     );
     let round_trip_refinement = round_trip
         .graph()
-        .nodes
-        .iter()
-        .find(|node| node.semantic_form.as_ref() == "refinement")
+        .nodes()
+        .find(|node| node.semantic_form().as_ref() == "refinement")
         .expect("admitted refinement");
     assert_eq!(
         serde_json::to_value(&round_trip_refinement.node_id).expect("node id"),

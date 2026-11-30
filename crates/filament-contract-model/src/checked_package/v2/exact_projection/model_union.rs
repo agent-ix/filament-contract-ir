@@ -118,7 +118,7 @@ fn absent_node(
     node: &CheckedNodeId,
     pointer: &str,
 ) -> ExactTypeProjectionError {
-    let code = if node.package == package.wire.name
+    let code = if node.package.as_ref() == package.wire.name.as_ref()
         || package.models.selected_model(&node.package).is_some()
     {
         ExactTypeProjectionErrorCode::UnknownNode
@@ -152,9 +152,12 @@ impl NodeAlloc for PayloadNodeAlloc<'_> {
         charge_native_storage(self.budget, self.at, self.at, form, amount)
     }
 
-    fn text(&mut self, text: &str, form: &'static str) -> Res<Box<str>> {
-        self.request(text.len(), form)?;
-        Ok(Box::from(text))
+    fn text(&mut self, text: &str, form: &'static str) -> Res<std::sync::Arc<str>> {
+        self.request(
+            crate::checked_package::shared::arc_str_bytes(text.len()),
+            form,
+        )?;
+        Ok(std::sync::Arc::from(text))
     }
 
     fn vec<T>(&mut self, capacity: usize, form: &'static str) -> Res<Vec<T>> {

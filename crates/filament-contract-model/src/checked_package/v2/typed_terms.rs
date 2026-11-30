@@ -5,7 +5,9 @@
 //! has bounded term depth, so serde's recursion here is independent of input
 //! byte length.
 
-use super::checked_json::CheckedJson;
+use super::checked_json::{CheckedJson, PayloadVisit};
+use super::native_join_budget::NativeJoinBudget;
+use super::read_charge;
 #[cfg(test)]
 use super::BodyTerm;
 use super::{
@@ -20,6 +22,7 @@ use super::{
     RefinementAssume, RefinementEnsure, RefinementHistory, RefinementKey, RefinementObject,
     RefinementPopulation, RefinementStep, RefinementStepArgument, RefinementStepTarget,
 };
+use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedArtifactRef, CheckedNodeId, CheckedNodePathSegment};
 use crate::identity::ExecutionPoint;
 use filament_exact::Integer;
@@ -258,6 +261,20 @@ fn projected_members_equal(left: MemberProjection<'_>, right: MemberProjection<'
 }
 
 impl CheckedApplicationOperationRecord {
+    fn visit_json_payloads(
+        &mut self,
+        budget: &mut NativeJoinBudget,
+        visit: &mut PayloadVisit<'_>,
+    ) -> Result<(), ValidationFailure> {
+        if let Some(member) = &mut self.member {
+            visit(budget, member)?;
+        }
+        if let Some(malformed) = &mut self.malformed {
+            visit(budget, malformed)?;
+        }
+        Ok(())
+    }
+
     fn projected_member(&self) -> Option<MemberProjection<'_>> {
         self.member.as_ref().map(|member| MemberProjection {
             node: member.node(),
@@ -1569,6 +1586,14 @@ fn decode_optional_decimal_integer<'de, D: Deserializer<'de>>(
 }
 
 impl CheckedApplicationOperation {
+    fn visit_json_payloads(
+        &mut self,
+        budget: &mut NativeJoinBudget,
+        visit: &mut PayloadVisit<'_>,
+    ) -> Result<(), ValidationFailure> {
+        self.record.visit_json_payloads(budget, visit)
+    }
+
     /// Construct the catalogued state-clause operation without a JSON payload.
     pub fn state_clause(clause: StateClauseKind, execution_point: Option<ExecutionPoint>) -> Self {
         #[derive(Serialize)]
@@ -2769,6 +2794,60 @@ pub(super) enum SelectedTermTraversal<'a> {
 }
 
 impl CheckedTerm {
+    /// Visits every JSON payload handle the terms retain, in one fixed order.
+    /// The one worklist is charged at `site` before each growth.
+    pub(super) fn visit_json_payloads(
+        terms: &mut [Self],
+        budget: &mut NativeJoinBudget,
+        site: read_charge::Site,
+        visit: &mut PayloadVisit<'_>,
+    ) -> Result<(), ValidationFailure> {
+        let mut pending: Vec<&mut Self> = Vec::new();
+        for root in terms {
+            read_charge::push(budget, site, &mut pending, root)?;
+            while let Some(term) = pending.pop() {
+                match term {
+                    Self::Literal { value, .. } => visit(budget, value)?,
+                    Self::Application {
+                        operation,
+                        arguments,
+                        ..
+                    } => {
+                        operation.visit_json_payloads(budget, visit)?;
+                        read_charge::reserve(budget, site, &mut pending, arguments.len())?;
+                        pending.extend(arguments);
+                    }
+                    Self::Aggregate { members, .. } => {
+                        read_charge::reserve(budget, site, &mut pending, members.len())?;
+                        pending.extend(members);
+                    }
+                    Self::Binding { value, .. } => {
+                        read_charge::push(budget, site, &mut pending, value)?;
+                    }
+                    Self::ExtensionForm { clauses, .. } => {
+                        read_charge::reserve(budget, site, &mut pending, clauses.len())?;
+                        pending.extend(clauses);
+                    }
+                    Self::ModelCorrespondence { members, .. } => {
+                        for member in members {
+                            visit(budget, &mut member.value)?;
+                        }
+                    }
+                    Self::Reference { .. }
+                    | Self::DependencyReference { .. }
+                    | Self::Frame { .. }
+                    | Self::AbstractionRelation { .. }
+                    | Self::ImplementationGuarantee { .. }
+                    | Self::ComponentComposition { .. }
+                    | Self::Refinement { .. }
+                    | Self::NominalBody(_)
+                    | Self::OperationAnchorBody(_) => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Read a scalar literal without inspecting its JSON wire payload.
     /// Returns `None` for another term or a directly decoded malformed literal.
     pub fn literal_read(&self) -> Option<CheckedLiteralRead<'_>> {
@@ -3667,7 +3746,11 @@ impl Encode for CheckedTerm {
             writer.end_object()
         }
 
-        let mut actions = vec![Action::Term(self)];
+        // The worklist is asked of the writer's reservation, so a metered
+        // caller is charged for it.
+        let mut actions = Vec::new();
+        writer.reserve_list(&mut actions, 1)?;
+        actions.push(Action::Term(self));
         while let Some(action) = actions.pop() {
             match action {
                 Action::EndArray => writer.end_array()?,
@@ -3688,6 +3771,7 @@ impl Encode for CheckedTerm {
                 }
                 Action::Term(term) => {
                     writer.begin_object()?;
+                    writer.reserve_list(&mut actions, 1)?;
                     actions.push(Action::EndObject);
                     match term {
                         Self::Literal {
@@ -3726,8 +3810,10 @@ impl Encode for CheckedTerm {
                             result_type.encode_into(writer)?;
                             writer.name("arguments")?;
                             writer.begin_array()?;
+                            writer.reserve_list(&mut actions, 1)?;
                             actions.push(Action::EndArray);
                             for argument in arguments.iter().rev() {
+                                writer.reserve_list(&mut actions, 1)?;
                                 actions.push(Action::Term(argument));
                             }
                         }
@@ -3740,10 +3826,13 @@ impl Encode for CheckedTerm {
                             writer.name("members")?;
                             writer.begin_array()?;
                             if let Some(profile) = temporal_profile {
+                                writer.reserve_list(&mut actions, 1)?;
                                 actions.push(Action::TemporalProfile(profile));
                             }
+                            writer.reserve_list(&mut actions, 1)?;
                             actions.push(Action::EndArray);
                             for member in members.iter().rev() {
+                                writer.reserve_list(&mut actions, 1)?;
                                 actions.push(Action::Term(member));
                             }
                         }
@@ -3761,6 +3850,7 @@ impl Encode for CheckedTerm {
                                 binder.encode_into(writer)?;
                             }
                             writer.name("value")?;
+                            writer.reserve_list(&mut actions, 1)?;
                             actions.push(Action::Term(value));
                         }
                         Self::DependencyReference { package, node } => {
@@ -3932,8 +4022,10 @@ impl Encode for CheckedTerm {
                             writer.string(node_kind)?;
                             writer.name("clauses")?;
                             writer.begin_array()?;
+                            writer.reserve_list(&mut actions, 1)?;
                             actions.push(Action::EndArray);
                             for clause in clauses.iter().rev() {
+                                writer.reserve_list(&mut actions, 1)?;
                                 actions.push(Action::Term(clause));
                             }
                         }
@@ -4019,11 +4111,14 @@ impl Encode for CheckedTerm {
                             writer.string("aggregate")?;
                             writer.name("members")?;
                             writer.begin_array()?;
+                            writer.reserve_list(&mut actions, 1)?;
                             actions.push(Action::EndArray);
                             if let Some(point) = &body.execution_point {
+                                writer.reserve_list(&mut actions, 1)?;
                                 actions.push(Action::ExecutionPoint(point));
                             }
                             for member in body.members.iter().rev() {
+                                writer.reserve_list(&mut actions, 1)?;
                                 actions.push(Action::Term(member));
                             }
                         }
@@ -4036,8 +4131,8 @@ impl Encode for CheckedTerm {
 }
 
 /// One frame write grant.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CheckedFrameModification {
     /// A relationship declaration.
     Relationship {
@@ -4053,6 +4148,79 @@ pub enum CheckedFrameModification {
         /// The write scope.
         scope: CheckedFieldScope,
     },
+}
+
+// Read as a plain struct: a derived tagged enum buffers its members, which
+// copies a node ID's names out of the read's shared blocks. The kind is
+// checked inside the map visit, so a refusal is located at the grant.
+impl<'de> Deserialize<'de> for CheckedFrameModification {
+    #[implements("FR-038-AC-651")]
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Kind {
+            Relationship,
+            Field,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Grant {
+            kind: Kind,
+            declaration: CheckedNodeId,
+            #[serde(default, deserialize_with = "present")]
+            name: Option<Box<str>>,
+            #[serde(default, deserialize_with = "present")]
+            scope: Option<CheckedFieldScope>,
+        }
+        // A member that is written holds a value: `null` is refused.
+        fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+            deserializer: D,
+        ) -> Result<Option<T>, D::Error> {
+            T::deserialize(deserializer).map(Some)
+        }
+        struct GrantVisitor;
+        impl<'de> serde::de::Visitor<'de> for GrantVisitor {
+            type Value = CheckedFrameModification;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("one closed frame grant")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<CheckedFrameModification, A::Error> {
+                // A member the grant's kind does not declare is unknown.
+                const RELATIONSHIP: &[&str] = &["kind", "declaration"];
+                let Grant {
+                    kind,
+                    declaration,
+                    name,
+                    scope,
+                } = Grant::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                match (kind, name, scope) {
+                    (Kind::Relationship, None, None) => {
+                        Ok(CheckedFrameModification::Relationship { declaration })
+                    }
+                    (Kind::Relationship, Some(_), _) => {
+                        Err(serde::de::Error::unknown_field("name", RELATIONSHIP))
+                    }
+                    (Kind::Relationship, None, Some(_)) => {
+                        Err(serde::de::Error::unknown_field("scope", RELATIONSHIP))
+                    }
+                    (Kind::Field, Some(name), Some(scope)) => Ok(CheckedFrameModification::Field {
+                        declaration,
+                        name,
+                        scope,
+                    }),
+                    (Kind::Field, ..) => {
+                        Err(serde::de::Error::custom("a field grant lacks a member"))
+                    }
+                }
+            }
+        }
+        deserializer.deserialize_map(GrantVisitor)
+    }
 }
 
 /// The scope of one frame field grant.

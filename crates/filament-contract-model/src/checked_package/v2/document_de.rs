@@ -9,12 +9,13 @@
 //!
 //! Implements: FR-038 "Budget-charged strict read", stage `WireDecode`.
 
-use super::checked_json::{CheckedJson, CHECKED_JSON_TOKEN};
+use super::checked_json::{CheckedJson, CHECKED_JSON_TOKEN, ROOT_BODY_TOKEN};
 use super::native_join_budget::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource};
 use super::PackageReadStage;
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{push_index, push_key, JsonPointer};
+use ix_trace_rs::implements;
 use quire_canonical::{Document, Items, Members, Node, NodeRef};
 use serde::de::{
     self, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, SeqAccess, VariantAccess,
@@ -61,6 +62,19 @@ thread_local! {
 /// answering on this thread.
 pub(in crate::checked_package) fn take_node_id() -> Option<CheckedNodeId> {
     NODE_ID.with(|slot| slot.borrow_mut().take())
+}
+
+/// The name under which a shared string announces its one allocation.
+pub(in crate::checked_package) const ARC_STR_TOKEN: &str = "$quire::ArcStr";
+
+thread_local! {
+    static ARC_STR: RefCell<Option<Arc<str>>> = const { RefCell::new(None) };
+}
+
+/// The shared block the deserializer just handed to the `Deserialize` call it
+/// is answering on this thread.
+pub(in crate::checked_package) fn take_arc_str() -> Option<Arc<str>> {
+    ARC_STR.with(|slot| slot.borrow_mut().take())
 }
 
 /// The name under which a boxed value announces its allocation.
@@ -569,6 +583,10 @@ struct NodeIdStorage<'c, 'd> {
     context: &'c DecodeContext<'d>,
 }
 impl super::read_charge::ReadStorage for NodeIdStorage<'_, '_> {
+    fn known_name(&self, text: &str) -> Option<Arc<str>> {
+        self.context.budget.borrow().known_name(text)
+    }
+
     fn reserve(
         &mut self,
         bytes: u128,
@@ -772,9 +790,16 @@ impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
             );
             return visitor.visit_unit();
         }
+        if name == ROOT_BODY_TOKEN {
+            CheckedJson::offer_root_body(CheckedJson::root_body(
+                Arc::clone(self.context.document),
+                self.node.id(),
+            ));
+            return visitor.visit_unit();
+        }
         if name == CHECKED_JSON_TOKEN {
-            // The handle is a clone of the retained document's `Arc`, which
-            // allocates nothing.
+            // The post-validation detachment pass replaces this temporary
+            // source-document handle with compact subtree storage.
             CheckedJson::offer(CheckedJson::new(
                 Arc::clone(self.context.document),
                 self.node.id(),
@@ -790,6 +815,18 @@ impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
                 prepaid: true,
                 ..self
             });
+        }
+        if name == ARC_STR_TOKEN {
+            if let Node::String(text) = self.node.node() {
+                let shared = self.context.budget.borrow().known_name(text);
+                if let Some(shared) = shared {
+                    ARC_STR.with(|slot| *slot.borrow_mut() = Some(shared));
+                    return visitor.visit_unit();
+                }
+                self.context
+                    .charge(crate::checked_package::shared::arc_str_bytes(text.len()))?;
+            }
+            return visitor.visit_newtype_struct(self);
         }
         if name == BOX_TOKEN {
             let bytes = BOX_BYTES.with(Cell::get);
@@ -1046,6 +1083,45 @@ struct ResolvedSlot<'c, 'de> {
     keyed: bool,
 }
 
+/// A row entry's package name. A shared-string member takes the row's own
+/// block, which requests nothing; any other reader, serde's buffer among
+/// them, is given the text and copies it, which is charged first.
+struct RowPackage<'c, 'de> {
+    package: &'de Arc<str>,
+    context: &'c DecodeContext<'de>,
+}
+
+impl<'de> de::Deserializer<'de> for RowPackage<'_, 'de> {
+    type Error = Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        self.context
+            .charge(crate::checked_package::shared::arc_str_bytes(
+                self.package.len(),
+            ))?;
+        visitor.visit_borrowed_str(self.package)
+    }
+
+    #[ix_trace_rs::string_edge]
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Error> {
+        if name == ARC_STR_TOKEN {
+            ARC_STR.with(|slot| *slot.borrow_mut() = Some(Arc::clone(self.package)));
+            return visitor.visit_unit();
+        }
+        visitor.visit_newtype_struct(self)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes
+        byte_buf option unit unit_struct seq tuple tuple_struct map struct enum
+        identifier ignored_any
+    }
+}
+
 impl<'de> MapAccess<'de> for ResolvedSlot<'_, 'de> {
     type Error = Error;
     fn next_key_seed<K: DeserializeSeed<'de>>(
@@ -1069,6 +1145,7 @@ impl<'de> MapAccess<'de> for ResolvedSlot<'_, 'de> {
         })
         .map(Some)
     }
+    #[implements("FR-038-AC-651")]
     fn next_value_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<T::Value, Error> {
         if !self.keyed {
             return Err(de::Error::custom("a value without a member name"));
@@ -1081,12 +1158,10 @@ impl<'de> MapAccess<'de> for ResolvedSlot<'_, 'de> {
             (0, CheckedOperandEntry::Dependency(operand)) => {
                 seed.deserialize(operand.node.into_deserializer())
             }
-            (1, CheckedOperandEntry::Dependency(operand)) => {
-                self.context.charge(operand.package.len())?;
-                seed.deserialize(serde::de::value::BorrowedStrDeserializer::new(
-                    operand.package.as_ref(),
-                ))
-            }
+            (1, CheckedOperandEntry::Dependency(operand)) => seed.deserialize(RowPackage {
+                package: &operand.package,
+                context: self.context,
+            }),
             _ => Err(de::Error::custom("a value beyond the resolved operand")),
         }
     }
@@ -1640,5 +1715,155 @@ mod nested_box_storage_tests {
                 .as_ref(),
             "abc"
         );
+    }
+
+    /// A frame grant's declaration holds the name table's blocks, and its
+    /// dependency operand segment the row's block, for the package name.
+    #[trace("TC-472", "FR-038-AC-651")]
+    #[test]
+    fn a_frame_grants_node_id_shares_the_table_and_row_blocks() {
+        use super::DecodeContext;
+        use crate::checked_package::shared::{
+            CheckedDependencyOperand, CheckedNodePathSegment, CheckedOperandEntry,
+        };
+        use crate::checked_package::v2::CheckedFrameModification;
+        use crate::checked_package::PackageReadStage;
+        use serde::Deserialize;
+
+        let bytes = br#"{"declaration":{"ordinal":0,"package":"own","path":["a",{"operand":0}]},"kind":"relationship"}"#;
+        let document = Arc::new(quire_canonical::read(bytes, u64::MAX).expect("reads"));
+        let shared: Arc<str> = Arc::from("selected/dependency");
+        let row = [CheckedOperandEntry::Dependency(CheckedDependencyOperand {
+            package: Arc::clone(&shared),
+            node: 3,
+        })];
+        let mut budget = NativeJoinBudget::unlimited();
+        let locus =
+            super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "term").locus();
+        let site = super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "name_table");
+        let names = super::super::name_table::NameTable::build(&document, &mut budget, site)
+            .expect("the table builds");
+        let own = names.find("own").expect("the package name is held");
+        let step = names.find("a").expect("the path name is held");
+        budget.set_names(names);
+        let context = DecodeContext::at_locus(&document, &mut budget, locus).with_operand_row(&row);
+        let decoded = CheckedFrameModification::deserialize(context.value_at(document.root()));
+        budget = context.finish();
+        drop(budget);
+        let Ok(CheckedFrameModification::Relationship { declaration }) = decoded else {
+            panic!("decodes a relationship grant: {decoded:?}");
+        };
+        assert!(Arc::ptr_eq(&declaration.package, &own));
+        let Some(CheckedNodePathSegment::Name(name)) = declaration.path.first() else {
+            panic!("the first segment is a name: {declaration:?}");
+        };
+        assert!(Arc::ptr_eq(name, &step));
+        let Some(CheckedNodePathSegment::Dependency { package, node }) = declaration.path.get(1)
+        else {
+            panic!("the slot is a dependency segment: {declaration:?}");
+        };
+        assert_eq!(*node, 3);
+        assert!(Arc::ptr_eq(package, &shared), "the row's block, not a copy");
+    }
+
+    /// A node-ID-shaped object read member by member resolves its operand
+    /// slot through the row, and the segment holds the row's block.
+    #[trace("TC-472", "FR-038-AC-651")]
+    #[test]
+    fn a_resolved_slot_hands_over_the_rows_package_block() {
+        use super::DecodeContext;
+        use crate::checked_package::shared::{
+            CheckedDependencyOperand, CheckedNodePathSegment, CheckedOperandEntry,
+        };
+        use crate::checked_package::PackageReadStage;
+        use serde::Deserialize;
+
+        #[derive(Debug, Deserialize)]
+        struct Open {
+            #[serde(rename = "package")]
+            _package: String,
+            path: Vec<CheckedNodePathSegment>,
+            #[serde(rename = "ordinal")]
+            _ordinal: u64,
+        }
+
+        let bytes = br#"{"ordinal":0,"package":"own","path":[{"operand":0}]}"#;
+        let document = Arc::new(quire_canonical::read(bytes, u64::MAX).expect("reads"));
+        let shared: Arc<str> = Arc::from("selected/dependency");
+        let row = [CheckedOperandEntry::Dependency(CheckedDependencyOperand {
+            package: Arc::clone(&shared),
+            node: 3,
+        })];
+        let mut budget = NativeJoinBudget::unlimited();
+        let locus =
+            super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "term").locus();
+        let context = DecodeContext::at_locus(&document, &mut budget, locus).with_operand_row(&row);
+        let decoded = Open::deserialize(context.value_at(document.root()));
+        budget = context.finish();
+        drop(budget);
+        let decoded = decoded.expect("decodes");
+        let [CheckedNodePathSegment::Dependency { package, node: 3 }] = decoded.path.as_slice()
+        else {
+            panic!("the slot is a dependency segment: {decoded:?}");
+        };
+        assert!(Arc::ptr_eq(package, &shared), "the row's block, not a copy");
+    }
+
+    /// The refinement body's local keys and declared classes read their node
+    /// IDs whole, so their dependency operand segments hold the row's block.
+    #[trace("TC-472", "FR-038-AC-651")]
+    #[test]
+    fn a_refinement_bodys_node_ids_share_the_rows_package_block() {
+        use crate::checked_package::shared::{
+            CheckedDependencyOperand, CheckedNodeId, CheckedNodePathSegment, CheckedOperandEntry,
+        };
+        use crate::checked_package::v2::checked_json::CheckedJson;
+        use crate::checked_package::v2::refinement::{RefinementConcreteClass, RefinementKey};
+        use crate::checked_package::v2::term_view::TermNode;
+        use crate::checked_package::v2::CheckedTerm;
+        use crate::checked_package::PackageReadStage;
+        use serde_json::json;
+
+        let id = json!({"ordinal": 0, "package": "own", "path": [{"operand": 0}]});
+        let body = json!({
+            "term": "refinement", "name": "r", "abstract": id,
+            "profile": {"authority": "a", "identity": "i"}, "populations": [], "objects": [], "steps": [],
+            "histories": [], "assume": [], "ensure": [],
+            "class_catalog": {
+                "concrete": [{"class": "c", "node": id, "binder_types": []}],
+                "abstract": []
+            }
+        });
+        let json = CheckedJson::scalar(&body);
+        let shared: Arc<str> = Arc::from("selected/dependency");
+        let row = [CheckedOperandEntry::Dependency(CheckedDependencyOperand {
+            package: Arc::clone(&shared),
+            node: 3,
+        })];
+        let mut budget = NativeJoinBudget::unlimited();
+        let site = super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "term");
+        let document = json.document();
+        let term = TermNode::from_ref(document.root())
+            .decode_in(document, &mut budget, site, &row)
+            .expect("within budget")
+            .expect("decodes");
+        let CheckedTerm::Refinement {
+            abstract_key,
+            class_catalog: Some(catalog),
+            ..
+        } = term
+        else {
+            panic!("a refinement body");
+        };
+        let shares = |node: &CheckedNodeId| {
+            matches!(node.path.first(),
+                Some(CheckedNodePathSegment::Dependency { package, .. })
+                    if Arc::ptr_eq(package, &shared))
+        };
+        assert!(matches!(&*abstract_key, RefinementKey::Local(node) if shares(node)));
+        assert!(matches!(
+            catalog.concrete.first(),
+            Some(RefinementConcreteClass::Declared { node, .. }) if shares(node)
+        ));
     }
 }
