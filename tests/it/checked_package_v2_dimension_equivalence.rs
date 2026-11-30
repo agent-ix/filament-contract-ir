@@ -381,25 +381,25 @@ fn malformed_equivalence_shape_refuses_at_its_node() {
             |v: &mut Value| {
                 v["semantic_graph"]["nodes"][3]["body"]["root_scale"]["numerator"] = json!("0");
             },
-            "/semantic_graph/nodes/3/body/root_scale/numerator",
+            "/semantic_graph/nodes/3",
         ),
         (
             |v: &mut Value| {
                 v["semantic_graph"]["nodes"][3]["body"]["root_scale"]["numerator"] = json!("-1");
             },
-            "/semantic_graph/nodes/3/body/root_scale/numerator",
+            "/semantic_graph/nodes/3",
         ),
         (
             |v: &mut Value| {
                 v["semantic_graph"]["nodes"][3]["body"]["root_scale"]["denominator"] = json!("0");
             },
-            "/semantic_graph/nodes/3/body/root_scale/denominator",
+            "/semantic_graph/nodes/3",
         ),
         (
             |v: &mut Value| {
                 v["semantic_graph"]["nodes"][3]["body"]["root_scale"]["denominator"] = json!("-1");
             },
-            "/semantic_graph/nodes/3/body/root_scale/denominator",
+            "/semantic_graph/nodes/3",
         ),
         (
             |v: &mut Value| {
@@ -424,7 +424,7 @@ fn malformed_equivalence_shape_refuses_at_its_node() {
                 v["semantic_graph"]["nodes"][3]["body"]["dimension_node_ids"] =
                     json!([v["semantic_graph"]["nodes"][1]["node_id"]]);
             },
-            "/semantic_graph/nodes/3/body/dimension_node_ids",
+            "/semantic_graph/nodes/3",
         ),
         (
             |v: &mut Value| {

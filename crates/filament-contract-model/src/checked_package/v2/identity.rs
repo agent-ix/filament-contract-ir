@@ -765,12 +765,24 @@ impl NominalBody {
                         integer_magnitude(number).is_some()
                     }
                 })
-                .ok_or_else(|| malformed(path.clone().key("numerator")))?;
+                .ok_or_else(|| {
+                    malformed(if member == "root_scale" {
+                        node_path()
+                    } else {
+                        path.clone().key("numerator")
+                    })
+                })?;
             let denominator = fields
                 .get("denominator")
                 .and_then(Value::as_str)
                 .filter(|number| positive_integer(number))
-                .ok_or_else(|| malformed(path.clone().key("denominator")))?;
+                .ok_or_else(|| {
+                    malformed(if member == "root_scale" {
+                        node_path()
+                    } else {
+                        path.clone().key("denominator")
+                    })
+                })?;
             Ok(CheckedRational {
                 numerator: numerator.into(),
                 denominator: denominator.into(),
@@ -857,8 +869,10 @@ impl NominalBody {
             {
                 let values = object["dimension_node_ids"]
                     .as_array()
-                    .filter(|items| items.len() == 2)
                     .ok_or_else(|| malformed(at.clone().key("dimension_node_ids")))?;
+                if values.len() != 2 {
+                    return Err(malformed(owner_node_pointer(&|| at.clone())));
+                }
                 Ok(NominalBodyKind::DimensionEquivalence {
                     dimension_node_ids: [
                         CheckedDimensionOperand::from_value(&values[0]).ok_or_else(|| {
@@ -948,12 +962,24 @@ impl NominalBody {
                         integer_magnitude(number).is_some()
                     }
                 })
-                .ok_or_else(|| malformed(path().key("numerator")))?;
+                .ok_or_else(|| {
+                    malformed(if member == "root_scale" {
+                        node_path()
+                    } else {
+                        path().key("numerator")
+                    })
+                })?;
             let denominator = value
                 .get("denominator")
                 .and_then(TermNode::as_str)
                 .filter(|number| positive_integer(number))
-                .ok_or_else(|| malformed(path().key("denominator")))?;
+                .ok_or_else(|| {
+                    malformed(if member == "root_scale" {
+                        node_path()
+                    } else {
+                        path().key("denominator")
+                    })
+                })?;
             Ok(CheckedRational {
                 numerator: meter.boxed_str(numerator)?,
                 denominator: meter.boxed_str(denominator)?,
@@ -1053,8 +1079,10 @@ impl NominalBody {
                 let values = body
                     .get("dimension_node_ids")
                     .and_then(TermNode::items)
-                    .filter(|items| items.len() == 2)
                     .ok_or_else(|| malformed(at().key("dimension_node_ids")))?;
+                if values.len() != 2 {
+                    return Err(malformed(owner_node_pointer(at)));
+                }
                 let mut values = values;
                 let mut operand = |meter: &mut WorkMeter, index: usize| {
                     let value = values
@@ -3824,7 +3852,7 @@ mod tests {
         ));
     }
 
-    #[trace("TC-048", "FR-038-AC-5")]
+    #[trace("TC-048", "FR-038-AC-5", "FR-063-AC-7")]
     #[test]
     fn merged_fspec_structural_nominal_fixture_reads() {
         let Some(root) = std::env::var_os("FILAMENT_SPECIFICATION_DIR") else {
@@ -3882,14 +3910,14 @@ mod tests {
         let malformed = json!({"term":"dimension_equivalence",
             "dimension_node_ids":[first,second],
             "root_scale":{"numerator":"0","denominator":"1"}});
-        // A zero numerator is malformed at its exact wire field (FR-063-AC-7).
+        // A zero root_scale numerator is malformed at the equivalence node (FR-322-AC-268, FR-063-AC-7).
         let body_at = JsonPointer::parse("/semantic_graph/nodes/0/body").expect("body pointer");
         assert!(matches!(
             NominalBody::from_value(&malformed, body_at),
             Err(ValidationFailure::Refused(refusal))
                 if refusal.code == CheckedPackageRefusalCode::MalformedWire
                     && refusal.loci[0].path.as_ref().is_some_and(
-                        |path| path.as_str() == "/semantic_graph/nodes/0/body/root_scale/numerator"
+                        |path| path.as_str() == "/semantic_graph/nodes/0"
                     )
         ));
     }
