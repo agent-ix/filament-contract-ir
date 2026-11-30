@@ -1590,6 +1590,7 @@ impl Graph<'_> {
     /// Requires a Boolean expression that is not a `clock_predicate`: the
     /// clock reset, guard, invariant and urgency predicates read discrete
     /// state only.
+    #[implements("FR-038-AC-652")]
     fn boolean(
         &self,
         meter: &mut WorkMeter,
@@ -3164,6 +3165,7 @@ fn not_above(meter: &mut WorkMeter, at: Path) -> ValidationFailure {
 /// operand-slot numbers of a node-held id). Parts compare their key nodes in
 /// turn, and a part that is a proper prefix of the other sorts first. The V2
 /// reader and a writer order parts with this one function.
+#[implements("FR-038-AC-650")]
 pub fn clock_predicate_part_order<K, E>(
     left: &[K],
     right: &[K],
