@@ -3157,16 +3157,27 @@ fn not_above(meter: &mut WorkMeter, at: Path) -> ValidationFailure {
 }
 
 /// The order of two `clock_predicate` parts (FSpec FR-322 "Clock-reading
-/// predicate expression").
+/// predicate expression"), which a writer calls to list them.
 ///
 /// A part is given as its key nodes: the predicate node, then the constraint
-/// nodes in their listed order. `compare` is FSpec FR-322's ascending node-id
-/// order of the nodes' structural keys (their rebuilt `node_id`s, never the
-/// operand-slot numbers of a node-held id). Parts compare their key nodes in
-/// turn, and a part that is a proper prefix of the other sorts first. The V2
-/// reader and a writer order parts with this one function.
+/// nodes in their listed order. Each id is the node's structural key (its
+/// rebuilt `node_id`, never one still holding operand-slot numbers), so ids
+/// compare in FSpec FR-322's ascending node-id order. Parts compare their key
+/// nodes in turn, and a part that is a proper prefix of the other sorts first.
+/// The V2 reader refuses a list that is not strictly ascending in this order.
 #[implements("FR-038-AC-650")]
-pub fn clock_predicate_part_order<K, E>(
+pub fn clock_predicate_part_order(left: &[&CheckedNodeId], right: &[&CheckedNodeId]) -> Ordering {
+    let order: Result<Ordering, std::convert::Infallible> =
+        part_order(left, right, |left, right| Ok(left.cmp(right)));
+    match order {
+        Ok(order) => order,
+        Err(never) => match never {},
+    }
+}
+
+/// The part order itself, over whichever form of node key the caller compares:
+/// the reader compares its graph's key ranks and charges what it must.
+fn part_order<K, E>(
     left: &[K],
     right: &[K],
     mut compare: impl FnMut(&K, &K) -> Result<Ordering, E>,
@@ -3284,9 +3295,7 @@ fn check_clock_predicates<'g>(
                 u64::try_from(part_key.len()).unwrap_or(u64::MAX),
             )?;
             if let Some(before) = previous_part.as_ref() {
-                let order = clock_predicate_part_order(&part_key, before, |left, right| {
-                    left.order(right, meter)
-                })?;
+                let order = part_order(&part_key, before, |left, right| left.order(right, meter))?;
                 if order != Ordering::Greater {
                     return Err(not_above(meter, part_at));
                 }
@@ -5810,18 +5819,21 @@ mod tests {
     #[trace("TC-048", "FR-038-AC-650")]
     #[test]
     fn clock_predicate_parts_compare_their_key_nodes_in_turn() {
-        let order = |left: &[u8], right: &[u8]| {
-            let compared: Result<Ordering, std::convert::Infallible> =
-                clock_predicate_part_order(left, right, |a, b| Ok(a.cmp(b)));
-            match compared {
-                Ok(order) => order,
-                Err(never) => match never {},
-            }
+        let ids: Vec<CheckedNodeId> = ["a", "b", "c", "d"]
+            .map(|name| CheckedNodeId {
+                package: "p".into(),
+                path: vec![crate::CheckedNodePathSegment::Name(name.into())],
+                ordinal: 0,
+            })
+            .into();
+        let order = |left: &[usize], right: &[usize]| {
+            let key = |part: &[usize]| part.iter().map(|&at| &ids[at]).collect::<Vec<_>>();
+            clock_predicate_part_order(&key(left), &key(right))
         };
-        assert_eq!(order(&[1, 9], &[2, 3]), Ordering::Less);
-        assert_eq!(order(&[2, 3], &[1, 9]), Ordering::Greater);
-        assert_eq!(order(&[1, 3, 4], &[1, 5]), Ordering::Less);
-        assert_eq!(order(&[1, 3], &[1, 3, 4]), Ordering::Less);
-        assert_eq!(order(&[1, 3], &[1, 3]), Ordering::Equal);
+        assert_eq!(order(&[0, 3], &[1, 2]), Ordering::Less);
+        assert_eq!(order(&[1, 2], &[0, 3]), Ordering::Greater);
+        assert_eq!(order(&[0, 1, 2], &[0, 2]), Ordering::Less);
+        assert_eq!(order(&[0, 1], &[0, 1, 2]), Ordering::Less);
+        assert_eq!(order(&[0, 1], &[0, 1]), Ordering::Equal);
     }
 }
