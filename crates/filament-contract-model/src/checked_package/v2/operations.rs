@@ -3066,7 +3066,8 @@ fn operand_family(kind: CheckedNodeKind) -> Option<&'static str> {
             | ExpressionForm::ValueRead
             | ExpressionForm::Deref
             | ExpressionForm::Reachability
-            | ExpressionForm::PlaceReference,
+            | ExpressionForm::PlaceReference
+            | ExpressionForm::ClockPredicate,
         ) => None,
         K::BoundedDomain(
             BoundedDomainForm::IntegerRange
@@ -3244,7 +3245,8 @@ pub(super) fn is_type_shaped(kind: CheckedNodeKind) -> bool {
             | ExpressionForm::ValueRead
             | ExpressionForm::Deref
             | ExpressionForm::Reachability
-            | ExpressionForm::PlaceReference,
+            | ExpressionForm::PlaceReference
+            | ExpressionForm::ClockPredicate,
         ) => false,
         K::Function(
             FunctionForm::PureFunction | FunctionForm::Predicate | FunctionForm::RecursiveFunction,

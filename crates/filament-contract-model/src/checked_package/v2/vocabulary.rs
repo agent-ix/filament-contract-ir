@@ -216,6 +216,7 @@ closed_vocabulary! {
         Deref => "deref",
         Reachability => "reachability",
         PlaceReference => "place_reference",
+        ClockPredicate => "clock_predicate",
     }
 }
 

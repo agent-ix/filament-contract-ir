@@ -249,7 +249,8 @@ pub use selected_facts::{
     SelectedFactIds, SelectedFactRows, SelectedFacts, SelectedFactsError, SelectedFactsErrorCode,
 };
 pub use timed_model::{
-    CheckedModelTimeRead, CheckedModelTimeReadError, CheckedModelTimeReadErrorCode,
+    clock_predicate_part_order, CheckedModelTimeRead, CheckedModelTimeReadError,
+    CheckedModelTimeReadErrorCode,
 };
 mod exact_projection;
 pub use claim_names::ClaimNameRow;
@@ -3046,7 +3047,8 @@ fn declaration_forbidden(kind: CheckedNodeKind) -> bool {
             | ExpressionForm::ValueRead
             | ExpressionForm::Deref
             | ExpressionForm::Reachability
-            | ExpressionForm::PlaceReference,
+            | ExpressionForm::PlaceReference
+            | ExpressionForm::ClockPredicate,
         ) => true,
         K::Function(
             FunctionForm::PureFunction | FunctionForm::Predicate | FunctionForm::RecursiveFunction,
@@ -3497,7 +3499,8 @@ fn body_grammar(kind: CheckedNodeKind) -> BodyGrammar {
             | ExpressionForm::ValueRead
             | ExpressionForm::Deref
             | ExpressionForm::Reachability
-            | ExpressionForm::PlaceReference,
+            | ExpressionForm::PlaceReference
+            | ExpressionForm::ClockPredicate,
         ) => BodyGrammar::Term,
         K::Function(
             FunctionForm::PureFunction | FunctionForm::Predicate | FunctionForm::RecursiveFunction,
@@ -4457,6 +4460,7 @@ fn validate_graph<'w>(
             Some(CheckedNodeKind::Claim(
                 ClaimForm::StateGraph | ClaimForm::StepRelation
             )) | Some(CheckedNodeKind::Temporal(TemporalForm::Terminal))
+                | Some(CheckedNodeKind::Expression(ExpressionForm::ClockPredicate))
         ) {
             continue;
         }
@@ -4722,6 +4726,7 @@ fn validate_graph<'w>(
         &kinds,
         &terms,
         &index,
+        structural_keys,
         &wire.source_map,
         &owners,
         models,

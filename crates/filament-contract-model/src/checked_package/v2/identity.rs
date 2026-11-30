@@ -1292,7 +1292,8 @@ impl NominalKind {
                 | ExpressionForm::ValueRead
                 | ExpressionForm::Deref
                 | ExpressionForm::Reachability
-                | ExpressionForm::PlaceReference,
+                | ExpressionForm::PlaceReference
+                | ExpressionForm::ClockPredicate,
             ) => None,
             K::Function(
                 FunctionForm::PureFunction

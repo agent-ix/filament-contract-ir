@@ -83,6 +83,7 @@ mod checked_package_v2_graph_read_storage;
 #[path = "../it/checked_package_v2_map_type.rs"]
 mod checked_package_v2_map_type;
 mod clock_payload_tuple;
+mod clock_predicate;
 use checked_package_v2_map_type as map_type;
 mod claim_names;
 mod model_root;
