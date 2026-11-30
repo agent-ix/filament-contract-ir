@@ -1011,7 +1011,8 @@ fn requires_bound(kind: CheckedNodeKind) -> bool {
             | ExpressionForm::ValueRead
             | ExpressionForm::Deref
             | ExpressionForm::Reachability
-            | ExpressionForm::PlaceReference,
+            | ExpressionForm::PlaceReference
+            | ExpressionForm::ClockPredicate,
         ) => false,
         K::Function(
             FunctionForm::PureFunction | FunctionForm::Predicate | FunctionForm::RecursiveFunction,

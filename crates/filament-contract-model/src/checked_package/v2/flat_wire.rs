@@ -361,6 +361,25 @@ pub(super) fn check(
                         CheckedPackageRefusalCode::MalformedWire,
                         at,
                     ))
+                } else if kind == CheckedNodeKind::Expression(super::ExpressionForm::ClockPredicate)
+                {
+                    // The shape's borrow of the budget ends with this statement.
+                    let shape = super::timed_model::check_clock_predicate_wire(
+                        node,
+                        position,
+                        &mut meter.budget(),
+                    );
+                    shape.and_then(|()| {
+                        check_term(
+                            body,
+                            &at,
+                            Place::BodyRoot,
+                            false,
+                            Some(&node.node_id),
+                            &mut meter.reservation(flat_site(position)),
+                        )
+                        .map(|_| ())
+                    })
                 } else {
                     check_term(
                         body,

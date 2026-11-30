@@ -2165,7 +2165,7 @@ that is not above its predecessor refuses `invalid_semantic_graph`, with no
 cause, at that member. No source region takes part in either order.
 
 Claim and state-graph slots that take a Boolean `expression` node admit a
-`clock_predicate` node. A `clock_predicate` has no executable lowering.
+`clock_predicate` node.
 
 ### Temporal binding occurrence rows
 

@@ -425,6 +425,83 @@ pub(super) fn check_wire(
     })
 }
 
+/// The closed `clock_predicate` expression (FSpec FR-322 "Clock-reading
+/// predicate expression"): one `parts` binding, each part a `predicate`
+/// reference followed by bare references, and no declaration. A body defect
+/// refuses at the node's `body`.
+pub(super) fn check_clock_predicate_wire(
+    node: &CheckedSemanticNodeV2,
+    position: usize,
+    budget: &mut NativeJoinBudget,
+) -> Result<(), ValidationFailure> {
+    let site = Site::new(
+        super::PackageReadStage::WireChecks,
+        position,
+        "clock_predicate",
+    );
+    let mut at = node_path(position);
+    at.stage = super::PackageReadStage::WireChecks;
+    let outcome = if node.declaration.is_some() {
+        Err((at.key("declaration"), WireFailure::Malformed))
+    } else {
+        let body_at = at.key("body");
+        clock_predicate_shape(node, &body_at, budget, site).map_err(|failure| (body_at, failure))
+    };
+    outcome.map_err(|(at, failure)| match failure {
+        WireFailure::Storage(failure) => failure,
+        WireFailure::Malformed => stage_storage::refuse(
+            &mut WorkMeter::over(budget),
+            &at.site(),
+            Refusal::new(CheckedPackageRefusalCode::MalformedWire, at.trail()),
+        ),
+    })
+}
+
+#[ix_trace_rs::string_edge]
+fn clock_predicate_shape(
+    node: &CheckedSemanticNodeV2,
+    body_at: &Path,
+    budget: &mut NativeJoinBudget,
+    site: Site,
+) -> Result<(), WireFailure> {
+    // The caller reports one locus for every body defect.
+    let mut ignored = *body_at;
+    let failure_at = &mut ignored;
+    let b = bindings(
+        TermNode::of(&node.body),
+        &["parts"],
+        body_at,
+        budget,
+        site,
+        failure_at,
+    )?;
+    let parts = aggregate(b[0].0, &b[0].1, budget, site, failure_at)?;
+    if parts.is_empty() {
+        return Err(WireFailure::Malformed);
+    }
+    for part in parts {
+        let members = aggregate(part, body_at, budget, site, failure_at)?;
+        let [first, constraints @ ..] = members.as_slice() else {
+            return Err(WireFailure::Malformed);
+        };
+        match first.view() {
+            Some(super::TermView::Binding {
+                name: "predicate",
+                value,
+                ..
+            }) => reference(value, body_at, failure_at)?,
+            _ => return Err(WireFailure::Malformed),
+        }
+        if constraints.is_empty() {
+            return Err(WireFailure::Malformed);
+        }
+        for constraint in constraints {
+            reference(*constraint, body_at, failure_at)?;
+        }
+    }
+    Ok(())
+}
+
 #[ix_trace_rs::string_edge]
 fn check_wire_shape(
     node: &CheckedSemanticNodeV2,
@@ -850,8 +927,8 @@ fn work(meter: &mut WorkMeter, at: impl Into<Path>, amount: u64) -> Result<(), V
 }
 
 use super::{
-    CheckedFrameModification, CheckedNodeKind, CompositeTypeForm, ScalarTypeForm, StateForm,
-    TemporalForm, TemporalProfile, ValueForm, WorkMeter,
+    CheckedFrameModification, CheckedNodeKind, CompositeTypeForm, ExpressionForm, ScalarTypeForm,
+    StateForm, TemporalForm, TemporalProfile, ValueForm, WorkMeter,
 };
 use crate::checked_package::shared::CheckedPackageRefusalCause;
 use std::cmp::Ordering;
@@ -1518,12 +1595,7 @@ impl Graph<'_> {
         let target = self.target(meter, position, term, at, |kind| {
             matches!(kind, CheckedNodeKind::Expression(_))
         })?;
-        let boolean = self
-            .index
-            .get(&self.nodes[target].semantic_type)
-            .and_then(|&p| self.kinds.get(p))
-            == Some(&CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean));
-        if boolean {
+        if self.is_boolean(target) {
             Ok(())
         } else {
             Err(self.issue(
@@ -1533,6 +1605,14 @@ impl Graph<'_> {
                 at,
             ))
         }
+    }
+
+    /// Whether the node at `position` is typed by a Boolean scalar type.
+    fn is_boolean(&self, position: usize) -> bool {
+        self.index
+            .get(&self.nodes[position].semantic_type)
+            .and_then(|&at| self.kinds.get(at))
+            == Some(&CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean))
     }
 
     fn exact(
@@ -2374,6 +2454,7 @@ fn quantity_key<'g>(
 fn term_key<'g>(
     graph: &Graph<'g>,
     term: Option<&'g CheckedTerm>,
+    operations: OperationKey,
     active: &mut [bool],
     meter: &mut WorkMeter,
     at: &Path,
@@ -2459,16 +2540,32 @@ fn term_key<'g>(
                 }
                 Visit::Term(CheckedTerm::Application {
                     operator,
+                    operation,
                     arguments,
                     ..
                 }) => {
-                    let word = meter.formatted(format_args!("{operator:?}"))?;
+                    let word = match operations {
+                        OperationKey::Omitted => meter.formatted(format_args!("{operator:?}"))?,
+                        OperationKey::Carried => {
+                            meter.formatted(format_args!("{operator:?} {operation:?}"))?
+                        }
+                    };
                     meter.room(&mut pending, arguments.len() + 5)?;
                     pending.push(Visit::Atom(OrderPart::End));
                     pending.push(Visit::Atom(OrderPart::End));
                     pending.extend(arguments.iter().rev().map(Visit::Term));
                     pending.push(Visit::Atom(OrderPart::Start));
                     pending.push(Visit::Atom(OrderPart::Word(Word::Owned(word))));
+                    pending.push(Visit::Atom(OrderPart::Start));
+                }
+                Visit::Term(CheckedTerm::DependencyReference { package, node })
+                    if operations == OperationKey::Carried =>
+                {
+                    let node = meter.formatted(format_args!("{node:?}"))?;
+                    meter.room(&mut pending, 4)?;
+                    pending.push(Visit::Atom(OrderPart::End));
+                    pending.push(Visit::Atom(OrderPart::Word(Word::Owned(node))));
+                    pending.push(Visit::Atom(OrderPart::Word(Word::Borrowed(package))));
                     pending.push(Visit::Atom(OrderPart::Start));
                 }
                 // These closed bodies cannot be owner, slot, binder or predicate
@@ -2560,6 +2657,16 @@ fn operation_name<'g>(graph: &Graph<'g>, term: Option<&CheckedTerm>) -> Option<&
     bound(body, 1).and_then(spelling)
 }
 
+/// Whether a term key tells two applications of one operator class apart by
+/// their operation.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum OperationKey {
+    /// The clause orders of FSpec FR-322-AC-265.
+    Omitted,
+    /// The predicate of a `clock_predicate` part.
+    Carried,
+}
+
 #[derive(Clone, Copy)]
 enum Shape {
     Term,
@@ -2582,7 +2689,14 @@ impl<'g> KeyWork<'_, 'g, '_> {
         shape: Shape,
     ) -> Result<Option<Vec<OrderPart<'g>>>, ValidationFailure> {
         match shape {
-            Shape::Term => term_key(self.graph, term, self.active, self.meter, self.at),
+            Shape::Term => term_key(
+                self.graph,
+                term,
+                OperationKey::Omitted,
+                self.active,
+                self.meter,
+                self.at,
+            ),
             Shape::Quantity => match quantity_key(term, self.meter, self.at)? {
                 Some(part) => {
                     let mut one = self.meter.vec(1)?;
@@ -3059,6 +3173,134 @@ fn check_timed_reference_order(
         }
     }
     Ok(())
+}
+
+/// Refuses a list member that is not above its predecessor in structural order.
+fn not_above(meter: &mut WorkMeter, at: Path) -> ValidationFailure {
+    stage_storage::refuse(
+        meter,
+        &at.site(),
+        Refusal::new(CheckedPackageRefusalCode::InvalidSemanticGraph, at.trail()),
+    )
+}
+
+/// Joins every `clock_predicate` node: a Boolean type, a Boolean predicate that
+/// is not itself a `clock_predicate`, `clock_constraint` targets, and strictly
+/// ascending constraints and parts (FSpec FR-475-AC-7, FR-322-AC-556). Returns
+/// the constraints the parts name, in id order.
+fn check_clock_predicates<'g>(
+    graph: &Graph<'g>,
+    meter: &mut WorkMeter,
+) -> Result<Vec<&'g CheckedNodeId>, ValidationFailure> {
+    let terms: &'g [Option<CheckedTerm>] = graph.terms;
+    let predicate_form = CheckedNodeKind::Expression(ExpressionForm::ClockPredicate);
+    let mut named = Vec::new();
+    // The positions on the reference path a key walk is on.
+    let mut active: Vec<bool> = Vec::new();
+    for &position in graph.index.values() {
+        if graph.kinds.get(position) != Some(&predicate_form) {
+            continue;
+        }
+        work(meter, node_path(position), 1)?;
+        if active.is_empty() {
+            active = meter.filled(graph.nodes.len(), false)?;
+        }
+        if !graph.is_boolean(position) {
+            return Err(graph.issue(
+                meter,
+                position,
+                CheckedPackageRefusalCause::TimedNodeReference,
+                node_path(position).key("semantic_type"),
+            ));
+        }
+        let Some(body) = terms.get(position).and_then(Option::as_ref) else {
+            continue;
+        };
+        let mut previous_part: Option<Vec<OrderPart<'g>>> = None;
+        for (part_index, part) in bound(body, 0)
+            .map(typed_members)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            let part_at = binding_at(position, 0).key("members").index(part_index);
+            work(meter, part_at, 1)?;
+            let predicate_at = part_at.key("members").index(0).key("value").key("target");
+            let predicate =
+                graph.target(meter, position, bound(part, 0), predicate_at, |kind| {
+                    kind != predicate_form
+                        && matches!(
+                            kind,
+                            CheckedNodeKind::Expression(_)
+                                | CheckedNodeKind::Value(ValueForm::Literal)
+                        )
+                })?;
+            if !graph.is_boolean(predicate) {
+                return Err(graph.issue(
+                    meter,
+                    position,
+                    CheckedPackageRefusalCause::TimedNodeReference,
+                    predicate_at,
+                ));
+            }
+            let reference = typed_members(part).first().and_then(|member| match member {
+                CheckedTerm::Binding { value, .. } => Some(value.as_ref()),
+                _ => None,
+            });
+            let mut key = term_key(
+                graph,
+                reference,
+                OperationKey::Carried,
+                &mut active,
+                meter,
+                &part_at,
+            )?;
+            let mut constraints: Vec<Vec<OrderPart<'g>>> = Vec::new();
+            for (index, member) in typed_members(part).iter().enumerate().skip(1) {
+                let member_at = part_at.key("members").index(index);
+                let target = graph.target(
+                    meter,
+                    position,
+                    Some(member),
+                    member_at.key("target"),
+                    |kind| kind == CheckedNodeKind::TimedModel(TimedModelForm::Constraint),
+                )?;
+                insert_id_ref(&mut named, &graph.nodes[target].node_id, meter)?;
+                let Some(next) =
+                    structural_order_key(graph, target, &mut active, meter, &member_at)?
+                else {
+                    key = None;
+                    continue;
+                };
+                work(
+                    meter,
+                    member_at,
+                    u64::try_from(next.len()).unwrap_or(u64::MAX),
+                )?;
+                if let Some(before) = constraints.last() {
+                    if compare_keys(&next, before, meter)? != Ordering::Greater {
+                        return Err(not_above(meter, member_at));
+                    }
+                }
+                meter.push(&mut constraints, next)?;
+            }
+            let Some(mut key) = key else {
+                continue;
+            };
+            for constraint in constraints {
+                meter.push(&mut key, OrderPart::Start)?;
+                append(meter, &mut key, constraint)?;
+                meter.push(&mut key, OrderPart::End)?;
+            }
+            if let Some(before) = previous_part.as_ref() {
+                if compare_keys(&key, before, meter)? != Ordering::Greater {
+                    return Err(not_above(meter, part_at));
+                }
+            }
+            previous_part = Some(key);
+        }
+    }
+    Ok(named)
 }
 
 /// Resolve a clause's model subject, leaving trace subjects without a model join.
@@ -4084,6 +4326,7 @@ pub(super) fn validate_models<'a>(
             }
         }
     }
+    let predicate_constraints = check_clock_predicates(&graph, meter)?;
     for &root in &roots {
         let body = graph.body(meter, root)?;
         let guards = bound(body, 5).map(typed_members).unwrap_or_default();
@@ -4179,6 +4422,10 @@ pub(super) fn validate_models<'a>(
                     insert_id_ref(&mut used_constraints, target, meter)?;
                 }
             }
+        }
+        // A constraint a `clock_predicate` part names is a named member too.
+        for &target in &predicate_constraints {
+            insert_id_ref(&mut used_constraints, target, meter)?;
         }
         for (position, constraint) in bound(body, 8)
             .map(typed_members)
@@ -5322,7 +5569,14 @@ mod tests {
         let mut meter = WorkMeter::over(&mut budget);
         let mut active = vec![false; 2];
         let at = Path::root();
-        let key = term_key(&graph, terms[0].as_ref(), &mut active, &mut meter, &at);
+        let key = term_key(
+            &graph,
+            terms[0].as_ref(),
+            OperationKey::Omitted,
+            &mut active,
+            &mut meter,
+            &at,
+        );
         let words = key.ok().flatten().map(|key| {
             key.iter()
                 .map(|part| match part {

@@ -3046,7 +3046,8 @@ fn declaration_forbidden(kind: CheckedNodeKind) -> bool {
             | ExpressionForm::ValueRead
             | ExpressionForm::Deref
             | ExpressionForm::Reachability
-            | ExpressionForm::PlaceReference,
+            | ExpressionForm::PlaceReference
+            | ExpressionForm::ClockPredicate,
         ) => true,
         K::Function(
             FunctionForm::PureFunction | FunctionForm::Predicate | FunctionForm::RecursiveFunction,
@@ -3497,7 +3498,8 @@ fn body_grammar(kind: CheckedNodeKind) -> BodyGrammar {
             | ExpressionForm::ValueRead
             | ExpressionForm::Deref
             | ExpressionForm::Reachability
-            | ExpressionForm::PlaceReference,
+            | ExpressionForm::PlaceReference
+            | ExpressionForm::ClockPredicate,
         ) => BodyGrammar::Term,
         K::Function(
             FunctionForm::PureFunction | FunctionForm::Predicate | FunctionForm::RecursiveFunction,
@@ -4457,6 +4459,7 @@ fn validate_graph<'w>(
             Some(CheckedNodeKind::Claim(
                 ClaimForm::StateGraph | ClaimForm::StepRelation
             )) | Some(CheckedNodeKind::Temporal(TemporalForm::Terminal))
+                | Some(CheckedNodeKind::Expression(ExpressionForm::ClockPredicate))
         ) {
             continue;
         }
