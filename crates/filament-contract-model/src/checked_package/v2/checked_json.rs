@@ -522,7 +522,6 @@ pub(super) fn encode_node_noting<S: Sink + ?Sized>(
                     // serde_json reads an object whose first member is this
                     // private name as a number, so two byte strings would
                     // decode to one package: the spelling is not canonical.
-                    let members = members;
                     if members
                         .clone()
                         .next()
