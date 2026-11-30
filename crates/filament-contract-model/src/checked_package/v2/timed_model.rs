@@ -3,7 +3,7 @@
 
 //! Closed timed-model node wire shapes checked before identity validation.
 
-use super::graph_storage::{GraphIndex, SortedTable};
+use super::graph_storage::{GraphIndex, ResolvedKey, SortedTable};
 use super::model_members::{
     Budget, CollectionKind, DomainModel, FieldDecl, MemberKind, ModelFailure, ModelOwners,
     Resolved, SelectedTypeRef,
@@ -1587,6 +1587,9 @@ impl Graph<'_> {
         }
     }
 
+    /// Requires a Boolean expression that is not a `clock_predicate`: the
+    /// clock reset, guard, invariant and urgency predicates read discrete
+    /// state only.
     fn boolean(
         &self,
         meter: &mut WorkMeter,
@@ -1595,7 +1598,7 @@ impl Graph<'_> {
         at: Path,
     ) -> Result<(), ValidationFailure> {
         let target = self.target(meter, position, term, at, |kind| {
-            matches!(kind, CheckedNodeKind::Expression(_))
+            matches!(kind, CheckedNodeKind::Expression(form) if form != ExpressionForm::ClockPredicate)
         })?;
         if self.is_boolean(target) {
             Ok(())
@@ -2453,11 +2456,9 @@ fn quantity_key<'g>(
 /// source regions therefore cannot decide the order of a shared term.
 /// `active` marks the positions on the current reference path, all clear on
 /// entry and on return.
-#[implements("FR-038-AC-650")]
 fn term_key<'g>(
     graph: &Graph<'g>,
     term: Option<&'g CheckedTerm>,
-    operations: OperationKey,
     active: &mut [bool],
     meter: &mut WorkMeter,
     at: &Path,
@@ -2543,32 +2544,16 @@ fn term_key<'g>(
                 }
                 Visit::Term(CheckedTerm::Application {
                     operator,
-                    operation,
                     arguments,
                     ..
                 }) => {
-                    let word = match operations {
-                        OperationKey::Omitted => meter.formatted(format_args!("{operator:?}"))?,
-                        OperationKey::Carried => {
-                            meter.formatted(format_args!("{operator:?} {operation:?}"))?
-                        }
-                    };
+                    let word = meter.formatted(format_args!("{operator:?}"))?;
                     meter.room(&mut pending, arguments.len() + 5)?;
                     pending.push(Visit::Atom(OrderPart::End));
                     pending.push(Visit::Atom(OrderPart::End));
                     pending.extend(arguments.iter().rev().map(Visit::Term));
                     pending.push(Visit::Atom(OrderPart::Start));
                     pending.push(Visit::Atom(OrderPart::Word(Word::Owned(word))));
-                    pending.push(Visit::Atom(OrderPart::Start));
-                }
-                Visit::Term(CheckedTerm::DependencyReference { package, node })
-                    if operations == OperationKey::Carried =>
-                {
-                    let node = meter.formatted(format_args!("{node:?}"))?;
-                    meter.room(&mut pending, 4)?;
-                    pending.push(Visit::Atom(OrderPart::End));
-                    pending.push(Visit::Atom(OrderPart::Word(Word::Owned(node))));
-                    pending.push(Visit::Atom(OrderPart::Word(Word::Borrowed(package))));
                     pending.push(Visit::Atom(OrderPart::Start));
                 }
                 // These closed bodies cannot be owner, slot, binder or predicate
@@ -2660,16 +2645,6 @@ fn operation_name<'g>(graph: &Graph<'g>, term: Option<&CheckedTerm>) -> Option<&
     bound(body, 1).and_then(spelling)
 }
 
-/// Whether a term key tells two applications of one operator class apart by
-/// their operation.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum OperationKey {
-    /// The clause orders of FSpec FR-322-AC-265.
-    Omitted,
-    /// The predicate of a `clock_predicate` part.
-    Carried,
-}
-
 #[derive(Clone, Copy)]
 enum Shape {
     Term,
@@ -2692,14 +2667,7 @@ impl<'g> KeyWork<'_, 'g, '_> {
         shape: Shape,
     ) -> Result<Option<Vec<OrderPart<'g>>>, ValidationFailure> {
         match shape {
-            Shape::Term => term_key(
-                self.graph,
-                term,
-                OperationKey::Omitted,
-                self.active,
-                self.meter,
-                self.at,
-            ),
+            Shape::Term => term_key(self.graph, term, self.active, self.meter, self.at),
             Shape::Quantity => match quantity_key(term, self.meter, self.at)? {
                 Some(part) => {
                     let mut one = self.meter.vec(1)?;
@@ -3187,6 +3155,29 @@ fn not_above(meter: &mut WorkMeter, at: Path) -> ValidationFailure {
     )
 }
 
+/// The order of two `clock_predicate` parts (FSpec FR-322 "Clock-reading
+/// predicate expression").
+///
+/// A part is given as its key nodes: the predicate node, then the constraint
+/// nodes in their listed order. `compare` is FSpec FR-322's ascending node-id
+/// order of the nodes' structural keys (their rebuilt `node_id`s, never the
+/// operand-slot numbers of a node-held id). Parts compare their key nodes in
+/// turn, and a part that is a proper prefix of the other sorts first. The V2
+/// reader and a writer order parts with this one function.
+pub fn clock_predicate_part_order<K, E>(
+    left: &[K],
+    right: &[K],
+    mut compare: impl FnMut(&K, &K) -> Result<Ordering, E>,
+) -> Result<Ordering, E> {
+    for (left, right) in left.iter().zip(right) {
+        match compare(left, right)? {
+            Ordering::Equal => {}
+            order => return Ok(order),
+        }
+    }
+    Ok(left.len().cmp(&right.len()))
+}
+
 /// Joins every `clock_predicate` node: a Boolean type, a Boolean predicate that
 /// is not itself a `clock_predicate`, `clock_constraint` targets, and strictly
 /// ascending constraints and parts (FSpec FR-475-AC-7, FR-322-AC-556). Returns
@@ -3194,6 +3185,7 @@ fn not_above(meter: &mut WorkMeter, at: Path) -> ValidationFailure {
 #[implements("FR-038-AC-649", "FR-038-AC-650")]
 fn check_clock_predicates<'g>(
     graph: &Graph<'g>,
+    structural_keys: &[std::sync::Arc<CheckedNodeId>],
     meter: &mut WorkMeter,
 ) -> Result<Vec<&'g CheckedNodeId>, ValidationFailure> {
     let terms: &'g [Option<CheckedTerm>] = graph.terms;
@@ -3220,7 +3212,7 @@ fn check_clock_predicates<'g>(
         let Some(body) = terms.get(position).and_then(Option::as_ref) else {
             continue;
         };
-        let mut previous_part: Option<Vec<OrderPart<'g>>> = None;
+        let mut previous_part: Option<Vec<ResolvedKey<'_>>> = None;
         for (part_index, part) in bound(body, 0)
             .map(typed_members)
             .unwrap_or_default()
@@ -3247,19 +3239,12 @@ fn check_clock_predicates<'g>(
                     predicate_at,
                 ));
             }
-            let reference = typed_members(part).first().and_then(|member| match member {
-                CheckedTerm::Binding { value, .. } => Some(value.as_ref()),
-                _ => None,
-            });
-            let mut key = term_key(
-                graph,
-                reference,
-                OperationKey::Carried,
-                &mut active,
-                meter,
-                &part_at,
+            let mut part_key = Vec::new();
+            meter.push(
+                &mut part_key,
+                graph.index.resolved_at(predicate, structural_keys),
             )?;
-            let mut constraints: Vec<Vec<OrderPart<'g>>> = Vec::new();
+            let mut previous_constraint: Option<Vec<OrderPart<'g>>> = None;
             for (index, member) in typed_members(part).iter().enumerate().skip(1) {
                 let member_at = part_at.key("members").index(index);
                 let target = graph.target(
@@ -3270,10 +3255,13 @@ fn check_clock_predicates<'g>(
                     |kind| kind == CheckedNodeKind::TimedModel(TimedModelForm::Constraint),
                 )?;
                 insert_id_ref(&mut named, &graph.nodes[target].node_id, meter)?;
+                meter.push(
+                    &mut part_key,
+                    graph.index.resolved_at(target, structural_keys),
+                )?;
                 let Some(next) =
                     structural_order_key(graph, target, &mut active, meter, &member_at)?
                 else {
-                    key = None;
                     continue;
                 };
                 work(
@@ -3281,27 +3269,27 @@ fn check_clock_predicates<'g>(
                     member_at,
                     u64::try_from(next.len()).unwrap_or(u64::MAX),
                 )?;
-                if let Some(before) = constraints.last() {
+                if let Some(before) = previous_constraint.as_ref() {
                     if compare_keys(&next, before, meter)? != Ordering::Greater {
                         return Err(not_above(meter, member_at));
                     }
                 }
-                meter.push(&mut constraints, next)?;
+                previous_constraint = Some(next);
             }
-            let Some(mut key) = key else {
-                continue;
-            };
-            for constraint in constraints {
-                meter.push(&mut key, OrderPart::Start)?;
-                append(meter, &mut key, constraint)?;
-                meter.push(&mut key, OrderPart::End)?;
-            }
+            work(
+                meter,
+                part_at,
+                u64::try_from(part_key.len()).unwrap_or(u64::MAX),
+            )?;
             if let Some(before) = previous_part.as_ref() {
-                if compare_keys(&key, before, meter)? != Ordering::Greater {
+                let order = clock_predicate_part_order(&part_key, before, |left, right| {
+                    left.order(right, meter)
+                })?;
+                if order != Ordering::Greater {
                     return Err(not_above(meter, part_at));
                 }
             }
-            previous_part = Some(key);
+            previous_part = Some(part_key);
         }
     }
     Ok(named)
@@ -3613,11 +3601,13 @@ impl super::CheckedPackageV2 {
 /// Join the retained timed roots, members and local typed targets in structural ID order.
 #[implements("FR-038-AC-651")]
 #[ix_trace_rs::string_edge]
+#[allow(clippy::too_many_arguments)] // each argument is a separate admitted table the timed joins read
 pub(super) fn validate_models<'a>(
     nodes: &'a [CheckedSemanticNodeV2],
     kinds: &'a [CheckedNodeKind],
     terms: &'a [Option<CheckedTerm>],
     index: &'a GraphIndex<'a>,
+    structural_keys: &[std::sync::Arc<CheckedNodeId>],
     source_map: &[CheckedSourceMapEntry],
     owners: &ModelOwners<'_>,
     models: &[DomainModel],
@@ -4331,7 +4321,7 @@ pub(super) fn validate_models<'a>(
             }
         }
     }
-    let predicate_constraints = check_clock_predicates(&graph, meter)?;
+    let predicate_constraints = check_clock_predicates(&graph, structural_keys, meter)?;
     for &root in &roots {
         let body = graph.body(meter, root)?;
         let guards = bound(body, 5).map(typed_members).unwrap_or_default();
@@ -4943,6 +4933,11 @@ mod tests {
             );
         }
         assert!(checked > 1, "published nested and optional places");
+        // The published family holds no `clock_predicate`, so these are unread.
+        let structural_keys: Vec<std::sync::Arc<CheckedNodeId>> = nodes
+            .iter()
+            .map(|node| std::sync::Arc::new(node.node_id.clone()))
+            .collect();
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
             let mut result = None;
@@ -4954,6 +4949,7 @@ mod tests {
                     &kinds,
                     &terms,
                     &index,
+                    &structural_keys,
                     &wire.source_map,
                     &owners,
                     &models,
@@ -5574,14 +5570,7 @@ mod tests {
         let mut meter = WorkMeter::over(&mut budget);
         let mut active = vec![false; 2];
         let at = Path::root();
-        let key = term_key(
-            &graph,
-            terms[0].as_ref(),
-            OperationKey::Omitted,
-            &mut active,
-            &mut meter,
-            &at,
-        );
+        let key = term_key(&graph, terms[0].as_ref(), &mut active, &mut meter, &at);
         let words = key.ok().flatten().map(|key| {
             key.iter()
                 .map(|part| match part {
@@ -5812,5 +5801,25 @@ mod tests {
         assert!(!scalar_matches(Some(&integer(json!(12))), None));
         assert!(scalar_matches(Some(&integer(json!("x"))), None));
         assert!(scalar_matches(None, None) && !scalar_matches(None, Some("")));
+    }
+
+    /// The predicate node decides, then the constraint nodes in turn, and a
+    /// proper prefix sorts first.
+    #[trace("TC-048", "FR-038-AC-650")]
+    #[test]
+    fn clock_predicate_parts_compare_their_key_nodes_in_turn() {
+        let order = |left: &[u8], right: &[u8]| {
+            let compared: Result<Ordering, std::convert::Infallible> =
+                clock_predicate_part_order(left, right, |a, b| Ok(a.cmp(b)));
+            match compared {
+                Ok(order) => order,
+                Err(never) => match never {},
+            }
+        };
+        assert_eq!(order(&[1, 9], &[2, 3]), Ordering::Less);
+        assert_eq!(order(&[2, 3], &[1, 9]), Ordering::Greater);
+        assert_eq!(order(&[1, 3, 4], &[1, 5]), Ordering::Less);
+        assert_eq!(order(&[1, 3], &[1, 3, 4]), Ordering::Less);
+        assert_eq!(order(&[1, 3], &[1, 3]), Ordering::Equal);
     }
 }

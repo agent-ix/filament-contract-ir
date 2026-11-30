@@ -249,7 +249,8 @@ pub use selected_facts::{
     SelectedFactIds, SelectedFactRows, SelectedFacts, SelectedFactsError, SelectedFactsErrorCode,
 };
 pub use timed_model::{
-    CheckedModelTimeRead, CheckedModelTimeReadError, CheckedModelTimeReadErrorCode,
+    clock_predicate_part_order, CheckedModelTimeRead, CheckedModelTimeReadError,
+    CheckedModelTimeReadErrorCode,
 };
 mod exact_projection;
 pub use claim_names::ClaimNameRow;
@@ -4725,6 +4726,7 @@ fn validate_graph<'w>(
         &kinds,
         &terms,
         &index,
+        structural_keys,
         &wire.source_map,
         &owners,
         models,

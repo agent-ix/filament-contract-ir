@@ -17,6 +17,12 @@ const TRUE_READ: usize = 4;
 const TEXT: usize = 23;
 const RATIONAL: usize = 35;
 const UNIT: usize = 43;
+/// The published `clock_reset`, `clock_guard`, `time_invariant` and `when`
+/// `urgency` nodes; each reads the Boolean expression at `TRUE_READ`.
+const RESET: usize = 46;
+const GUARD: usize = 47;
+const INVARIANT: usize = 48;
+const URGENCY: usize = 49;
 /// The published place constraint `<= 3/1`.
 const AT_MOST: usize = 51;
 const ROOT: usize = 52;
@@ -58,7 +64,9 @@ fn targets_of(term: &Value, found: &mut Vec<Value>) {
 }
 
 /// The published timed model plus a second constraint, `>= 3/1` on the same
-/// place, listed after the published one in the root's `constraints`.
+/// place, listed after the published one in the root's `constraints`. Its
+/// node id sorts before the published constraint's, so node-id order and the
+/// within-part constraint order disagree.
 struct Base {
     wire: Value,
     flag: Value,
@@ -71,7 +79,7 @@ struct Base {
 fn base() -> Base {
     let mut wire = read_json(&fixtures_dir().join("positive-timed-model-nodes.json"))
         .expect("published timed model");
-    let at_least = local_id(&wire, &["timed_model", "clock_constraint", "zz-at-least"]);
+    let at_least = local_id(&wire, &["timed_model", "clock_constraint", "aa-at-least"]);
     let mut node = wire["semantic_graph"]["nodes"][AT_MOST].clone();
     node["node_id"] = at_least.clone();
     node["semantic_type"] = at_least.clone();
@@ -88,16 +96,16 @@ fn base() -> Base {
         .as_array_mut()
         .expect("constraints")
         .push(reference(&at_least));
-    // Node-id order: this constraint follows the published one.
+    // Node-id order: this constraint precedes the published one.
     let published = wire_constraint.clone();
     let dependencies = root["dependencies"]
         .as_array_mut()
         .expect("root dependencies");
-    let after = dependencies
+    let before = dependencies
         .iter()
         .position(|id| *id == published)
         .expect("published constraint dependency");
-    dependencies.insert(after + 1, at_least.clone());
+    dependencies.insert(before, at_least.clone());
     Base {
         flag: id_at(&wire, FLAG),
         read: id_at(&wire, TRUE_READ),
@@ -183,13 +191,13 @@ fn part_path(at: usize, tail: &str) -> String {
 #[test]
 fn clock_predicate_of_one_and_two_parts_is_admitted_and_read_back() {
     let (one, at) = with_parts(one_part);
-    // `reference` sorts before `literal` in the predicate key, and `le` before
-    // `ge` between two parts of one predicate.
+    // By node id: the literal (`Example`) before the read (`expression`), and
+    // between two parts of one predicate the `aa-at-least` constraint first.
     let (two, _) = with_parts(|base| {
         vec![
-            part(&base.read, &[&base.at_most]),
-            part(&base.read, &[&base.at_least]),
             part(&base.literal, &[&base.at_most]),
+            part(&base.read, &[&base.at_least]),
+            part(&base.read, &[&base.at_most]),
         ]
     });
     for wire in [one, two] {
@@ -385,14 +393,14 @@ fn clock_predicate_order_is_structural() {
     let reversed: [fn(&Base) -> Vec<Value>; 3] = [
         |base| {
             vec![
-                part(&base.literal, &[&base.at_most]),
                 part(&base.read, &[&base.at_most]),
+                part(&base.literal, &[&base.at_most]),
             ]
         },
         |base| {
             vec![
-                part(&base.read, &[&base.at_least]),
                 part(&base.read, &[&base.at_most]),
+                part(&base.read, &[&base.at_least]),
             ]
         },
         |base| {
@@ -413,15 +421,15 @@ fn clock_predicate_order_is_structural() {
     }
 }
 
-/// `base()` plus `x and x` and `x or x` over the published Boolean literal, and a
-/// clock predicate whose two parts name them in the given order under the
-/// same two constraints.
-fn operation_parts(and_first: bool) -> (Value, usize) {
+/// `base()` plus `x and x` under the node id `b-and` and `x or x` under
+/// `a-or`, and a clock predicate whose two parts name them in the given order
+/// under the same two constraints.
+fn application_parts(or_first: bool) -> (Value, usize) {
     let base = base();
     let mut wire = base.wire.clone();
     let mut applications = Vec::new();
-    for word in ["and", "or"] {
-        let id = local_id(&wire, &["expression", "binary", word]);
+    for (word, name) in [("or", "a-or"), ("and", "b-and")] {
+        let id = local_id(&wire, &["expression", "binary", name]);
         let body = json!({"term": "application", "operator": "binary",
             "operation": {"identity": format!("filament.op.boolean.{word}"), "laws": [],
                 "mode": null, "member": null, "leaves": []},
@@ -430,7 +438,7 @@ fn operation_parts(and_first: bool) -> (Value, usize) {
         push_expression(&mut wire, &id, "binary", &base.flag, body);
         applications.push(id);
     }
-    if !and_first {
+    if !or_first {
         applications.reverse();
     }
     let parts = applications
@@ -451,10 +459,10 @@ fn operation_parts(and_first: bool) -> (Value, usize) {
 
 #[trace("TC-048", "FR-038-AC-650")]
 #[test]
-fn clock_predicate_parts_differing_only_in_operation_have_one_order() {
-    let (wire, _) = operation_parts(true);
+fn clock_predicate_parts_order_by_predicate_node_id_not_by_term() {
+    let (wire, _) = application_parts(true);
     admitted(&wire);
-    let (wire, at) = operation_parts(false);
+    let (wire, at) = application_parts(false);
     refuses(
         &wire,
         Code::InvalidSemanticGraph,
@@ -463,10 +471,63 @@ fn clock_predicate_parts_differing_only_in_operation_have_one_order() {
     );
 }
 
+#[trace("TC-048", "FR-038-AC-652")]
+#[test]
+fn a_clock_predicate_is_not_a_clock_clause_predicate() {
+    // As published, each of the four slots holds a discrete Boolean expression.
+    let (published, at) = with_parts(one_part);
+    admitted(&published);
+    let predicate = id_at(&published, at);
+    let read = id_at(&published, TRUE_READ);
+    for (node, slot, locus) in [
+        (
+            RESET,
+            "/body/members/6/value",
+            "/body/members/6/value/target",
+        ),
+        (
+            GUARD,
+            "/body/members/1/value/members/0/members/0/value",
+            "/body/members/1/value/members/0/members/0/value/target",
+        ),
+        (
+            INVARIANT,
+            "/body/members/0/value",
+            "/body/members/0/value/target",
+        ),
+        (URGENCY, "/body/members/1/value", "/body/members/1/value"),
+    ] {
+        let mut wire = published.clone();
+        let clause = &mut wire["semantic_graph"]["nodes"][node];
+        let term = clause.pointer_mut(slot).expect("predicate slot");
+        assert_eq!(term["target"], read, "node {node}");
+        term["target"] = predicate.clone();
+        // The new target takes the read's place among the expression ids.
+        for dependency in clause["dependencies"].as_array_mut().expect("dependencies") {
+            if *dependency == read {
+                *dependency = predicate.clone();
+            }
+        }
+        fixture_support::refresh_identity(&mut wire);
+        println!("node {node}");
+        refuses(
+            &wire,
+            Code::InvalidPackage,
+            Some(Cause::TimedNodeReference),
+            &node_path(node, locus),
+        );
+    }
+}
+
 #[trace("TC-048", "FR-038-AC-651")]
 #[test]
 fn claim_slots_admit_a_clock_predicate() {
-    for slots in [Slots::FromUntil, Slots::Predicate] {
+    for slots in [
+        Slots::FromUntil,
+        Slots::Predicate,
+        Slots::LeftRight,
+        Slots::Guard,
+    ] {
         claim_over(slots);
     }
 }
@@ -478,6 +539,10 @@ enum Slots {
     FromUntil,
     /// `long_run_fraction` `predicate`.
     Predicate,
+    /// `reach` `until` `left` and `right`.
+    LeftRight,
+    /// `activation` `each` `guard`.
+    Guard,
 }
 
 /// The published dense timed model with one claim whose `slots` read a clock
@@ -513,6 +578,20 @@ fn claim_over(slots: Slots) {
             binding("value", value),
         ])
     };
+    let long_run = |read: Value| {
+        kinded(
+            &wire,
+            "long_run_fraction",
+            vec![
+                binding("predicate", read),
+                binding("weighting", kinded(&wire, "delay", vec![])),
+                binding(
+                    "bound",
+                    bound("at_least", literal(&wire, RATIONAL, "rational", "1/2")),
+                ),
+            ],
+        )
+    };
     let form = match slots {
         Slots::FromUntil => {
             let measure = kinded(
@@ -537,18 +616,50 @@ fn claim_over(slots: Slots) {
                 ],
             )
         }
-        Slots::Predicate => kinded(
-            &wire,
-            "long_run_fraction",
-            vec![
-                binding("predicate", reference(&predicate)),
-                binding("weighting", kinded(&wire, "delay", vec![])),
-                binding(
-                    "bound",
-                    bound("at_least", literal(&wire, RATIONAL, "rational", "1/2")),
-                ),
-            ],
-        ),
+        Slots::Predicate => long_run(reference(&predicate)),
+        // The guard is the only slot reading the clock predicate.
+        Slots::Guard => long_run(reference(&id_at(&wire, TRUE_LITERAL))),
+        Slots::LeftRight => {
+            let target = kinded(
+                &wire,
+                "until",
+                vec![
+                    binding("left", reference(&predicate)),
+                    binding("right", reference(&predicate)),
+                ],
+            );
+            kinded(
+                &wire,
+                "reach",
+                vec![
+                    binding("target", target),
+                    binding(
+                        "bound",
+                        bound("at_least", literal(&wire, RATIONAL, "rational", "1/2")),
+                    ),
+                ],
+            )
+        }
+    };
+    let activation = match slots {
+        Slots::Guard => {
+            let trigger = wire["semantic_graph"]["nodes"]
+                .as_array()
+                .expect("nodes")
+                .iter()
+                .find(|node| node["node_tag"] == "value" && node["semantic_form"] == "parameter")
+                .expect("published parameter")["node_id"]
+                .clone();
+            kinded(
+                &wire,
+                "each",
+                vec![
+                    binding("trigger", reference(&trigger)),
+                    binding("guard", reference(&predicate)),
+                ],
+            )
+        }
+        _ => kinded(&wire, "origin", vec![]),
     };
     let claim = aggregate(vec![
         binding("subject", reference(&subject)),
@@ -558,7 +669,7 @@ fn claim_over(slots: Slots) {
         binding("delays", aggregate(vec![])),
         binding("form", form),
         binding("over", aggregate(vec![])),
-        binding("activation", kinded(&wire, "origin", vec![])),
+        binding("activation", activation),
         binding("confidence", aggregate(vec![])),
     ]);
     let claim_id = local_id(&wire, &["claim", "probabilistic_claim", "Probe"]);

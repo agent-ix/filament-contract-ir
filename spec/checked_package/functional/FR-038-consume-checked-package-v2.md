@@ -2157,12 +2157,23 @@ reference's `target`. A `clock_constraint` named by a `clock_predicate` part is
 a named member of its timed model, as one named by a guard part or invariant is.
 
 The constraints of a part SHALL be strictly ordered by the structural
-`clock_constraint` key of FSpec FR-322-AC-265, and the parts strictly ordered
-by the structural key of their predicate followed by their constraints' keys.
-In a part's predicate key an application also carries its operation, so that
-two predicates differing only in the operation do not share a key. A member
-that is not above its predecessor refuses `invalid_semantic_graph`, with no
-cause, at that member. No source region takes part in either order.
+`clock_constraint` key of FSpec FR-322-AC-265. The parts SHALL be strictly
+ordered by their key nodes, the predicate node followed by the constraint
+nodes in their listed order: two parts compare those nodes in turn in FSpec
+FR-322's ascending node-id order of structural keys (rebuilt `node_id`s), and
+a part that is a proper prefix of the other sorts first. This reads FR-322
+"DNF parts are strictly ordered by the structural key of their predicate and
+ordered constraints" with FR-322's definition of a node's structural key.
+The crate exports that part order as `clock_predicate_part_order`, which a
+writer calls. A list that is not strictly ascending refuses
+`invalid_semantic_graph`, with no cause, at the first member that is not above
+its predecessor.
+
+A `clock_reset` condition, a `clock_guard` part predicate, a `time_invariant`
+predicate and a `when` `urgency` predicate SHALL NOT be a `clock_predicate`:
+FSpec FR-475 admits it only at the state-predicate positions of FR-640 and of
+FR-475's own state-graph claim. Such a reference refuses
+`invalid_package`/`timed-node-reference` at that reference.
 
 Claim and state-graph slots that take a Boolean `expression` node admit a
 `clock_predicate` node.
@@ -7412,8 +7423,9 @@ the minimum the read uses.
 | FR-038-AC-647 | A typed member with node-valued slots (`field` `declaration` and `population`) rewrites every slot through the same node-id mapping as a read member, and an execution point is refused on a member that is not a `state_clause`. | Test |
 | FR-038-AC-648 | The reader admits a `clock_predicate` node of one and of two parts over the published timed model, retaining its form and body through the writer's read-back. Each closed-shape mutation of FSpec TC-1767 CP-04 refuses `malformed_wire` at the node's `body`, and a `declaration` on the node refuses `malformed_wire` at `declaration`. | Test (TC-048; FSpec TC-1767-CP-01, CP-04) |
 | FR-038-AC-649 | A `predicate` reference to the node itself, to another `clock_predicate` or to a non-Boolean node, a bare reference to a node that is not a `clock_constraint`, and a non-Boolean `semantic_type` each refuse `invalid_package`/`timed-node-reference` at that reference's `target` or at `semantic_type`. A `dependencies` list other than the sorted unique body targets refuses `invalid_semantic_graph` at `dependencies`. | Test (TC-048; FSpec TC-1767-CP-05, TC-353-PF-32, PF-33) |
-| FR-038-AC-650 | Constraints of a part, and parts, listed in ascending structural key order are admitted; the reverse order and a repeated member refuse `invalid_semantic_graph` with no cause at the first member not above its predecessor. Two parts whose predicates differ only in the operation and that share their constraints are admitted in one order and refused in the other. | Test (TC-048; FSpec FR-322-AC-556, TC-1767-CP-03) |
-| FR-038-AC-651 | A probabilistic claim whose `from`, `until` or `predicate` slot references a `clock_predicate` is admitted, and a constraint of the timed model that only a `clock_predicate` part names does not refuse as unnamed. | Test (TC-048; FSpec FR-640-AC-13) |
+| FR-038-AC-650 | The constraints of a part listed by the FR-322-AC-265 key, and the parts listed by their key nodes in ascending node-id order, are admitted; the reverse order and a repeated member refuse `invalid_semantic_graph` with no cause at the first member not above its predecessor. Of two parts over one predicate, the one naming the constraint whose node id sorts first comes first, even when the FR-322-AC-265 key orders the constraints the other way. Over `x or x` at the node id `binary`/`a-or` and `x and x` at `binary`/`b-and`, under the same constraints, the `a-or` part first is admitted and the `b-and` part first is refused. `clock_predicate_part_order` compares the predicate node, then the constraint nodes in turn, and puts a proper prefix first. | Test (TC-048; FSpec FR-322-AC-556, TC-1767-CP-03) |
+| FR-038-AC-651 | A probabilistic claim whose `from`, `until`, `predicate`, `left`, `right` or `activation` `each` `guard` slot references a `clock_predicate` is admitted, and a constraint of the timed model that only a `clock_predicate` part names does not refuse as unnamed. | Test (TC-048; FSpec FR-640-AC-13) |
+| FR-038-AC-652 | A `clock_reset` condition, a `clock_guard` part predicate, a `time_invariant` predicate and a `when` `urgency` predicate that is a Boolean `expression` other than a `clock_predicate` is admitted, and each of the four referencing a `clock_predicate` refuses `invalid_package`/`timed-node-reference` at that reference. | Test (TC-048; FSpec FR-475) |
 
 
 FR-038-AC-66 is retired and its ID is not reused (ADR-0056). It required that every
