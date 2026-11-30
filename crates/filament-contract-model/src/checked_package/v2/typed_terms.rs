@@ -2176,6 +2176,40 @@ pub struct CheckedModelCorrespondenceMember {
     pub value: CheckedJson,
 }
 
+/// A borrowed compact model-correspondence member for streaming canonical
+/// encoding. The value is encoded directly through [`Encode`], without
+/// materializing an owned JSON value.
+#[derive(Clone, Copy, Debug)]
+pub struct CheckedCompactModelCorrespondenceMember<'a, V: ?Sized> {
+    /// Index into the body's `literal_types` table.
+    pub type_ref: u32,
+    /// Scalar literal payload to encode as one canonical JSON value.
+    pub value: &'a V,
+}
+
+impl<V: Encode + ?Sized> Encode for CheckedCompactModelCorrespondenceMember<'_, V> {
+    #[implements("FSpec-FR-322-AC-553")]
+    fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
+        writer.begin_object()?;
+        writer.name("type_ref")?;
+        writer.serialize(&self.type_ref)?;
+        writer.name("value")?;
+        self.value.encode_into(writer)?;
+        writer.end_object()
+    }
+}
+
+impl Encode for CheckedModelCorrespondenceMember {
+    #[implements("FSpec-FR-322-AC-553")]
+    fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
+        CheckedCompactModelCorrespondenceMember {
+            type_ref: self.type_ref,
+            value: &self.value,
+        }
+        .encode_into(writer)
+    }
+}
+
 fn rational_parts(value: &CheckedJson) -> Option<(Integer, Integer)> {
     let text = value.as_str()?;
     let (numerator, denominator) = text.split_once('/').unwrap_or((text, "1"));
@@ -2750,6 +2784,33 @@ impl CheckedTerm {
             type_id,
             kind: *value_kind,
             value: literal_value(*value_kind, value)?,
+        })
+    }
+
+    /// Read one model-correspondence member through its shared literal type
+    /// table. The resolver supplies the literal kind for that declared type;
+    /// the returned value borrows the retained canonical JSON payload.
+    #[implements("FSpec-FR-322-AC-553")]
+    pub fn model_correspondence_member_read(
+        &self,
+        member_index: usize,
+        kind_for_type: impl FnOnce(&CheckedNodeId) -> Option<LiteralKind>,
+    ) -> Option<CheckedLiteralRead<'_>> {
+        let Self::ModelCorrespondence {
+            literal_types,
+            members,
+        } = self
+        else {
+            return None;
+        };
+        let member = members.get(member_index)?;
+        let type_index = usize::try_from(member.type_ref).ok()?;
+        let type_id = literal_types.get(type_index)?;
+        let kind = kind_for_type(type_id)?;
+        Some(CheckedLiteralRead {
+            type_id,
+            kind,
+            value: literal_value(kind, &member.value)?,
         })
     }
 
@@ -4435,6 +4496,50 @@ pub fn term_ordinals<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[trace("FSpec-FR-322-AC-553")]
+    #[test]
+    fn model_correspondence_members_encode_canonically_from_owned_and_borrowed_values() {
+        let borrowed_value = String::from("literal");
+        let borrowed = CheckedCompactModelCorrespondenceMember {
+            type_ref: 7,
+            value: borrowed_value.as_str(),
+        };
+        assert_eq!(
+            quire_canonical::to_vec(&borrowed, quire_canonical::Limits::new(256))
+                .expect("encode borrowed compact member"),
+            br#"{"type_ref":7,"value":"literal"}"#
+        );
+
+        let owned = CheckedModelCorrespondenceMember {
+            type_ref: 7,
+            value: serde_json::from_str("\"literal\"").expect("checked JSON value"),
+        };
+        assert_eq!(
+            quire_canonical::to_vec(&owned, quire_canonical::Limits::new(256))
+                .expect("encode checked member"),
+            br#"{"type_ref":7,"value":"literal"}"#
+        );
+
+        let type_id = CheckedNodeId {
+            package: "types".into(),
+            path: vec![CheckedNodePathSegment::Name("Text".into())],
+            ordinal: 0,
+        };
+        let term = CheckedTerm::ModelCorrespondence {
+            literal_types: vec![type_id.clone()],
+            members: vec![CheckedModelCorrespondenceMember {
+                type_ref: 0,
+                value: serde_json::from_str("\"literal\"").expect("checked JSON value"),
+            }],
+        };
+        let read = term
+            .model_correspondence_member_read(0, |_| Some(LiteralKind::Text))
+            .expect("read typed correspondence member");
+        assert_eq!(read.type_id, &type_id);
+        assert_eq!(read.kind, LiteralKind::Text);
+        assert_eq!(read.value, CheckedLiteralValue::Text("literal"));
+    }
+
     fn form_id(name: &str) -> CheckedNodeId {
         CheckedNodeId {
             package: "form".into(),
@@ -4720,9 +4825,10 @@ mod tests {
     }
 
     use super::{
-        term_ordinals, CheckedApplicationOperationForm, CheckedFieldReadForm, CheckedIntervalEnd,
-        CheckedOperationInterval, CheckedOperationRational, CheckedTypeArgumentAlias,
-        StateClauseKind,
+        term_ordinals, CheckedApplicationOperationForm, CheckedCompactModelCorrespondenceMember,
+        CheckedFieldReadForm, CheckedIntervalEnd, CheckedLiteralValue,
+        CheckedModelCorrespondenceMember, CheckedOperationInterval, CheckedOperationRational,
+        CheckedTypeArgumentAlias, LiteralKind, StateClauseKind,
     };
     use super::{
         ApplicationOperator, CheckedApplicationOperation, CheckedBindingName,
