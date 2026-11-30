@@ -3177,6 +3177,7 @@ pub fn clock_predicate_part_order(left: &[&CheckedNodeId], right: &[&CheckedNode
 
 /// The part order itself, over whichever form of node key the caller compares:
 /// the reader compares its graph's key ranks and charges what it must.
+#[implements("FR-038-AC-650")]
 fn part_order<K, E>(
     left: &[K],
     right: &[K],
