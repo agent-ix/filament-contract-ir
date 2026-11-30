@@ -2360,7 +2360,7 @@ fn operation_defect(
     let Some(operation) = OperationWire::from_record(operation_value.record(), meter)? else {
         return Ok(Some(ValidationFailure::refused(
             CheckedPackageRefusalCode::InvalidSemanticGraph,
-            application.body(&["operation", "identity"]),
+            application.body(&["operation"]),
         )));
     };
     work_at_path(

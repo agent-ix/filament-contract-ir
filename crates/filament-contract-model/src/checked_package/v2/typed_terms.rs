@@ -2788,13 +2788,15 @@ impl CheckedTerm {
     }
 
     /// Read one model-correspondence member through its shared literal type
-    /// table. The resolver supplies the literal kind for that declared type;
-    /// the returned value borrows the retained canonical JSON payload.
+    /// table. `kind` is the literal kind of the type the member's `type_ref`
+    /// names; the returned value borrows the retained canonical JSON payload.
+    /// Returns `None` for another term, an absent member or table entry, or a
+    /// value that is not of `kind`.
     #[implements("FSpec-FR-322-AC-553")]
     pub fn model_correspondence_member_read(
         &self,
         member_index: usize,
-        kind_for_type: impl FnOnce(&CheckedNodeId) -> Option<LiteralKind>,
+        kind: LiteralKind,
     ) -> Option<CheckedLiteralRead<'_>> {
         let Self::ModelCorrespondence {
             literal_types,
@@ -2806,7 +2808,6 @@ impl CheckedTerm {
         let member = members.get(member_index)?;
         let type_index = usize::try_from(member.type_ref).ok()?;
         let type_id = literal_types.get(type_index)?;
-        let kind = kind_for_type(type_id)?;
         Some(CheckedLiteralRead {
             type_id,
             kind,
@@ -4533,11 +4534,17 @@ mod tests {
             }],
         };
         let read = term
-            .model_correspondence_member_read(0, |_| Some(LiteralKind::Text))
+            .model_correspondence_member_read(0, LiteralKind::Text)
             .expect("read typed correspondence member");
         assert_eq!(read.type_id, &type_id);
         assert_eq!(read.kind, LiteralKind::Text);
         assert_eq!(read.value, CheckedLiteralValue::Text("literal"));
+        assert!(term
+            .model_correspondence_member_read(0, LiteralKind::Boolean)
+            .is_none());
+        assert!(term
+            .model_correspondence_member_read(1, LiteralKind::Text)
+            .is_none());
     }
 
     fn form_id(name: &str) -> CheckedNodeId {
