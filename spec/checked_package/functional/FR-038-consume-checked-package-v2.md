@@ -690,7 +690,7 @@ array: a declared node's declaration path is its `declaration.qualified_name`,
 followed, for a `protocol_clause` with an `owner_model` edge, by one
 owner-model operand segment;
 an ungrouped derived node's path is `[node_tag, semantic_form, ...operands]`,
-where an operand is a string or an operand segment: the closed operand slot `{"operand": k}` in a node-held id, naming entry `k` of the holding node's row of `semantic_graph.operand_rows`, or the closed index segment `{"node": i}` in a document-held id, naming `semantic_graph.nodes[i]` (FSpec FR-322 "Model-owned members" step 2). A path never contains a nested node id. A group member with a declaration keeps its own declaration path, so
+where an operand is a string or an operand segment: the closed operand slot `{"operand": k}` in a node-held id, naming entry `k` of the holding node's row of `semantic_graph.operand_rows`, or the closed index segment `{"node": i}` in a document-held id, naming `semantic_graph.nodes[i]` (FSpec FR-322 "Operand index segments"). A path never contains a nested node id. A group member with a declaration keeps its own declaration path, so
 several declared members in one group can have distinct paths. An anonymous
 derived member uses the sole declared member's path when there is exactly one;
 with zero or multiple declared members, the producer chooses its path and the
