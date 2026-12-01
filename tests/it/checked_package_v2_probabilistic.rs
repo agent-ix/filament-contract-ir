@@ -8,8 +8,9 @@
 //! package, whose `Account` object type is the declaring model.
 
 use crate::support::checked_package::{
-    canonical, evidence_with_document, family_key, family_model_document, model_owner, node_id,
-    nominal_fixture_members, nominal_package, refresh_identity, v2_all_families,
+    canonical, domain_package_document, evidence_with_document, family_key, family_model_document,
+    model_owner, node_id, nominal_fixture_members, nominal_package, refresh_identity, select_model,
+    v2_all_families,
 };
 use filament_contract_model::{
     CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
@@ -1282,7 +1283,7 @@ fn selected_root_workload(rows: &[(&str, &str)]) -> Value {
 /// FR-369-AC-15: a workload covers the model's own and inherited operations,
 /// through supertypes of supertypes; an omitted own operation, an omitted
 /// inherited one and an operation of an unrelated model each refuse.
-#[trace("TC-476", "FR-369-AC-15")]
+#[trace("TC-476", "FR-369-AC-15", "FR-369-AC-17")]
 #[test]
 fn the_public_reader_checks_own_and_transitively_inherited_operations() {
     let whole = [("Base", "ping"), ("Leaf", "run"), ("Mid", "pong")];
@@ -1417,6 +1418,113 @@ fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
         Some(format!("{}/body/members/2/value/members", location(&missing, "")).as_str()),
         "omitted selected-package operation is located at the weight collection"
     );
+
+    let mut foreign = value.clone();
+    const FOREIGN: &str = "test/foreign-workload";
+    let foreign_type = format!("ix://{FOREIGN}/Outside");
+    let foreign_operation = format!("{foreign_type}/outside");
+    let foreign_node_id = json!({
+        "package": FOREIGN,
+        "path": ["model", "object_type", foreign_type],
+        "ordinal": 0,
+    });
+    let mut declaration = plain_node(
+        &["foreign"],
+        "model",
+        "object_type",
+        foreign_node_id.clone(),
+        aggregate(vec![]),
+    );
+    declaration["node_id"] = foreign_node_id.clone();
+    declaration["owner"] = model_owner(FOREIGN, &foreign_type);
+    append(&mut foreign, declaration, "generated");
+    select_model(&mut foreign, FOREIGN);
+    let workload_node = foreign["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .iter_mut()
+        .find(|node| node["semantic_form"] == "workload")
+        .expect("workload");
+    workload_node["body"]["members"][2]["value"]["members"][3]["members"][0]["value"]["target"] =
+        foreign_node_id.clone();
+    workload_node["body"]["members"][2]["value"]["members"][3]["members"][1]["value"]["value"] =
+        json!("outside");
+    let mut dependencies = Vec::new();
+    collect_references(&workload_node["body"], &mut dependencies);
+    dependencies.sort_by_key(Value::to_string);
+    dependencies.dedup();
+    workload_node["dependencies"] = json!(dependencies);
+    refresh_identity(&mut foreign);
+    let foreign_type_document = json!({
+        "identity": foreign_type,
+        "displayName": "Outside",
+        "kind": {"module": FOREIGN, "name": "entity"},
+        "roles": [], "constraints": [], "extensions": [], "unknownPolicy": "reject",
+        "supertypes": [], "fields": [], "relationships": [],
+        "operations": [{"identity": foreign_operation, "params": []}],
+    });
+    let foreign_document = domain_package_document(FOREIGN, "1", vec![foreign_type_document]);
+    let mut foreign_evidence = evidence_with_document(&foreign, PACKAGE, &selected_document);
+    foreign_evidence
+        .insert_domain_package_document(FOREIGN, canonical(&foreign_document))
+        .expect("foreign selected document agrees with its root");
+    let refusal = match CheckedPackageV2::read(
+        &canonical(&foreign),
+        CheckedPackageReadLimits::bounded(),
+        &foreign_evidence,
+    ) {
+        CheckedPackageV2ReadResult::Refused(refusal) => refusal,
+        other => panic!("a foreign selected-package operation is refused: {other:?}"),
+    };
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::InvalidValue)
+    );
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some(
+            format!(
+                "{}/body/members/2/value/members/3/members/0/value/target",
+                location(&foreign, "")
+            )
+            .as_str()
+        ),
+        "a foreign selected-package declaration is located at the declaring target"
+    );
+
+    let long_name = "step-with-a-longer-caller-name";
+    let mut longer = value.clone();
+    let longer_workload = longer["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .iter_mut()
+        .find(|node| node["semantic_form"] == "workload")
+        .expect("workload");
+    longer_workload["body"]["members"][2]["value"]["members"][0]["members"][1]["value"]["value"] =
+        json!(long_name);
+    let mut longer_document = selected_document.clone();
+    let a_type = longer_document["types"]
+        .as_array_mut()
+        .expect("types")
+        .iter_mut()
+        .find(|ty| ty["identity"] == format!("ix://{PACKAGE}/A"))
+        .expect("A type");
+    a_type["operations"][0]["identity"] = json!(format!("ix://{PACKAGE}/A/{long_name}"));
+    refresh_identity(&mut longer);
+    let longer_evidence = evidence_with_document(&longer, PACKAGE, &longer_document);
+    let baseline_work = least_work_with_evidence(&value, &evidence);
+    let longer_work = least_work_with_evidence(&longer, &longer_evidence);
+    assert!(
+        longer_work >= baseline_work + (long_name.len() - "step".len()) as u64,
+        "caller operation-name bytes are charged: {baseline_work} then {longer_work}"
+    );
+    let mut cutoff = CheckedPackageReadLimits::bounded();
+    cutoff.work = longer_work - 1;
+    assert!(matches!(
+        CheckedPackageV2::read(&canonical(&longer), cutoff, &longer_evidence),
+        CheckedPackageV2ReadResult::Incomplete(_)
+    ));
 }
 
 /// FR-369-AC-16: FR-405's rule that a reward reads only the operation's
@@ -1619,8 +1727,15 @@ fn the_public_reader_refuses_one_operation_name_declared_by_two_models() {
 
 /// The least work limit under which `value` reads to a verdict.
 fn least_work(value: &Value, chain: usize) -> u64 {
-    let bytes = canonical(value);
     let evidence = evidence_with_document(value, PACKAGE, &document_with(chain));
+    least_work_with_evidence(value, &evidence)
+}
+
+fn least_work_with_evidence(
+    value: &Value,
+    evidence: &filament_contract_model::CheckedPackageEvidence,
+) -> u64 {
+    let bytes = canonical(value);
     let (mut low, mut high) = (0_u64, 1_u64 << 40);
     while low < high {
         let middle = low + (high - low) / 2;

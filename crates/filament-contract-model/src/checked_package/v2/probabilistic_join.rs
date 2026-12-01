@@ -13,8 +13,8 @@ use unicode_normalization::{is_nfc, is_nfd, is_nfkc, is_nfkd};
 
 use super::model_fields::RetainedModels;
 use super::model_members::{
-    member_name, DeclarationForm, DomainModel, MemberType, NativeTypeRef, OperationDecl,
-    SelectedTypeRef, TypedSlot,
+    member_name, DeclarationForm, DomainModel, FieldBearingTypeDecl, MemberType, NativeTypeRef,
+    OperationDecl, SelectedTypeRef, TypedSlot,
 };
 use super::native_join_budget::PackageReadStage;
 use super::operation_effects::own_operation;
@@ -22,8 +22,8 @@ use super::source_object::is_source_declared_object_type;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     BoundedDomainForm, CheckedBindingNameKind, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner,
-    CheckedTerm, ExpressionForm, LiteralKind, ProbabilisticForm, RawCheckedPackageWireV2,
-    ScalarTypeForm, TimedModelForm, ValueForm, WorkMeter,
+    CheckedNodePathSegment, CheckedTerm, ExpressionForm, LiteralKind, ProbabilisticForm,
+    RawCheckedPackageWireV2, ScalarTypeForm, TimedModelForm, ValueForm, WorkMeter,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -164,6 +164,89 @@ fn visit(meter: &mut WorkMeter, holder: usize, at: Path<'static>) -> Result<(), 
         &Site::new(PackageReadStage::Graph, holder, FORM, at),
         1,
     )
+}
+
+/// Charges caller-text bytes before comparing two operation names. The
+/// comparison deliberately examines the common-length byte prefix in full.
+fn same_caller_text(
+    meter: &mut WorkMeter,
+    holder: usize,
+    at: Path<'static>,
+    left: &str,
+    right: &str,
+) -> Result<bool, ValidationFailure> {
+    stage_storage::work(
+        meter,
+        &Site::new(PackageReadStage::Graph, holder, FORM, at),
+        u64::try_from(left.len().min(right.len())).unwrap_or(u64::MAX),
+    )?;
+    let mut equal = left.len() == right.len();
+    for (left, right) in left.bytes().zip(right.bytes()) {
+        equal &= left == right;
+    }
+    Ok(equal)
+}
+
+/// Charges the text carried by structural IDs before using them as workload
+/// ordering keys.
+fn node_id_text_bytes(id: &CheckedNodeId) -> usize {
+    id.package
+        .len()
+        .saturating_add(id.path.iter().fold(0_usize, |total, segment| {
+            total.saturating_add(match segment {
+                CheckedNodePathSegment::Name(name) => name.len(),
+                CheckedNodePathSegment::Node(node) => node_id_text_bytes(node),
+                CheckedNodePathSegment::Dependency { package, .. } => package.len(),
+                CheckedNodePathSegment::Index(_) | CheckedNodePathSegment::Operand(_) => 0,
+            })
+        }))
+}
+
+fn charge_workload_ordering_key(
+    meter: &mut WorkMeter,
+    holder: usize,
+    at: Path<'static>,
+    previous: (&CheckedNodeId, &str),
+    current: (&CheckedNodeId, &str),
+) -> Result<(), ValidationFailure> {
+    let bytes = node_id_text_bytes(previous.0)
+        .saturating_add(node_id_text_bytes(current.0))
+        .saturating_add(previous.1.len().min(current.1.len()));
+    stage_storage::work(
+        meter,
+        &Site::new(PackageReadStage::Graph, holder, FORM, at),
+        u64::try_from(bytes).unwrap_or(u64::MAX),
+    )
+}
+
+fn own_operation_metered<'a>(
+    declaration: &'a FieldBearingTypeDecl,
+    name: &str,
+    meter: &mut WorkMeter,
+    holder: usize,
+    at: Path<'static>,
+) -> Result<Option<&'a OperationDecl>, ValidationFailure> {
+    for operation in &declaration.operations {
+        if same_caller_text(meter, holder, at, member_name(&operation.identity), name)? {
+            return Ok(Some(operation));
+        }
+    }
+    Ok(None)
+}
+
+fn workload_names_contain(
+    names: &[&str],
+    name: &str,
+    meter: &mut WorkMeter,
+    holder: usize,
+    at: Path<'static>,
+) -> Result<bool, ValidationFailure> {
+    for previous in names {
+        if same_caller_text(meter, holder, at, previous, name)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The literal kind of a value of the member type `kind`.
@@ -962,12 +1045,21 @@ impl<'a> Join<'a> {
                 .package
                 .object_types
                 .get(declared.node)
-                .and_then(|declared| own_operation(declared, name));
+                .map(|declaration| {
+                    own_operation_metered(declaration, name, meter, holder, operation_at)
+                })
+                .transpose()?
+                .flatten();
             if found.is_none() {
                 return Err(invalid(meter, holder, operation_at));
             }
-            if previous.is_some_and(|earlier| earlier >= (declaring, name)) || named.contains(&name)
-            {
+            if let Some(earlier) = previous {
+                charge_workload_ordering_key(meter, holder, row_at, earlier, (declaring, name))?;
+                if earlier >= (declaring, name) {
+                    return Err(invalid(meter, holder, row_at));
+                }
+            }
+            if workload_names_contain(&named, name, meter, holder, row_at)? {
                 return Err(invalid(meter, holder, row_at));
             }
             previous = Some((declaring, name));
@@ -978,7 +1070,13 @@ impl<'a> Join<'a> {
                 continue;
             };
             for operation in &declared.operations {
-                if !named.contains(&member_name(&operation.identity)) {
+                if !workload_names_contain(
+                    &named,
+                    member_name(&operation.identity),
+                    meter,
+                    holder,
+                    weights_at.key("members"),
+                )? {
                     return Err(invalid(meter, holder, weights_at.key("members")));
                 }
             }
@@ -1035,12 +1133,19 @@ impl<'a> Join<'a> {
                 .package
                 .object_types
                 .get(declared.node)
-                .and_then(|declaration| own_operation(declaration, name));
+                .map(|declaration| {
+                    own_operation_metered(declaration, name, meter, holder, operation_at)
+                })
+                .transpose()?
+                .flatten();
             if found.is_none() {
                 return Err(invalid(meter, holder, operation_at));
             }
-            if previous.is_some_and(|earlier| earlier >= (declaring, name)) {
-                return Err(invalid(meter, holder, row_at));
+            if let Some(earlier) = previous {
+                charge_workload_ordering_key(meter, holder, row_at, earlier, (declaring, name))?;
+                if earlier >= (declaring, name) {
+                    return Err(invalid(meter, holder, row_at));
+                }
             }
             previous = Some((declaring, name));
         }
