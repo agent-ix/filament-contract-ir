@@ -6033,6 +6033,24 @@ no partial view, then ends the cursor. Dropping the cursor cancels the read.
 One complete traversal retains linear state and charges linear work in the
 graph, rows, walk and encoded entries, without eagerly storing every full path.
 
+The additive `body_locations_with_budget(function, budget, cancel)` factory
+SHALL borrow the caller's original `NativeJoinBudget` and cancellation handle
+through the cursor's lifetime. It SHALL use the same body-walk and path-delta
+implementation as the work-limited cursor, without creating or resetting an
+allowance. Every graph/index inspection, body/member or owner comparison,
+ordering and slot lookup, traversal/pending step, copied path entry and byte of
+wide ordinal text SHALL be paid before it occurs. Every owned container,
+reserved element and copied dynamic payload SHALL be admitted under FR-358's
+logical-storage rule before allocation or copying; this is not strict-reader
+read storage. The cursor SHALL poll the original cancellation handle at each
+charge and preserve its exact cause without inventing an exhausted resource.
+Factory and advance failures SHALL preserve original paid counters, the full
+first denied charge and original configured bound and non-owning input locus;
+a denied charge consumes no allowance. No failed setup yields a cursor, no
+failed advance yields a row/path view, and subsequent advances are fused.
+Dropping or restarting never refunds paid work/storage. Existing work-limited
+factory signatures and captured row/path semantics remain available.
+
 For each nonempty `protocol_locations` or `body_locations` array, the reader
 builds one sorted node-position index, one source-map occurrence index and one
 node-occurrence index. The node index is shared with the body walk. It charges
@@ -7574,6 +7592,8 @@ the minimum the read uses.
 | FR-038-AC-663 | Deep/shared native packages reuse paid graph ranks/indexes and active-path storage without repeated resolved-identity scans or graph-sized initialization per root. Repeated incoming edges retain every visit, cycle precedence remains canonical, and added roots have measured incremental work/storage bounded by their actual metadata/traversal rather than a fresh graph. Exact/one-short work, storage denial and cancellation preserve the original first unpaid cause and no partial admission. | Test (TC-495) |
 | FR-038-AC-664 | Typed factories reuse paid admission-derived exact root/row ranges from their immutable package and do not build a graph or revalidate every root. Exact/one-short setup and lending limits retain their paid-prefix contract, including empty/non-own/absent cases, drop/restart and fused failures. Package clones retain the same admitted facts without new mutable shared state; the package remains Send and Sync. | Test (TC-495) |
 
+
+| FR-038-AC-665 | The caller-funded body cursor lends the same exact admitted rows/paths as the existing work-limited cursor on deep and shared/repeated bodies, under the original preconsumed NativeJoinBudget and Cancel. Exact work/storage bounds complete; one-short work or storage refuses before the unpaid operation/view, preserving the original bound, denied amount, locus and paid prefix, including setup failures. Wide BeyondSafe ordinal payload copies are charged before copying. Cancellation retains its original cause and paid prefix; failure is fused, dropping/restarting retains cumulative charges, and no fresh allowance or partial cursor/view appears. | Test (TC-491; FR-358-AC-2, AC-3) |
 
 FR-038-AC-66 is retired and its ID is not reused (ADR-0056). It required that every
 application of operator class `case`, `temporal_formula` or `temporal_fairness` be
