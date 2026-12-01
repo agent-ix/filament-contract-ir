@@ -471,7 +471,7 @@ impl<'a> State<'a> {
             return Err(cost.read(CheckedBodyLocationReadError::MissingFunction));
         }
         let mut start = None;
-        let CheckedTerm::Aggregate { members } = &package.wire.semantic_graph.nodes[position].body
+        let CheckedTerm::Aggregate { members, .. } = &package.wire.semantic_graph.nodes[position].body
         else {
             return Err(cost.read(CheckedBodyLocationReadError::MissingFunction));
         };
