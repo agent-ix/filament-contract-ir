@@ -4,7 +4,7 @@
 //! candidate list is an admitted producer decision; an absent table is not.
 
 use super::CheckedRational;
-use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence};
+use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceRegion};
 use quire_canonical::{Encode, FixedShape, Sink, Writer};
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +27,220 @@ pub struct CheckedTermDataV2 {
     /// Selected semantic locations for the terms of function bodies.
     #[serde(deserialize_with = "super::document_de::exact_vec")]
     pub body_locations: Vec<CheckedBodySemanticLocation>,
+    /// Exact consuming-use associations; absence still requires complete coverage.
+    #[serde(default, skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::document_de::exact_nonnull_optional_vec")]
+    pub use_locations: Option<Vec<CheckedUseSemanticLocation>>,
+}
+
+
+/// One exact consuming claim occurrence and its closed body slot.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedUseLocationRoot {
+    /// Local claim-bearing declaration; never a hyper body wrapper.
+    pub declaration: CheckedNodeId,
+    /// Ordinal of the owning declaration's claim occurrence.
+    pub occurrence: u64,
+    /// The selected formula or expression body slot.
+    pub slot: CheckedUseLocationSlot,
+}
+
+/// The closed consuming-slot vocabulary, in canonical slot-kind order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CheckedUseLocationSlot {
+    /// Formula consuming slot.
+    Formula,
+    /// Holds consuming slot.
+    Holds {
+        /// Zero-based stored slot or formula visit coordinate.
+        formula_ordinal: u64,
+    },
+    /// ActivationGuard consuming slot.
+    ActivationGuard,
+    /// Capture consuming slot.
+    Capture {
+        /// Zero-based stored slot or formula visit coordinate.
+        index: u64,
+    },
+    /// AggregatePredicate consuming slot.
+    AggregatePredicate {
+        /// Zero-based stored slot or formula visit coordinate.
+        formula_ordinal: u64,
+    },
+    /// AggregateValue consuming slot.
+    AggregateValue {
+        /// Zero-based stored slot or formula visit coordinate.
+        formula_ordinal: u64,
+    },
+    /// AggregateFilter consuming slot.
+    AggregateFilter {
+        /// Zero-based stored slot or formula visit coordinate.
+        formula_ordinal: u64,
+    },
+    /// AggregateThreshold consuming slot.
+    AggregateThreshold {
+        /// Zero-based stored slot or formula visit coordinate.
+        formula_ordinal: u64,
+    },
+    /// StateCondition consuming slot.
+    StateCondition,
+    /// HyperMatch consuming slot.
+    HyperMatch {
+        /// Zero-based stored slot or formula visit coordinate.
+        index: u64,
+    },
+    /// HyperBody consuming slot.
+    HyperBody,
+}
+
+impl<'de> Deserialize<'de> for CheckedUseLocationSlot {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+        enum Wire {
+            Formula,
+            Holds { formula_ordinal: u64 },
+            ActivationGuard,
+            Capture { index: u64 },
+            AggregatePredicate { formula_ordinal: u64 },
+            AggregateValue { formula_ordinal: u64 },
+            AggregateFilter { formula_ordinal: u64 },
+            AggregateThreshold { formula_ordinal: u64 },
+            StateCondition,
+            HyperMatch { index: u64 },
+            HyperBody,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Tag {
+            Formula,
+            Holds,
+            ActivationGuard,
+            Capture,
+            AggregatePredicate,
+            AggregateValue,
+            AggregateFilter,
+            AggregateThreshold,
+            StateCondition,
+            HyperMatch,
+            HyperBody,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Empty {}
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Formula { formula_ordinal: u64 }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Index { index: u64 }
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = CheckedUseLocationSlot;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a closed consuming-use slot")
+            }
+            fn visit_newtype_struct<D2: serde::Deserializer<'de>>(self, inner: D2) -> Result<Self::Value, D2::Error> {
+                Ok(match Wire::deserialize(inner)? {
+                    Wire::Formula => CheckedUseLocationSlot::Formula,
+                    Wire::Holds { formula_ordinal } => CheckedUseLocationSlot::Holds { formula_ordinal },
+                    Wire::ActivationGuard => CheckedUseLocationSlot::ActivationGuard,
+                    Wire::Capture { index } => CheckedUseLocationSlot::Capture { index },
+                    Wire::AggregatePredicate { formula_ordinal } => CheckedUseLocationSlot::AggregatePredicate { formula_ordinal },
+                    Wire::AggregateValue { formula_ordinal } => CheckedUseLocationSlot::AggregateValue { formula_ordinal },
+                    Wire::AggregateFilter { formula_ordinal } => CheckedUseLocationSlot::AggregateFilter { formula_ordinal },
+                    Wire::AggregateThreshold { formula_ordinal } => CheckedUseLocationSlot::AggregateThreshold { formula_ordinal },
+                    Wire::StateCondition => CheckedUseLocationSlot::StateCondition,
+                    Wire::HyperMatch { index } => CheckedUseLocationSlot::HyperMatch { index },
+                    Wire::HyperBody => CheckedUseLocationSlot::HyperBody,
+                })
+            }
+            fn visit_enum<A: serde::de::EnumAccess<'de>>(self, record: A) -> Result<Self::Value, A::Error> {
+                use serde::de::VariantAccess;
+                let (tag, fields) = record.variant::<Tag>()?;
+                Ok(match tag {
+                    Tag::Formula => {
+                        let _: Empty = fields.newtype_variant()?;
+                        CheckedUseLocationSlot::Formula
+                    },
+                    Tag::Holds => {
+                        let Formula { formula_ordinal } = fields.newtype_variant()?;
+                        CheckedUseLocationSlot::Holds { formula_ordinal }
+                    },
+                    Tag::ActivationGuard => {
+                        let _: Empty = fields.newtype_variant()?;
+                        CheckedUseLocationSlot::ActivationGuard
+                    },
+                    Tag::Capture => {
+                        let Index { index } = fields.newtype_variant()?;
+                        CheckedUseLocationSlot::Capture { index }
+                    },
+                    Tag::AggregatePredicate => {
+                        let Formula { formula_ordinal } = fields.newtype_variant()?;
+                        CheckedUseLocationSlot::AggregatePredicate { formula_ordinal }
+                    },
+                    Tag::AggregateValue => {
+                        let Formula { formula_ordinal } = fields.newtype_variant()?;
+                        CheckedUseLocationSlot::AggregateValue { formula_ordinal }
+                    },
+                    Tag::AggregateFilter => {
+                        let Formula { formula_ordinal } = fields.newtype_variant()?;
+                        CheckedUseLocationSlot::AggregateFilter { formula_ordinal }
+                    },
+                    Tag::AggregateThreshold => {
+                        let Formula { formula_ordinal } = fields.newtype_variant()?;
+                        CheckedUseLocationSlot::AggregateThreshold { formula_ordinal }
+                    },
+                    Tag::StateCondition => {
+                        let _: Empty = fields.newtype_variant()?;
+                        CheckedUseLocationSlot::StateCondition
+                    },
+                    Tag::HyperMatch => {
+                        let Index { index } = fields.newtype_variant()?;
+                        CheckedUseLocationSlot::HyperMatch { index }
+                    },
+                    Tag::HyperBody => {
+                        let _: Empty = fields.newtype_variant()?;
+                        CheckedUseLocationSlot::HyperBody
+                    },
+                })
+            }
+        }
+        deserializer.deserialize_newtype_struct(super::document_de::CLOSED_ENUM_TOKEN, Visitor)
+    }
+}
+
+/// Captured source-relative path delta, independent of lowered wire coordinates.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedUseLocation {
+    /// Entries removed from this root's previous path.
+    pub up: u64,
+    /// Child coordinates appended after removal.
+    #[serde(deserialize_with = "super::document_de::exact_vec")]
+    pub down: Vec<CheckedKeyOrdinal>,
+}
+
+/// The explicit source association for one row-bearing consuming visit.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedUseSemanticLocation {
+    /// Exact owning claim occurrence and selected body slot.
+    pub root: CheckedUseLocationRoot,
+    /// Zero-based row-bearing walk visit within that slot.
+    pub visit: u64,
+    /// Reached local expression or temporal formula node.
+    pub application: CheckedNodeId,
+    /// Producer-selected existing expression occurrence of that node.
+    pub occurrence: CheckedOccurrence,
+    /// Consecutive repeated-use ordinal within root/application/occurrence.
+    pub term_ordinal: u64,
+    /// Exact selected member of the occurrence's admitted source-map regions.
+    pub region: CheckedSourceRegion,
+    /// Independently captured semantic path delta within the selected slot.
+    pub location: CheckedUseLocation,
 }
 
 /// One probabilistic claim declaration at its exact source occurrence.
@@ -545,13 +759,20 @@ macro_rules! encode_record {
     };
 }
 
-encode_record!(CheckedTermDataV2 {
-    equality_decisions: elements,
-    protocol_locations: elements,
-    dispatch_tables: elements,
-    probabilistic_claims: elements,
-    body_locations: elements,
-});
+impl Encode for CheckedTermDataV2 {
+    fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), quire_canonical::Error> {
+        writer.begin_object()?;
+        encode_field!(writer, "equality_decisions", &self.equality_decisions, elements);
+        encode_field!(writer, "protocol_locations", &self.protocol_locations, elements);
+        encode_field!(writer, "dispatch_tables", &self.dispatch_tables, elements);
+        encode_field!(writer, "probabilistic_claims", &self.probabilistic_claims, elements);
+        encode_field!(writer, "body_locations", &self.body_locations, elements);
+        if let Some(rows) = &self.use_locations {
+            encode_field!(writer, "use_locations", rows, elements);
+        }
+        writer.end_object()
+    }
+}
 encode_record!(CheckedProbabilisticClaim {
     declaration: encoded,
     occurrence: fixed,
@@ -762,3 +983,10 @@ impl Encode for CheckedEffectiveId {
         Ok(())
     }
 }
+
+encode_record!(CheckedUseLocationRoot { declaration: encoded, occurrence: fixed, slot: fixed });
+encode_record!(CheckedUseLocation { up: fixed, down: fixed });
+encode_record!(CheckedUseSemanticLocation {
+    root: encoded, visit: fixed, application: encoded, occurrence: fixed,
+    term_ordinal: fixed, region: fixed, location: encoded,
+});

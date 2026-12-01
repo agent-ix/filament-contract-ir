@@ -183,6 +183,7 @@ pub(super) fn validate_checked_term_data<Body>(
     kinds: &[CheckedNodeKind],
     terms: &[CheckedTerm],
     models: &RetainedModels,
+    structural_keys: &[std::sync::Arc<CheckedNodeId>],
     meter: &mut WorkMeter,
 ) -> Result<(), ValidationFailure> {
     let root = Path::root().key("checked_term_data");
@@ -445,6 +446,7 @@ pub(super) fn validate_checked_term_data<Body>(
     }
     validate_probabilistic_claims(data, wire, kinds, &index, &source_occurrences, meter)?;
     super::body_locations::validate(wire, kinds, terms, &data.body_locations, meter)?;
+    super::use_locations::validate(wire, kinds, terms, data.use_locations.as_deref().unwrap_or_default(), structural_keys, meter)?;
     Ok(())
 }
 
