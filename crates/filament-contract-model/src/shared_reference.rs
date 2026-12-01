@@ -6,7 +6,7 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 /// Wire identity and version selected by an artifact reference.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireRef {
     /// Wire-format identity.
@@ -50,6 +50,21 @@ pub struct ArtifactRef {
     pub identity: String,
     /// Wire identity and version.
     pub wire: WireRef,
+    /// Source language metadata.
+    #[serde(deserialize_with = "deserialize_required_option")]
+    pub language: Option<LanguageRef>,
+    /// Source semantic profile metadata.
+    #[serde(
+        rename = "semanticProfile",
+        deserialize_with = "deserialize_required_option"
+    )]
+    pub semantic_profile: Option<SemanticProfileRef>,
+    /// Duplicate-free required feature set.
+    #[serde(
+        rename = "requiredFeatures",
+        deserialize_with = "deserialize_feature_set"
+    )]
+    pub required_features: BTreeSet<String>,
 }
 
 /// Semantic projection of an artifact reference and its authored metadata.
@@ -73,8 +88,12 @@ pub struct SemanticRef {
 #[serde(deny_unknown_fields)]
 struct SemanticRefWire {
     artifact: ArtifactRef,
+    #[serde(deserialize_with = "deserialize_required_option")]
     language: Option<LanguageRef>,
-    #[serde(rename = "semanticProfile")]
+    #[serde(
+        rename = "semanticProfile",
+        deserialize_with = "deserialize_required_option"
+    )]
     semantic_profile: Option<SemanticProfileRef>,
     #[serde(
         rename = "requiredFeatures",
@@ -87,13 +106,23 @@ impl TryFrom<SemanticRefWire> for SemanticRef {
     type Error = &'static str;
 
     fn try_from(value: SemanticRefWire) -> Result<Self, Self::Error> {
-        Self::from_artifact(
-            value.artifact,
-            value.language,
-            value.semantic_profile,
-            value.required_features,
-        )
+        let projected = Self::from_artifact(value.artifact)?;
+        if projected.language != value.language
+            || projected.semantic_profile != value.semantic_profile
+            || projected.required_features != value.required_features
+        {
+            return Err("SemanticRef metadata must exactly match its ArtifactRef");
+        }
+        Ok(projected)
     }
+}
+
+fn deserialize_required_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
 }
 
 fn deserialize_feature_set<'de, D>(deserializer: D) -> Result<BTreeSet<String>, D::Error>
@@ -115,23 +144,31 @@ where
 impl SemanticRef {
     /// Derive semantic metadata without loading or fetching the referenced artifact.
     #[implements("FR-494-AC-1", "FR-494-AC-2")]
-    pub fn from_artifact(
-        artifact: ArtifactRef,
-        language: Option<LanguageRef>,
-        semantic_profile: Option<SemanticProfileRef>,
-        required_features: BTreeSet<String>,
-    ) -> Result<Self, &'static str> {
-        if semantic_profile.is_none() && (language.is_some() || !required_features.is_empty()) {
+    pub fn from_artifact(artifact: ArtifactRef) -> Result<Self, &'static str> {
+        if artifact.semantic_profile.is_none()
+            && (artifact.language.is_some() || !artifact.required_features.is_empty())
+        {
             return Err("null semantic profile requires null language and no required features");
         }
-        if required_features.iter().any(String::is_empty) {
+        if artifact.required_features.iter().any(String::is_empty) {
             return Err("required features must be nonempty");
         }
+        if artifact
+            .language
+            .as_ref()
+            .is_some_and(|value| value.identity.is_empty() || value.edition.is_empty())
+            || artifact
+                .semantic_profile
+                .as_ref()
+                .is_some_and(|value| value.identity.is_empty() || value.version.is_empty())
+        {
+            return Err("semantic metadata values must be nonempty");
+        }
         Ok(Self {
+            language: artifact.language.clone(),
+            semantic_profile: artifact.semantic_profile.clone(),
+            required_features: artifact.required_features.clone(),
             artifact,
-            language,
-            semantic_profile,
-            required_features,
         })
     }
 

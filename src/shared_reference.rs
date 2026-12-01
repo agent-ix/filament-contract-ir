@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use filament_contract_model::{ArtifactRef, SemanticRef};
+use filament_contract_model::{ArtifactRef, SemanticRef, WireRef};
 use ix_trace_rs::implements;
 use serde::{
     de::{MapAccess, SeqAccess, Visitor},
@@ -55,7 +55,7 @@ fn error(code: SharedReferenceErrorCode, message: impl Into<String>) -> SharedRe
 #[serde(deny_unknown_fields)]
 struct Envelope {
     #[serde(rename = "wireVersion")]
-    wire_version: String,
+    _wire_version: String,
     kind: String,
     value: Value,
 }
@@ -65,18 +65,29 @@ struct Envelope {
 pub fn read_shared_reference(
     input: &[u8],
     supported_features: &BTreeSet<String>,
+    supported_wire_versions: &BTreeSet<WireRef>,
 ) -> Result<SharedReference, SharedReferenceError> {
     let unique = serde_json::from_slice::<UniqueValue>(input)
         .map_err(|e| error(SharedReferenceErrorCode::InvalidWire, e.to_string()))?;
     let value = unique.into_value();
-    let envelope: Envelope = serde_json::from_value(value)
-        .map_err(|e| error(SharedReferenceErrorCode::InvalidWire, e.to_string()))?;
-    if envelope.wire_version != SHARED_REFERENCE_WIRE_VERSION {
+    let wire_version = value
+        .as_object()
+        .and_then(|object| object.get("wireVersion"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            error(
+                SharedReferenceErrorCode::InvalidWire,
+                "wireVersion must be a string",
+            )
+        })?;
+    if wire_version != SHARED_REFERENCE_WIRE_VERSION {
         return Err(error(
             SharedReferenceErrorCode::UnsupportedVersion,
             "unsupported wireVersion",
         ));
     }
+    let envelope: Envelope = serde_json::from_value(value)
+        .map_err(|e| error(SharedReferenceErrorCode::InvalidWire, e.to_string()))?;
     let reference = match envelope.kind.as_str() {
         "artifact" => SharedReference::Artifact(
             serde_json::from_value(envelope.value)
@@ -93,16 +104,6 @@ pub fn read_shared_reference(
                     "null semanticProfile requires null language and empty requiredFeatures",
                 ));
             }
-            if semantic
-                .required_features()
-                .iter()
-                .any(|feature| !supported_features.contains(feature))
-            {
-                return Err(error(
-                    SharedReferenceErrorCode::UnsupportedFeature,
-                    "unsupported required feature",
-                ));
-            }
             SharedReference::Semantic(semantic)
         }
         _ => {
@@ -113,6 +114,26 @@ pub fn read_shared_reference(
         }
     };
     validate(&reference)?;
+    let artifact = match &reference {
+        SharedReference::Artifact(value) => value,
+        SharedReference::Semantic(value) => value.artifact(),
+    };
+    if !supported_wire_versions.contains(&artifact.wire) {
+        return Err(error(
+            SharedReferenceErrorCode::UnsupportedVersion,
+            "unsupported selected artifact wire version",
+        ));
+    }
+    if artifact
+        .required_features
+        .iter()
+        .any(|feature| !supported_features.contains(feature))
+    {
+        return Err(error(
+            SharedReferenceErrorCode::UnsupportedFeature,
+            "unsupported required feature",
+        ));
+    }
     Ok(reference)
 }
 
@@ -155,6 +176,18 @@ fn validate(reference: &SharedReference) -> Result<(), SharedReferenceError> {
     {
         return Err(invalid("invalid ArtifactRef values"));
     }
+    if artifact.required_features.iter().any(String::is_empty)
+        || artifact
+            .language
+            .as_ref()
+            .is_some_and(|v| v.identity.is_empty() || v.edition.is_empty())
+        || artifact
+            .semantic_profile
+            .as_ref()
+            .is_some_and(|v| v.identity.is_empty() || v.version.is_empty())
+    {
+        return Err(invalid("invalid ArtifactRef semantic metadata"));
+    }
     if let SharedReference::Semantic(value) = reference {
         if value.required_features().iter().any(String::is_empty) {
             return Err(invalid("requiredFeatures members must be nonempty"));
@@ -165,15 +198,6 @@ fn validate(reference: &SharedReference) -> Result<(), SharedReferenceError> {
             return Err(invalid(
                 "null semanticProfile requires null language and empty requiredFeatures",
             ));
-        }
-        if value
-            .language()
-            .is_some_and(|v| v.identity.is_empty() || v.edition.is_empty())
-            || value
-                .semantic_profile()
-                .is_some_and(|v| v.identity.is_empty() || v.version.is_empty())
-        {
-            return Err(invalid("semantic metadata values must be nonempty"));
         }
     }
     Ok(())
