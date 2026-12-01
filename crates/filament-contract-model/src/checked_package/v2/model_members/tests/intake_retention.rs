@@ -215,6 +215,153 @@ fn selected_member_names_refuse_hyphens_and_other_non_member_names() {
     );
 }
 
+/// The repeated-identity refusal at `path`, naming `identity` with no origin.
+fn assert_repeated_member_refusal(input: Value, identity: &str, path: &[Segment]) {
+    let refused = refusal(input);
+    assert_eq!(
+        refused.refusal,
+        ModelRefusal::new(Code::InvalidModelBinding, Cause::ConflictingBinding)
+    );
+    assert_eq!(refused.declaration_identity.as_deref(), Some(identity));
+    assert_eq!(refused.declaration_path, Some(SegPath::from_slice(path)));
+    assert_eq!(refused.declaration_origin, None);
+}
+
+/// Two fields, two operations, or a field and an operation of one owner that
+/// share an identity refuse once as a conflicting binding at the later member,
+/// the operation for a field and an operation, and the member-name check
+/// does not run on a repeated member.
+#[trace("TC-234", "FR-154-AC-13")]
+#[test]
+fn selected_repeated_field_and_operation_identities_refuse_at_later_member() {
+    const OWNER: &str = "ix://acme/orders/Widget";
+    const OTHER: &str = "ix://acme/orders/Gadget";
+    const INTEGER: &str = "ix://filament/native/Integer";
+    let shared = format!("{OWNER}/a");
+    let operation =
+        |identity: &str, name: &str| json!({"identity": identity, "name": name, "params": []});
+    let with = |fields: Vec<Value>, operations: Vec<Value>| {
+        let mut owner = object_type(OWNER, &[], fields);
+        owner["operations"] = json!(operations);
+        owner
+    };
+    let renamed = |name: &str| {
+        let mut declared = field(OWNER, name, INTEGER);
+        declared["identity"] = json!(shared);
+        declared
+    };
+    let fields_1 = [Segment::Name("fields"), Segment::Index(1)];
+    let operations_1 = [Segment::Name("operations"), Segment::Index(1)];
+    let operations_0 = [Segment::Name("operations"), Segment::Index(0)];
+
+    let distinct = selected(
+        document(vec![
+            with(
+                vec![field(OWNER, "a", INTEGER), field(OWNER, "b", INTEGER)],
+                vec![operation(&format!("{OWNER}/c"), "c")],
+            ),
+            object_type(OTHER, &[], vec![field(OTHER, "a", INTEGER)]),
+        ]),
+        u64::MAX,
+    )
+    .0
+    .expect("distinct member identities admit");
+    assert!(distinct.object_types.get(OWNER).is_some());
+    assert!(distinct.object_types.get(OTHER).is_some());
+
+    for second in ["b", "a", "_tmp"] {
+        assert_repeated_member_refusal(
+            document(vec![with(
+                vec![field(OWNER, "a", INTEGER), renamed(second)],
+                vec![],
+            )]),
+            &shared,
+            &fields_1,
+        );
+    }
+    for second in ["b", "a"] {
+        assert_repeated_member_refusal(
+            document(vec![with(
+                vec![],
+                vec![operation(&shared, "a"), operation(&shared, second)],
+            )]),
+            &shared,
+            &operations_1,
+        );
+        assert_repeated_member_refusal(
+            document(vec![with(
+                vec![field(OWNER, "a", INTEGER)],
+                vec![operation(&shared, second)],
+            )]),
+            &shared,
+            &operations_0,
+        );
+    }
+
+    // Three fields with one identity: each later field is refused, and the
+    // first in member-path order reports.
+    assert_repeated_member_refusal(
+        document(vec![with(
+            vec![field(OWNER, "a", INTEGER), renamed("a"), renamed("a")],
+            vec![],
+        )]),
+        &shared,
+        &fields_1,
+    );
+    // The first member's name check still runs, but a member-name refusal
+    // follows the "Two nodes share one identity" row in FR-154's table, so
+    // the repeat at `fields[1]` reports.
+    let mut misnamed_first = field(OWNER, "a", INTEGER);
+    misnamed_first["name"] = json!("_tmp");
+    assert_repeated_member_refusal(
+        document(vec![with(vec![misnamed_first, renamed("a")], vec![])]),
+        &shared,
+        &fields_1,
+    );
+}
+
+/// A field or operation collision keeps its row in FR-154's table, after
+/// the missing-name rows: an unresolved field type earlier on the same owner
+/// reports first, and the repeat reports only once nothing earlier fails.
+#[trace("TC-234", "FR-154-AC-13")]
+#[test]
+fn selected_repeated_member_identity_reports_after_missing_names() {
+    const OWNER: &str = "ix://acme/orders/Widget";
+    const INTEGER: &str = "ix://filament/native/Integer";
+    let shared = format!("{OWNER}/b");
+    let repeated = |first_type: &str| {
+        document(vec![object_type(
+            OWNER,
+            &[],
+            vec![
+                field(OWNER, "a", first_type),
+                field(OWNER, "b", INTEGER),
+                field(OWNER, "b", INTEGER),
+            ],
+        )])
+    };
+
+    let refused = refusal(repeated("ix://acme/orders/Nope"));
+    assert_eq!(
+        refused.refusal,
+        ModelRefusal::new(Code::MissingDeclaration, Cause::MissingName)
+    );
+    assert_eq!(
+        refused.declaration_path,
+        Some(SegPath::from_slice(&[
+            Segment::Name("fields"),
+            Segment::Index(0),
+            Segment::Name("typeRef"),
+        ]))
+    );
+
+    assert_repeated_member_refusal(
+        repeated(INTEGER),
+        &shared,
+        &[Segment::Name("fields"), Segment::Index(2)],
+    );
+}
+
 #[trace("TC-048", "FR-038-AC-174", "FR-038-AC-175", "FR-038-AC-186")]
 #[test]
 fn tc_048_intake_retains_source_values_after_authentic_document_release() {
