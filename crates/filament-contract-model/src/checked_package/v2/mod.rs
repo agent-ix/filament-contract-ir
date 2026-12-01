@@ -2829,6 +2829,7 @@ struct ValidationArgs<'a> {
     allow_unselected_law_definitions: bool,
 }
 
+#[implements("FR-038-AC-657")]
 fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFailure> {
     let ValidationArgs {
         catalog,

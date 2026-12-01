@@ -30,6 +30,7 @@ use crate::checked_package::shared::{
 };
 use quire_canonical::Document;
 use serde::{Deserialize, Deserializer};
+use ix_trace_rs::implements;
 use std::sync::Arc;
 
 /// Check a present position ordinal before semantic graph validation.
@@ -555,6 +556,7 @@ fn missing_probabilistic_occurrence(document: &Document, at: &[Step<'_>]) -> boo
 
 /// Closed consuming-use records name a missing member rather than their parent.
 #[ix_trace_rs::string_edge]
+#[implements("FR-038-AC-656")]
 fn missing_use_location_field(document: &Document, at: &[Step<'_>]) -> Option<&'static str> {
     let prefix = [Step::Key("checked_term_data"), Step::Key("use_locations")];
     if !at.starts_with(&prefix) || !matches!(at.get(2), Some(Step::Index(_))) {

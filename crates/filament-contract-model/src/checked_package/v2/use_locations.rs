@@ -17,10 +17,12 @@ use super::{
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedSourceMapEntry, CheckedSourceRegion};
+use ix_trace_rs::implements;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 pub(super) const MAX_SAFE: u64 = 9_007_199_254_740_991;
+#[implements("FR-038-AC-657")]
 pub(super) fn array() -> Path<'static> {
     Path::root().key("checked_term_data").key("use_locations")
 }
@@ -30,13 +32,16 @@ pub(super) struct Admission<'a, 'b> {
 }
 impl Charge for Admission<'_, '_> {
     type Error = ValidationFailure;
+    #[implements("FR-038-AC-659")]
     fn work(&mut self, at: Locus, amount: u64) -> Result<(), Self::Error> {
         stage_storage::work(self.meter, &data_site(0, locus(at)), amount)
     }
+    #[implements("FR-038-AC-659")]
     fn storage(&mut self, at: Locus, bytes: usize) -> Result<(), Self::Error> {
         stage_storage::reserve(self.meter, &data_site(0, locus(at)), bytes)
     }
 }
+#[implements("FR-038-AC-659")]
 fn locus(at: Locus) -> Path<'static> {
     match at {
         Locus::Root => array(),
@@ -47,6 +52,7 @@ fn locus(at: Locus) -> Path<'static> {
     }
 }
 
+#[implements("FR-038-AC-658")]
 pub(super) fn names<Body>(
     wire: &CheckedPackageWireV2<Body>,
 ) -> impl Iterator<Item = (&CheckedNodeId, u64, &CheckedSourceRegion)> {
@@ -69,6 +75,7 @@ pub(super) fn names<Body>(
         )
 }
 
+#[implements("FR-038-AC-659")]
 pub(super) fn cycle(meter: &mut WorkMeter, position: usize) -> ValidationFailure {
     let at = Path::root()
         .key("semantic_graph")
@@ -81,6 +88,7 @@ pub(super) fn cycle(meter: &mut WorkMeter, position: usize) -> ValidationFailure
     )
 }
 
+#[implements("FR-038-AC-656")]
 fn malformed(meter: &mut WorkMeter, row: usize, at: Path<'static>) -> ValidationFailure {
     stage_storage::refuse(
         meter,
@@ -89,6 +97,7 @@ fn malformed(meter: &mut WorkMeter, row: usize, at: Path<'static>) -> Validation
     )
 }
 
+#[implements("FR-038-AC-656")]
 fn shape(
     rows: &[CheckedUseSemanticLocation],
     meter: &mut WorkMeter,
@@ -149,6 +158,8 @@ fn shape(
 }
 
 /// Apply the independent captured delta after prepaying all inspection/copy work.
+#[implements("FR-038-AC-657")]
+#[implements("FR-038-AC-659")]
 pub(super) fn delta<C: Charge>(
     path: &mut Vec<CheckedKeyOrdinal>,
     location: &CheckedUseLocation,
@@ -192,6 +203,7 @@ pub(super) fn delta<C: Charge>(
     Ok(true)
 }
 
+#[implements("FR-038-AC-658")]
 fn supported(kind: CheckedNodeKind) -> bool {
     matches!(
         kind,
@@ -209,6 +221,8 @@ struct State<'a> {
     missing: bool,
 }
 
+#[implements("FR-038-AC-657")]
+#[implements("FR-038-AC-659")]
 fn cmp_root<C: Charge>(
     root: &Root<'_>,
     row: &CheckedUseSemanticLocation,
@@ -220,6 +234,8 @@ fn cmp_root<C: Charge>(
         .then(root.slot.cmp(&row.root.slot)))
 }
 
+#[implements("FR-038-AC-657")]
+#[implements("FR-038-AC-659")]
 fn find_root<C: Charge>(
     roots: &[Root<'_>],
     row: &CheckedUseSemanticLocation,
@@ -239,6 +255,8 @@ fn find_root<C: Charge>(
     Ok(None)
 }
 
+#[implements("FR-038-AC-657")]
+#[implements("FR-038-AC-659")]
 fn source_region<C: Charge>(
     entries: &[CheckedSourceMapEntry],
     index: &[usize],
@@ -281,6 +299,9 @@ fn source_region<C: Charge>(
 }
 
 /// Admit only complete, explicit consuming-use associations.
+#[implements("FR-038-AC-657")]
+#[implements("FR-038-AC-658")]
+#[implements("FR-038-AC-659")]
 pub(super) fn validate<Body>(
     wire: &CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],

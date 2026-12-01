@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Bounded lending reads of admitted consuming-use locations.
 
+use ix_trace_rs::implements;
 use super::use_location_walk::{
     self as walk, Charge, CheckedUseLocationLocus as Locus, Graph, Node, RootsError, Step, Walk,
 };
@@ -47,6 +48,7 @@ struct Allowance {
 }
 impl Charge for Allowance {
     type Error = CheckedUseLocationReadError;
+    #[implements("FR-038-AC-659")]
     fn work(&mut self, locus: Locus, amount: u64) -> Result<(), Self::Error> {
         let consumed = self.consumed.saturating_add(amount);
         if consumed > self.limit {
@@ -59,6 +61,7 @@ impl Charge for Allowance {
         self.consumed = consumed;
         Ok(())
     }
+    #[implements("FR-038-AC-659")]
     fn storage(&mut self, locus: Locus, bytes: usize) -> Result<(), Self::Error> {
         self.work(locus, walk::count(bytes))
     }
@@ -82,6 +85,8 @@ impl CheckedPackageV2 {
     /// Setup, root lookup, every pending walk entry, row and path change share
     /// this allowance. A denied step yields no partial view and fuses the
     /// cursor. Dropping it cancels reconstruction without changing the package.
+    #[implements("FR-038-AC-657")]
+    #[implements("FR-038-AC-659")]
     pub fn use_locations(
         &self,
         root: &CheckedUseLocationRoot,
@@ -175,11 +180,14 @@ impl CheckedPackageV2 {
 
 impl CheckedUseLocations<'_> {
     /// Work consumed by setup and all successfully prepaid cursor steps.
+    #[implements("FR-038-AC-659")]
     pub fn consumed_work(&self) -> u64 {
         self.allowance.consumed
     }
 
     /// Lend the next exact row and rebuilt semantic path; errors fuse the cursor.
+    #[implements("FR-038-AC-657")]
+    #[implements("FR-038-AC-659")]
     pub fn next_location(
         &mut self,
     ) -> Result<Option<CheckedUseLocationRead<'_>>, CheckedUseLocationReadError> {
@@ -202,6 +210,8 @@ impl CheckedUseLocations<'_> {
         }
     }
 
+    #[implements("FR-038-AC-657")]
+    #[implements("FR-038-AC-659")]
     fn advance(&mut self) -> Result<Option<usize>, CheckedUseLocationReadError> {
         match self.walk.next(&self.graph, &mut self.allowance)? {
             Step::End => {

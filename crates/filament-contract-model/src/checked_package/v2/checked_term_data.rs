@@ -5,6 +5,7 @@
 
 use super::CheckedRational;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceRegion};
+use ix_trace_rs::implements;
 use quire_canonical::{Encode, FixedShape, Sink, Writer};
 use serde::{Deserialize, Serialize};
 
@@ -98,6 +99,7 @@ pub enum CheckedUseLocationSlot {
 }
 
 impl<'de> Deserialize<'de> for CheckedUseLocationSlot {
+    #[implements("FR-038-AC-656")]
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -782,6 +784,7 @@ macro_rules! encode_record {
 }
 
 impl Encode for CheckedTermDataV2 {
+    #[implements("FR-038-AC-656")]
     fn encode_into<S: Sink + ?Sized>(
         &self,
         writer: &mut Writer<'_, S>,

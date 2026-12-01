@@ -6,6 +6,7 @@ use super::{
     CheckedBindingNameKind, CheckedNodeId, CheckedNodeKind, CheckedSourceRegion, CheckedTerm,
     CheckedUseLocationRoot, CheckedUseLocationSlot as Slot, ClaimForm, StateForm, TemporalForm,
 };
+use ix_trace_rs::implements;
 use std::cmp::Ordering;
 
 /// Borrowed first-unpaid position in the consuming-use operation.
@@ -33,6 +34,7 @@ pub(super) fn count(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
+#[implements("FR-038-AC-659")]
 pub(super) fn push<T, C: Charge>(
     values: &mut Vec<T>,
     value: T,
@@ -54,6 +56,7 @@ pub(super) fn push<T, C: Charge>(
     Ok(())
 }
 
+#[implements("FR-038-AC-659")]
 pub(super) fn id_cost<C: Charge>(
     id: &CheckedNodeId,
     at: CheckedUseLocationLocus,
@@ -83,6 +86,7 @@ pub(super) fn id_cost<C: Charge>(
     Ok(())
 }
 
+#[implements("FR-038-AC-659")]
 pub(super) fn cmp_ids<C: Charge>(
     a: &CheckedNodeId,
     b: &CheckedNodeId,
@@ -112,6 +116,8 @@ pub(super) struct Graph<'a> {
 }
 
 impl<'a> Graph<'a> {
+    #[implements("FR-038-AC-658")]
+    #[implements("FR-038-AC-659")]
     pub(super) fn new<C: Charge>(
         name: &'a str,
         nodes: impl ExactSizeIterator<Item = Node<'a>>,
@@ -134,6 +140,7 @@ impl<'a> Graph<'a> {
         Ok(Self { nodes, index, name })
     }
 
+    #[implements("FR-038-AC-659")]
     pub(super) fn find<C: Charge>(
         &self,
         id: &CheckedNodeId,
@@ -159,6 +166,8 @@ impl<'a> Graph<'a> {
     }
 }
 
+#[implements("FR-038-AC-658")]
+#[implements("FR-038-AC-659")]
 pub(super) fn binding<'a, C: Charge>(
     term: &'a CheckedTerm,
     wanted: &str,
@@ -190,6 +199,7 @@ pub(super) fn binding<'a, C: Charge>(
     Ok(None)
 }
 
+#[implements("FR-038-AC-658")]
 pub(super) fn arguments(term: &CheckedTerm) -> &[CheckedTerm] {
     match term {
         CheckedTerm::Application { arguments, .. } => arguments,
@@ -197,6 +207,7 @@ pub(super) fn arguments(term: &CheckedTerm) -> &[CheckedTerm] {
     }
 }
 
+#[implements("FR-038-AC-658")]
 fn reference(term: &CheckedTerm) -> Option<&CheckedNodeId> {
     match term {
         CheckedTerm::Reference { target } => Some(target),
@@ -204,6 +215,7 @@ fn reference(term: &CheckedTerm) -> Option<&CheckedNodeId> {
     }
 }
 
+#[implements("FR-038-AC-658")]
 fn members(term: &CheckedTerm) -> &[CheckedTerm] {
     match term {
         CheckedTerm::Aggregate { members, .. } => members,
@@ -211,6 +223,8 @@ fn members(term: &CheckedTerm) -> &[CheckedTerm] {
     }
 }
 
+#[implements("FR-038-AC-658")]
+#[implements("FR-038-AC-659")]
 fn operation<C: Charge>(
     term: &CheckedTerm,
     identity: &str,
@@ -257,6 +271,8 @@ pub(super) enum Step {
 }
 
 impl<'a> Walk<'a> {
+    #[implements("FR-038-AC-658")]
+    #[implements("FR-038-AC-659")]
     pub(super) fn new<C: Charge>(
         graph: &Graph<'a>,
         start: &'a CheckedTerm,
@@ -285,6 +301,8 @@ impl<'a> Walk<'a> {
         Ok(walk)
     }
 
+    #[implements("FR-038-AC-658")]
+    #[implements("FR-038-AC-659")]
     pub(super) fn next<C: Charge>(
         &mut self,
         graph: &Graph<'a>,
@@ -399,6 +417,8 @@ pub(super) struct Root<'a> {
 }
 
 impl Root<'_> {
+    #[implements("FR-038-AC-657")]
+    #[implements("FR-038-AC-659")]
     pub(super) fn compare<C: Charge>(
         &self,
         other: &Self,
@@ -410,6 +430,8 @@ impl Root<'_> {
                 .then(self.slot.cmp(&other.slot)),
         )
     }
+    #[implements("FR-038-AC-657")]
+    #[implements("FR-038-AC-659")]
     pub(super) fn matches<C: Charge>(
         &self,
         other: &CheckedUseLocationRoot,
@@ -431,6 +453,7 @@ pub(super) enum RootsError<E> {
     Cycle(usize),
 }
 impl<E> From<E> for RootsError<E> {
+    #[implements("FR-038-AC-659")]
     fn from(value: E) -> Self {
         Self::Budget(value)
     }
@@ -438,6 +461,8 @@ impl<E> From<E> for RootsError<E> {
 
 /// Extract only roots owned by named claim occurrences. The caller supplies
 /// already-admitted claim names and whole declaration regions.
+#[implements("FR-038-AC-658")]
+#[implements("FR-038-AC-659")]
 pub(super) fn roots<'a, C: Charge>(
     graph: &Graph<'a>,
     names: impl Iterator<Item = (&'a CheckedNodeId, u64, &'a CheckedSourceRegion)>,
@@ -724,6 +749,7 @@ pub(super) fn roots<'a, C: Charge>(
 }
 
 /// Stable bottom-up merge sort with prepaid storage and fallible comparisons.
+#[implements("FR-038-AC-659")]
 pub(super) fn sort_indices<C: Charge>(
     len: usize,
     cost: &mut C,
@@ -766,6 +792,7 @@ pub(super) fn sort_indices<C: Charge>(
     Ok(order)
 }
 
+#[implements("FR-038-AC-659")]
 fn selected<C: Charge>(
     roots: &[Root<'_>],
     wanted: Option<&CheckedUseLocationRoot>,

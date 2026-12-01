@@ -177,6 +177,7 @@ fn source_occurrences<'w, Body>(
 }
 
 /// Checks the producer-captured sidecar after graph and source-map admission.
+#[implements("FR-038-AC-657")]
 pub(super) fn validate_checked_term_data<Body>(
     data: &CheckedTermDataV2,
     wire: &CheckedPackageWireV2<Body>,
