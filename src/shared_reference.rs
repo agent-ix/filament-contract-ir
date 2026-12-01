@@ -60,7 +60,7 @@ struct Envelope {
     value: Value,
 }
 
-/// Read a shared reference, refusing duplicate decoded keys and unsupported features.
+/// Read a shared reference, refusing duplicate keys and unsupported feature or wire sets.
 #[implements("FR-014-AC-1", "FR-493-AC-1", "FR-494-AC-1")]
 pub fn read_shared_reference(
     input: &[u8],

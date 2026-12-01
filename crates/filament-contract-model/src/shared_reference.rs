@@ -36,8 +36,8 @@ pub struct SemanticProfileRef {
 }
 
 /// Exact reference to an artifact, independent of the artifact's bytes.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(try_from = "ArtifactRefWire")]
 pub struct ArtifactRef {
     /// Reference schema version.
     #[serde(rename = "refVersion")]
@@ -51,13 +51,9 @@ pub struct ArtifactRef {
     /// Wire identity and version.
     pub wire: WireRef,
     /// Source language metadata.
-    #[serde(deserialize_with = "deserialize_required_option")]
     pub language: Option<LanguageRef>,
     /// Source semantic profile metadata.
-    #[serde(
-        rename = "semanticProfile",
-        deserialize_with = "deserialize_required_option"
-    )]
+    #[serde(rename = "semanticProfile")]
     pub semantic_profile: Option<SemanticProfileRef>,
     /// Duplicate-free required feature set.
     #[serde(
@@ -65,6 +61,42 @@ pub struct ArtifactRef {
         deserialize_with = "deserialize_feature_set"
     )]
     pub required_features: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArtifactRefWire {
+    #[serde(rename = "refVersion")]
+    ref_version: String,
+    kind: String,
+    authority: String,
+    identity: String,
+    wire: WireRef,
+    language: RequiredOption<LanguageRef>,
+    #[serde(rename = "semanticProfile")]
+    semantic_profile: RequiredOption<SemanticProfileRef>,
+    #[serde(
+        rename = "requiredFeatures",
+        deserialize_with = "deserialize_feature_set"
+    )]
+    required_features: BTreeSet<String>,
+}
+
+impl TryFrom<ArtifactRefWire> for ArtifactRef {
+    type Error = std::convert::Infallible;
+
+    fn try_from(value: ArtifactRefWire) -> Result<Self, Self::Error> {
+        Ok(Self {
+            ref_version: value.ref_version,
+            kind: value.kind,
+            authority: value.authority,
+            identity: value.identity,
+            wire: value.wire,
+            language: value.language.0,
+            semantic_profile: value.semantic_profile.0,
+            required_features: value.required_features,
+        })
+    }
 }
 
 /// Semantic projection of an artifact reference and its authored metadata.
@@ -88,13 +120,9 @@ pub struct SemanticRef {
 #[serde(deny_unknown_fields)]
 struct SemanticRefWire {
     artifact: ArtifactRef,
-    #[serde(deserialize_with = "deserialize_required_option")]
-    language: Option<LanguageRef>,
-    #[serde(
-        rename = "semanticProfile",
-        deserialize_with = "deserialize_required_option"
-    )]
-    semantic_profile: Option<SemanticProfileRef>,
+    language: RequiredOption<LanguageRef>,
+    #[serde(rename = "semanticProfile")]
+    semantic_profile: RequiredOption<SemanticProfileRef>,
     #[serde(
         rename = "requiredFeatures",
         deserialize_with = "deserialize_feature_set"
@@ -107,8 +135,8 @@ impl TryFrom<SemanticRefWire> for SemanticRef {
 
     fn try_from(value: SemanticRefWire) -> Result<Self, Self::Error> {
         let projected = Self::from_artifact(value.artifact)?;
-        if projected.language != value.language
-            || projected.semantic_profile != value.semantic_profile
+        if projected.language != value.language.0
+            || projected.semantic_profile != value.semantic_profile.0
             || projected.required_features != value.required_features
         {
             return Err("SemanticRef metadata must exactly match its ArtifactRef");
@@ -117,12 +145,12 @@ impl TryFrom<SemanticRefWire> for SemanticRef {
     }
 }
 
-fn deserialize_required_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
+struct RequiredOption<T>(Option<T>);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for RequiredOption<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Option::<T>::deserialize(deserializer).map(Self)
+    }
 }
 
 fn deserialize_feature_set<'de, D>(deserializer: D) -> Result<BTreeSet<String>, D::Error>
