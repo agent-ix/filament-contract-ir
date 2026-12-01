@@ -103,10 +103,15 @@ failure with `invalid_package` and cause `invalid-value`, at the failing member:
 - a `workload` whose `model` is not a `model` node, whose weights are not in
   strictly ascending order of (`declaring` node id, `operation` name), whose
   row names an operation that is neither the model's own nor inherited through
-  its supertypes, followed transitively, or repeats the (`declaring` node id, `operation` name) pair another
-  row already names (two inherited operations of one name, declared by two
-  supertypes, are two rows), or that omits an operation the model
-  declares or inherits;
+  its supertypes, followed transitively, or repeats the (`declaring` node id,
+  `operation` name) pair another row already names (two inherited operations
+  of one name, declared by two supertypes, are two rows), or that omits an
+  operation the model declares or inherits. When `model` references a selected
+  package's `model_root` as allowed by FSpec FR-640-AC-15, each row SHALL name
+  an operation declared by an operation-bearing type in that selected package,
+  and the rows SHALL contain all and only the selected package's operations,
+  once each and in ascending (`declaring` node id, `operation` name) order;
+  repeated operation names on distinct declaring nodes are valid;
 - a `reward` whose `value_type` is none of an `integer`, a `carried_quantity`,
   a `bounded_quantity` or a unit (`Quantity<u>`, `Duration`) type node, a `compound_unit` node (a
   quantity over a compound unit), or an
@@ -334,7 +339,7 @@ QSL-2310.
 | FR-369-AC-12 | An admitted package gives the support of a random parameter with the exact probability of each value, a reward with its name, type and function, a workload with all its weights in order, and a delay distribution of each family with its exact numbers and the unit of each time quantity, each keyed by its node. | Test |
 | FR-369-AC-13 | A `random_parameter` of a declared value type (`Int[1, 12]`) with integer support, and one of a `Quantity<u>` type with quantities in `u`, are admitted; a `reward` whose `value_type` is a unit type, a compound-unit type or an `integer_range` type is admitted. | Test |
 | FR-369-AC-14 | A support value of a declared integer type given as text, a quantity in another unit than the parameter's, and a quantity given as an integer refuse `invalid_package`/`invalid-value` at the value. | Test |
-| FR-369-AC-15 | A `workload` is admitted when it names the model's own operations and those it inherits through supertypes of supertypes; one that omits the model's own operation although the model has supertypes, one that omits an inherited operation, and one that names a model that is no ancestor refuse `invalid_package`/`invalid-value` at the member. | Test |
+| FR-369-AC-15 | A workload on an object-type model is admitted when it names the model's own operations and those it inherits through supertypes of supertypes; one that omits the model's own operation although the model has supertypes, one that omits an inherited operation, and one that names a model that is no ancestor refuse `invalid_package`/`invalid-value` at the member. For FSpec FR-640-AC-15, a workload whose `model` references the selected package's `model_root` is admitted when its rows name all and only that package's operations, once each and in ascending (`declaring` node id, `operation` name) order, including equal operation names declared by unrelated types; a missing operation or a row from another selected package refuses `invalid_package`/`invalid-value` at the missing row collection or foreign `declaring` target. | Test (TC-476) |
 | FR-369-AC-16 | A `reward` whose function reaches a `pre_read`, `presence_read`, `value_read`, `deref`, `query` or `reachability` expression, a `state` node, a `model` node, or a parameter it does not list refuses `invalid_package`/`invalid-value` at `expression`; one that reaches a constant is admitted. | Test |
 | FR-369-AC-17 | The strict read charges one validation visit for each node scanned for a delay's `dense` root and one for each supertype edge followed for a workload: the work grows by at least the nodes added before the root and the edges added to the chain. | Test |
 | FR-369-AC-18 | A support value that is no member of its parameter's declared type refuses `invalid_package`/`invalid-value` (at the literal, and at the literal's `value` member for a misspelt rational or quantity): outside `Int[lo, hi]` or `Rational[n1, n2; d1, d2]` (also for a quantity over one), a non-canonical integer or rational spelling (`+5`, `05`, `2/4`, `3/1`, `+1`, `01`, `1/0`), a text not in the normal form of `nfc`, `nfd`, `nfkc` or `nfkd`, or a text whose length is outside `Text[min, max; profile]` (scalars as written, bytes under `binary-utf8`); the bounds themselves and a text in normal form with a length in range are admitted, and two spellings of one value refuse at the second. | Test |
