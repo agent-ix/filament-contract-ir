@@ -135,7 +135,9 @@ mod identity;
 mod limits;
 mod output_mapping;
 pub mod selected_population;
+mod shared_reference;
 pub mod source_obligation;
+pub use shared_reference::{ArtifactRef, LanguageRef, SemanticProfileRef, SemanticRef, WireRef};
 mod wire;
 
 pub use binding::{
