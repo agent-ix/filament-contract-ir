@@ -36,8 +36,8 @@ pub struct SemanticProfileRef {
 }
 
 /// Exact reference to an artifact, independent of the artifact's bytes.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(try_from = "ArtifactRefWire")]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(from = "ArtifactRefWire")]
 pub struct ArtifactRef {
     /// Reference schema version.
     #[serde(rename = "refVersion")]
@@ -82,11 +82,9 @@ struct ArtifactRefWire {
     required_features: BTreeSet<String>,
 }
 
-impl TryFrom<ArtifactRefWire> for ArtifactRef {
-    type Error = std::convert::Infallible;
-
-    fn try_from(value: ArtifactRefWire) -> Result<Self, Self::Error> {
-        Ok(Self {
+impl From<ArtifactRefWire> for ArtifactRef {
+    fn from(value: ArtifactRefWire) -> Self {
+        Self {
             ref_version: value.ref_version,
             kind: value.kind,
             authority: value.authority,
@@ -95,7 +93,7 @@ impl TryFrom<ArtifactRefWire> for ArtifactRef {
             language: value.language.0,
             semantic_profile: value.semantic_profile.0,
             required_features: value.required_features,
-        })
+        }
     }
 }
 
