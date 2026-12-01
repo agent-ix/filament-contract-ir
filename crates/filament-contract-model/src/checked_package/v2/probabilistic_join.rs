@@ -309,6 +309,27 @@ fn workload_names_contain(
     Ok(false)
 }
 
+#[implements("FR-369-AC-17")]
+fn selected_operation_count(
+    declarations: impl IntoIterator<Item = Option<usize>>,
+    meter: &mut WorkMeter,
+    holder: usize,
+    declaration_at: Path<'static>,
+    weights_at: Path<'static>,
+) -> Result<usize, ValidationFailure> {
+    let mut expected = 0_usize;
+    for operation_count in declarations {
+        visit(meter, holder, declaration_at)?;
+        for _ in 0..operation_count.unwrap_or_default() {
+            visit(meter, holder, declaration_at)?;
+            expected = expected
+                .checked_add(1)
+                .ok_or_else(|| invalid(meter, holder, weights_at))?;
+        }
+    }
+    Ok(expected)
+}
+
 /// The literal kind of a value of the member type `kind`.
 fn member_literal_kind(kind: &MemberType) -> Option<LiteralKind> {
     Some(match kind {
@@ -1147,6 +1168,7 @@ impl<'a> Join<'a> {
 
     /// FR-640-AC-15: a selected package root makes a workload cover that
     /// package's direct operations, including operations on unrelated types.
+    #[implements("FR-369-AC-17")]
     fn selected_root_workload(
         &self,
         meter: &mut WorkMeter,
@@ -1212,25 +1234,22 @@ impl<'a> Join<'a> {
             previous = Some((declaring, name));
         }
 
-        let mut expected = 0_usize;
-        for (key, _) in self.models.selected_declarations() {
-            visit(meter, holder, node_at(holder))?;
-            let Some(owner) = self.models.owner_by_key(key).filter(|owner| {
-                owner.package.identity.as_ref() == identity.as_ref()
-                    && is_operation_owner(owner.form)
-            }) else {
-                continue;
-            };
-            let Some(declaration) = owner.package.object_types.get(owner.node) else {
-                continue;
-            };
-            for _ in &declaration.operations {
-                visit(meter, holder, node_at(holder))?;
-                expected = expected
-                    .checked_add(1)
-                    .ok_or_else(|| invalid(meter, holder, weights_at.key("members")))?;
-            }
-        }
+        let expected = selected_operation_count(
+            self.models.selected_declarations().map(|(key, _)| {
+                self.models
+                    .owner_by_key(key)
+                    .filter(|owner| {
+                        owner.package.identity.as_ref() == identity.as_ref()
+                            && is_operation_owner(owner.form)
+                    })
+                    .and_then(|owner| owner.package.object_types.get(owner.node))
+                    .map(|declaration| declaration.operations.len())
+            }),
+            meter,
+            holder,
+            node_at(holder),
+            weights_at.key("members"),
+        )?;
         if rows.len() != expected {
             return Err(invalid(meter, holder, weights_at.key("members")));
         }
@@ -1386,4 +1405,36 @@ pub(super) fn validate(
         }
     }
     claims::validate(&join, meter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The direct-operation scan charges each operation independently of
+    /// workload rows, while retaining one visit for its declaration.
+    #[ix_trace_rs::trace("FR-369-AC-17")]
+    #[test]
+    fn selected_root_operation_enumeration_charges_each_direct_operation() {
+        let at = Path::root();
+        let mut no_operations = WorkMeter::new(u64::MAX);
+        assert_eq!(
+            selected_operation_count([Some(0)], &mut no_operations, 0, at, at)
+                .expect("zero-operation scan"),
+            0
+        );
+        let declaration_only_work = no_operations.consumed();
+
+        let mut one_operation = WorkMeter::new(u64::MAX);
+        assert_eq!(
+            selected_operation_count([Some(1)], &mut one_operation, 0, at, at)
+                .expect("one-operation scan"),
+            1
+        );
+        assert_eq!(
+            one_operation.consumed(),
+            declaration_only_work + 1,
+            "enumerating one added direct operation adds one visit"
+        );
+    }
 }

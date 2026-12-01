@@ -1560,20 +1560,16 @@ fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
         CheckedPackageV2::read(&canonical(&longer), cutoff, &longer_evidence),
         CheckedPackageV2ReadResult::Incomplete(_)
     ));
-    assert_selected_root_workload_charges_selected_declarations_and_operations();
+    assert_selected_root_workload_charges_selected_declarations();
 }
 
-fn assert_selected_root_workload_charges_selected_declarations_and_operations() {
-    let workload_cost = |include_c: bool, c_has_operation: bool| {
+fn assert_selected_root_workload_charges_selected_declarations() {
+    let workload_cost = |include_c: bool| {
         let mut selected_document = document();
         add_selected_test_type(&mut selected_document, "A", &["step"]);
         add_selected_test_type(&mut selected_document, "B", &["step"]);
         if include_c {
-            add_selected_test_type(
-                &mut selected_document,
-                "C",
-                if c_has_operation { &["added"] } else { &[] },
-            );
+            add_selected_test_type(&mut selected_document, "C", &[]);
         }
         let mut selected_types = vec!["A", "B"];
         if include_c {
@@ -1586,9 +1582,6 @@ fn assert_selected_root_workload_charges_selected_declarations_and_operations() 
             ("B", "step"),
             ("Base", "ping"),
         ];
-        if c_has_operation {
-            rows.push(("C", "added"));
-        }
         rows.extend([("Leaf", "run"), ("Mid", "ping"), ("Mid", "pong")]);
         let with = assemble_models(
             0,
@@ -1605,16 +1598,11 @@ fn assert_selected_root_workload_charges_selected_declarations_and_operations() 
             - least_work_with_evidence(&without, &without_evidence)
     };
 
-    let baseline = workload_cost(false, false);
-    let extra_declaration = workload_cost(true, false);
-    let extra_operation = workload_cost(true, true);
+    let baseline = workload_cost(false);
+    let extra_declaration = workload_cost(true);
     assert!(
         extra_declaration > baseline,
         "selected declaration scan grows work: {baseline} then {extra_declaration}"
-    );
-    assert!(
-        extra_operation > extra_declaration,
-        "direct operation scan grows work: {extra_declaration} then {extra_operation}"
     );
 }
 
