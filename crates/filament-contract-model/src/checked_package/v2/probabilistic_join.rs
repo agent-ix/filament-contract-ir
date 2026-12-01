@@ -8,6 +8,7 @@
 //!
 //! Implements: FR-369 "Behavior" (join checks).
 
+use ix_trace_rs::implements;
 use unicode_normalization::{is_nfc, is_nfd, is_nfkc, is_nfkd};
 
 use super::model_fields::RetainedModels;
@@ -897,8 +898,8 @@ impl<'a> Join<'a> {
         Ok(reached)
     }
 
-    /// FR-640 Reader rule 3: the weights of a workload cover the operations of
-    /// its model, own and inherited, once each and in ascending order.
+    /// FR-640 Reader rule 3: the weights cover the model's operations in order.
+    #[implements("FR-369-AC-15")]
     fn workload(
         &self,
         meter: &mut WorkMeter,
@@ -906,18 +907,22 @@ impl<'a> Join<'a> {
         body: &CheckedTerm,
     ) -> Result<(), ValidationFailure> {
         let model_at = binding_at(holder, 0).key("target");
-        if let Some(model) = bound(body, 0)
+        let model_position = bound(body, 0)
             .and_then(target)
             .and_then(|id| self.position(id))
-            .filter(|&position| self.is_source_object(position))
-        {
-            return self.source_workload(meter, holder, body, model);
+            .ok_or_else(|| invalid(meter, holder, model_at))?;
+        if self.is_source_object(model_position) {
+            return self.source_workload(meter, holder, body, model_position);
         }
-        let owner = bound(body, 0)
-            .and_then(target)
-            .and_then(|id| self.position(id))
-            .filter(|&position| matches!(self.kinds[position], CheckedNodeKind::Model(_)))
-            .and_then(|position| self.models.owner_by_key(&self.structural_keys[position]))
+        if self.kinds[model_position] == CheckedNodeKind::Model(super::ModelForm::ModelRoot) {
+            return self.selected_root_workload(meter, holder, body, model_position);
+        }
+        let owner = matches!(self.kinds[model_position], CheckedNodeKind::Model(_))
+            .then(|| {
+                self.models
+                    .owner_by_key(&self.structural_keys[model_position])
+            })
+            .flatten()
             .filter(|owner| is_operation_owner(owner.form));
         let Some(owner) = owner else {
             return Err(invalid(meter, holder, model_at));
@@ -977,6 +982,90 @@ impl<'a> Join<'a> {
                     return Err(invalid(meter, holder, weights_at.key("members")));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// FR-640-AC-15: a selected package root makes a workload cover that
+    /// package's direct operations, including operations on unrelated types.
+    fn selected_root_workload(
+        &self,
+        meter: &mut WorkMeter,
+        holder: usize,
+        body: &CheckedTerm,
+        model_position: usize,
+    ) -> Result<(), ValidationFailure> {
+        let model_at = binding_at(holder, 0).key("target");
+        let Some(CheckedNodeOwner::ModelRoot { identity }) =
+            self.nodes[model_position].owner.as_ref()
+        else {
+            return Err(invalid(meter, holder, model_at));
+        };
+        if self.nodes[model_position].node_id.package.as_ref() != identity.as_ref()
+            || self.models.selected_model(identity).is_none()
+        {
+            return Err(invalid(meter, holder, model_at));
+        }
+
+        let weights_at = binding_at(holder, 2);
+        let rows = bound(body, 2).map(members).unwrap_or_default();
+        let mut previous: Option<(&CheckedNodeId, &str)> = None;
+        for (index, row) in rows.iter().enumerate() {
+            let row_at = weights_at.key("members").index(index);
+            visit(meter, holder, row_at)?;
+            let (Some(declaring), Some(name)) =
+                (bound(row, 0).and_then(target), bound(row, 1).and_then(text))
+            else {
+                return Err(invalid(meter, holder, row_at));
+            };
+            let declaring_at = row_at.key("members").index(0).key("value").key("target");
+            let operation_at = row_at.key("members").index(1).key("value").key("value");
+            let declared = self
+                .position(declaring)
+                .filter(|&position| matches!(self.kinds[position], CheckedNodeKind::Model(_)))
+                .and_then(|position| self.models.owner_by_key(&self.structural_keys[position]))
+                .filter(|owner| {
+                    owner.package.identity.as_ref() == identity.as_ref()
+                        && is_operation_owner(owner.form)
+                });
+            let Some(declared) = declared else {
+                return Err(invalid(meter, holder, declaring_at));
+            };
+            let found = declared
+                .package
+                .object_types
+                .get(declared.node)
+                .and_then(|declaration| own_operation(declaration, name));
+            if found.is_none() {
+                return Err(invalid(meter, holder, operation_at));
+            }
+            if previous.is_some_and(|earlier| earlier >= (declaring, name)) {
+                return Err(invalid(meter, holder, row_at));
+            }
+            previous = Some((declaring, name));
+        }
+
+        let mut expected = 0_usize;
+        for (key, _) in self.models.selected_declarations() {
+            visit(meter, holder, node_at(holder))?;
+            let Some(owner) = self.models.owner_by_key(key).filter(|owner| {
+                owner.package.identity.as_ref() == identity.as_ref()
+                    && is_operation_owner(owner.form)
+            }) else {
+                continue;
+            };
+            let Some(declaration) = owner.package.object_types.get(owner.node) else {
+                continue;
+            };
+            for _ in &declaration.operations {
+                visit(meter, holder, node_at(holder))?;
+                expected = expected
+                    .checked_add(1)
+                    .ok_or_else(|| invalid(meter, holder, weights_at.key("members")))?;
+            }
+        }
+        if rows.len() != expected {
+            return Err(invalid(meter, holder, weights_at.key("members")));
         }
         Ok(())
     }

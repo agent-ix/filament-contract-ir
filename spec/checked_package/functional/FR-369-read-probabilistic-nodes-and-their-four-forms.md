@@ -203,7 +203,9 @@ per operation entry read, per parameter entry of the operation read, per
 supertype edge read, per support value checked, per enumeration row met and per case compared
 when a support value of an enumeration-typed entry is checked, and per reward
 function parameter compared, and for a workload one per element met by a lookup of its
-lineage, declared operations or named operations; each visit that compares
+lineage, declared operations or named operations; for a workload on a selected
+package root, one per selected declaration and per direct operation entry
+enumerated to establish package-wide coverage; each visit that compares
 caller text (an entry identity, a parameter name, a literal's text) charges
 one more unit for each byte it compares. The join SHALL
 charge FR-358 logical storage units ahead of the work they cover: the pointer

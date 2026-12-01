@@ -1255,6 +1255,30 @@ fn workload_of(model: &str, rows: &[(&str, &str)]) -> Value {
     )
 }
 
+fn selected_root_workload(rows: &[(&str, &str)]) -> Value {
+    let declaring = |name: &str| id(&["model", "object_type", &format!("ix://{PACKAGE}/{name}")]);
+    with(
+        vec![
+            binding("model", reference(id(&["model", "model_root"]))),
+            binding("name", text("AllOperations")),
+        ],
+        vec![binding(
+            "weights",
+            aggregate(
+                rows.iter()
+                    .map(|(owner, operation)| {
+                        aggregate(vec![
+                            binding("declaring", reference(declaring(owner))),
+                            binding("operation", text(operation)),
+                            binding("weight", rational("1")),
+                        ])
+                    })
+                    .collect(),
+            ),
+        )],
+    )
+}
+
 /// FR-369-AC-15: a workload covers the model's own and inherited operations,
 /// through supertypes of supertypes; an omitted own operation, an omitted
 /// inherited one and an operation of an unrelated model each refuse.
@@ -1297,6 +1321,100 @@ fn the_public_reader_checks_own_and_transitively_inherited_operations() {
             |_| {},
         ),
         &format!("{rows}/1/members/0/value/target"),
+    );
+}
+
+/// FSpec FR-640-AC-15: a model-root workload covers every operation in the
+/// selected package, including equal names on unrelated object types.
+#[trace("TC-476", "FR-369-AC-15")]
+#[test]
+fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
+    let mut selected_document = document();
+    for name in ["A", "B"] {
+        selected_document["types"]
+            .as_array_mut()
+            .expect("types")
+            .push(json!({
+                "identity": format!("ix://{PACKAGE}/{name}"), "displayName": name,
+                "kind": {"module": PACKAGE, "name": "entity"},
+                "roles": [], "constraints": [], "extensions": [], "unknownPolicy": "reject",
+                "supertypes": [], "fields": [], "relationships": [],
+                "operations": [{"identity": format!("ix://{PACKAGE}/{name}/step"), "params": []}],
+            }));
+    }
+
+    let rows = [
+        ("A", "step"),
+        ("Account", "deposit"),
+        ("Account", "withdraw"),
+        ("B", "step"),
+        ("Base", "ping"),
+        ("Leaf", "run"),
+        ("Mid", "pong"),
+    ];
+    let value = assemble_models(
+        0,
+        &["A", "B"],
+        vec![(
+            probabilistic("rooted", "workload", selected_root_workload(&rows)),
+            "declaration",
+        )],
+    );
+    let evidence = evidence_with_document(&value, PACKAGE, &selected_document);
+    let read = CheckedPackageV2::read(
+        &canonical(&value),
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+    );
+    let CheckedPackageV2ReadResult::Admitted(package) = read else {
+        panic!("expected model-root workload admission, read {read:?}");
+    };
+    let root: filament_contract_model::CheckedNodeId =
+        serde_json::from_value(id(&["model", "model_root"])).expect("selected root id");
+    let workloads = package.workloads(&root);
+    assert_eq!(workloads.len(), 1);
+    assert_eq!(workloads[0].name, "AllOperations");
+    assert_eq!(workloads[0].weights.len(), rows.len());
+    let repeated_name_rows: Vec<_> = workloads[0]
+        .weights
+        .iter()
+        .filter(|row| row.operation == "step")
+        .collect();
+    assert_eq!(repeated_name_rows.len(), 2);
+    assert_ne!(
+        repeated_name_rows[0].declaring,
+        repeated_name_rows[1].declaring
+    );
+
+    let mut missing = value.clone();
+    missing["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .iter_mut()
+        .find(|node| node["semantic_form"] == "workload")
+        .expect("workload")["body"]["members"][2]["value"]["members"]
+        .as_array_mut()
+        .expect("weight rows")
+        .pop();
+    refresh_identity(&mut missing);
+    let missing_evidence = evidence_with_document(&missing, PACKAGE, &selected_document);
+    let refusal = match CheckedPackageV2::read(
+        &canonical(&missing),
+        CheckedPackageReadLimits::bounded(),
+        &missing_evidence,
+    ) {
+        CheckedPackageV2ReadResult::Refused(refusal) => refusal,
+        other => panic!("a missing selected-package operation is refused: {other:?}"),
+    };
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::InvalidValue)
+    );
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some(format!("{}/body/members/2/value/members", location(&missing, "")).as_str()),
+        "omitted selected-package operation is located at the weight collection"
     );
 }
 
