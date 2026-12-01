@@ -10,7 +10,7 @@
 use crate::support::checked_package::{
     canonical, domain_package_document, evidence_with_document, family_key, family_model_document,
     model_owner, node_id, nominal_fixture_members, nominal_package, refresh_identity, select_model,
-    selected_model_identities, v2_all_families, COMPLETE_VALUE_FEATURE, FAMILY_MODEL_IDENTITY,
+    selected_model_identities, v2_all_families, COMPLETE_VALUE_FEATURE,
 };
 use filament_contract_model::{
     CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusal,
@@ -1469,7 +1469,6 @@ fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
     for identity in selected_model_identities(&foreign) {
         let document = match identity.as_str() {
             PACKAGE => selected_document.clone(),
-            FAMILY_MODEL_IDENTITY => family_model_document(),
             FOREIGN => foreign_document.clone(),
             _ => domain_package_document(&identity, "1", Vec::new()),
         };
