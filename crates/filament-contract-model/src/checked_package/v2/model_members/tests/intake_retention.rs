@@ -140,6 +140,21 @@ fn selected_member_names_refuse_hyphens_and_other_non_member_names() {
         &format!("{OWNER}/field-name"),
         &fields_name,
     );
+    let mut hyphenated_field = field(OWNER, "created_at", INTEGER);
+    hyphenated_field["identity"] = json!(format!("{OWNER}/created-at"));
+    assert_member_name_refusal(
+        with(vec![hyphenated_field], vec![]),
+        &format!("{OWNER}/created-at"),
+        &fields_name,
+    );
+    let mut hyphenated_operation =
+        operation("reset_all", param(&format!("{OWNER}/reset-all/created_at")));
+    hyphenated_operation["identity"] = json!(format!("{OWNER}/reset-all"));
+    assert_member_name_refusal(
+        with(vec![], vec![hyphenated_operation]),
+        &format!("{OWNER}/reset-all"),
+        &operations_name,
+    );
     for name in [None, Some(json!(42)), Some(json!(""))] {
         let mut declared = field(OWNER, "created_at", INTEGER);
         match name {
