@@ -51,13 +51,12 @@ fn artifact_reference_round_trips_closed_shape() {
         .unwrap(),
         reference
     );
-    let missing_member = std::str::from_utf8(&encoded).unwrap().replace(
-        ",\"language\":{\"identity\":\"rust\",\"edition\":\"2021\"}",
-        "",
-    );
+    let mut missing_member: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+    missing_member["value"].as_object_mut().unwrap().remove("language");
+    let missing_member = serde_json::to_vec(&missing_member).unwrap();
     assert_eq!(
         read_shared_reference(
-            missing_member.as_bytes(),
+            &missing_member,
             &BTreeSet::from(["feature-a".into()]),
             &supported_wire_versions()
         )
