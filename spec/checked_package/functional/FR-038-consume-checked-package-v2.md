@@ -6056,8 +6056,12 @@ error SHALL retain original paid counters, the full first denied charge,
 configured bound and non-owning input locus;
 a denied charge consumes no allowance. No failed setup yields a cursor, no
 failed advance yields a row/path view, and subsequent advances are fused.
-Dropping or restarting never refunds paid work/storage. Existing work-limited
-factory signatures and captured row/path semantics remain available.
+Dropping or restarting never refunds paid work/storage. The legacy work-limited factory retains its historical traversal/capacity/delta
+work tariff; it is not a complete caller-funded storage/inspection boundary.
+The shared engine emits every additional inspection and logical-storage event
+to the funded caller, without reproducing a walk or retrocharging its result.
+Existing work-limited factory signatures and captured row/path semantics remain
+available.
 
 For each nonempty `protocol_locations` or `body_locations` array, the reader
 builds one sorted node-position index, one source-map occurrence index and one
