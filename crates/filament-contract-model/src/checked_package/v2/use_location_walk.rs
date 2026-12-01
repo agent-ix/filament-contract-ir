@@ -882,7 +882,10 @@ mod tests {
         let paid = cost.meter.consumed();
         walk.reset(&term, Mode::Expression, &mut cost).unwrap();
         assert!(cost.meter.consumed() - paid >= graph.nodes.len() as u64);
-        assert!(matches!(walk.next(&graph, &mut cost).unwrap(), Step::Node(0)));
+        assert!(matches!(
+            walk.next(&graph, &mut cost).unwrap(),
+            Step::Node(0)
+        ));
     }
     #[test]
     #[trace("TC-495", "FR-038-AC-659")]
