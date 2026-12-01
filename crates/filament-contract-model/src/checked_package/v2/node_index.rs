@@ -2481,4 +2481,113 @@ mod held_id_tests {
             Err(HeldIdRefusal::OutOfRange { slot: 2 })
         );
     }
+
+    /// The body `CheckedPackageV2::resolve_node_held` had before it called
+    /// the one resolver, over its operand row and structural keys.
+    fn node_held_oracle(
+        row: &[CheckedOperandEntry],
+        keys: &[Arc<CheckedNodeId>],
+        id: &CheckedNodeId,
+    ) -> Option<CheckedNodeId> {
+        let mut path = Vec::with_capacity(id.path.len());
+        for segment in &id.path {
+            path.push(match segment {
+                CheckedNodePathSegment::Operand(slot) => {
+                    let entry = row.get(usize::try_from(*slot).ok()?)?;
+                    match entry {
+                        CheckedOperandEntry::Node(index) => CheckedNodePathSegment::Node(
+                            Arc::clone(keys.get(usize::try_from(*index).ok()?)?),
+                        ),
+                        CheckedOperandEntry::Dependency(operand) => {
+                            CheckedNodePathSegment::Dependency {
+                                package: operand.package.clone(),
+                                node: operand.node,
+                            }
+                        }
+                    }
+                }
+                CheckedNodePathSegment::Index(index) => CheckedNodePathSegment::Node(Arc::clone(
+                    keys.get(usize::try_from(*index).ok()?)?,
+                )),
+                other => other.clone(),
+            });
+        }
+        Some(CheckedNodeId {
+            package: id.package.clone(),
+            path,
+            ordinal: id.ordinal,
+        })
+    }
+
+    #[test]
+    #[trace("FR-038-AC-661")]
+    fn the_node_key_holder_returns_what_resolve_node_held_returned() {
+        let keys = keys();
+        let row = row();
+        let dependency = CheckedNodePathSegment::Dependency {
+            package: "lib".into(),
+            node: 7,
+        };
+        let node = CheckedNodePathSegment::Node(Arc::clone(&keys[0]));
+        let rows: Vec<(Vec<CheckedNodePathSegment>, Result<(), HeldIdRefusal>)> = vec![
+            (vec![name()], Ok(())),
+            (vec![name(), node.clone()], Ok(())),
+            (vec![name(), dependency.clone()], Ok(())),
+            (vec![name(), CheckedNodePathSegment::Operand(0)], Ok(())),
+            (vec![name(), CheckedNodePathSegment::Operand(1)], Ok(())),
+            (vec![name(), CheckedNodePathSegment::Index(1)], Ok(())),
+            (
+                vec![
+                    name(),
+                    CheckedNodePathSegment::Index(0),
+                    CheckedNodePathSegment::Operand(1),
+                    dependency,
+                    node,
+                ],
+                Ok(()),
+            ),
+            (
+                vec![name(), CheckedNodePathSegment::Operand(3)],
+                Err(HeldIdRefusal::OutOfRange { slot: 1 }),
+            ),
+            (
+                vec![name(), CheckedNodePathSegment::Operand(2)],
+                Err(HeldIdRefusal::OutOfRange { slot: 1 }),
+            ),
+            (
+                vec![name(), CheckedNodePathSegment::Index(2)],
+                Err(HeldIdRefusal::OutOfRange { slot: 1 }),
+            ),
+            (
+                vec![name(), name(), CheckedNodePathSegment::Operand(u64::MAX)],
+                Err(HeldIdRefusal::OutOfRange { slot: 2 }),
+            ),
+            (
+                vec![name(), CheckedNodePathSegment::Index(u64::MAX)],
+                Err(HeldIdRefusal::OutOfRange { slot: 1 }),
+            ),
+        ];
+        for (path, expected) in rows {
+            let id = id(path);
+            let held = HeldIn::NodeKey {
+                row: &row,
+                keys: &keys,
+            };
+            let out = resolve_held_id(&id, held);
+            assert_eq!(out.clone().ok(), node_held_oracle(&row, &keys, &id), "{id:?}");
+            assert_eq!(out.map(|_| ()), expected, "{id:?}");
+        }
+        let out = resolve_held_id(
+            &id(vec![name(), CheckedNodePathSegment::Operand(0)]),
+            HeldIn::NodeKey {
+                row: &row,
+                keys: &keys,
+            },
+        )
+        .expect("operand");
+        let CheckedNodePathSegment::Node(held) = &out.path[1] else {
+            panic!("an operand resolves to a node segment");
+        };
+        assert!(Arc::ptr_eq(held, &keys[1]));
+    }
 }
