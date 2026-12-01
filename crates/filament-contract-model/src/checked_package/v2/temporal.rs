@@ -2954,9 +2954,16 @@ fn check_hyper_shape(
             meter.push(&mut aliases, alias)?;
         }
     }
+    let match_work = super::natural::site(
+        meter,
+        super::stage_storage::Path::root()
+            .key("semantic_graph")
+            .key("nodes")
+            .index(position),
+    );
     let mut match_targets = meter.vec(matched.len())?;
     for (entry, term) in matched.iter().enumerate() {
-        node_work(meter, position)?;
+        super::natural::work_at(meter, match_work, 1)?;
         let Some(target) = typed_reference(term) else {
             return Err(graph_defect(at_value(4).key("members").index(entry)));
         };
@@ -3009,7 +3016,7 @@ fn check_hyper_shape(
     }
     let mut match_positions = meter.vec(match_targets.len())?;
     for (entry, target) in match_targets {
-        node_work(meter, position)?;
+        super::natural::work_at(meter, match_work, 1)?;
         let boolean = graph.node(target).is_some_and(|(target, kind)| {
             matches!(
                 kind,
@@ -3064,16 +3071,28 @@ fn check_hyper_shape(
         for target in match_positions {
             meter.push(&mut expected_dependencies, target)?;
         }
+        let count = u64::try_from(expected_dependencies.len()).unwrap_or(u64::MAX);
+        super::natural::work_at(
+            meter,
+            match_work,
+            count.saturating_mul(u64::from(count.checked_ilog2().unwrap_or(0)) + 1),
+        )?;
         expected_dependencies.sort_unstable();
         expected_dependencies.dedup();
         let mut actual_dependencies = meter.vec(node.dependencies.len())?;
         for target in &node.dependencies {
-            node_work(meter, position)?;
+            super::natural::work_at(meter, match_work, 1)?;
             let Some(&target) = graph.index.get(target) else {
                 return Err(graph_defect(node_pointer(position).key("dependencies")));
             };
             meter.push(&mut actual_dependencies, target)?;
         }
+        let count = u64::try_from(actual_dependencies.len()).unwrap_or(u64::MAX);
+        super::natural::work_at(
+            meter,
+            match_work,
+            count.saturating_mul(u64::from(count.checked_ilog2().unwrap_or(0)) + 1),
+        )?;
         actual_dependencies.sort_unstable();
         if actual_dependencies != expected_dependencies {
             return Err(graph_defect(node_pointer(position).key("dependencies")));
