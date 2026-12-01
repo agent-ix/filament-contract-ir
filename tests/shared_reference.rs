@@ -28,6 +28,13 @@ fn artifact_reference_round_trips_closed_shape() {
         read_shared_reference(&encoded, &BTreeSet::new()).unwrap(),
         reference
     );
+    let extra_member = br#"{"wireVersion":"ix.shared-reference/2-draft","kind":"artifact","value":{"refVersion":"ix.artifact-ref/3-draft","kind":"source","authority":"authority","identity":"identity","wire":{"identity":"json","version":"1"},"extra":true}}"#;
+    assert_eq!(
+        read_shared_reference(extra_member, &BTreeSet::new())
+            .unwrap_err()
+            .code,
+        SharedReferenceErrorCode::InvalidWire
+    );
 }
 
 #[test]
@@ -100,9 +107,4 @@ fn reader_distinguishes_versions_and_supported_features() {
             .code,
         SharedReferenceErrorCode::UnsupportedFeature
     );
-}
-
-#[allow(dead_code)]
-fn semantic_type_is_owned_by_model(value: SemanticRef) -> SemanticRef {
-    value
 }
