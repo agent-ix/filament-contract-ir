@@ -261,6 +261,8 @@ fn tc_048_closed_envelope_bytes_equal_independent_canonical_json() {
             package.get("temporal_clause_names").map(typed_each);
         let claim_names: Option<Vec<filament_contract_model::ClaimNameRow>> =
             package.get("claim_names").map(typed_each);
+        let checked_term_data: Option<filament_contract_model::CheckedTermDataV2> =
+            package.get("checked_term_data").map(typed);
         let encoded = encode_checked_package_v2(
             package["name"].as_str().expect("structural name"),
             &lock,
@@ -274,7 +276,7 @@ fn tc_048_closed_envelope_bytes_equal_independent_canonical_json() {
                 claim_names: claim_names.as_deref(),
                 operation_effects: None,
                 operation_bodies: None,
-                checked_term_data: None,
+                checked_term_data: checked_term_data.as_ref(),
                 temporal_bindings: temporal_bindings.as_deref(),
                 schedulability_claims: None,
             },
