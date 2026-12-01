@@ -7176,3 +7176,35 @@ mod model_work_position_tests {
         assert_eq!(caller.take_prepaid_diagnostic(), Some(false));
     }
 }
+
+#[cfg(test)]
+mod declaration_id_rows {
+    use super::{declaration_id, DeclarationForm};
+    use crate::checked_package::shared::CheckedNodePathSegment;
+
+    /// One row per form: the form's `[tag, form, node]` path, ordinal 0, as
+    /// the owner join expects a selected model declaration to carry it.
+    #[test]
+    #[ix_trace_rs::trace("FR-322-AC-55")]
+    fn each_declaration_form_has_its_tag_form_node_path() {
+        let rows = [
+            (DeclarationForm::ObjectType, "model", "object_type"),
+            (DeclarationForm::StateMachine, "model", "state_machine"),
+            (DeclarationForm::Process, "model", "process"),
+            (DeclarationForm::PersistenceInterface, "model", "persistence_interface"),
+            (DeclarationForm::RecordValueType, "model", "record_value_type"),
+            (DeclarationForm::TupleValueType, "model", "tuple_value_type"),
+            (DeclarationForm::VariantType, "model", "variant_type"),
+            (DeclarationForm::SystemsInterface, "model", "systems_interface"),
+            (DeclarationForm::Relationship, "relation", "relationship"),
+            (DeclarationForm::Population, "relation", "population"),
+        ];
+        for (form, tag, semantic_form) in rows {
+            let id = declaration_id("acme/dom", form, "Thing");
+            let name = |text: &str| CheckedNodePathSegment::Name(text.into());
+            assert_eq!(id.package.as_ref(), "acme/dom");
+            assert_eq!(id.path, vec![name(tag), name(semantic_form), name("Thing")]);
+            assert_eq!(id.ordinal, 0);
+        }
+    }
+}

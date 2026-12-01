@@ -2124,3 +2124,170 @@ mod imported_body_storage_tests {
         assert_eq!(allocated, budget.read_storage_consumed());
     }
 }
+
+#[cfg(test)]
+mod held_id_tests {
+    use super::*;
+    use crate::checked_package::shared::CheckedDependencyOperand;
+    use crate::checked_package::v2::CheckedNodeId;
+    use ix_trace_rs::trace;
+
+    fn id(path: Vec<CheckedNodePathSegment>) -> CheckedNodeId {
+        CheckedNodeId {
+            package: "pkg".into(),
+            path,
+            ordinal: 3,
+        }
+    }
+
+    fn keys() -> Vec<Arc<CheckedNodeId>> {
+        ["k0", "k1"]
+            .into_iter()
+            .map(|name| Arc::new(id(vec![CheckedNodePathSegment::Name(name.into())])))
+            .collect()
+    }
+
+    fn row() -> Vec<CheckedOperandEntry> {
+        vec![
+            CheckedOperandEntry::Node(1),
+            CheckedOperandEntry::Dependency(CheckedDependencyOperand {
+                package: "lib".into(),
+                node: 7,
+            }),
+            CheckedOperandEntry::Node(5),
+        ]
+    }
+
+    fn name() -> CheckedNodePathSegment {
+        CheckedNodePathSegment::Name("n".into())
+    }
+
+    fn resolved(segment: CheckedNodePathSegment, held: HeldIn<'_>) -> Result<CheckedNodeId, HeldIdRefusal> {
+        resolve_held_id(&id(vec![name(), segment]), held)
+    }
+
+    #[test]
+    #[trace("FR-322-AC-278")]
+    fn a_name_is_accepted_in_every_context() {
+        let keys = keys();
+        let row = row();
+        for held in [
+            HeldIn::Structural,
+            HeldIn::Document { keys: &keys },
+            HeldIn::Node { row: &row, keys: &keys },
+        ] {
+            let out = resolve_held_id(&id(vec![name()]), held).expect("name");
+            assert_eq!(out, id(vec![name()]));
+        }
+    }
+
+    #[test]
+    #[trace("FR-322-AC-278")]
+    fn a_node_segment_is_accepted_in_memory_in_every_context() {
+        let keys = keys();
+        let row = row();
+        let node = CheckedNodePathSegment::Node(Arc::clone(&keys[0]));
+        for held in [
+            HeldIn::Structural,
+            HeldIn::Document { keys: &keys },
+            HeldIn::Node { row: &row, keys: &keys },
+        ] {
+            let out = resolved(node.clone(), held).expect("node");
+            assert_eq!(out.path[1], node);
+            assert_eq!(out.package.as_ref(), "pkg");
+            assert_eq!(out.ordinal, 3);
+        }
+    }
+
+    #[test]
+    #[trace("FR-322-AC-278", "FR-322-AC-279")]
+    fn an_index_segment_resolves_only_in_a_document_held_id() {
+        let keys = keys();
+        let row = row();
+        let out = resolved(CheckedNodePathSegment::Index(1), HeldIn::Document { keys: &keys })
+            .expect("index");
+        let CheckedNodePathSegment::Node(held) = &out.path[1] else {
+            panic!("an index resolves to a node segment");
+        };
+        assert!(Arc::ptr_eq(held, &keys[1]));
+        assert_eq!(
+            resolved(CheckedNodePathSegment::Index(2), HeldIn::Document { keys: &keys }),
+            Err(HeldIdRefusal::OutOfRange { slot: 1 })
+        );
+        for held in [HeldIn::Structural, HeldIn::Node { row: &row, keys: &keys }] {
+            assert_eq!(
+                resolved(CheckedNodePathSegment::Index(0), held),
+                Err(HeldIdRefusal::NotHeldHere { slot: 1 })
+            );
+        }
+    }
+
+    #[test]
+    #[trace("FR-322-AC-278", "FR-322-AC-279")]
+    fn an_operand_segment_resolves_only_through_a_row() {
+        let keys = keys();
+        let row = row();
+        let out = resolved(CheckedNodePathSegment::Operand(0), HeldIn::Node { row: &row, keys: &keys })
+            .expect("operand");
+        let CheckedNodePathSegment::Node(held) = &out.path[1] else {
+            panic!("an operand resolves to a node segment");
+        };
+        assert!(Arc::ptr_eq(held, &keys[1]));
+        // Past the row, and a row entry past the graph.
+        for slot in [3, 2] {
+            assert_eq!(
+                resolved(CheckedNodePathSegment::Operand(slot), HeldIn::Node { row: &row, keys: &keys }),
+                Err(HeldIdRefusal::OutOfRange { slot: 1 })
+            );
+        }
+        for held in [HeldIn::Structural, HeldIn::Document { keys: &keys }] {
+            assert_eq!(
+                resolved(CheckedNodePathSegment::Operand(0), held),
+                Err(HeldIdRefusal::NotHeldHere { slot: 1 })
+            );
+        }
+    }
+
+    #[test]
+    #[trace("FR-322-AC-278", "FR-322-AC-521")]
+    fn a_dependency_position_is_a_foreign_refusal_in_every_context() {
+        let keys = keys();
+        let row = row();
+        let foreign = HeldIdRefusal::Foreign {
+            package: "lib".into(),
+            node: 7,
+        };
+        let written = CheckedNodePathSegment::Dependency {
+            package: "lib".into(),
+            node: 7,
+        };
+        for held in [
+            HeldIn::Structural,
+            HeldIn::Document { keys: &keys },
+            HeldIn::Node { row: &row, keys: &keys },
+        ] {
+            assert_eq!(resolved(written.clone(), held), Err(foreign.clone()));
+        }
+        // A row entry that is a dependency position resolves the same way.
+        assert_eq!(
+            resolved(CheckedNodePathSegment::Operand(1), HeldIn::Node { row: &row, keys: &keys }),
+            Err(foreign)
+        );
+    }
+
+    #[test]
+    #[trace("FR-322-AC-278")]
+    fn the_slot_of_the_refused_segment_is_reported() {
+        let keys = keys();
+        let long = id(vec![
+            name(),
+            name(),
+            CheckedNodePathSegment::Index(9),
+            CheckedNodePathSegment::Operand(0),
+        ]);
+        assert_eq!(
+            resolve_held_id(&long, HeldIn::Document { keys: &keys }),
+            Err(HeldIdRefusal::OutOfRange { slot: 2 })
+        );
+    }
+}
