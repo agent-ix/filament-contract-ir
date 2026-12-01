@@ -49,7 +49,7 @@ pub struct CheckedUseLocationRoot {
 }
 
 /// The closed consuming-slot vocabulary, in canonical slot-kind order.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, FixedShape)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CheckedUseLocationSlot {
     /// Formula consuming slot.

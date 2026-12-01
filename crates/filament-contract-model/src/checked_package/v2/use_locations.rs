@@ -205,6 +205,7 @@ struct State<'a> {
     path: Vec<CheckedKeyOrdinal>,
     visits: u64,
     counts: BTreeMap<(usize, u64), u64>,
+    missing: bool,
 }
 
 fn cmp_root<C: Charge>(
@@ -314,14 +315,11 @@ pub(super) fn validate<Body>(
         Err(RootsError::Budget(error)) => return Err(error),
         Err(RootsError::Cycle(at)) => return Err(cycle(cost.meter, at)),
     };
-    cost.storage(
-        Locus::Root,
-        roots
-            .len()
-            .saturating_mul(std::mem::size_of::<Option<State<'_>>>()),
-    )?;
-    let mut states: Vec<Option<State<'_>>> =
-        std::iter::repeat_with(|| None).take(roots.len()).collect();
+    cost.storage(Locus::Root,roots.len().saturating_mul(std::mem::size_of::<bool>()))?;
+    cost.work(Locus::Root,walk::count(roots.len()))?;
+    let mut covered=vec![false;roots.len()];
+    let mut active:Option<(usize,State<'_>)>=None;
+    let mut missing=false;
     let mut previous: Option<(usize, u64)> = None;
     for (row_index, row) in rows.iter().enumerate() {
         let at = array().index(row_index);
@@ -400,19 +398,20 @@ pub(super) fn validate<Body>(
         {
             return Err(invalid(cost.meter, row_index, at.key("region")));
         }
-        if states[root_index].is_none() {
-            states[root_index] = Some(State {
-                walk: Walk::new(&graph, root.start, root.mode, &mut cost)?,
-                path: Vec::new(),
-                visits: 0,
-                counts: BTreeMap::new(),
-            });
+        if active.as_ref().is_none_or(|(index,_)|*index!=root_index) {
+            if let Some((index,mut state))=active.take() {
+                covered[index]=true;
+                missing|=state.missing;
+                match state.walk.next(&graph,&mut cost)? {
+                    Step::Node(_)=>missing=true,Step::End=>{},Step::Cycle(node)=>return Err(cycle(cost.meter,node)),
+                }
+            }
+            active=Some((root_index,State {walk:Walk::new(&graph,root.start,root.mode,&mut cost)?,path:Vec::new(),visits:0,counts:BTreeMap::new(),missing:false}));
         }
-        let Some(state) = states[root_index].as_mut() else {
-            unreachable!("state initialized above")
-        };
+        let Some((_,state))=active.as_mut() else {return Err(invalid(cost.meter,row_index,at));};
         // A missing visit is an array-level coverage defect; an excess visit
         // names the supplied visit. Do not relabel it as a wrong application.
+        if state.visits<row.visit {state.missing=true;}
         while state.visits < row.visit {
             match state.walk.next(&graph, &mut cost)? {
                 Step::Node(_) => state.visits += 1,
@@ -429,6 +428,7 @@ pub(super) fn validate<Body>(
         if reached != application {
             return Err(invalid(cost.meter, row_index, at.key("application")));
         }
+        if state.missing {continue;}
         let key = (application, row.occurrence.ordinal);
         cost.work(
             Locus::Row(row_index),
@@ -441,7 +441,7 @@ pub(super) fn validate<Body>(
         if expected == 0 {
             cost.storage(
                 Locus::Row(row_index),
-                std::mem::size_of::<((usize, u64), u64)>().saturating_mul(4),
+                std::mem::size_of::<((usize, u64), u64)>().saturating_mul(32).saturating_add(1024),
             )?;
         }
         state.counts.insert(key, expected + 1);
@@ -449,41 +449,18 @@ pub(super) fn validate<Body>(
             return Err(invalid(cost.meter, row_index, at.key("location").key("up")));
         }
     }
-    // Coverage is checked after every supplied row has passed. Counts include
-    // skipped coordinates only in the walk, never in the captured row count.
-    cost.work(Locus::Root, walk::count(rows.len()))?;
-    cost.storage(
-        Locus::Root,
-        roots.len().saturating_mul(std::mem::size_of::<u64>()),
-    )?;
-    let mut supplied = vec![0_u64; roots.len()];
-    for row in rows {
-        if let Some(owner) = graph.find(&row.root.declaration, &mut cost)? {
-            if let Some(root) = find_root(&roots, row, graph.nodes[owner].key, &mut cost)? {
-                supplied[root] += 1;
-            }
-        }
+    // Missing coverage is reported only after all supplied rows pass. Only
+    // one root's active walk, counters and current path are retained at once.
+    if let Some((index,mut state))=active {
+        covered[index]=true;missing|=state.missing;
+        match state.walk.next(&graph,&mut cost)? {Step::Node(_)=>missing=true,Step::End=>{},Step::Cycle(node)=>return Err(cycle(cost.meter,node))}
     }
-    for (index, root) in roots.iter().enumerate() {
-        let mut state = match states[index].take() {
-            Some(state) => state,
-            None => State {
-                walk: Walk::new(&graph, root.start, root.mode, &mut cost)?,
-                path: Vec::new(),
-                visits: 0,
-                counts: BTreeMap::new(),
-            },
-        };
-        loop {
-            match state.walk.next(&graph, &mut cost)? {
-                Step::Node(_) => state.visits += 1,
-                Step::End => break,
-                Step::Cycle(node) => return Err(cycle(cost.meter, node)),
-            }
-        }
-        if supplied[index] != state.visits {
-            return Err(invalid(cost.meter, 0, array()));
-        }
+    for (index,root) in roots.iter().enumerate() {
+        cost.work(Locus::Root,1)?;
+        if covered[index] {continue;}
+        let mut walk=Walk::new(&graph,root.start,root.mode,&mut cost)?;
+        match walk.next(&graph,&mut cost)? {Step::Node(_)=>missing=true,Step::End=>{},Step::Cycle(node)=>return Err(cycle(cost.meter,node))}
     }
+    if missing {return Err(invalid(cost.meter,0,array()));}
     Ok(())
 }

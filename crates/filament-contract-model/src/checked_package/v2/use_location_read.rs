@@ -33,6 +33,7 @@ pub enum CheckedUseLocationReadError {
 }
 
 /// One row and its rebuilt path, borrowed until the cursor advances again.
+#[derive(Debug)]
 pub struct CheckedUseLocationRead<'a> {
     /// The exact admitted consuming visit and selected occurrence/region.
     pub row: &'a CheckedUseSemanticLocation,

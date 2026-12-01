@@ -157,6 +157,8 @@ pub use checked_package::{
     BoundedDomainForm, CatalogReadError, CheckMode, CheckedArtifactLocator, CheckedArtifactRef,
     CheckedAuthoredCompositeDomain, CheckedBodyLocation, CheckedBodyLocationOrigin,
     CheckedBodyLocationRead, CheckedBodyLocationReadError, CheckedBodyLocations,
+    CheckedUseLocationRoot, CheckedUseLocationSlot, CheckedUseSemanticLocation, CheckedUseLocation,
+    CheckedUseLocationLocus, CheckedUseLocationRead, CheckedUseLocationReadError, CheckedUseLocations,
     CheckedBodySemanticLocation, CheckedCallable, CheckedCallableIdentity,
     CheckedCallableReadError, CheckedCallableReadErrorCode, CheckedCallableTable,
     CheckedCanonicalIntegerBound, CheckedCapability, CheckedCapabilityDisposition,

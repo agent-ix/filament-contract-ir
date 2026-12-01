@@ -37,6 +37,9 @@ use std::collections::{BTreeMap, HashMap};
 
 #[path = "protocol_ports.rs"]
 pub mod protocol_ports;
+#[path = "use_location_inputs.rs"]
+mod use_location_inputs;
+pub use use_location_inputs::rebuild_use_locations;
 
 pub fn retention_definition() -> CheckedExtensionDefinition {
     CheckedExtensionDefinition {
@@ -853,6 +856,7 @@ pub fn refresh_identity(package: &mut Value) {
     refresh_identity_projection(package);
     refresh_temporal_bindings(package);
     recompute_declaration_regions(package);
+    rebuild_use_locations(package);
 }
 
 /// Re-derives the `declaration_region` of every name row from the current

@@ -3,7 +3,7 @@
 
 use super::body_locations::{is_term, is_walk_node};
 use super::{
-    CheckedBindingNameKind, CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole,
+    CheckedBindingNameKind, CheckedNodeId, CheckedNodeKind,
     CheckedSourceRegion, CheckedTerm, CheckedUseLocationRoot, CheckedUseLocationSlot as Slot,
     ClaimForm, StateForm, TemporalForm,
 };
