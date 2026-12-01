@@ -1528,7 +1528,7 @@ fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
         "a foreign selected-package declaration is located at the declaring target"
     );
 
-    let long_name = "step-with-a-longer-caller-name";
+    let long_name = "step_with_a_longer_caller_name";
     let mut longer = value.clone();
     let longer_workload = longer["semantic_graph"]["nodes"]
         .as_array_mut()
