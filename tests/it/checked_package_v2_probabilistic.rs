@@ -10,11 +10,12 @@
 use crate::support::checked_package::{
     canonical, domain_package_document, evidence_with_document, family_key, family_model_document,
     model_owner, node_id, nominal_fixture_members, nominal_package, refresh_identity, select_model,
-    v2_all_families,
+    selected_model_identities, v2_all_families, COMPLETE_VALUE_FEATURE, FAMILY_MODEL_IDENTITY,
 };
 use filament_contract_model::{
-    CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult,
+    CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusal,
+    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
+    CheckedPackageV2ReadResult,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -1464,10 +1465,19 @@ fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
         "operations": [{"identity": foreign_operation, "params": []}],
     });
     let foreign_document = domain_package_document(FOREIGN, "1", vec![foreign_type_document]);
-    let mut foreign_evidence = evidence_with_document(&foreign, PACKAGE, &selected_document);
-    foreign_evidence
-        .insert_domain_package_document(FOREIGN, canonical(&foreign_document))
-        .expect("foreign selected document agrees with its root");
+    let mut foreign_evidence = CheckedPackageEvidence::new();
+    for identity in selected_model_identities(&foreign) {
+        let document = match identity.as_str() {
+            PACKAGE => selected_document.clone(),
+            FAMILY_MODEL_IDENTITY => family_model_document(),
+            FOREIGN => foreign_document.clone(),
+            _ => domain_package_document(&identity, "1", Vec::new()),
+        };
+        foreign_evidence
+            .insert_domain_package_document(identity, canonical(&document))
+            .expect("selected document agrees with its root");
+    }
+    foreign_evidence.support_feature(COMPLETE_VALUE_FEATURE);
     let refusal = match CheckedPackageV2::read(
         &canonical(&foreign),
         CheckedPackageReadLimits::bounded(),
