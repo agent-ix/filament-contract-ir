@@ -28,9 +28,9 @@ use crate::checked_package::shared::{
     CheckedArtifactRef, CheckedCapability, CheckedNodeId, CheckedOccurrence, CheckedOperandEntry,
     CheckedSourceMapEntry, CheckedSourceRegion,
 };
+use ix_trace_rs::implements;
 use quire_canonical::Document;
 use serde::{Deserialize, Deserializer};
-use ix_trace_rs::implements;
 use std::sync::Arc;
 
 /// Check a present position ordinal before semantic graph validation.

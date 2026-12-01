@@ -614,16 +614,75 @@ fn tc495_strict_admission_exact_work_and_one_short_return_no_partial_package() {
 }
 
 #[test]
-#[trace("TC-495","FR-038-AC-657")]
+#[trace("TC-495", "FR-038-AC-657")]
 fn tc495_two_claim_occurrences_keep_their_separate_selected_expression_facts() {
-    let mut value=repeated_formula();let root=formula_root(&value);let declaration=serde_json::to_value(&root.declaration).unwrap();
-    value["semantic_graph"]["nodes"].as_array_mut().unwrap().iter_mut().find(|node|node["node_id"]==declaration).unwrap()["occurrences"].as_array_mut().unwrap().push(json!({"role":"claim","ordinal":1}));
-    let mut source=value["source_map"].as_array().unwrap().iter().find(|entry|entry["node_id"]==declaration&&entry["role"]=="claim").unwrap().clone();source["ordinal"]=json!(1);value["source_map"].as_array_mut().unwrap().push(source);
-    let mut name=value["temporal_clause_names"][0].clone();name["occurrence"]=json!(1);name["name"]=json!("SecondClaim");value["temporal_clause_names"].as_array_mut().unwrap().push(name);
-    let mut clock=value["temporal_bindings"][0].clone();clock["occurrence"]=json!(1);value["temporal_bindings"].as_array_mut().unwrap().push(clock);
-    let source=value["lock"]["sources"][0].clone();let mut extra=rows(&value).iter().filter(|row|row["root"]["declaration"]==declaration).cloned().collect::<Vec<_>>();
-    for row in &mut extra {row["root"]["occurrence"]=json!(1);if row["visit"]==1 {row["occurrence"]["ordinal"]=json!(0);row["region"]=json!({"source":source,"start":100,"end":105});} else if row["visit"]==2 {row["occurrence"]["ordinal"]=json!(1);row["region"]=json!({"source":source,"start":120,"end":125});}}
-    value["checked_term_data"]["use_locations"].as_array_mut().unwrap().extend(extra);
-    let package=admitted(&value);
-    for (occurrence,expected) in [(0,vec![1,0]),(1,vec![0,1])] {let root=CheckedUseLocationRoot {occurrence,..root.clone()};let mut cursor=package.use_locations(&root,u64::MAX).unwrap();let mut selected=Vec::new();while let Some(view)=cursor.next_location().unwrap() {if view.row.visit>0 {selected.push(view.row.occurrence.ordinal);}}assert_eq!(selected,expected);}
+    let mut value = repeated_formula();
+    let root = formula_root(&value);
+    let declaration = serde_json::to_value(&root.declaration).unwrap();
+    value["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| node["node_id"] == declaration)
+        .unwrap()["occurrences"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"role":"claim","ordinal":1}));
+    let mut source = value["source_map"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["node_id"] == declaration && entry["role"] == "claim")
+        .unwrap()
+        .clone();
+    source["ordinal"] = json!(1);
+    value["source_map"].as_array_mut().unwrap().push(source);
+    let mut name = value["temporal_clause_names"][0].clone();
+    name["occurrence"] = json!(1);
+    name["name"] = json!("SecondClaim");
+    value["temporal_clause_names"]
+        .as_array_mut()
+        .unwrap()
+        .push(name);
+    let mut clock = value["temporal_bindings"][0].clone();
+    clock["occurrence"] = json!(1);
+    value["temporal_bindings"]
+        .as_array_mut()
+        .unwrap()
+        .push(clock);
+    let source = value["lock"]["sources"][0].clone();
+    let mut extra = rows(&value)
+        .iter()
+        .filter(|row| row["root"]["declaration"] == declaration)
+        .cloned()
+        .collect::<Vec<_>>();
+    for row in &mut extra {
+        row["root"]["occurrence"] = json!(1);
+        if row["visit"] == 1 {
+            row["occurrence"]["ordinal"] = json!(0);
+            row["region"] = json!({"source":source,"start":100,"end":105});
+        } else if row["visit"] == 2 {
+            row["occurrence"]["ordinal"] = json!(1);
+            row["region"] = json!({"source":source,"start":120,"end":125});
+        }
+    }
+    value["checked_term_data"]["use_locations"]
+        .as_array_mut()
+        .unwrap()
+        .extend(extra);
+    let package = admitted(&value);
+    for (occurrence, expected) in [(0, vec![1, 0]), (1, vec![0, 1])] {
+        let root = CheckedUseLocationRoot {
+            occurrence,
+            ..root.clone()
+        };
+        let mut cursor = package.use_locations(&root, u64::MAX).unwrap();
+        let mut selected = Vec::new();
+        while let Some(view) = cursor.next_location().unwrap() {
+            if view.row.visit > 0 {
+                selected.push(view.row.occurrence.ordinal);
+            }
+        }
+        assert_eq!(selected, expected);
+    }
 }

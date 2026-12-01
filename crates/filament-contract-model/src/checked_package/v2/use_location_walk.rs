@@ -811,20 +811,39 @@ fn selected<C: Charge>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{ExpressionForm, WorkMeter};
     use super::*;
-    use super::super::{ExpressionForm,WorkMeter};
     use ix_trace_rs::trace;
 
     #[test]
-    #[trace("TC-495","FR-038-AC-659")]
+    #[trace("TC-495", "FR-038-AC-659")]
     fn tc495_active_path_cycle_is_reported_at_the_repeated_node() {
-        let id:CheckedNodeId=serde_json::from_value(serde_json::json!({"package":"local","path":["cycle"],"ordinal":0})).unwrap();
-        let term=CheckedTerm::Reference {target:id.clone()};
-        let mut meter=WorkMeter::new(u64::MAX);
-        let mut cost=super::super::use_locations::Admission {meter:&mut meter};
-        let graph=Graph::new("local",std::iter::once(Node {id:&id,key:&id,kind:CheckedNodeKind::Expression(ExpressionForm::Binary),term:&term}),&mut cost).unwrap();
-        let mut walk=Walk::new(&graph,&term,Mode::Expression,&mut cost).unwrap();
-        assert!(matches!(walk.next(&graph,&mut cost).unwrap(),Step::Node(0)));
-        assert!(matches!(walk.next(&graph,&mut cost).unwrap(),Step::Cycle(0)));
+        let id: CheckedNodeId = serde_json::from_value(
+            serde_json::json!({"package":"local","path":["cycle"],"ordinal":0}),
+        )
+        .unwrap();
+        let term = CheckedTerm::Reference { target: id.clone() };
+        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cost = super::super::use_locations::Admission { meter: &mut meter };
+        let graph = Graph::new(
+            "local",
+            std::iter::once(Node {
+                id: &id,
+                key: &id,
+                kind: CheckedNodeKind::Expression(ExpressionForm::Binary),
+                term: &term,
+            }),
+            &mut cost,
+        )
+        .unwrap();
+        let mut walk = Walk::new(&graph, &term, Mode::Expression, &mut cost).unwrap();
+        assert!(matches!(
+            walk.next(&graph, &mut cost).unwrap(),
+            Step::Node(0)
+        ));
+        assert!(matches!(
+            walk.next(&graph, &mut cost).unwrap(),
+            Step::Cycle(0)
+        ));
     }
 }

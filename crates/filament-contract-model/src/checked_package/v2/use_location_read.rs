@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Bounded lending reads of admitted consuming-use locations.
 
-use ix_trace_rs::implements;
 use super::use_location_walk::{
     self as walk, Charge, CheckedUseLocationLocus as Locus, Graph, Node, RootsError, Step, Walk,
 };
 use super::{
     CheckedKeyOrdinal, CheckedPackageV2, CheckedUseLocationRoot, CheckedUseSemanticLocation,
 };
+use ix_trace_rs::implements;
 
 /// Why an exact root's locations could not be reconstructed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]

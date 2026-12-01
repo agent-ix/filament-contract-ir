@@ -179,7 +179,7 @@ pub(super) fn delta<C: Charge>(
     for entry in &location.down {
         if let CheckedKeyOrdinal::BeyondSafe(text) = entry {
             cost.work(at, walk::count(text.len()))?;
-            cost.storage(at,text.len())?;
+            cost.storage(at, text.len())?;
         }
     }
     if let (Some(first), Some(removed)) = (location.down.first(), path.get(keep)) {
