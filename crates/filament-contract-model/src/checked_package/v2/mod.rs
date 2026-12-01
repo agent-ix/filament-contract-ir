@@ -247,7 +247,10 @@ pub(in crate::checked_package) fn observe_allocation_class<R>(
 }
 
 pub use body_location_read::{
-    CheckedBodyLocationRead, CheckedBodyLocationReadError, CheckedBodyLocations,
+    CheckedBodyLocationBudget, CheckedBodyLocationBudgetError, CheckedBodyLocationBudgetErrorCode,
+    CheckedBodyLocationCursorError, CheckedBodyLocationCursorErrorCode,
+    CheckedBodyLocationNativeBudget, CheckedBodyLocationRead, CheckedBodyLocationReadError,
+    CheckedBodyLocations, CheckedBodyLocationsWithBudget,
 };
 pub use native_join_budget::{
     NativeJoinBudget, NativeJoinCharge, NativeJoinChargeKind, NativeJoinDeniedCharge,

@@ -758,6 +758,7 @@ mod tests {
             "diagnostics": {"catalog": {"authority": "test", "identity": "diagnostics"}, "entries": []},
         }));
         let package = CheckedPackageV2 {
+            use_location_roots: None,
             correlation: Default::default(),
             schedulability_claim_index: Vec::new(),
             monitor_plan_index: Vec::new(),

@@ -1273,6 +1273,7 @@ fn build_fixture(document: &Value, declared: &[(&str, DeclarationForm)]) -> Fixt
     let kinds = vec![CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean); nodes_len(&wire)];
     Fixture {
         package: CheckedPackageV2 {
+            use_location_roots: None,
             correlation: Default::default(),
             schedulability_claim_index: Vec::new(),
             monitor_plan_index: Vec::new(),

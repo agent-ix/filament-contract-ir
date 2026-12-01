@@ -138,6 +138,7 @@ fn package(bytes: u64) -> CheckedPackageV2 {
     .expect("wire");
     let kinds = vec![CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean); 4];
     let mut package = CheckedPackageV2 {
+        use_location_roots: None,
         correlation: Default::default(),
         schedulability_claim_index: Vec::new(),
         monitor_plan_index: Vec::new(),
