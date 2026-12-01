@@ -5874,6 +5874,15 @@ checking missing visits at `/checked_term_data/use_locations`. Absence is
 empty for coverage, never an attribution fallback. Captured paths SHALL
 remain independent of wire visit paths and source-region selection.
 
+A hyperproperty's `match` members SHALL be references to Boolean expression
+nodes or Boolean literal-value nodes, in both behaviours and finite domains
+(FSpec FR-402 "Properties"). A non-reference member SHALL refuse
+`invalid_semantic_graph` at that member; a target of another kind or type
+SHALL refuse `ill_typed`/`non-boolean-root` at its `target`. The finite-domain
+dependency census SHALL include every match target beside its domain and body.
+Graph admission retains ownership of dependency order. These body joins run
+before the consuming-use carrier checks.
+
 `CheckedPackageV2::use_locations(root, work_limit)` SHALL lend each exact
 root's row and current rebuilt path in visit order. Admission and typed
 reads SHALL charge roots, terms, identity/text comparisons, source joins,
@@ -7529,7 +7538,7 @@ The timed-slot criteria FR-038-AC-335 through FR-038-AC-340 consume FSpec [FR-32
 
 | FR-038-AC-656 | The public typed writer and strict reader retain an absent or present nonnull `use_locations` array with closed root, slot, row and relative-location types; all eleven slot shapes and wide path ordinal strings round-trip, while extra/missing members, wrong types, unknown slots, non-expression row roles and unsafe visit/term/slot/up ordinals refuse `malformed_wire` at their member loci. Existing five-array and body-location shapes remain unchanged. | Test (TC-495; FSpec FR-322-AC-557) |
 | FR-038-AC-657 | Exact `(root, visit)` rows preserve explicitly descending selected occurrence ordinals, selected regions and repeated reaches of one application/occurrence. Root, selected occurrence, source-region membership and declaration containment, duplicate/descending keys, wrong reached application, visit/term ordinal and delta defects refuse with the provider's exact codes and loci before final missing-coverage refusal. An absent array or sidecar refuses covered visits; no coarser location is invented. | Test (TC-495; FSpec FR-322-AC-558, AC-560, AC-561) |
-| FR-038-AC-658 | The one shared slot extractor and iterative walk cover named temporal, state, probabilistic formula-event and hyper claim roots, including guards/captures where present, all aggregate components including threshold, both hyper domains' match entries and finite hyper bodies. Hyper temporal wrappers are never standalone owners. Formula preorder counts wrappers/conjuncts and repeated edges; expression traversal follows record/tuple/option containers, passes through reference/control expressions and stops at functions/types/atomic values/foreign references. | Test (TC-495; FSpec FR-322-AC-559) |
+| FR-038-AC-658 | The one shared slot extractor and iterative walk cover named temporal, state, probabilistic formula-event and hyper claim roots, including guards/captures where present, all aggregate components including threshold, both hyper domains' match entries and finite hyper bodies. A finite match may reference a distinct Boolean expression from its body; both domains refuse a non-reference match member as `invalid_semantic_graph` at that member and a non-Boolean-expression/non-Boolean-literal target as `ill_typed`/`non-boolean-root` at its target, before carrier admission. Hyper temporal wrappers are never standalone owners. Formula preorder counts wrappers/conjuncts and repeated edges; expression traversal follows record/tuple/option containers, passes through reference/control expressions and stops at functions/types/atomic values/foreign references. | Test (TC-495; FSpec FR-322-AC-559) |
 | FR-038-AC-659 | Admission and a typed lending cursor prepay setup, root/row/term/source/identity inspection, pending storage, path changes and wide ordinal bytes. Deep/shared walks retain multiplicity with no full-path expansion; exact work admits/completes, one unit short reports the first unpaid locus and attempted work without a partial view, later cursor calls are fused, and dropping/restarting preserves the package. An active-path cycle refuses at the first repeated graph node in root/walk order. | Test (TC-495; FSpec FR-322-AC-562) |
 
 ## Dependencies
