@@ -18,7 +18,7 @@ fn formula_root(value:&Value)->CheckedUseLocationRoot {serde_json::from_value(ro
 
 /// A real package with one Holds node reached twice. Selected source facts
 /// explicitly descend from occurrence 1 to occurrence 0 in wire visit order.
-fn repeated_formula()->Value {
+pub(super) fn repeated_formula()->Value {
     let mut value=v2_all_families();
     let nodes=value["semantic_graph"]["nodes"].as_array_mut().unwrap();
     let outer=nodes.iter().position(|node|node["body"]["operation"]["identity"]=="filament.op.temporal.eventually").unwrap();
@@ -97,6 +97,8 @@ fn closed_slot_and_row_grammar_rejects_missing_extra_and_unsafe_members() {
         ("/location/up",mutate(&value,i,|row|row["location"]["up"]=json!(9_007_199_254_740_992_u64))),
         ("/extra",mutate(&value,i,|row|row["extra"]=json!(0))),
     ] {refusal(&changed,Code::MalformedWire,None,&format!("{base}{suffix}"));}
+    for field in ["visit","region","application","root","occurrence","term_ordinal","location"] {let changed=mutate(&value,i,|row|{row.as_object_mut().unwrap().remove(field);});refusal(&changed,Code::MalformedWire,None,&format!("{base}/{field}"));}
+    for field in ["up","down"] {let changed=mutate(&value,i,|row|{row["location"].as_object_mut().unwrap().remove(field);});refusal(&changed,Code::MalformedWire,None,&format!("{base}/location/{field}"));}
     let mut null=value.clone();null["checked_term_data"]["use_locations"]=Value::Null;
     refusal(&null,Code::MalformedWire,None,"/checked_term_data/use_locations");
     let slots=[CheckedUseLocationSlot::Formula,CheckedUseLocationSlot::Holds {formula_ordinal:0},CheckedUseLocationSlot::ActivationGuard,CheckedUseLocationSlot::Capture {index:0},CheckedUseLocationSlot::AggregatePredicate {formula_ordinal:0},CheckedUseLocationSlot::AggregateValue {formula_ordinal:0},CheckedUseLocationSlot::AggregateFilter {formula_ordinal:0},CheckedUseLocationSlot::AggregateThreshold {formula_ordinal:0},CheckedUseLocationSlot::StateCondition,CheckedUseLocationSlot::HyperMatch {index:0},CheckedUseLocationSlot::HyperBody];
@@ -115,4 +117,59 @@ fn lending_cursor_exact_work_one_short_fuses_and_drop_restart_preserves_facts() 
     assert!(short.next_location().unwrap().is_none());
     let before=package.checked_term_data().unwrap().clone();let mut cancelled=package.use_locations(&root,u64::MAX).unwrap();assert!(cancelled.next_location().unwrap().is_some());drop(cancelled);
     let mut restarted=package.use_locations(&root,u64::MAX).unwrap();assert_eq!(restarted.next_location().unwrap().unwrap().row.visit,0);assert_eq!(package.checked_term_data().unwrap(),&before);
+}
+
+pub(super) fn boolean_expression(value:&mut Value,identity:&str,arguments:Vec<Value>)->Value {
+    let boolean=value["semantic_graph"]["nodes"].as_array().unwrap().iter().find(|node|node["node_tag"]=="scalar_type"&&node["semantic_form"]=="boolean").unwrap()["node_id"].clone();
+    let form=if arguments.len()==1 {"unary"} else {"binary"};
+    let body=json!({"term":"application","operator":form,"operation":{"identity":identity,"laws":[],"mode":null,"member":null,"leaves":[]},"result_type":boolean,"arguments":arguments});
+    let result=crate::support::checked_package::family_key("aaaa");
+    let key=crate::support::checked_package::application_node_key("expression",form,&result,&body);
+    let id=crate::support::checked_package::node_id(&key);
+    value["semantic_graph"]["nodes"].as_array_mut().unwrap().push(json!({"node_id":id,"schema_version":"filament.checked-semantic-graph/v2","node_tag":"expression","semantic_form":form,"semantic_type":boolean,"dependencies":[],"occurrences":[{"role":"expression","ordinal":0}],"body":body}));id
+}
+
+#[test]
+#[trace("TC-495","FR-038-AC-657","FR-038-AC-658")]
+fn repeated_expression_edges_have_distinct_visits_and_per_occurrence_ordinals() {
+    let mut value=v2_all_families();
+    let boolean=value["semantic_graph"]["nodes"].as_array().unwrap().iter().find(|node|node["semantic_form"]=="boolean").unwrap()["node_id"].clone();
+    let child=boolean_expression(&mut value,"filament.op.boolean.not",vec![json!({"term":"literal","type":boolean,"value_kind":"boolean","value":true})]);
+    let outer=boolean_expression(&mut value,"filament.op.boolean.and",vec![json!({"term":"reference","target":child}),json!({"term":"reference","target":child})]);
+    value["semantic_graph"]["nodes"].as_array_mut().unwrap().iter_mut().find(|node|node["body"]["operation"]["identity"]=="filament.op.temporal.holds").unwrap()["body"]["arguments"][0]=json!({"term":"reference","target":outer});
+    settle(&mut value);let package=admitted(&value);
+    let data=package.checked_term_data().unwrap().use_locations.as_ref().unwrap();
+    let root=data.iter().find(|row|matches!(row.root.slot,CheckedUseLocationSlot::Holds {..})).unwrap().root.clone();
+    let mut cursor=package.use_locations(&root,u64::MAX).unwrap();let mut got=Vec::new();
+    while let Some(view)=cursor.next_location().unwrap() {got.push((view.row.visit,view.row.application.clone(),view.row.occurrence.ordinal,view.row.term_ordinal));}
+    assert_eq!(got.len(),3);assert_eq!(got[1].1,got[2].1);assert_eq!(got[1].2,got[2].2);assert_eq!((got[1].0,got[1].3),(1,0));assert_eq!((got[2].0,got[2].3),(2,1));
+    let i=rows(&value).iter().position(|row|row["root"]["slot"]["kind"]=="holds"&&row["visit"]==2).unwrap();
+    let duplicate=mutate(&value,i,|row|row["term_ordinal"]=json!(0));
+    refusal(&duplicate,Code::InvalidPackage,Some(Cause::InvalidValue),&format!("/checked_term_data/use_locations/{i}/term_ordinal"));
+}
+
+#[test]
+#[trace("TC-495","FR-038-AC-659")]
+fn a_deep_expression_walk_is_iterative_and_keeps_only_its_current_path() {
+    let mut value=v2_all_families();
+    let boolean=value["semantic_graph"]["nodes"].as_array().unwrap().iter().find(|node|node["semantic_form"]=="boolean").unwrap()["node_id"].clone();
+    let mut start=json!({"term":"literal","type":boolean,"value_kind":"boolean","value":true});
+    for _ in 0..256 {let id=boolean_expression(&mut value,"filament.op.boolean.not",vec![start]);start=json!({"term":"reference","target":id});}
+    value["semantic_graph"]["nodes"].as_array_mut().unwrap().iter_mut().find(|node|node["body"]["operation"]["identity"]=="filament.op.temporal.holds").unwrap()["body"]["arguments"][0]=start;
+    settle(&mut value);let package=admitted(&value);
+    let root:CheckedUseLocationRoot=serde_json::from_value(rows(&value).iter().find(|row|row["root"]["slot"]["kind"]=="holds").unwrap()["root"].clone()).unwrap();
+    let mut cursor=package.use_locations(&root,u64::MAX).unwrap();let mut count=0;
+    while let Some(view)=cursor.next_location().unwrap() {assert!(view.path.is_empty());assert_eq!(view.row.visit,count);count+=1;}
+    assert_eq!(count,256);
+}
+
+#[test]
+#[trace("TC-495","FR-038-AC-659")]
+fn strict_admission_exact_work_and_one_short_return_no_partial_package() {
+    let value=repeated_formula();let bytes=canonical(&value);let evidence=evidence_for(&value);
+    let mut limits=CheckedPackageReadLimits::bounded();let mut low=0;let mut high=limits.work;
+    while low+1<high {let mid=low+(high-low)/2;limits.work=mid;match CheckedPackageV2::read(&bytes,limits,&evidence) {CheckedPackageV2ReadResult::Admitted(_)=>high=mid,CheckedPackageV2ReadResult::Incomplete(_)=>low=mid,other=>panic!("only finite work may stop this valid package: {other:?}")}}
+    limits.work=high;assert!(matches!(CheckedPackageV2::read(&bytes,limits,&evidence),CheckedPackageV2ReadResult::Admitted(_)));
+    limits.work=high-1;let CheckedPackageV2ReadResult::Incomplete(stop)=CheckedPackageV2::read(&bytes,limits,&evidence) else {panic!("one short must return no admitted package")};
+    assert_eq!(stop.limit_kind,filament_contract_model::CheckedPackageLimit::Work);assert_eq!(stop.limit,high-1);assert!(stop.consumed>stop.limit);assert!(stop.path.is_some());
 }

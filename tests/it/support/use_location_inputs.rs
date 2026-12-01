@@ -91,7 +91,8 @@ pub fn rebuild_use_locations(package:&mut Value) {
         for (visit,at) in order.into_iter().enumerate() {
             let node=&package["semantic_graph"]["nodes"][at];
             let occurrence=node["occurrences"].as_array().into_iter().flatten().find(|row|row["role"]=="expression").cloned().unwrap_or(json!({"role":"expression","ordinal":0}));
-            let region=package["source_map"].as_array().into_iter().flatten().find(|entry|entry["node_id"]==node["node_id"]&&entry["role"]==occurrence["role"]&&entry["ordinal"]==occurrence["ordinal"]).or_else(||package["source_map"].as_array().into_iter().flatten().find(|entry|entry["node_id"]==node["node_id"])).and_then(|entry|entry["regions"].as_array().and_then(|regions|regions.first())).cloned().unwrap_or_else(||json!({"source":package["lock"]["sources"][0],"start":0,"end":0}));
+            let owner=&package[table][name_index]["declaration_region"];
+            let region=package["source_map"].as_array().into_iter().flatten().find(|entry|entry["node_id"]==node["node_id"]&&entry["role"]==occurrence["role"]&&entry["ordinal"]==occurrence["ordinal"]).and_then(|entry|entry["regions"].as_array()).and_then(|regions|regions.iter().find(|region|region["source"]==owner["source"]&&region["start"].as_u64()>=owner["start"].as_u64()&&region["end"].as_u64()<=owner["end"].as_u64())).cloned().unwrap_or_else(||owner.clone());
             let count=counts.entry((at,occurrence["ordinal"].as_u64().unwrap())).or_insert(0_u64);
             rows.push(json!({"root":root,"visit":visit,"application":node["node_id"],"occurrence":occurrence,"term_ordinal":*count,"region":region,"location":{"up":0,"down":[]}}));*count+=1;
             reached.push((at,occurrence,region,table,name_index));
@@ -101,9 +102,10 @@ pub fn rebuild_use_locations(package:&mut Value) {
         let node=&mut package["semantic_graph"]["nodes"][at];
         if !node["occurrences"].as_array().unwrap().contains(&occurrence) {node["occurrences"].as_array_mut().unwrap().push(occurrence.clone());}
         let id=node["node_id"].clone();
-        if !package["source_map"].as_array().unwrap().iter().any(|entry|entry["node_id"]==id&&entry["role"]==occurrence["role"]&&entry["ordinal"]==occurrence["ordinal"]) {package["source_map"].as_array_mut().unwrap().push(json!({"node_id":id,"role":occurrence["role"],"ordinal":occurrence["ordinal"],"regions":[region]}));}
-        let owner=&mut package[table][name_index]["declaration_region"];
-        if owner["source"]==region["source"] {owner["start"]=json!(owner["start"].as_u64().unwrap().min(region["start"].as_u64().unwrap()));owner["end"]=json!(owner["end"].as_u64().unwrap().max(region["end"].as_u64().unwrap()));}
+        if let Some(entry)=package["source_map"].as_array_mut().unwrap().iter_mut().find(|entry|entry["node_id"]==id&&entry["role"]==occurrence["role"]&&entry["ordinal"]==occurrence["ordinal"]) {
+            if !entry["regions"].as_array().unwrap().contains(&region) {entry["regions"].as_array_mut().unwrap().push(region);}
+        } else {package["source_map"].as_array_mut().unwrap().push(json!({"node_id":id,"role":occurrence["role"],"ordinal":occurrence["ordinal"],"regions":[region]}));}
+        let _=(table,name_index);
     }
     let ids:Vec<_>=package["semantic_graph"]["nodes"].as_array().unwrap().iter().map(|node|node["node_id"].clone()).collect();
     let order=["formula","holds","activation_guard","capture","aggregate_predicate","aggregate_value","aggregate_filter","aggregate_threshold","state_condition","hyper_match","hyper_body"];

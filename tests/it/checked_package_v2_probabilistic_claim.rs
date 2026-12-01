@@ -2073,3 +2073,17 @@ fn a_literal_typed_at_a_familyless_node_refuses_at_the_literal() {
         "/body/members/5/value/members/2/value/members/3/value",
     );
 }
+
+#[trace("TC-495", "FR-038-AC-658")]
+#[test]
+fn tc495_probabilistic_formula_and_guard_roots_keep_the_claim_owner() {
+    use filament_contract_model::{CheckedNodeId,CheckedUseLocationRoot,CheckedUseLocationSlot as Slot};
+    let mut claim=avail();
+    claim.activation=kinded("each",vec![("trigger",reference(parameter())),("guard",reference(predicate()))]);
+    claim.over=reference(parameter());
+    let value=with_extra(&claim);let read=admitted(&value);let at=claim_at(&value,"Extra");
+    let owner:CheckedNodeId=serde_json::from_value(value["semantic_graph"]["nodes"][at]["node_id"].clone()).unwrap();
+    let mut formula=read.use_locations(&CheckedUseLocationRoot {declaration:owner.clone(),occurrence:0,slot:Slot::Formula},u64::MAX).unwrap();let mut visits=0;
+    while let Some(view)=formula.next_location().unwrap() {assert_eq!(view.row.root.declaration,owner);visits+=1;}assert!(visits>=2);
+    let mut guard=read.use_locations(&CheckedUseLocationRoot {declaration:owner,occurrence:0,slot:Slot::ActivationGuard},u64::MAX).unwrap();assert!(guard.next_location().unwrap().is_none());
+}

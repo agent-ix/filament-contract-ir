@@ -290,6 +290,7 @@ pub(super) fn validate<Body>(
 ) -> Result<(), ValidationFailure> {
     shape(rows, meter)?;
     let mut cost = Admission { meter };
+    cost.work(Locus::Root,walk::count(wire.temporal_clause_names.as_deref().unwrap_or_default().len()).saturating_add(walk::count(wire.claim_names.as_deref().unwrap_or_default().len())))?;
     let graph = Graph::new(
         &wire.name,
         wire.semantic_graph
@@ -310,7 +311,7 @@ pub(super) fn validate<Body>(
         let a=&wire.source_map[a];let b=&wire.source_map[b];
         Ok(walk::cmp_ids(&a.node_id,&b.node_id,Locus::Root,cost)?.then(a.role.cmp(&b.role)).then(a.ordinal.cmp(&b.ordinal)))
     })?;
-    let roots = match walk::roots(&graph, names(wire), &mut cost) {
+    let roots = match walk::roots(&graph, names(wire), &mut cost,None) {
         Ok(roots) => roots,
         Err(RootsError::Budget(error)) => return Err(error),
         Err(RootsError::Cycle(at)) => return Err(cycle(cost.meter, at)),
@@ -327,7 +328,14 @@ pub(super) fn validate<Body>(
         let owner = graph.find(&row.root.declaration, &mut cost)?;
         let valid_owner = owner.is_some_and(|owner| supported(graph.nodes[owner].kind))
             && row.root.declaration.package.as_ref() == wire.name.as_ref();
-        if !valid_owner {
+        let mut standalone=true;
+        if owner.is_some_and(|at|graph.nodes[at].kind==CheckedNodeKind::Temporal(TemporalForm::TemporalClause)) {
+            standalone=false;
+            for name in wire.temporal_clause_names.iter().flatten() {
+                if walk::cmp_ids(&name.declaration,&row.root.declaration,Locus::Row(row_index),&mut cost)?==Ordering::Equal {standalone=true;break;}
+            }
+        }
+        if !valid_owner || !standalone {
             return Err(invalid(
                 cost.meter,
                 row_index,

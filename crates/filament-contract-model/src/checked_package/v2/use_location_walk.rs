@@ -60,23 +60,22 @@ pub(super) fn id_cost<C: Charge>(
     at: CheckedUseLocationLocus,
     cost: &mut C,
 ) -> Result<(), C::Error> {
-    cost.work(at, 1)?;
-    cost.work(at, count(id.package.len()))?;
-    for part in &id.path {
-        cost.work(at, 1)?;
-        use crate::checked_package::shared::CheckedNodePathSegment;
-        match part {
-            CheckedNodePathSegment::Name(text) => cost.work(at, count(text.len()))?,
-            CheckedNodePathSegment::Dependency { package, .. } => {
-                cost.work(at, count(package.len()))?
+    let mut pending=Vec::new();
+    let mut next=Some(id);
+    while let Some(id)=next {
+        cost.work(at,1)?;
+        cost.work(at,count(id.package.len()))?;
+        for part in &id.path {
+            cost.work(at,1)?;
+            use crate::checked_package::shared::CheckedNodePathSegment;
+            match part {
+                CheckedNodePathSegment::Name(text)=>cost.work(at,count(text.len()))?,
+                CheckedNodePathSegment::Dependency {package,..}=>cost.work(at,count(package.len()))?,
+                CheckedNodePathSegment::Node(child)=>push(&mut pending,child.as_ref(),at,cost)?,
+                CheckedNodePathSegment::Index(_)|CheckedNodePathSegment::Operand(_)=>{},
             }
-            // Wire IDs are flat; caller-provided structural IDs retain their
-            // native iterative comparison. Their shared subtrees are prepaid
-            // when compared below through their canonical wire root lookup.
-            CheckedNodePathSegment::Node(_)
-            | CheckedNodePathSegment::Index(_)
-            | CheckedNodePathSegment::Operand(_) => {}
         }
+        next=pending.pop();
     }
     Ok(())
 }
@@ -87,9 +86,11 @@ pub(super) fn cmp_ids<C: Charge>(
     at: CheckedUseLocationLocus,
     cost: &mut C,
 ) -> Result<Ordering, C::Error> {
+    cost.work(at,1)?;
+    if std::ptr::eq(a,b) {return Ok(Ordering::Equal);}
     id_cost(a, at, cost)?;
     id_cost(b, at, cost)?;
-    Ok(a.cmp(b))
+    a.cmp_growing(b, &mut |bytes|cost.storage(at,bytes))
 }
 
 pub(super) struct Node<'a> {
@@ -429,10 +430,14 @@ pub(super) fn roots<'a, C: Charge>(
     graph: &Graph<'a>,
     names: impl Iterator<Item = (&'a CheckedNodeId, u64, &'a CheckedSourceRegion)>,
     cost: &mut C,
+    wanted: Option<&CheckedUseLocationRoot>,
 ) -> Result<Vec<Root<'a>>, RootsError<C::Error>> {
     let mut roots = Vec::new();
     for (declaration, occurrence, region) in names {
         cost.work(CheckedUseLocationLocus::Root, 1)?;
+        if let Some(wanted)=wanted {
+            if occurrence!=wanted.occurrence || cmp_ids(declaration,&wanted.declaration,CheckedUseLocationLocus::Root,cost)?!=Ordering::Equal {continue;}
+        }
         let Some(position) = graph.find(declaration, cost)? else {
             continue;
         };
@@ -583,6 +588,7 @@ pub(super) fn roots<'a, C: Charge>(
                 }
             }
         }
+        if selected(&roots,wanted,cost)? {return Ok(roots);}
         if let Some(start) = formula {
             push(
                 &mut roots,
@@ -598,6 +604,7 @@ pub(super) fn roots<'a, C: Charge>(
                 CheckedUseLocationLocus::Root,
                 cost,
             )?;
+            if selected(&roots[roots.len()-1..],wanted,cost)? {return Ok(roots);}
             let mut walk = Walk::new(graph, start, Mode::Formula, cost)?;
             let mut ordinal = 0;
             loop {
@@ -606,6 +613,7 @@ pub(super) fn roots<'a, C: Charge>(
                     Step::Cycle(at) => return Err(RootsError::Cycle(at)),
                     Step::Node(at) => at,
                 };
+                let before=roots.len();
                 let term = graph.nodes[position].term;
                 if operation(term, "filament.op.temporal.holds", cost)? {
                     if let Some(start) = arguments(term).first() {
@@ -673,6 +681,7 @@ pub(super) fn roots<'a, C: Charge>(
                         }
                     }
                 }
+                if selected(&roots[before..],wanted,cost)? {return Ok(roots);}
                 ordinal += 1;
             }
         }
@@ -701,4 +710,10 @@ pub(super) fn sort_indices<C:Charge>(len:usize,cost:&mut C,mut compare:impl FnMu
         std::mem::swap(&mut order,&mut buffer);width=width.saturating_mul(2);
     }
     Ok(order)
+}
+
+fn selected<C:Charge>(roots:&[Root<'_>],wanted:Option<&CheckedUseLocationRoot>,cost:&mut C)->Result<bool,C::Error> {
+    let Some(wanted)=wanted else {return Ok(false)};
+    for root in roots {if root.matches(wanted,cost)? {return Ok(true);}}
+    Ok(false)
 }

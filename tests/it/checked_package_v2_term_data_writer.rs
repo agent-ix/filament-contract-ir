@@ -329,3 +329,18 @@ fn non_empty_typed_body_locations_round_trip_through_the_writer() {
         .expect("the written sidecar decodes");
     assert_eq!(read_back, sidecar);
 }
+
+/// The shared typed sidecar writes the exact occurrence/region associations,
+/// and the public strict reader admits the written package without re-selection.
+#[trace("TC-495", "FR-038-AC-656", "FR-038-AC-657")]
+#[test]
+fn typed_use_location_rows_round_trip_through_the_package_writer() {
+    let package=crate::checked_package_v2_use_locations::repeated_formula();
+    let sidecar:CheckedTermDataV2=serde_json::from_value(package["checked_term_data"].clone()).unwrap();
+    let bytes=encode(&package,Some(&sidecar),Limits::new(u64::MAX)).unwrap();
+    let written:Value=serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(written["checked_term_data"]["use_locations"],package["checked_term_data"]["use_locations"]);
+    let result=filament_contract_model::CheckedPackageV2::read(&bytes,filament_contract_model::CheckedPackageReadLimits::bounded(),&crate::support::checked_package::evidence_for(&package));
+    let filament_contract_model::CheckedPackageV2ReadResult::Admitted(admitted)=result else {panic!("typed package must read back: {result:?}")};
+    assert_eq!(admitted.checked_term_data().unwrap().use_locations,sidecar.use_locations);
+}
