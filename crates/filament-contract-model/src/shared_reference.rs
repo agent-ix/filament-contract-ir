@@ -71,8 +71,10 @@ struct ArtifactRefWire {
     authority: String,
     identity: String,
     wire: WireRef,
+    #[serde(default)]
     language: RequiredOption<LanguageRef>,
     #[serde(rename = "semanticProfile")]
+    #[serde(default)]
     semantic_profile: RequiredOption<SemanticProfileRef>,
     #[serde(
         rename = "requiredFeatures",
@@ -81,24 +83,33 @@ struct ArtifactRefWire {
     required_features: BTreeSet<String>,
 }
 
-impl From<ArtifactRefWire> for ArtifactRef {
-    fn from(value: ArtifactRefWire) -> Self {
-        Self {
+impl TryFrom<ArtifactRefWire> for ArtifactRef {
+    type Error = &'static str;
+
+    fn try_from(value: ArtifactRefWire) -> Result<Self, Self::Error> {
+        Ok(Self {
             ref_version: value.ref_version,
             kind: value.kind,
             authority: value.authority,
             identity: value.identity,
             wire: value.wire,
-            language: value.language.0,
-            semantic_profile: value.semantic_profile.0,
+            language: value
+                .language
+                .into_option()
+                .ok_or("missing language member")?,
+            semantic_profile: value
+                .semantic_profile
+                .into_option()
+                .ok_or("missing semanticProfile member")?,
             required_features: value.required_features,
-        }
+        })
     }
 }
 
 impl<'de> Deserialize<'de> for ArtifactRef {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        ArtifactRefWire::deserialize(deserializer).map(Into::into)
+        let wire = ArtifactRefWire::deserialize(deserializer)?;
+        Self::try_from(wire).map_err(serde::de::Error::custom)
     }
 }
 
@@ -123,8 +134,10 @@ pub struct SemanticRef {
 #[serde(deny_unknown_fields)]
 struct SemanticRefWire {
     artifact: ArtifactRef,
+    #[serde(default)]
     language: RequiredOption<LanguageRef>,
     #[serde(rename = "semanticProfile")]
+    #[serde(default)]
     semantic_profile: RequiredOption<SemanticProfileRef>,
     #[serde(
         rename = "requiredFeatures",
@@ -137,9 +150,17 @@ impl TryFrom<SemanticRefWire> for SemanticRef {
     type Error = &'static str;
 
     fn try_from(value: SemanticRefWire) -> Result<Self, Self::Error> {
+        let language = value
+            .language
+            .into_option()
+            .ok_or("missing language member")?;
+        let semantic_profile = value
+            .semantic_profile
+            .into_option()
+            .ok_or("missing semanticProfile member")?;
         let projected = Self::from_artifact(value.artifact)?;
-        if projected.language != value.language.0
-            || projected.semantic_profile != value.semantic_profile.0
+        if projected.language != language
+            || projected.semantic_profile != semantic_profile
             || projected.required_features != value.required_features
         {
             return Err("SemanticRef metadata must exactly match its ArtifactRef");
@@ -148,11 +169,29 @@ impl TryFrom<SemanticRefWire> for SemanticRef {
     }
 }
 
-struct RequiredOption<T>(Option<T>);
+enum RequiredOption<T> {
+    Missing,
+    Present(Option<T>),
+}
+
+impl<T> Default for RequiredOption<T> {
+    fn default() -> Self {
+        Self::Missing
+    }
+}
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for RequiredOption<T> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Option::<T>::deserialize(deserializer).map(Self)
+        Option::<T>::deserialize(deserializer).map(Self::Present)
+    }
+}
+
+impl<T> RequiredOption<T> {
+    fn into_option(self) -> Option<Option<T>> {
+        match self {
+            Self::Missing => None,
+            Self::Present(value) => Some(value),
+        }
     }
 }
 
