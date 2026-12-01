@@ -52,7 +52,10 @@ fn artifact_reference_round_trips_closed_shape() {
         reference
     );
     let mut missing_member: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
-    missing_member["value"].as_object_mut().unwrap().remove("language");
+    missing_member["value"]
+        .as_object_mut()
+        .unwrap()
+        .remove("language");
     let missing_member = serde_json::to_vec(&missing_member).unwrap();
     assert_eq!(
         read_shared_reference(
