@@ -36,6 +36,7 @@ pub enum CheckedUseLocationReadError {
 /// A factory failure together with the work successfully paid before it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("{error}")]
+#[implements("FR-038-AC-660")]
 pub struct CheckedUseLocationSetupError {
     /// The original setup error, including attempted work and locus on exhaustion.
     #[source]
@@ -60,6 +61,7 @@ struct Allowance {
 impl Charge for Allowance {
     type Error = CheckedUseLocationReadError;
     #[implements("FR-038-AC-659")]
+    #[implements("FR-038-AC-660")]
     fn work(&mut self, locus: Locus, amount: u64) -> Result<(), Self::Error> {
         let consumed = self.consumed.saturating_add(amount);
         if consumed > self.limit {
@@ -98,6 +100,7 @@ impl CheckedPackageV2 {
     /// cursor. Dropping it cancels reconstruction without changing the package.
     #[implements("FR-038-AC-657")]
     #[implements("FR-038-AC-659")]
+    #[implements("FR-038-AC-660")]
     pub fn use_locations(
         &self,
         root: &CheckedUseLocationRoot,
@@ -112,6 +115,9 @@ impl CheckedPackageV2 {
     /// The failure's `consumed_work` comes from the same allowance used by the
     /// successful cursor. It excludes a denied operation in full, while the
     /// original error retains its attempted cumulative work and unpaid locus.
+    #[implements("FR-038-AC-657")]
+    #[implements("FR-038-AC-659")]
+    #[implements("FR-038-AC-660")]
     pub fn use_locations_with_work(
         &self,
         root: &CheckedUseLocationRoot,
@@ -215,6 +221,7 @@ impl CheckedPackageV2 {
 impl CheckedUseLocations<'_> {
     /// Work consumed by setup and all successfully prepaid cursor steps.
     #[implements("FR-038-AC-659")]
+    #[implements("FR-038-AC-660")]
     pub fn consumed_work(&self) -> u64 {
         self.allowance.consumed
     }
