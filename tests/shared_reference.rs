@@ -46,8 +46,21 @@ fn semantic_reference_retains_whole_artifact() {
     let SharedReference::Semantic(value) = read_shared_reference(input, &features).unwrap() else {
         panic!("semantic envelope")
     };
-    assert_eq!(value.artifact(), &artifact());
+    let source = ArtifactRef {
+        authority: "a".into(),
+        identity: "i".into(),
+        ..artifact()
+    };
+    assert_eq!(value.artifact(), &source);
     assert_eq!(value.required_features(), &features);
+    let projection = SemanticRef::from_artifact(
+        source,
+        value.language().cloned(),
+        value.semantic_profile().cloned(),
+        features,
+    )
+    .unwrap();
+    assert_eq!(projection, value);
 }
 
 #[test]
