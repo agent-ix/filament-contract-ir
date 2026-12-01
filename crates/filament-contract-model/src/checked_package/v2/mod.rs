@@ -2577,37 +2577,21 @@ impl CheckedPackageV2 {
     /// The structural key of a node-held ID written in the node at graph
     /// `holder`, as `graph()` shows it: each operand slot is read through the
     /// holder's operand row, each index segment against the graph. `None` when
-    /// a slot or index names no node.
+    /// a slot or index names no node, or `holder` is past the graph.
+    ///
+    /// This is [`resolve_held_id`] with [`HeldIn::NodeKey`] over the holder's
+    /// operand row and the structural keys; a dependency position is kept.
+    #[implements("FR-038-AC-661")]
     pub fn resolve_node_held(&self, holder: usize, id: &CheckedNodeId) -> Option<CheckedNodeId> {
         let row = self.wire.semantic_graph.operand_rows.get(holder)?;
-        let mut path = Vec::with_capacity(id.path.len());
-        for segment in &id.path {
-            path.push(match segment {
-                CheckedNodePathSegment::Operand(slot) => {
-                    let entry = row.get(usize::try_from(*slot).ok()?)?;
-                    match entry {
-                        CheckedOperandEntry::Node(index) => CheckedNodePathSegment::Node(
-                            Arc::clone(self.structural_keys.get(usize::try_from(*index).ok()?)?),
-                        ),
-                        CheckedOperandEntry::Dependency(operand) => {
-                            CheckedNodePathSegment::Dependency {
-                                package: operand.package.clone(),
-                                node: operand.node,
-                            }
-                        }
-                    }
-                }
-                CheckedNodePathSegment::Index(index) => CheckedNodePathSegment::Node(Arc::clone(
-                    self.structural_keys.get(usize::try_from(*index).ok()?)?,
-                )),
-                other => other.clone(),
-            });
-        }
-        Some(CheckedNodeId {
-            package: id.package.clone(),
-            path,
-            ordinal: id.ordinal,
-        })
+        resolve_held_id(
+            id,
+            HeldIn::NodeKey {
+                row,
+                keys: &self.structural_keys,
+            },
+        )
+        .ok()
     }
 
     /// Resolve an ID written by this package against this package's graph.

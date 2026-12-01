@@ -742,25 +742,41 @@ pub enum HeldIn<'a> {
         /// The resolved key of each node of the holding document's graph.
         keys: &'a [Arc<CheckedNodeId>],
     },
+    /// A node-held id read to its structural key in the form
+    /// `CheckedPackageV2::graph` and `resolved_graph` show it: operands are
+    /// slots of `row` or index segments, both naming `keys`, and a dependency
+    /// position is kept as its dependency segment.
+    NodeKey {
+        /// The holding node's operand row.
+        row: &'a [CheckedOperandEntry],
+        /// The resolved key of each node of the holding document's graph.
+        keys: &'a [Arc<CheckedNodeId>],
+    },
 }
 
 impl<'a> HeldIn<'a> {
     fn keys(self) -> &'a [Arc<CheckedNodeId>] {
         match self {
             Self::Structural => &[],
-            Self::Document { keys } | Self::Node { keys, .. } => keys,
+            Self::Document { keys } | Self::Node { keys, .. } | Self::NodeKey { keys, .. } => keys,
         }
     }
 
     fn row(self) -> Option<&'a [CheckedOperandEntry]> {
         match self {
-            Self::Node { row, .. } => Some(row),
+            Self::Node { row, .. } | Self::NodeKey { row, .. } => Some(row),
             Self::Structural | Self::Document { .. } => None,
         }
     }
 
-    fn is_document(self) -> bool {
-        matches!(self, Self::Document { .. })
+    /// Whether an index segment is held here.
+    fn holds_index(self) -> bool {
+        matches!(self, Self::Document { .. } | Self::NodeKey { .. })
+    }
+
+    /// Whether a dependency position is kept rather than refused.
+    fn keeps_foreign(self) -> bool {
+        matches!(self, Self::NodeKey { .. })
     }
 }
 
@@ -834,8 +850,9 @@ enum SegmentRefusal {
 }
 
 /// Rebuilds `id` with every operand resolved to the node segment naming its
-/// key. With `keep_foreign` a dependency position stays as written, the
-/// resolved form of a foreign operand; without it the position is refused.
+/// key. With `keep_foreign` a dependency position, written or named by a row
+/// entry, becomes its dependency segment, the resolved form of a foreign
+/// operand; without it the position is refused.
 fn rebuild_held_id(
     id: &CheckedNodeId,
     held: HeldIn<'_>,
@@ -844,7 +861,7 @@ fn rebuild_held_id(
     let keys = held.keys();
     let mut path = Vec::with_capacity(id.path.len());
     for (slot, segment) in id.path.iter().enumerate() {
-        let resolved = match held_segment(segment, held.row(), held.is_document()) {
+        let resolved = match held_segment(segment, held.row(), held.holds_index()) {
             Ok(Held::Name(name)) => CheckedNodePathSegment::Name(Arc::clone(name)),
             Ok(Held::Node(node)) => CheckedNodePathSegment::Node(Arc::clone(node)),
             Ok(Held::Graph(index)) => {
@@ -855,7 +872,12 @@ fn rebuild_held_id(
                     key.ok_or(HeldIdRefusal::OutOfRange { slot })?,
                 ))
             }
-            Ok(Held::Foreign(..)) if keep_foreign => segment.clone(),
+            Ok(Held::Foreign(package, node)) if keep_foreign => {
+                CheckedNodePathSegment::Dependency {
+                    package: Arc::clone(package),
+                    node,
+                }
+            }
             Ok(Held::Foreign(package, node)) => {
                 return Err(HeldIdRefusal::Foreign {
                     package: Arc::clone(package),
@@ -875,15 +897,17 @@ fn rebuild_held_id(
 }
 
 /// Resolves the operand segments of `id`, held as `held` says, against the
-/// holder's graph keys. The result holds only name and node segments; the
-/// resolved operands share `keys`. A dependency position, written or named by
-/// a row entry, is a [`HeldIdRefusal::Foreign`]: it needs the dependency's graph.
-#[implements("FR-038-AC-654")]
+/// holder's graph keys; the resolved operands share `keys`. A dependency
+/// position, written or named by a row entry, is a [`HeldIdRefusal::Foreign`]
+/// (it needs the dependency's graph) except in [`HeldIn::NodeKey`], which keeps
+/// it as its dependency segment. Otherwise the result holds only name and node
+/// segments.
+#[implements("FR-038-AC-654", "FR-038-AC-661")]
 pub fn resolve_held_id(
     id: &CheckedNodeId,
     held: HeldIn<'_>,
 ) -> Result<CheckedNodeId, HeldIdRefusal> {
-    rebuild_held_id(id, held, false)
+    rebuild_held_id(id, held, held.keeps_foreign())
 }
 
 /// `resolve_id` with the copy's blocks (path, package, names) charged first.
@@ -2480,5 +2504,118 @@ mod held_id_tests {
             resolve_held_id(&long, HeldIn::Document { keys: &keys }),
             Err(HeldIdRefusal::OutOfRange { slot: 2 })
         );
+    }
+
+    /// The body `CheckedPackageV2::resolve_node_held` had before it called
+    /// the one resolver, over its operand row and structural keys.
+    fn node_held_oracle(
+        row: &[CheckedOperandEntry],
+        keys: &[Arc<CheckedNodeId>],
+        id: &CheckedNodeId,
+    ) -> Option<CheckedNodeId> {
+        let mut path = Vec::with_capacity(id.path.len());
+        for segment in &id.path {
+            path.push(match segment {
+                CheckedNodePathSegment::Operand(slot) => {
+                    let entry = row.get(usize::try_from(*slot).ok()?)?;
+                    match entry {
+                        CheckedOperandEntry::Node(index) => CheckedNodePathSegment::Node(
+                            Arc::clone(keys.get(usize::try_from(*index).ok()?)?),
+                        ),
+                        CheckedOperandEntry::Dependency(operand) => {
+                            CheckedNodePathSegment::Dependency {
+                                package: operand.package.clone(),
+                                node: operand.node,
+                            }
+                        }
+                    }
+                }
+                CheckedNodePathSegment::Index(index) => CheckedNodePathSegment::Node(Arc::clone(
+                    keys.get(usize::try_from(*index).ok()?)?,
+                )),
+                other => other.clone(),
+            });
+        }
+        Some(CheckedNodeId {
+            package: id.package.clone(),
+            path,
+            ordinal: id.ordinal,
+        })
+    }
+
+    #[test]
+    #[trace("FR-038-AC-661")]
+    fn the_node_key_holder_returns_what_resolve_node_held_returned() {
+        let keys = keys();
+        let row = row();
+        let dependency = CheckedNodePathSegment::Dependency {
+            package: "lib".into(),
+            node: 7,
+        };
+        let node = CheckedNodePathSegment::Node(Arc::clone(&keys[0]));
+        let rows: Vec<(Vec<CheckedNodePathSegment>, Result<(), HeldIdRefusal>)> = vec![
+            (vec![name()], Ok(())),
+            (vec![name(), node.clone()], Ok(())),
+            (vec![name(), dependency.clone()], Ok(())),
+            (vec![name(), CheckedNodePathSegment::Operand(0)], Ok(())),
+            (vec![name(), CheckedNodePathSegment::Operand(1)], Ok(())),
+            (vec![name(), CheckedNodePathSegment::Index(1)], Ok(())),
+            (
+                vec![
+                    name(),
+                    CheckedNodePathSegment::Index(0),
+                    CheckedNodePathSegment::Operand(1),
+                    dependency,
+                    node,
+                ],
+                Ok(()),
+            ),
+            (
+                vec![name(), CheckedNodePathSegment::Operand(3)],
+                Err(HeldIdRefusal::OutOfRange { slot: 1 }),
+            ),
+            (
+                vec![name(), CheckedNodePathSegment::Operand(2)],
+                Err(HeldIdRefusal::OutOfRange { slot: 1 }),
+            ),
+            (
+                vec![name(), CheckedNodePathSegment::Index(2)],
+                Err(HeldIdRefusal::OutOfRange { slot: 1 }),
+            ),
+            (
+                vec![name(), name(), CheckedNodePathSegment::Operand(u64::MAX)],
+                Err(HeldIdRefusal::OutOfRange { slot: 2 }),
+            ),
+            (
+                vec![name(), CheckedNodePathSegment::Index(u64::MAX)],
+                Err(HeldIdRefusal::OutOfRange { slot: 1 }),
+            ),
+        ];
+        for (path, expected) in rows {
+            let id = id(path);
+            let held = HeldIn::NodeKey {
+                row: &row,
+                keys: &keys,
+            };
+            let out = resolve_held_id(&id, held);
+            assert_eq!(
+                out.clone().ok(),
+                node_held_oracle(&row, &keys, &id),
+                "{id:?}"
+            );
+            assert_eq!(out.map(|_| ()), expected, "{id:?}");
+        }
+        let out = resolve_held_id(
+            &id(vec![name(), CheckedNodePathSegment::Operand(0)]),
+            HeldIn::NodeKey {
+                row: &row,
+                keys: &keys,
+            },
+        )
+        .expect("operand");
+        let CheckedNodePathSegment::Node(held) = &out.path[1] else {
+            panic!("an operand resolves to a node segment");
+        };
+        assert!(Arc::ptr_eq(held, &keys[1]));
     }
 }

@@ -1401,6 +1401,80 @@ fn tc_474_a_composition_admits_foreign_clauses_named_by_dependency_positions() {
     assert!(matches!(reread, CheckedPackageV2ReadResult::Admitted(_)));
 }
 
+#[trace("TC-048", "FR-038-AC-661")]
+#[test]
+fn resolve_node_held_reads_the_holder_row_and_structural_keys() {
+    let (dependency, anchor) = derived_dependency();
+    let (package, position) = foreign_composition(&foreign_clause(DEPENDENCY, anchor));
+    let CheckedPackageV2ReadResult::Admitted(admitted) = read_with(&package, &dependency) else {
+        panic!("the composition with a foreign clause admits");
+    };
+    let row = &admitted.resolved_graph().operand_rows[position];
+    let foreign = CheckedNodePathSegment::Dependency {
+        package: DEPENDENCY.into(),
+        node: anchor,
+    };
+    let held = |path: Vec<CheckedNodePathSegment>| CheckedNodeId {
+        package: "local".into(),
+        path,
+        ordinal: 0,
+    };
+    let name = || CheckedNodePathSegment::Name("n".into());
+    let key = |index: usize| {
+        CheckedNodePathSegment::Node(std::sync::Arc::new(
+            admitted.structural_key_at(index).expect("key").clone(),
+        ))
+    };
+    // A plain id and a written dependency position are kept as written.
+    for path in [vec![name()], vec![name(), foreign.clone()]] {
+        assert_eq!(
+            admitted.resolve_node_held(position, &held(path.clone())),
+            Some(held(path))
+        );
+    }
+    // A slot whose row entry is a dependency position becomes that position.
+    let slot = row
+        .iter()
+        .position(|entry| matches!(entry, CheckedOperandEntry::Dependency(_)))
+        .expect("the row names the foreign clause");
+    let slot = u64::try_from(slot).expect("slot");
+    assert_eq!(
+        admitted.resolve_node_held(
+            position,
+            &held(vec![name(), CheckedNodePathSegment::Operand(slot)])
+        ),
+        Some(held(vec![name(), foreign]))
+    );
+    // An index segment becomes the structural key of that graph node.
+    assert_eq!(
+        admitted.resolve_node_held(
+            position,
+            &held(vec![name(), CheckedNodePathSegment::Index(0)])
+        ),
+        Some(held(vec![name(), key(0)]))
+    );
+    // A slot past the row, an index past the graph and a holder past the graph
+    // name no node.
+    let count = admitted.graph().node_count();
+    let past_row = u64::try_from(row.len()).expect("row length");
+    let past_graph = u64::try_from(count).expect("node count");
+    assert_eq!(
+        admitted.resolve_node_held(
+            position,
+            &held(vec![name(), CheckedNodePathSegment::Operand(past_row)])
+        ),
+        None
+    );
+    assert_eq!(
+        admitted.resolve_node_held(
+            position,
+            &held(vec![name(), CheckedNodePathSegment::Index(past_graph)])
+        ),
+        None
+    );
+    assert_eq!(admitted.resolve_node_held(count, &held(vec![name()])), None);
+}
+
 #[trace("TC-474", "FR-038-AC-540")]
 #[test]
 fn tc_474_a_dependency_position_naming_no_dependency_node_is_malformed() {
