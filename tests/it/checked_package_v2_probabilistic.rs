@@ -8,12 +8,14 @@
 //! package, whose `Account` object type is the declaring model.
 
 use crate::support::checked_package::{
-    canonical, evidence_with_document, family_key, family_model_document, model_owner, node_id,
-    nominal_fixture_members, nominal_package, refresh_identity, v2_all_families,
+    canonical, domain_package_document, evidence_with_document, family_key, family_model_document,
+    model_owner, node_id, nominal_fixture_members, nominal_package, refresh_identity, select_model,
+    selected_model_identities, v2_all_families, COMPLETE_VALUE_FEATURE,
 };
 use filament_contract_model::{
-    CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult,
+    CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusal,
+    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
+    CheckedPackageV2ReadResult,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -1255,10 +1257,73 @@ fn workload_of(model: &str, rows: &[(&str, &str)]) -> Value {
     )
 }
 
+fn selected_root_workload(rows: &[(&str, &str)]) -> Value {
+    let declaring = |name: &str| id(&["model", "object_type", &format!("ix://{PACKAGE}/{name}")]);
+    with(
+        vec![
+            binding("model", reference(id(&["model", "model_root"]))),
+            binding("name", text("AllOperations")),
+        ],
+        vec![binding(
+            "weights",
+            aggregate(
+                rows.iter()
+                    .map(|(owner, operation)| {
+                        aggregate(vec![
+                            binding("declaring", reference(declaring(owner))),
+                            binding("operation", text(operation)),
+                            binding("weight", rational("1")),
+                        ])
+                    })
+                    .collect(),
+            ),
+        )],
+    )
+}
+
+fn add_selected_test_type(document: &mut Value, name: &str, operations: &[&str]) {
+    let operations: Vec<_> = operations
+        .iter()
+        .map(|operation| {
+            json!({
+                "identity": format!("ix://{PACKAGE}/{name}/{operation}"),
+                "params": [],
+            })
+        })
+        .collect();
+    document["types"]
+        .as_array_mut()
+        .expect("types")
+        .push(json!({
+            "identity": format!("ix://{PACKAGE}/{name}"), "displayName": name,
+            "kind": {"module": PACKAGE, "name": "entity"},
+            "roles": [], "constraints": [], "extensions": [], "unknownPolicy": "reject",
+            "supertypes": [], "fields": [], "relationships": [],
+            "operations": operations,
+        }));
+}
+
+fn replace_identity_text(value: &mut Value, from: &str, to: &str) {
+    match value {
+        Value::String(text) => *text = text.replace(from, to),
+        Value::Array(items) => {
+            for item in items {
+                replace_identity_text(item, from, to);
+            }
+        }
+        Value::Object(members) => {
+            for member in members.values_mut() {
+                replace_identity_text(member, from, to);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
 /// FR-369-AC-15: a workload covers the model's own and inherited operations,
 /// through supertypes of supertypes; an omitted own operation, an omitted
 /// inherited one and an operation of an unrelated model each refuse.
-#[trace("TC-476", "FR-369-AC-15")]
+#[trace("TC-476", "FR-369-AC-15", "FR-369-AC-17")]
 #[test]
 fn the_public_reader_checks_own_and_transitively_inherited_operations() {
     let whole = [("Base", "ping"), ("Leaf", "run"), ("Mid", "pong")];
@@ -1297,6 +1362,247 @@ fn the_public_reader_checks_own_and_transitively_inherited_operations() {
             |_| {},
         ),
         &format!("{rows}/1/members/0/value/target"),
+    );
+}
+
+/// FSpec FR-640-AC-15: a model-root workload covers every operation in the
+/// selected package, including equal names on unrelated object types.
+#[trace("TC-476", "FR-369-AC-15", "FR-369-AC-17")]
+#[test]
+fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
+    let mut selected_document = document();
+    add_selected_test_type(&mut selected_document, "A", &["step"]);
+    add_selected_test_type(&mut selected_document, "B", &["step"]);
+
+    let rows = [
+        ("A", "step"),
+        ("Account", "deposit"),
+        ("Account", "withdraw"),
+        ("B", "step"),
+        ("Base", "ping"),
+        ("Leaf", "run"),
+        ("Mid", "ping"),
+        ("Mid", "pong"),
+    ];
+    let value = assemble_models(
+        0,
+        &["A", "B"],
+        vec![(
+            probabilistic("rooted", "workload", selected_root_workload(&rows)),
+            "declaration",
+        )],
+    );
+    let evidence = evidence_with_document(&value, PACKAGE, &selected_document);
+    let read = CheckedPackageV2::read(
+        &canonical(&value),
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+    );
+    let CheckedPackageV2ReadResult::Admitted(package) = read else {
+        panic!("expected model-root workload admission, read {read:?}");
+    };
+    let root: filament_contract_model::CheckedNodeId =
+        serde_json::from_value(id(&["model", "model_root"])).expect("selected root id");
+    let workloads = package.workloads(&root);
+    assert_eq!(workloads.len(), 1);
+    assert_eq!(workloads[0].name, "AllOperations");
+    assert_eq!(workloads[0].weights.len(), rows.len());
+    let repeated_name_rows: Vec<_> = workloads[0]
+        .weights
+        .iter()
+        .filter(|row| row.operation == "step")
+        .collect();
+    assert_eq!(repeated_name_rows.len(), 2);
+    assert_ne!(
+        repeated_name_rows[0].declaring,
+        repeated_name_rows[1].declaring
+    );
+
+    let mut missing = value.clone();
+    missing["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .iter_mut()
+        .find(|node| node["semantic_form"] == "workload")
+        .expect("workload")["body"]["members"][2]["value"]["members"]
+        .as_array_mut()
+        .expect("weight rows")
+        .pop();
+    refresh_identity(&mut missing);
+    let missing_evidence = evidence_with_document(&missing, PACKAGE, &selected_document);
+    let refusal = match CheckedPackageV2::read(
+        &canonical(&missing),
+        CheckedPackageReadLimits::bounded(),
+        &missing_evidence,
+    ) {
+        CheckedPackageV2ReadResult::Refused(refusal) => refusal,
+        other => panic!("a missing selected-package operation is refused: {other:?}"),
+    };
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::InvalidValue)
+    );
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some(format!("{}/body/members/2/value/members", location(&missing, "")).as_str()),
+        "omitted selected-package operation is located at the weight collection"
+    );
+
+    let mut foreign = value.clone();
+    const FOREIGN: &str = "test/foreign-workload";
+    let foreign_type = format!("ix://{FOREIGN}/Account");
+    let foreign_operation = "deposit";
+    let foreign_node_id = json!({
+        "package": FOREIGN,
+        "path": ["model", "object_type", foreign_type],
+        "ordinal": 0,
+    });
+    let mut declaration = plain_node(
+        &["foreign"],
+        "model",
+        "object_type",
+        foreign_node_id.clone(),
+        aggregate(vec![]),
+    );
+    declaration["node_id"] = foreign_node_id.clone();
+    declaration["owner"] = model_owner(FOREIGN, &foreign_type);
+    append(&mut foreign, declaration, "generated");
+    select_model(&mut foreign, FOREIGN);
+    let workload_node = foreign["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .iter_mut()
+        .find(|node| node["semantic_form"] == "workload")
+        .expect("workload");
+    workload_node["body"]["members"][2]["value"]["members"][3]["members"][0]["value"]["target"] =
+        foreign_node_id.clone();
+    workload_node["body"]["members"][2]["value"]["members"][3]["members"][1]["value"]["value"] =
+        json!(foreign_operation);
+    let mut dependencies = Vec::new();
+    collect_references(&workload_node["body"], &mut dependencies);
+    dependencies.sort_by_key(Value::to_string);
+    dependencies.dedup();
+    workload_node["dependencies"] = json!(dependencies);
+    refresh_identity(&mut foreign);
+    let mut foreign_document = family_model_document();
+    replace_identity_text(&mut foreign_document, PACKAGE, FOREIGN);
+    let mut foreign_evidence = CheckedPackageEvidence::new();
+    for identity in selected_model_identities(&foreign) {
+        let document = match identity.as_str() {
+            PACKAGE => selected_document.clone(),
+            FOREIGN => foreign_document.clone(),
+            _ => domain_package_document(&identity, "1", Vec::new()),
+        };
+        foreign_evidence
+            .insert_domain_package_document(identity, canonical(&document))
+            .expect("selected document agrees with its root");
+    }
+    foreign_evidence.support_feature(COMPLETE_VALUE_FEATURE);
+    let refusal = match CheckedPackageV2::read(
+        &canonical(&foreign),
+        CheckedPackageReadLimits::bounded(),
+        &foreign_evidence,
+    ) {
+        CheckedPackageV2ReadResult::Refused(refusal) => refusal,
+        other => panic!("a foreign selected-package operation is refused: {other:?}"),
+    };
+    assert_eq!(
+        refusal.code,
+        CheckedPackageRefusalCode::InvalidPackage,
+        "foreign selected declaration refusal: {refusal:?}"
+    );
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::InvalidValue)
+    );
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some(
+            format!(
+                "{}/body/members/2/value/members/3/members/0/value/target",
+                location(&foreign, "")
+            )
+            .as_str()
+        ),
+        "a foreign selected-package declaration is located at the declaring target"
+    );
+
+    let long_name = "step-with-a-longer-caller-name";
+    let mut longer = value.clone();
+    let longer_workload = longer["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .iter_mut()
+        .find(|node| node["semantic_form"] == "workload")
+        .expect("workload");
+    longer_workload["body"]["members"][2]["value"]["members"][0]["members"][1]["value"]["value"] =
+        json!(long_name);
+    let mut longer_document = selected_document.clone();
+    let a_type = longer_document["types"]
+        .as_array_mut()
+        .expect("types")
+        .iter_mut()
+        .find(|ty| ty["identity"] == format!("ix://{PACKAGE}/A"))
+        .expect("A type");
+    a_type["operations"][0]["identity"] = json!(format!("ix://{PACKAGE}/A/{long_name}"));
+    refresh_identity(&mut longer);
+    let longer_evidence = evidence_with_document(&longer, PACKAGE, &longer_document);
+    let baseline_work = least_work_with_evidence(&value, &evidence);
+    let longer_work = least_work_with_evidence(&longer, &longer_evidence);
+    assert!(
+        longer_work >= baseline_work + (long_name.len() - "step".len()) as u64,
+        "caller operation-name bytes are charged: {baseline_work} then {longer_work}"
+    );
+    let mut cutoff = CheckedPackageReadLimits::bounded();
+    cutoff.work = longer_work - 1;
+    assert!(matches!(
+        CheckedPackageV2::read(&canonical(&longer), cutoff, &longer_evidence),
+        CheckedPackageV2ReadResult::Incomplete(_)
+    ));
+    assert_selected_root_workload_charges_selected_declarations();
+}
+
+fn assert_selected_root_workload_charges_selected_declarations() {
+    let workload_cost = |include_c: bool| {
+        let mut selected_document = document();
+        add_selected_test_type(&mut selected_document, "A", &["step"]);
+        add_selected_test_type(&mut selected_document, "B", &["step"]);
+        if include_c {
+            add_selected_test_type(&mut selected_document, "C", &[]);
+        }
+        let mut selected_types = vec!["A", "B"];
+        if include_c {
+            selected_types.push("C");
+        }
+        let mut rows = vec![
+            ("A", "step"),
+            ("Account", "deposit"),
+            ("Account", "withdraw"),
+            ("B", "step"),
+            ("Base", "ping"),
+        ];
+        rows.extend([("Leaf", "run"), ("Mid", "ping"), ("Mid", "pong")]);
+        let with = assemble_models(
+            0,
+            &selected_types,
+            vec![(
+                probabilistic("rooted", "workload", selected_root_workload(&rows)),
+                "declaration",
+            )],
+        );
+        let without = assemble_models(0, &selected_types, vec![]);
+        let with_evidence = evidence_with_document(&with, PACKAGE, &selected_document);
+        let without_evidence = evidence_with_document(&without, PACKAGE, &selected_document);
+        least_work_with_evidence(&with, &with_evidence)
+            - least_work_with_evidence(&without, &without_evidence)
+    };
+
+    let baseline = workload_cost(false);
+    let extra_declaration = workload_cost(true);
+    assert!(
+        extra_declaration > baseline,
+        "selected declaration scan grows work: {baseline} then {extra_declaration}"
     );
 }
 
@@ -1500,14 +1806,21 @@ fn the_public_reader_refuses_one_operation_name_declared_by_two_models() {
 
 /// The least work limit under which `value` reads to a verdict.
 fn least_work(value: &Value, chain: usize) -> u64 {
-    let bytes = canonical(value);
     let evidence = evidence_with_document(value, PACKAGE, &document_with(chain));
+    least_work_with_evidence(value, &evidence)
+}
+
+fn least_work_with_evidence(
+    value: &Value,
+    evidence: &filament_contract_model::CheckedPackageEvidence,
+) -> u64 {
+    let bytes = canonical(value);
     let (mut low, mut high) = (0_u64, 1_u64 << 40);
     while low < high {
         let middle = low + (high - low) / 2;
         let mut limits = CheckedPackageReadLimits::bounded();
         limits.work = middle;
-        match CheckedPackageV2::read(&bytes, limits, &evidence) {
+        match CheckedPackageV2::read(&bytes, limits, evidence) {
             CheckedPackageV2ReadResult::Incomplete(_) => low = middle + 1,
             _ => high = middle,
         }

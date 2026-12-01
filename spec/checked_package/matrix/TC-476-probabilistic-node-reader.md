@@ -54,7 +54,11 @@ repeats the delay cases).
     quantity in another unit and an integer; expect `invalid-value`
     (FR-369-AC-14).
 15. Cover a model's own and transitively inherited operations; omit its own,
-    omit an inherited one, and name a non-ancestor (FR-369-AC-15).
+    omit an inherited one, and name a non-ancestor. Also use a selected
+    package's `model_root` for a workload over unrelated object types, with
+    equal operation names on distinct owners; admit the all-and-only rows,
+    then omit one and name a declaration from another selected package
+    (FR-369-AC-15; FSpec FR-640-AC-15).
 16. Make a reward's function reach each of the six state-reading expressions, a
     `state` node, a `model` node and a parameter it does not list; expect
     `invalid-value`; admit a constant (FR-369-AC-16).

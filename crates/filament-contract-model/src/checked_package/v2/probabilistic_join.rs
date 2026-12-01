@@ -8,12 +8,13 @@
 //!
 //! Implements: FR-369 "Behavior" (join checks).
 
+use ix_trace_rs::implements;
 use unicode_normalization::{is_nfc, is_nfd, is_nfkc, is_nfkd};
 
 use super::model_fields::RetainedModels;
 use super::model_members::{
-    member_name, DeclarationForm, DomainModel, MemberType, NativeTypeRef, OperationDecl,
-    SelectedTypeRef, TypedSlot,
+    member_name, DeclarationForm, DomainModel, FieldBearingTypeDecl, MemberType, NativeTypeRef,
+    OperationDecl, SelectedTypeRef, TypedSlot,
 };
 use super::native_join_budget::PackageReadStage;
 use super::operation_effects::own_operation;
@@ -21,8 +22,8 @@ use super::source_object::is_source_declared_object_type;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     BoundedDomainForm, CheckedBindingNameKind, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner,
-    CheckedTerm, ExpressionForm, LiteralKind, ProbabilisticForm, RawCheckedPackageWireV2,
-    ScalarTypeForm, TimedModelForm, ValueForm, WorkMeter,
+    CheckedNodePathSegment, CheckedTerm, ExpressionForm, LiteralKind, ProbabilisticForm,
+    RawCheckedPackageWireV2, ScalarTypeForm, TimedModelForm, ValueForm, WorkMeter,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -163,6 +164,170 @@ fn visit(meter: &mut WorkMeter, holder: usize, at: Path<'static>) -> Result<(), 
         &Site::new(PackageReadStage::Graph, holder, FORM, at),
         1,
     )
+}
+
+/// Compares caller text in byte order, paying before each byte is inspected.
+fn same_caller_text(
+    meter: &mut WorkMeter,
+    holder: usize,
+    at: Path<'static>,
+    left: &str,
+    right: &str,
+) -> Result<bool, ValidationFailure> {
+    Ok(compare_caller_text(meter, holder, at, left, right)? == std::cmp::Ordering::Equal)
+}
+
+fn compare_caller_text(
+    meter: &mut WorkMeter,
+    holder: usize,
+    at: Path<'static>,
+    left: &str,
+    right: &str,
+) -> Result<std::cmp::Ordering, ValidationFailure> {
+    use std::cmp::Ordering;
+
+    for (left, right) in left.bytes().zip(right.bytes()) {
+        stage_storage::work(
+            meter,
+            &Site::new(PackageReadStage::Graph, holder, FORM, at),
+            1,
+        )?;
+        match left.cmp(&right) {
+            Ordering::Equal => {}
+            order => return Ok(order),
+        }
+    }
+    Ok(left.len().cmp(&right.len()))
+}
+
+fn compare_checked_node_id(
+    meter: &mut WorkMeter,
+    holder: usize,
+    at: Path<'static>,
+    left: &CheckedNodeId,
+    right: &CheckedNodeId,
+) -> Result<std::cmp::Ordering, ValidationFailure> {
+    use std::cmp::Ordering;
+
+    let package = compare_caller_text(meter, holder, at, &left.package, &right.package)?;
+    if package != Ordering::Equal {
+        return Ok(package);
+    }
+    for (left, right) in left.path.iter().zip(&right.path) {
+        let rank = |segment: &CheckedNodePathSegment| match segment {
+            CheckedNodePathSegment::Name(_) => 0,
+            CheckedNodePathSegment::Index(_) => 1,
+            CheckedNodePathSegment::Operand(_) => 2,
+            CheckedNodePathSegment::Dependency { .. } => 3,
+            CheckedNodePathSegment::Node(_) => 4,
+        };
+        let order = rank(left).cmp(&rank(right));
+        if order != Ordering::Equal {
+            return Ok(order);
+        }
+        let order = match (left, right) {
+            (CheckedNodePathSegment::Name(left), CheckedNodePathSegment::Name(right)) => {
+                compare_caller_text(meter, holder, at, left, right)?
+            }
+            (CheckedNodePathSegment::Index(left), CheckedNodePathSegment::Index(right))
+            | (CheckedNodePathSegment::Operand(left), CheckedNodePathSegment::Operand(right)) => {
+                left.cmp(right)
+            }
+            (
+                CheckedNodePathSegment::Dependency {
+                    package: left_package,
+                    node: left_node,
+                },
+                CheckedNodePathSegment::Dependency {
+                    package: right_package,
+                    node: right_node,
+                },
+            ) => compare_caller_text(meter, holder, at, left_package, right_package)?
+                .then_with(|| left_node.cmp(right_node)),
+            (CheckedNodePathSegment::Node(left), CheckedNodePathSegment::Node(right)) => {
+                if std::sync::Arc::ptr_eq(left, right) {
+                    Ordering::Equal
+                } else {
+                    compare_checked_node_id(meter, holder, at, left, right)?
+                }
+            }
+            _ => unreachable!("equal segment ranks have matching variants"),
+        };
+        if order != Ordering::Equal {
+            return Ok(order);
+        }
+    }
+    Ok(left
+        .path
+        .len()
+        .cmp(&right.path.len())
+        .then_with(|| left.ordinal.cmp(&right.ordinal)))
+}
+
+fn compare_workload_ordering_key(
+    meter: &mut WorkMeter,
+    holder: usize,
+    at: Path<'static>,
+    previous: (&CheckedNodeId, &str),
+    current: (&CheckedNodeId, &str),
+) -> Result<std::cmp::Ordering, ValidationFailure> {
+    let declaring = compare_checked_node_id(meter, holder, at, previous.0, current.0)?;
+    if declaring == std::cmp::Ordering::Equal {
+        compare_caller_text(meter, holder, at, previous.1, current.1)
+    } else {
+        Ok(declaring)
+    }
+}
+
+fn own_operation_metered<'a>(
+    declaration: &'a FieldBearingTypeDecl,
+    name: &str,
+    meter: &mut WorkMeter,
+    holder: usize,
+    at: Path<'static>,
+) -> Result<Option<&'a OperationDecl>, ValidationFailure> {
+    for operation in &declaration.operations {
+        if same_caller_text(meter, holder, at, member_name(&operation.identity), name)? {
+            return Ok(Some(operation));
+        }
+    }
+    Ok(None)
+}
+
+fn workload_names_contain(
+    names: &[&str],
+    name: &str,
+    meter: &mut WorkMeter,
+    holder: usize,
+    at: Path<'static>,
+) -> Result<bool, ValidationFailure> {
+    for previous in names {
+        if same_caller_text(meter, holder, at, previous, name)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[implements("FR-369-AC-17")]
+fn selected_operation_count(
+    declarations: impl IntoIterator<Item = Option<usize>>,
+    meter: &mut WorkMeter,
+    holder: usize,
+    declaration_at: Path<'static>,
+    weights_at: Path<'static>,
+) -> Result<usize, ValidationFailure> {
+    let mut expected = 0_usize;
+    for operation_count in declarations {
+        visit(meter, holder, declaration_at)?;
+        for _ in 0..operation_count.unwrap_or_default() {
+            visit(meter, holder, declaration_at)?;
+            expected = expected
+                .checked_add(1)
+                .ok_or_else(|| invalid(meter, holder, weights_at))?;
+        }
+    }
+    Ok(expected)
 }
 
 /// The literal kind of a value of the member type `kind`.
@@ -897,8 +1062,8 @@ impl<'a> Join<'a> {
         Ok(reached)
     }
 
-    /// FR-640 Reader rule 3: the weights of a workload cover the operations of
-    /// its model, own and inherited, once each and in ascending order.
+    /// FR-640 Reader rule 3: the weights cover the model's operations in order.
+    #[implements("FR-369-AC-15")]
     fn workload(
         &self,
         meter: &mut WorkMeter,
@@ -906,18 +1071,22 @@ impl<'a> Join<'a> {
         body: &CheckedTerm,
     ) -> Result<(), ValidationFailure> {
         let model_at = binding_at(holder, 0).key("target");
-        if let Some(model) = bound(body, 0)
+        let model_position = bound(body, 0)
             .and_then(target)
             .and_then(|id| self.position(id))
-            .filter(|&position| self.is_source_object(position))
-        {
-            return self.source_workload(meter, holder, body, model);
+            .ok_or_else(|| invalid(meter, holder, model_at))?;
+        if self.is_source_object(model_position) {
+            return self.source_workload(meter, holder, body, model_position);
         }
-        let owner = bound(body, 0)
-            .and_then(target)
-            .and_then(|id| self.position(id))
-            .filter(|&position| matches!(self.kinds[position], CheckedNodeKind::Model(_)))
-            .and_then(|position| self.models.owner_by_key(&self.structural_keys[position]))
+        if self.kinds[model_position] == CheckedNodeKind::Model(super::ModelForm::ModelRoot) {
+            return self.selected_root_workload(meter, holder, body, model_position);
+        }
+        let owner = matches!(self.kinds[model_position], CheckedNodeKind::Model(_))
+            .then(|| {
+                self.models
+                    .owner_by_key(&self.structural_keys[model_position])
+            })
+            .flatten()
             .filter(|owner| is_operation_owner(owner.form));
         let Some(owner) = owner else {
             return Err(invalid(meter, holder, model_at));
@@ -957,12 +1126,22 @@ impl<'a> Join<'a> {
                 .package
                 .object_types
                 .get(declared.node)
-                .and_then(|declared| own_operation(declared, name));
+                .map(|declaration| {
+                    own_operation_metered(declaration, name, meter, holder, operation_at)
+                })
+                .transpose()?
+                .flatten();
             if found.is_none() {
                 return Err(invalid(meter, holder, operation_at));
             }
-            if previous.is_some_and(|earlier| earlier >= (declaring, name)) || named.contains(&name)
-            {
+            if let Some(earlier) = previous {
+                if compare_workload_ordering_key(meter, holder, row_at, earlier, (declaring, name))?
+                    >= std::cmp::Ordering::Equal
+                {
+                    return Err(invalid(meter, holder, row_at));
+                }
+            }
+            if workload_names_contain(&named, name, meter, holder, row_at)? {
                 return Err(invalid(meter, holder, row_at));
             }
             previous = Some((declaring, name));
@@ -973,10 +1152,106 @@ impl<'a> Join<'a> {
                 continue;
             };
             for operation in &declared.operations {
-                if !named.contains(&member_name(&operation.identity)) {
+                if !workload_names_contain(
+                    &named,
+                    member_name(&operation.identity),
+                    meter,
+                    holder,
+                    weights_at.key("members"),
+                )? {
                     return Err(invalid(meter, holder, weights_at.key("members")));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// FR-640-AC-15: a selected package root makes a workload cover that
+    /// package's direct operations, including operations on unrelated types.
+    #[implements("FR-369-AC-17")]
+    fn selected_root_workload(
+        &self,
+        meter: &mut WorkMeter,
+        holder: usize,
+        body: &CheckedTerm,
+        model_position: usize,
+    ) -> Result<(), ValidationFailure> {
+        let model_at = binding_at(holder, 0).key("target");
+        let Some(CheckedNodeOwner::ModelRoot { identity }) =
+            self.nodes[model_position].owner.as_ref()
+        else {
+            return Err(invalid(meter, holder, model_at));
+        };
+        if self.nodes[model_position].node_id.package.as_ref() != identity.as_ref()
+            || self.models.selected_model(identity).is_none()
+        {
+            return Err(invalid(meter, holder, model_at));
+        }
+
+        let weights_at = binding_at(holder, 2);
+        let rows = bound(body, 2).map(members).unwrap_or_default();
+        let mut previous: Option<(&CheckedNodeId, &str)> = None;
+        for (index, row) in rows.iter().enumerate() {
+            let row_at = weights_at.key("members").index(index);
+            visit(meter, holder, row_at)?;
+            let (Some(declaring), Some(name)) =
+                (bound(row, 0).and_then(target), bound(row, 1).and_then(text))
+            else {
+                return Err(invalid(meter, holder, row_at));
+            };
+            let declaring_at = row_at.key("members").index(0).key("value").key("target");
+            let operation_at = row_at.key("members").index(1).key("value").key("value");
+            let declared = self
+                .position(declaring)
+                .filter(|&position| matches!(self.kinds[position], CheckedNodeKind::Model(_)))
+                .and_then(|position| self.models.owner_by_key(&self.structural_keys[position]))
+                .filter(|owner| {
+                    owner.package.identity.as_ref() == identity.as_ref()
+                        && is_operation_owner(owner.form)
+                });
+            let Some(declared) = declared else {
+                return Err(invalid(meter, holder, declaring_at));
+            };
+            let found = declared
+                .package
+                .object_types
+                .get(declared.node)
+                .map(|declaration| {
+                    own_operation_metered(declaration, name, meter, holder, operation_at)
+                })
+                .transpose()?
+                .flatten();
+            if found.is_none() {
+                return Err(invalid(meter, holder, operation_at));
+            }
+            if let Some(earlier) = previous {
+                if compare_workload_ordering_key(meter, holder, row_at, earlier, (declaring, name))?
+                    >= std::cmp::Ordering::Equal
+                {
+                    return Err(invalid(meter, holder, row_at));
+                }
+            }
+            previous = Some((declaring, name));
+        }
+
+        let expected = selected_operation_count(
+            self.models.selected_declarations().map(|(key, _)| {
+                self.models
+                    .owner_by_key(key)
+                    .filter(|owner| {
+                        owner.package.identity.as_ref() == identity.as_ref()
+                            && is_operation_owner(owner.form)
+                    })
+                    .and_then(|owner| owner.package.object_types.get(owner.node))
+                    .map(|declaration| declaration.operations.len())
+            }),
+            meter,
+            holder,
+            node_at(holder),
+            weights_at.key("members"),
+        )?;
+        if rows.len() != expected {
+            return Err(invalid(meter, holder, weights_at.key("members")));
         }
         Ok(())
     }
@@ -1130,4 +1405,36 @@ pub(super) fn validate(
         }
     }
     claims::validate(&join, meter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The direct-operation scan charges each operation independently of
+    /// workload rows, while retaining one visit for its declaration.
+    #[ix_trace_rs::trace("FR-369-AC-17")]
+    #[test]
+    fn selected_root_operation_enumeration_charges_each_direct_operation() {
+        let at = Path::root();
+        let mut no_operations = WorkMeter::new(u64::MAX);
+        assert_eq!(
+            selected_operation_count([Some(0)], &mut no_operations, 0, at, at)
+                .expect("zero-operation scan"),
+            0
+        );
+        let declaration_only_work = no_operations.consumed();
+
+        let mut one_operation = WorkMeter::new(u64::MAX);
+        assert_eq!(
+            selected_operation_count([Some(1)], &mut one_operation, 0, at, at)
+                .expect("one-operation scan"),
+            1
+        );
+        assert_eq!(
+            one_operation.consumed(),
+            declaration_only_work + 1,
+            "enumerating one added direct operation adds one visit"
+        );
+    }
 }
