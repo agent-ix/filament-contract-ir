@@ -1877,3 +1877,32 @@ fn a_state_clause_row_naming_a_source_unit_is_refused() {
     );
     assert_row_locus(&refusal, &package, 0);
 }
+
+#[trace("TC-495", "FR-038-AC-658")]
+#[test]
+fn tc495_state_condition_locations_join_each_exact_claim_occurrence() {
+    use filament_contract_model::{CheckedUseLocationRoot, CheckedUseLocationSlot as Slot};
+    let mut package = state_package();
+    crate::support::checked_package::rebuild_use_locations(&mut package);
+    let read = admitted(read_state(&package));
+    let mut roots = 0;
+    for name in read.claim_names().unwrap().iter().filter(|row| {
+        read.node_kind(&row.declaration)
+            == Some(filament_contract_model::CheckedNodeKind::State(
+                filament_contract_model::StateForm::StateClause,
+            ))
+            && row.occurrence.role == filament_contract_model::CheckedOccurrenceRole::Claim
+    }) {
+        let root = CheckedUseLocationRoot {
+            declaration: name.declaration.clone(),
+            occurrence: name.occurrence.ordinal,
+            slot: Slot::StateCondition,
+        };
+        let mut cursor = read.use_locations(&root, u64::MAX).unwrap();
+        while let Some(view) = cursor.next_location().unwrap() {
+            assert_eq!(view.row.root, root);
+        }
+        roots += 1;
+    }
+    assert!(roots >= 2);
+}

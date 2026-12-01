@@ -37,6 +37,9 @@ use std::collections::{BTreeMap, HashMap};
 
 #[path = "protocol_ports.rs"]
 pub mod protocol_ports;
+#[path = "use_location_inputs.rs"]
+mod use_location_inputs;
+pub use use_location_inputs::rebuild_use_locations;
 
 pub fn retention_definition() -> CheckedExtensionDefinition {
     CheckedExtensionDefinition {
@@ -853,6 +856,7 @@ pub fn refresh_identity(package: &mut Value) {
     refresh_identity_projection(package);
     refresh_temporal_bindings(package);
     recompute_declaration_regions(package);
+    rebuild_use_locations(package);
 }
 
 /// Re-derives the `declaration_region` of every name row from the current
@@ -2432,6 +2436,7 @@ pub fn rebuild_source_map(package: &mut Value) {
         &source,
     );
     package["source_map"] = source_map;
+    use_location_inputs::retain_generated_expression_sources(package);
     rebuild_body_locations(package);
 }
 
@@ -2448,6 +2453,13 @@ pub fn rebuild_complete_source_map(package: &mut Value) {
             .find(|row| row["node_id"] == node["node_id"])
             .expect("first occurrence source row");
         for occurrence in node["occurrences"].as_array().unwrap().iter().skip(1) {
+            if package["source_map"].as_array().unwrap().iter().any(|row| {
+                row["node_id"] == node["node_id"]
+                    && row["role"] == occurrence["role"]
+                    && row["ordinal"] == occurrence["ordinal"]
+            }) {
+                continue;
+            }
             let mut row = template.clone();
             row["role"] = occurrence["role"].clone();
             row["ordinal"] = occurrence["ordinal"].clone();

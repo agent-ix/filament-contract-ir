@@ -1,5 +1,7 @@
 //! Bounded read of producer-captured model dispatch candidates (FR-354 AC-4).
 
+use ix_trace_rs::implements;
+
 use super::checked_term_data::{
     CheckedDispatchCandidate, CheckedDispatchCandidateTable, CheckedTermDataV2,
 };
@@ -177,12 +179,14 @@ fn source_occurrences<'w, Body>(
 }
 
 /// Checks the producer-captured sidecar after graph and source-map admission.
+#[implements("FR-038-AC-657")]
 pub(super) fn validate_checked_term_data<Body>(
     data: &CheckedTermDataV2,
     wire: &CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],
     terms: &[CheckedTerm],
     models: &RetainedModels,
+    structural_keys: &[std::sync::Arc<CheckedNodeId>],
     meter: &mut WorkMeter,
 ) -> Result<(), ValidationFailure> {
     let root = Path::root().key("checked_term_data");
@@ -445,6 +449,14 @@ pub(super) fn validate_checked_term_data<Body>(
     }
     validate_probabilistic_claims(data, wire, kinds, &index, &source_occurrences, meter)?;
     super::body_locations::validate(wire, kinds, terms, &data.body_locations, meter)?;
+    super::use_locations::validate(
+        wire,
+        kinds,
+        terms,
+        data.use_locations.as_deref().unwrap_or_default(),
+        structural_keys,
+        meter,
+    )?;
     Ok(())
 }
 
@@ -677,6 +689,9 @@ mod metadata_tests {
             members: Vec::new(),
             temporal_profile: None,
         }];
+        let structural_keys = [std::sync::Arc::new(
+            wire.semantic_graph.nodes[0].node_id.clone(),
+        )];
         let run = |data: &CheckedTermDataV2, limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
             let mut result = None;
@@ -687,6 +702,7 @@ mod metadata_tests {
                     &[CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim)],
                     &terms,
                     &models,
+                    &structural_keys,
                     &mut WorkMeter::over(&mut budget),
                 ));
             });

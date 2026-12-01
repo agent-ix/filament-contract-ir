@@ -4,11 +4,12 @@
 //! candidate list is an admitted producer decision; an absent table is not.
 
 use super::CheckedRational;
-use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence};
+use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceRegion};
+use ix_trace_rs::implements;
 use quire_canonical::{Encode, FixedShape, Sink, Writer};
 use serde::{Deserialize, Serialize};
 
-/// The five producer-captured decision arrays in a present V2 sidecar.
+/// The required decision arrays and optional exact consuming-use facts.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedTermDataV2 {
@@ -27,6 +28,198 @@ pub struct CheckedTermDataV2 {
     /// Selected semantic locations for the terms of function bodies.
     #[serde(deserialize_with = "super::document_de::exact_vec")]
     pub body_locations: Vec<CheckedBodySemanticLocation>,
+    /// Exact consuming-use associations; absence still requires complete coverage.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::document_de::exact_nonnull_optional_vec"
+    )]
+    pub use_locations: Option<Vec<CheckedUseSemanticLocation>>,
+}
+
+/// One exact consuming claim occurrence and its closed body slot.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedUseLocationRoot {
+    /// Local claim-bearing declaration; never a hyper body wrapper.
+    pub declaration: CheckedNodeId,
+    /// Ordinal of the owning declaration's claim occurrence.
+    pub occurrence: u64,
+    /// The selected formula or expression body slot.
+    pub slot: CheckedUseLocationSlot,
+}
+
+// One table owns the public vocabulary and both allocation-free decode routes.
+macro_rules! consuming_use_slots {
+    ($( $(#[$doc:meta])* $variant:ident $( { $field:ident } )? , )*) => {
+        /// The closed consuming-slot vocabulary, in canonical slot-kind order.
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, FixedShape)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        pub enum CheckedUseLocationSlot {
+            $( $(#[$doc])* $variant $( {
+                /// Zero-based stored slot or formula visit coordinate.
+                $field: u64,
+            } )?, )*
+        }
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum UseLocationSlotTag { $( $variant, )* }
+
+        struct UseLocationSlotVisitor;
+        impl<'de> serde::de::Visitor<'de> for UseLocationSlotVisitor {
+            type Value = CheckedUseLocationSlot;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a closed consuming-use slot")
+            }
+            fn visit_newtype_struct<D: serde::Deserializer<'de>>(
+                self, inner: D,
+            ) -> Result<Self::Value, D::Error> {
+                inner.deserialize_map(self)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self, mut record: A,
+            ) -> Result<Self::Value, A::Error> {
+                enum Field { Kind, Coordinate(&'static str) }
+                struct FieldVisitor;
+                impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+                    type Value = Field;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("a consuming-slot member")
+                    }
+                    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Field, E> {
+                        if value == "kind" { return Ok(Field::Kind); }
+                        $( $( if value == stringify!($field) {
+                            return Ok(Field::Coordinate(stringify!($field)));
+                        } )? )*
+                        Err(E::unknown_field(value, &["kind", $( $(stringify!($field),)? )*]))
+                    }
+                }
+                impl<'de> Deserialize<'de> for Field {
+                    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+                        de.deserialize_identifier(FieldVisitor)
+                    }
+                }
+                let mut kind = None;
+                let mut coordinate = None;
+                while let Some(field) = record.next_key::<Field>()? {
+                    match field {
+                        Field::Kind => {
+                            if kind.is_some() {
+                                return Err(serde::de::Error::duplicate_field("kind"));
+                            }
+                            kind = Some(record.next_value::<UseLocationSlotTag>()?);
+                        }
+                        Field::Coordinate(name) => {
+                            if coordinate.is_some() {
+                                return Err(serde::de::Error::duplicate_field(name));
+                            }
+                            coordinate = Some((name, record.next_value::<u64>()?));
+                        }
+                    }
+                }
+                let kind = kind.ok_or_else(|| serde::de::Error::missing_field("kind"))?;
+                Ok(match kind {
+                    $( UseLocationSlotTag::$variant => {
+                        let expected: Option<&'static str> = None $(.or(Some(stringify!($field))))?;
+                        match (expected, coordinate) {
+                            (Some(name), None) => return Err(serde::de::Error::missing_field(name)),
+                            (expected, Some((name, _))) if expected != Some(name) => {
+                                return Err(serde::de::Error::unknown_field(name, &[
+                                    "kind", $(stringify!($field),)?
+                                ]));
+                            }
+                            _ => {}
+                        }
+                        CheckedUseLocationSlot::$variant $( {
+                            $field: coordinate.expect("required coordinate checked").1,
+                        } )?
+                    }, )*
+                })
+            }
+            fn visit_enum<A: serde::de::EnumAccess<'de>>(
+                self, record: A,
+            ) -> Result<Self::Value, A::Error> {
+                use serde::de::VariantAccess;
+                let (tag, fields) = record.variant::<UseLocationSlotTag>()?;
+                Ok(match tag {
+                    $( UseLocationSlotTag::$variant => {
+                        #[derive(Deserialize)]
+                        #[serde(deny_unknown_fields)]
+                        struct Fields { $( $field: u64, )? }
+                        let Fields { $( $field, )? } = fields.newtype_variant()?;
+                        CheckedUseLocationSlot::$variant $( { $field } )?
+                    }, )*
+                })
+            }
+        }
+    };
+}
+
+consuming_use_slots! {
+    /// Formula consuming slot.
+    Formula,
+    /// Holds consuming slot.
+    Holds { formula_ordinal },
+    /// Activation guard consuming slot.
+    ActivationGuard,
+    /// Capture consuming slot.
+    Capture { index },
+    /// Aggregate predicate consuming slot.
+    AggregatePredicate { formula_ordinal },
+    /// Aggregate value consuming slot.
+    AggregateValue { formula_ordinal },
+    /// Aggregate filter consuming slot.
+    AggregateFilter { formula_ordinal },
+    /// Aggregate threshold consuming slot.
+    AggregateThreshold { formula_ordinal },
+    /// State condition consuming slot.
+    StateCondition,
+    /// Hyper match consuming slot.
+    HyperMatch { index },
+    /// Finite hyper body consuming slot.
+    HyperBody,
+}
+
+impl<'de> Deserialize<'de> for CheckedUseLocationSlot {
+    #[implements("FR-038-AC-656")]
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_newtype_struct(
+            super::document_de::CLOSED_ENUM_TOKEN,
+            UseLocationSlotVisitor,
+        )
+    }
+}
+
+/// Captured source-relative path delta, independent of lowered wire coordinates.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedUseLocation {
+    /// Entries removed from this root's previous path.
+    pub up: u64,
+    /// Child coordinates appended after removal.
+    #[serde(deserialize_with = "super::document_de::exact_vec")]
+    pub down: Vec<CheckedKeyOrdinal>,
+}
+
+/// The explicit source association for one row-bearing consuming visit.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedUseSemanticLocation {
+    /// Exact owning claim occurrence and selected body slot.
+    pub root: CheckedUseLocationRoot,
+    /// Zero-based row-bearing walk visit within that slot.
+    pub visit: u64,
+    /// Reached local expression or temporal formula node.
+    pub application: CheckedNodeId,
+    /// Producer-selected existing expression occurrence of that node.
+    pub occurrence: CheckedOccurrence,
+    /// Consecutive repeated-use ordinal within root/application/occurrence.
+    pub term_ordinal: u64,
+    /// Exact selected member of the occurrence's admitted source-map regions.
+    pub region: CheckedSourceRegion,
+    /// Independently captured semantic path delta within the selected slot.
+    pub location: CheckedUseLocation,
 }
 
 /// One probabilistic claim declaration at its exact source occurrence.
@@ -545,13 +738,39 @@ macro_rules! encode_record {
     };
 }
 
-encode_record!(CheckedTermDataV2 {
-    equality_decisions: elements,
-    protocol_locations: elements,
-    dispatch_tables: elements,
-    probabilistic_claims: elements,
-    body_locations: elements,
-});
+impl Encode for CheckedTermDataV2 {
+    #[implements("FR-038-AC-656")]
+    fn encode_into<S: Sink + ?Sized>(
+        &self,
+        writer: &mut Writer<'_, S>,
+    ) -> Result<(), quire_canonical::Error> {
+        writer.begin_object()?;
+        encode_field!(
+            writer,
+            "equality_decisions",
+            &self.equality_decisions,
+            elements
+        );
+        encode_field!(
+            writer,
+            "protocol_locations",
+            &self.protocol_locations,
+            elements
+        );
+        encode_field!(writer, "dispatch_tables", &self.dispatch_tables, elements);
+        encode_field!(
+            writer,
+            "probabilistic_claims",
+            &self.probabilistic_claims,
+            elements
+        );
+        encode_field!(writer, "body_locations", &self.body_locations, elements);
+        if let Some(rows) = &self.use_locations {
+            encode_field!(writer, "use_locations", rows, elements);
+        }
+        writer.end_object()
+    }
+}
 encode_record!(CheckedProbabilisticClaim {
     declaration: encoded,
     occurrence: fixed,
@@ -762,3 +981,22 @@ impl Encode for CheckedEffectiveId {
         Ok(())
     }
 }
+
+encode_record!(CheckedUseLocationRoot {
+    declaration: encoded,
+    occurrence: fixed,
+    slot: fixed
+});
+encode_record!(CheckedUseLocation {
+    up: fixed,
+    down: fixed
+});
+encode_record!(CheckedUseSemanticLocation {
+    root: encoded,
+    visit: fixed,
+    application: encoded,
+    occurrence: fixed,
+    term_ordinal: fixed,
+    region: fixed,
+    location: encoded,
+});

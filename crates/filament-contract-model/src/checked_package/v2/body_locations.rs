@@ -67,6 +67,7 @@ pub(super) fn body_binding(term: &CheckedTerm) -> Option<Option<&CheckedNodeId>>
 }
 
 /// Whether a visit of `kind`/`term` is a term of the walk.
+#[implements("FR-038-AC-658")]
 pub(super) fn is_term(kind: CheckedNodeKind, term: &CheckedTerm) -> bool {
     match (kind, term) {
         (CheckedNodeKind::Expression(ExpressionForm::Reference), _) => false,
@@ -80,6 +81,7 @@ pub(super) fn is_term(kind: CheckedNodeKind, term: &CheckedTerm) -> bool {
 
 /// Whether the body walk follows a reference to this node kind.
 #[implements("FR-322-AC-539")]
+#[implements("FR-038-AC-658")]
 pub(super) fn is_walk_node(kind: CheckedNodeKind) -> bool {
     matches!(
         kind,

@@ -28,6 +28,7 @@ use crate::checked_package::shared::{
     CheckedArtifactRef, CheckedCapability, CheckedNodeId, CheckedOccurrence, CheckedOperandEntry,
     CheckedSourceMapEntry, CheckedSourceRegion,
 };
+use ix_trace_rs::implements;
 use quire_canonical::Document;
 use serde::{Deserialize, Deserializer};
 use std::sync::Arc;
@@ -471,6 +472,9 @@ fn classify_wire_fault(
         } else if missing_probabilistic_occurrence(document, at) {
             steps[length] = Step::Key("occurrence");
             length += 1;
+        } else if let Some(field) = missing_use_location_field(document, at) {
+            steps[length] = Step::Key(field);
+            length += 1;
         } else if let Some(parent) = operation_effect_schema_parent_length(at) {
             length = parent;
         }
@@ -548,6 +552,49 @@ fn missing_probabilistic_occurrence(document: &Document, at: &[Step<'_>]) -> boo
         ]
     ) && term_at_steps(document, at)
         .is_some_and(|row| row.get("declaration").is_some() && row.get("occurrence").is_none())
+}
+
+/// Closed consuming-use records name a missing member rather than their parent.
+#[ix_trace_rs::string_edge]
+#[implements("FR-038-AC-656")]
+fn missing_use_location_field(document: &Document, at: &[Step<'_>]) -> Option<&'static str> {
+    let prefix = [Step::Key("checked_term_data"), Step::Key("use_locations")];
+    if !at.starts_with(&prefix) || !matches!(at.get(2), Some(Step::Index(_))) {
+        return None;
+    }
+    let value = term_at_steps(document, at)?;
+    let required: &[&str] = match &at[3..] {
+        [] => &[
+            "root",
+            "visit",
+            "application",
+            "occurrence",
+            "term_ordinal",
+            "region",
+            "location",
+        ],
+        [Step::Key("root")] => &["declaration", "occurrence", "slot"],
+        [Step::Key("root"), Step::Key("slot")] => {
+            match value.get("kind").and_then(TermNode::as_str) {
+                None => &["kind"],
+                Some("capture" | "hyper_match") => &["index"],
+                Some(
+                    "holds"
+                    | "aggregate_predicate"
+                    | "aggregate_value"
+                    | "aggregate_filter"
+                    | "aggregate_threshold",
+                ) => &["formula_ordinal"],
+                _ => &[],
+            }
+        }
+        [Step::Key("location")] => &["up", "down"],
+        _ => &[],
+    };
+    required
+        .iter()
+        .copied()
+        .find(|field| value.get(field).is_none())
 }
 
 #[ix_trace_rs::string_edge]

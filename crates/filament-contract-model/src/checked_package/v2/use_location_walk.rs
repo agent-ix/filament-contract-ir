@@ -1,0 +1,991 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! One prepaid root extractor and multiplicity-preserving walk for use locations.
+
+use super::body_locations::{is_term, is_walk_node};
+use super::{
+    CheckedBindingNameKind, CheckedNodeId, CheckedNodeKind, CheckedSourceRegion, CheckedTerm,
+    CheckedUseLocationRoot, CheckedUseLocationSlot as Slot, ClaimForm, StateForm, TemporalForm,
+};
+use ix_trace_rs::implements;
+use std::cmp::Ordering;
+
+/// Borrowed first-unpaid position in the consuming-use operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckedUseLocationLocus {
+    /// Root lookup or setup storage.
+    Root,
+    /// A captured row in the package array.
+    Row(usize),
+    /// A graph node or its pending traversal entry.
+    Node(usize),
+    /// A source-map entry or region join.
+    Source(usize),
+    /// A relative path entry of a captured row.
+    Path(usize),
+}
+
+pub(super) trait Charge {
+    type Error;
+    fn work(&mut self, at: CheckedUseLocationLocus, amount: u64) -> Result<(), Self::Error>;
+    fn storage(&mut self, at: CheckedUseLocationLocus, bytes: usize) -> Result<(), Self::Error>;
+}
+
+pub(super) fn count(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+#[implements("FR-038-AC-659")]
+pub(super) fn push<T, C: Charge>(
+    values: &mut Vec<T>,
+    value: T,
+    at: CheckedUseLocationLocus,
+    cost: &mut C,
+) -> Result<(), C::Error> {
+    cost.work(at, 1)?;
+    if values.len() == values.capacity() {
+        let capacity = values.capacity().saturating_mul(2).max(4);
+        cost.storage(
+            at,
+            capacity
+                .saturating_sub(values.capacity())
+                .saturating_mul(std::mem::size_of::<T>()),
+        )?;
+        values.reserve_exact(capacity - values.len());
+    }
+    values.push(value);
+    Ok(())
+}
+
+#[implements("FR-038-AC-659")]
+pub(super) fn id_cost<C: Charge>(
+    id: &CheckedNodeId,
+    at: CheckedUseLocationLocus,
+    cost: &mut C,
+) -> Result<(), C::Error> {
+    let mut pending = Vec::new();
+    let mut next = Some(id);
+    while let Some(id) = next {
+        cost.work(at, 1)?;
+        cost.work(at, count(id.package.len()))?;
+        for part in &id.path {
+            cost.work(at, 1)?;
+            use crate::checked_package::shared::CheckedNodePathSegment;
+            match part {
+                CheckedNodePathSegment::Name(text) => cost.work(at, count(text.len()))?,
+                CheckedNodePathSegment::Dependency { package, .. } => {
+                    cost.work(at, count(package.len()))?
+                }
+                CheckedNodePathSegment::Node(child) => {
+                    push(&mut pending, child.as_ref(), at, cost)?
+                }
+                CheckedNodePathSegment::Index(_) | CheckedNodePathSegment::Operand(_) => {}
+            }
+        }
+        next = pending.pop();
+    }
+    Ok(())
+}
+
+#[implements("FR-038-AC-659")]
+pub(super) fn cmp_ids<C: Charge>(
+    a: &CheckedNodeId,
+    b: &CheckedNodeId,
+    at: CheckedUseLocationLocus,
+    cost: &mut C,
+) -> Result<Ordering, C::Error> {
+    cost.work(at, 1)?;
+    if std::ptr::eq(a, b) {
+        return Ok(Ordering::Equal);
+    }
+    id_cost(a, at, cost)?;
+    id_cost(b, at, cost)?;
+    a.cmp_growing(b, &mut |bytes| cost.storage(at, bytes))
+}
+
+pub(super) struct Node<'a> {
+    pub(super) id: &'a CheckedNodeId,
+    pub(super) key: &'a CheckedNodeId,
+    pub(super) kind: CheckedNodeKind,
+    pub(super) term: &'a CheckedTerm,
+}
+
+pub(super) struct Graph<'a> {
+    pub(super) nodes: Vec<Node<'a>>,
+    index: Vec<usize>,
+    pub(super) name: &'a str,
+}
+
+impl<'a> Graph<'a> {
+    #[implements("FR-038-AC-658")]
+    #[implements("FR-038-AC-659")]
+    pub(super) fn new<C: Charge>(
+        name: &'a str,
+        nodes: impl ExactSizeIterator<Item = Node<'a>>,
+        cost: &mut C,
+    ) -> Result<Self, C::Error> {
+        cost.work(CheckedUseLocationLocus::Root, count(nodes.len()))?;
+        cost.storage(
+            CheckedUseLocationLocus::Root,
+            nodes.len().saturating_mul(std::mem::size_of::<Node<'_>>()),
+        )?;
+        let nodes: Vec<_> = nodes.collect();
+        let index = sort_indices(nodes.len(), cost, |a, b, cost| {
+            cmp_ids(
+                nodes[a].id,
+                nodes[b].id,
+                CheckedUseLocationLocus::Node(a),
+                cost,
+            )
+        })?;
+        Ok(Self { nodes, index, name })
+    }
+
+    #[implements("FR-038-AC-659")]
+    pub(super) fn local<C: Charge>(
+        &self,
+        id: &CheckedNodeId,
+        at: CheckedUseLocationLocus,
+        cost: &mut C,
+    ) -> Result<bool, C::Error> {
+        cost.work(
+            at,
+            count(id.package.len()).saturating_add(count(self.name.len())),
+        )?;
+        Ok(id.package.as_ref() == self.name)
+    }
+
+    #[implements("FR-038-AC-659")]
+    pub(super) fn find<C: Charge>(
+        &self,
+        id: &CheckedNodeId,
+        cost: &mut C,
+    ) -> Result<Option<usize>, C::Error> {
+        let mut low = 0;
+        let mut high = self.index.len();
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let position = self.index[mid];
+            match cmp_ids(
+                self.nodes[position].id,
+                id,
+                CheckedUseLocationLocus::Node(position),
+                cost,
+            )? {
+                Ordering::Less => low = mid + 1,
+                Ordering::Greater => high = mid,
+                Ordering::Equal => return Ok(Some(position)),
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[implements("FR-038-AC-658")]
+#[implements("FR-038-AC-659")]
+pub(super) fn binding<'a, C: Charge>(
+    term: &'a CheckedTerm,
+    wanted: &str,
+    cost: &mut C,
+) -> Result<Option<&'a CheckedTerm>, C::Error> {
+    cost.work(CheckedUseLocationLocus::Root, 1)?;
+    let CheckedTerm::Aggregate { members, .. } = term else {
+        return Ok(None);
+    };
+    for member in members {
+        cost.work(CheckedUseLocationLocus::Root, 1)?;
+        if let CheckedTerm::Binding { name, value, .. } = member {
+            let text = match name.kind() {
+                CheckedBindingNameKind::Body => "body",
+                CheckedBindingNameKind::Parameters => "parameters",
+                CheckedBindingNameKind::Optional => "optional",
+                CheckedBindingNameKind::Clause => "clause",
+                CheckedBindingNameKind::Other(text) => text,
+            };
+            cost.work(
+                CheckedUseLocationLocus::Root,
+                count(text.len()).saturating_add(count(wanted.len())),
+            )?;
+            if text == wanted {
+                return Ok(Some(value));
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[implements("FR-038-AC-658")]
+pub(super) fn arguments(term: &CheckedTerm) -> &[CheckedTerm] {
+    match term {
+        CheckedTerm::Application { arguments, .. } => arguments,
+        _ => &[],
+    }
+}
+
+#[implements("FR-038-AC-658")]
+fn reference(term: &CheckedTerm) -> Option<&CheckedNodeId> {
+    match term {
+        CheckedTerm::Reference { target } => Some(target),
+        _ => None,
+    }
+}
+
+#[implements("FR-038-AC-658")]
+fn members(term: &CheckedTerm) -> &[CheckedTerm] {
+    match term {
+        CheckedTerm::Aggregate { members, .. } => members,
+        _ => &[],
+    }
+}
+
+#[implements("FR-038-AC-658")]
+#[implements("FR-038-AC-659")]
+fn operation<C: Charge>(
+    term: &CheckedTerm,
+    identity: &str,
+    cost: &mut C,
+) -> Result<bool, C::Error> {
+    cost.work(CheckedUseLocationLocus::Root, 1)?;
+    let held = match term {
+        CheckedTerm::Application { operation, .. } => operation.identity(),
+        _ => None,
+    };
+    if let Some(held) = held {
+        cost.work(
+            CheckedUseLocationLocus::Root,
+            count(held.len()).saturating_add(count(identity.len())),
+        )?;
+    }
+    Ok(held == Some(identity))
+}
+
+/// Prepay control-operation comparisons before using the shared body term set.
+#[implements("FR-038-AC-658")]
+#[implements("FR-038-AC-659")]
+pub(super) fn expression_term<C: Charge>(
+    kind: CheckedNodeKind,
+    term: &CheckedTerm,
+    at: CheckedUseLocationLocus,
+    cost: &mut C,
+) -> Result<bool, C::Error> {
+    cost.work(at, 1)?;
+    if let (CheckedNodeKind::Expression(_), CheckedTerm::Application { operation, .. }) =
+        (kind, term)
+    {
+        if let Some(identity) = operation.identity() {
+            cost.work(at, count(identity.len()).saturating_mul(3))?;
+        }
+    }
+    Ok(is_term(kind, term))
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Mode {
+    Formula,
+    Expression,
+}
+
+#[derive(Clone, Copy)]
+enum Task<'a> {
+    Term(&'a CheckedTerm),
+    Enter(usize),
+    Exit(usize),
+}
+
+pub(super) struct Walk<'a> {
+    pending: Vec<Task<'a>>,
+    active: Vec<bool>,
+    mode: Mode,
+}
+
+/// A repeated active node is distinct from a previously completed shared edge.
+pub(super) enum Step {
+    Node(usize),
+    Cycle(usize),
+    End,
+}
+
+impl<'a> Walk<'a> {
+    #[implements("FR-038-AC-658")]
+    #[implements("FR-038-AC-659")]
+    pub(super) fn new<C: Charge>(
+        graph: &Graph<'a>,
+        start: &'a CheckedTerm,
+        mode: Mode,
+        cost: &mut C,
+    ) -> Result<Self, C::Error> {
+        cost.work(CheckedUseLocationLocus::Root, count(graph.nodes.len()))?;
+        cost.storage(
+            CheckedUseLocationLocus::Root,
+            graph
+                .nodes
+                .len()
+                .saturating_mul(std::mem::size_of::<bool>()),
+        )?;
+        let mut walk = Self {
+            pending: Vec::new(),
+            active: vec![false; graph.nodes.len()],
+            mode,
+        };
+        push(
+            &mut walk.pending,
+            Task::Term(start),
+            CheckedUseLocationLocus::Root,
+            cost,
+        )?;
+        Ok(walk)
+    }
+
+    #[implements("FR-038-AC-658")]
+    #[implements("FR-038-AC-659")]
+    pub(super) fn next<C: Charge>(
+        &mut self,
+        graph: &Graph<'a>,
+        cost: &mut C,
+    ) -> Result<Step, C::Error> {
+        while !self.pending.is_empty() {
+            cost.work(CheckedUseLocationLocus::Root, 1)?;
+            let Some(task) = self.pending.pop() else {
+                return Ok(Step::End);
+            };
+            match task {
+                Task::Exit(position) => self.active[position] = false,
+                Task::Enter(position) => {
+                    let at = CheckedUseLocationLocus::Node(position);
+                    cost.work(at, 1)?;
+                    if self.active[position] {
+                        return Ok(Step::Cycle(position));
+                    }
+                    self.active[position] = true;
+                    push(&mut self.pending, Task::Exit(position), at, cost)?;
+                    let node = &graph.nodes[position];
+                    let bearing = match self.mode {
+                        Mode::Formula => {
+                            node.kind == CheckedNodeKind::Temporal(TemporalForm::Formula)
+                        }
+                        Mode::Expression => expression_term(node.kind, node.term, at, cost)?,
+                    };
+                    let stop = self.mode == Mode::Formula
+                        && (operation(node.term, "filament.op.temporal.holds", cost)?
+                            || operation(node.term, "filament.op.temporal.aggregate", cost)?);
+                    if !stop {
+                        push(&mut self.pending, Task::Term(node.term), at, cost)?;
+                    }
+                    if bearing {
+                        return Ok(Step::Node(position));
+                    }
+                }
+                Task::Term(term) => {
+                    cost.work(CheckedUseLocationLocus::Root, 1)?;
+                    match term {
+                        CheckedTerm::Reference { target } => {
+                            if !graph.local(target, CheckedUseLocationLocus::Root, cost)? {
+                                continue;
+                            }
+                            if let Some(position) = graph.find(target, cost)? {
+                                let kind = graph.nodes[position].kind;
+                                let follows = match self.mode {
+                                    Mode::Formula => {
+                                        kind == CheckedNodeKind::Temporal(TemporalForm::Formula)
+                                    }
+                                    Mode::Expression => is_walk_node(kind),
+                                };
+                                if follows {
+                                    push(
+                                        &mut self.pending,
+                                        Task::Enter(position),
+                                        CheckedUseLocationLocus::Node(position),
+                                        cost,
+                                    )?;
+                                }
+                            }
+                        }
+                        CheckedTerm::Application { arguments, .. } => {
+                            for child in arguments.iter().rev() {
+                                push(
+                                    &mut self.pending,
+                                    Task::Term(child),
+                                    CheckedUseLocationLocus::Root,
+                                    cost,
+                                )?;
+                            }
+                        }
+                        CheckedTerm::Aggregate { members, .. } => {
+                            for child in members.iter().rev() {
+                                push(
+                                    &mut self.pending,
+                                    Task::Term(child),
+                                    CheckedUseLocationLocus::Root,
+                                    cost,
+                                )?;
+                            }
+                        }
+                        CheckedTerm::Binding { value, .. } => push(
+                            &mut self.pending,
+                            Task::Term(value),
+                            CheckedUseLocationLocus::Root,
+                            cost,
+                        )?,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(Step::End)
+    }
+}
+
+/// Borrowed root metadata; source claim identity and location are never inferred.
+#[derive(Clone, Copy)]
+pub(super) struct Root<'a> {
+    pub(super) declaration: &'a CheckedNodeId,
+    pub(super) key: &'a CheckedNodeId,
+    pub(super) occurrence: u64,
+    pub(super) slot: Slot,
+    pub(super) region: &'a CheckedSourceRegion,
+    pub(super) start: &'a CheckedTerm,
+    pub(super) mode: Mode,
+}
+
+impl Root<'_> {
+    #[implements("FR-038-AC-657")]
+    #[implements("FR-038-AC-659")]
+    pub(super) fn compare<C: Charge>(
+        &self,
+        other: &Self,
+        cost: &mut C,
+    ) -> Result<Ordering, C::Error> {
+        Ok(
+            cmp_ids(self.key, other.key, CheckedUseLocationLocus::Root, cost)?
+                .then(self.occurrence.cmp(&other.occurrence))
+                .then(self.slot.cmp(&other.slot)),
+        )
+    }
+    #[implements("FR-038-AC-657")]
+    #[implements("FR-038-AC-659")]
+    pub(super) fn matches<C: Charge>(
+        &self,
+        other: &CheckedUseLocationRoot,
+        cost: &mut C,
+    ) -> Result<bool, C::Error> {
+        Ok(cmp_ids(
+            self.declaration,
+            &other.declaration,
+            CheckedUseLocationLocus::Root,
+            cost,
+        )? == Ordering::Equal
+            && self.occurrence == other.occurrence
+            && self.slot == other.slot)
+    }
+}
+
+pub(super) enum RootsError<E> {
+    Budget(E),
+    Cycle(usize),
+}
+impl<E> From<E> for RootsError<E> {
+    #[implements("FR-038-AC-659")]
+    fn from(value: E) -> Self {
+        Self::Budget(value)
+    }
+}
+
+/// Extract only roots owned by named claim occurrences. The caller supplies
+/// already-admitted claim names and whole declaration regions.
+#[implements("FR-038-AC-658")]
+#[implements("FR-038-AC-659")]
+pub(super) fn roots<'a, C: Charge>(
+    graph: &Graph<'a>,
+    names: impl Iterator<Item = (&'a CheckedNodeId, u64, &'a CheckedSourceRegion)>,
+    cost: &mut C,
+    wanted: Option<&CheckedUseLocationRoot>,
+) -> Result<Vec<Root<'a>>, RootsError<C::Error>> {
+    let mut owners = Vec::new();
+    for (declaration, occurrence, region) in names {
+        cost.work(CheckedUseLocationLocus::Root, 1)?;
+        if let Some(wanted) = wanted {
+            if occurrence != wanted.occurrence
+                || cmp_ids(
+                    declaration,
+                    &wanted.declaration,
+                    CheckedUseLocationLocus::Root,
+                    cost,
+                )? != Ordering::Equal
+            {
+                continue;
+            }
+        }
+        let Some(position) = graph.find(declaration, cost)? else {
+            continue;
+        };
+        if !graph.local(declaration, CheckedUseLocationLocus::Root, cost)? {
+            continue;
+        }
+        push(
+            &mut owners,
+            (declaration, occurrence, region, position),
+            CheckedUseLocationLocus::Root,
+            cost,
+        )?;
+    }
+    let order = sort_indices(owners.len(), cost, |a, b, cost| {
+        Ok(cmp_ids(
+            graph.nodes[owners[a].3].key,
+            graph.nodes[owners[b].3].key,
+            CheckedUseLocationLocus::Root,
+            cost,
+        )?
+        .then(owners[a].1.cmp(&owners[b].1)))
+    })?;
+    let mut roots = Vec::new();
+    for at in order {
+        let (declaration, occurrence, region, position) = owners[at];
+        let node = &graph.nodes[position];
+        let mut clause = None;
+        let mut formula = None;
+        match node.kind {
+            CheckedNodeKind::Temporal(TemporalForm::TemporalClause) => clause = Some(node.term),
+            CheckedNodeKind::State(StateForm::StateClause) => {
+                if let Some(start) = arguments(node.term).get(2) {
+                    push(
+                        &mut roots,
+                        Root {
+                            declaration,
+                            key: node.key,
+                            occurrence,
+                            slot: Slot::StateCondition,
+                            region,
+                            start,
+                            mode: Mode::Expression,
+                        },
+                        CheckedUseLocationLocus::Root,
+                        cost,
+                    )?;
+                }
+            }
+            CheckedNodeKind::Claim(ClaimForm::Hyperproperty) => {
+                if let Some(matched) = binding(node.term, "match", cost)? {
+                    for (index, start) in members(matched).iter().enumerate() {
+                        push(
+                            &mut roots,
+                            Root {
+                                declaration,
+                                key: node.key,
+                                occurrence,
+                                slot: Slot::HyperMatch {
+                                    index: count(index),
+                                },
+                                region,
+                                start,
+                                mode: Mode::Expression,
+                            },
+                            CheckedUseLocationLocus::Root,
+                            cost,
+                        )?;
+                    }
+                }
+                if let Some(body) = binding(node.term, "body", cost)? {
+                    let target = if let Some(id) = reference(body) {
+                        graph.find(id, cost)?
+                    } else {
+                        None
+                    };
+                    if target.is_some_and(|at| {
+                        graph.nodes[at].kind
+                            == CheckedNodeKind::Temporal(TemporalForm::TemporalClause)
+                    }) {
+                        clause = target.map(|at| graph.nodes[at].term);
+                    } else {
+                        push(
+                            &mut roots,
+                            Root {
+                                declaration,
+                                key: node.key,
+                                occurrence,
+                                slot: Slot::HyperBody,
+                                region,
+                                start: body,
+                                mode: Mode::Expression,
+                            },
+                            CheckedUseLocationLocus::Root,
+                            cost,
+                        )?;
+                    }
+                }
+            }
+            CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim) => {
+                if let Some(form) = binding(node.term, "form", cost)? {
+                    if let Some(event) = binding(form, "event", cost)? {
+                        formula = binding(event, "formula", cost)?;
+                    }
+                }
+                if let Some(activation) = binding(node.term, "activation", cost)? {
+                    if let Some(start) = binding(activation, "guard", cost)? {
+                        push(
+                            &mut roots,
+                            Root {
+                                declaration,
+                                key: node.key,
+                                occurrence,
+                                slot: Slot::ActivationGuard,
+                                region,
+                                start,
+                                mode: Mode::Expression,
+                            },
+                            CheckedUseLocationLocus::Root,
+                            cost,
+                        )?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Some(clause) = clause {
+            let args = arguments(clause);
+            formula = args.get(5);
+            if let Some(activation) = args.get(2) {
+                if let Some(start) = binding(activation, "guard", cost)? {
+                    push(
+                        &mut roots,
+                        Root {
+                            declaration,
+                            key: node.key,
+                            occurrence,
+                            slot: Slot::ActivationGuard,
+                            region,
+                            start,
+                            mode: Mode::Expression,
+                        },
+                        CheckedUseLocationLocus::Root,
+                        cost,
+                    )?;
+                }
+            }
+            if let Some(captures) = args.get(3) {
+                for (index, capture) in members(captures).iter().enumerate() {
+                    if let CheckedTerm::Binding { value: start, .. } = capture {
+                        push(
+                            &mut roots,
+                            Root {
+                                declaration,
+                                key: node.key,
+                                occurrence,
+                                slot: Slot::Capture {
+                                    index: count(index),
+                                },
+                                region,
+                                start,
+                                mode: Mode::Expression,
+                            },
+                            CheckedUseLocationLocus::Root,
+                            cost,
+                        )?;
+                    }
+                }
+            }
+        }
+        if selected(&roots, wanted, cost)? {
+            return Ok(roots);
+        }
+        if let Some(start) = formula {
+            push(
+                &mut roots,
+                Root {
+                    declaration,
+                    key: node.key,
+                    occurrence,
+                    slot: Slot::Formula,
+                    region,
+                    start,
+                    mode: Mode::Formula,
+                },
+                CheckedUseLocationLocus::Root,
+                cost,
+            )?;
+            if selected(&roots[roots.len() - 1..], wanted, cost)? {
+                return Ok(roots);
+            }
+            let mut walk = Walk::new(graph, start, Mode::Formula, cost)?;
+            let mut ordinal = 0;
+            loop {
+                let position = match walk.next(graph, cost)? {
+                    Step::End => break,
+                    Step::Cycle(at) => return Err(RootsError::Cycle(at)),
+                    Step::Node(at) => at,
+                };
+                let before = roots.len();
+                let term = graph.nodes[position].term;
+                if operation(term, "filament.op.temporal.holds", cost)? {
+                    if let Some(start) = arguments(term).first() {
+                        push(
+                            &mut roots,
+                            Root {
+                                declaration,
+                                key: node.key,
+                                occurrence,
+                                slot: Slot::Holds {
+                                    formula_ordinal: ordinal,
+                                },
+                                region,
+                                start,
+                                mode: Mode::Expression,
+                            },
+                            CheckedUseLocationLocus::Root,
+                            cost,
+                        )?;
+                    }
+                } else if operation(term, "filament.op.temporal.aggregate", cost)? {
+                    if let Some(aggregate) = arguments(term).first() {
+                        for (name, slot) in [
+                            (
+                                "predicate",
+                                Slot::AggregatePredicate {
+                                    formula_ordinal: ordinal,
+                                },
+                            ),
+                            (
+                                "value",
+                                Slot::AggregateValue {
+                                    formula_ordinal: ordinal,
+                                },
+                            ),
+                            (
+                                "filter",
+                                Slot::AggregateFilter {
+                                    formula_ordinal: ordinal,
+                                },
+                            ),
+                            (
+                                "threshold",
+                                Slot::AggregateThreshold {
+                                    formula_ordinal: ordinal,
+                                },
+                            ),
+                        ] {
+                            if let Some(start) = binding(aggregate, name, cost)? {
+                                push(
+                                    &mut roots,
+                                    Root {
+                                        declaration,
+                                        key: node.key,
+                                        occurrence,
+                                        slot,
+                                        region,
+                                        start,
+                                        mode: Mode::Expression,
+                                    },
+                                    CheckedUseLocationLocus::Root,
+                                    cost,
+                                )?;
+                            }
+                        }
+                    }
+                }
+                if selected(&roots[before..], wanted, cost)? {
+                    return Ok(roots);
+                }
+                ordinal += 1;
+            }
+        }
+    }
+    let order = sort_indices(roots.len(), cost, |a, b, cost| {
+        roots[a].compare(&roots[b], cost)
+    })?;
+    cost.storage(
+        CheckedUseLocationLocus::Root,
+        roots.len().saturating_mul(std::mem::size_of::<Root<'_>>()),
+    )?;
+    Ok(order.into_iter().map(|at| roots[at]).collect())
+}
+
+/// Stable bottom-up merge sort with prepaid storage and fallible comparisons.
+#[implements("FR-038-AC-659")]
+pub(super) fn sort_indices<C: Charge>(
+    len: usize,
+    cost: &mut C,
+    mut compare: impl FnMut(usize, usize, &mut C) -> Result<Ordering, C::Error>,
+) -> Result<Vec<usize>, C::Error> {
+    let at = CheckedUseLocationLocus::Root;
+    cost.work(at, count(len))?;
+    cost.storage(
+        at,
+        len.saturating_mul(std::mem::size_of::<usize>())
+            .saturating_mul(2),
+    )?;
+    let mut order: Vec<_> = (0..len).collect();
+    let mut buffer = Vec::with_capacity(len);
+    let mut width = 1;
+    while width < len {
+        buffer.clear();
+        for base in (0..len).step_by(width.saturating_mul(2)) {
+            let mid = base.saturating_add(width).min(len);
+            let end = mid.saturating_add(width).min(len);
+            let mut left = base;
+            let mut right = mid;
+            while left < mid || right < end {
+                cost.work(at, 1)?;
+                if right == end
+                    || (left < mid
+                        && compare(order[left], order[right], cost)? != Ordering::Greater)
+                {
+                    buffer.push(order[left]);
+                    left += 1;
+                } else {
+                    buffer.push(order[right]);
+                    right += 1;
+                }
+            }
+        }
+        std::mem::swap(&mut order, &mut buffer);
+        width = width.saturating_mul(2);
+    }
+    Ok(order)
+}
+
+#[implements("FR-038-AC-659")]
+fn selected<C: Charge>(
+    roots: &[Root<'_>],
+    wanted: Option<&CheckedUseLocationRoot>,
+    cost: &mut C,
+) -> Result<bool, C::Error> {
+    let Some(wanted) = wanted else {
+        return Ok(false);
+    };
+    for root in roots {
+        if root.matches(wanted, cost)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{ExpressionForm, WorkMeter};
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("TC-495", "FR-038-AC-659")]
+    fn tc495_active_path_cycle_is_reported_at_the_repeated_node() {
+        let id: CheckedNodeId = serde_json::from_value(
+            serde_json::json!({"package":"local","path":["cycle"],"ordinal":0}),
+        )
+        .unwrap();
+        let term = CheckedTerm::Reference { target: id.clone() };
+        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cost = super::super::use_locations::Admission { meter: &mut meter };
+        let graph = Graph::new(
+            "local",
+            std::iter::once(Node {
+                id: &id,
+                key: &id,
+                kind: CheckedNodeKind::Expression(ExpressionForm::Binary),
+                term: &term,
+            }),
+            &mut cost,
+        )
+        .unwrap();
+        let mut walk = Walk::new(&graph, &term, Mode::Expression, &mut cost).unwrap();
+        assert!(matches!(
+            walk.next(&graph, &mut cost).unwrap(),
+            Step::Node(0)
+        ));
+        assert!(matches!(
+            walk.next(&graph, &mut cost).unwrap(),
+            Step::Cycle(0)
+        ));
+    }
+    #[test]
+    #[trace("TC-495", "FR-038-AC-659")]
+    fn tc495_cycle_precedence_uses_the_merged_canonical_owner_order() {
+        use serde_json::json;
+        let id = |name: &str| {
+            serde_json::from_value::<CheckedNodeId>(
+                json!({"package":"local","path":[name],"ordinal":0}),
+            )
+            .unwrap()
+        };
+        let ids = [id("z-root"), id("z-formula"), id("a-root"), id("a-formula")];
+        let reference = |id: &CheckedNodeId| json!({"term":"reference","target":id});
+        let application = |operator: &str, identity: &str, arguments: Vec<serde_json::Value>| {
+            serde_json::from_value::<CheckedTerm>(json!({"term":"application","operator":operator,"operation":{"identity":identity,"laws":[],"mode":null,"member":null,"leaves":[]},"result_type":id("boolean"),"arguments":arguments})).unwrap()
+        };
+        let clause = |target: &CheckedNodeId| {
+            let mut args = vec![json!({"term":"aggregate","members":[]}); 5];
+            args.push(reference(target));
+            application("temporal", "filament.op.temporal.clause", args)
+        };
+        let terms = [
+            clause(&ids[1]),
+            application(
+                "temporal_formula",
+                "filament.op.temporal.not",
+                vec![reference(&ids[1])],
+            ),
+            clause(&ids[3]),
+            application(
+                "temporal_formula",
+                "filament.op.temporal.not",
+                vec![reference(&ids[3])],
+            ),
+        ];
+        let kinds = [
+            TemporalForm::TemporalClause,
+            TemporalForm::Formula,
+            TemporalForm::TemporalClause,
+            TemporalForm::Formula,
+        ];
+        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cost = super::super::use_locations::Admission { meter: &mut meter };
+        let graph = Graph::new(
+            "local",
+            ids.iter()
+                .zip(terms.iter())
+                .zip(kinds.iter())
+                .map(|((id, term), kind)| Node {
+                    id,
+                    key: id,
+                    kind: CheckedNodeKind::Temporal(*kind),
+                    term,
+                }),
+            &mut cost,
+        )
+        .unwrap();
+        let region: CheckedSourceRegion = serde_json::from_value(
+            json!({"source":{"authority":"local","identity":"source"},"start":0,"end":20}),
+        )
+        .unwrap();
+        let owners = [(&ids[0], 0, &region), (&ids[2], 0, &region)];
+        assert!(matches!(
+            roots(&graph, owners.into_iter(), &mut cost, None),
+            Err(RootsError::Cycle(3))
+        ));
+    }
+
+    #[test]
+    #[trace("TC-495", "FR-038-AC-659")]
+    fn tc495_a_hundred_thousand_deltas_retain_one_current_path() {
+        use super::super::{CheckedKeyOrdinal, CheckedUseLocation};
+        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cost = super::super::use_locations::Admission { meter: &mut meter };
+        let empty = CheckedUseLocation {
+            up: 0,
+            down: Vec::new(),
+        };
+        let append = CheckedUseLocation {
+            up: 0,
+            down: vec![CheckedKeyOrdinal::Safe(0)],
+        };
+        let mut path = Vec::new();
+        for visit in 0..100_000 {
+            assert!(super::super::use_locations::delta(
+                &mut path,
+                if visit == 0 { &empty } else { &append },
+                visit,
+                &mut cost
+            )
+            .unwrap());
+            assert_eq!(path.len(), visit);
+        }
+    }
+}

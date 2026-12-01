@@ -76,7 +76,8 @@ fn empty_term_data() -> CheckedTermDataV2 {
 #[trace("FR-051-AC-1", "FR-051-AC-4", "TC-451")]
 #[test]
 fn absent_and_present_empty_term_data_have_distinct_canonical_bytes() {
-    let package = v2_all_families();
+    let mut package = v2_all_families();
+    package.as_object_mut().unwrap().remove("checked_term_data");
     let absent = encode(&package, None, Limits::new(u64::MAX)).expect("absent sidecar encodes");
     assert_eq!(absent, canonical(&package));
 
@@ -328,4 +329,32 @@ fn non_empty_typed_body_locations_round_trip_through_the_writer() {
     let read_back: CheckedTermDataV2 = serde_json::from_value(written["checked_term_data"].clone())
         .expect("the written sidecar decodes");
     assert_eq!(read_back, sidecar);
+}
+
+/// The shared typed sidecar writes the exact occurrence/region associations,
+/// and the public strict reader admits the written package without re-selection.
+#[trace("TC-495", "FR-038-AC-656", "FR-038-AC-657")]
+#[test]
+fn tc495_typed_use_location_rows_round_trip_through_the_package_writer() {
+    let package = crate::checked_package_v2_use_locations::repeated_formula();
+    let sidecar: CheckedTermDataV2 =
+        serde_json::from_value(package["checked_term_data"].clone()).unwrap();
+    let bytes = encode(&package, Some(&sidecar), Limits::new(u64::MAX)).unwrap();
+    let written: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        written["checked_term_data"]["use_locations"],
+        package["checked_term_data"]["use_locations"]
+    );
+    let result = filament_contract_model::CheckedPackageV2::read(
+        &bytes,
+        filament_contract_model::CheckedPackageReadLimits::bounded(),
+        &crate::support::checked_package::evidence_for(&package),
+    );
+    let filament_contract_model::CheckedPackageV2ReadResult::Admitted(admitted) = result else {
+        panic!("typed package must read back: {result:?}")
+    };
+    assert_eq!(
+        admitted.checked_term_data().unwrap().use_locations,
+        sidecar.use_locations
+    );
 }
