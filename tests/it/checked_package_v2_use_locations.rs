@@ -270,13 +270,31 @@ fn tc495_semantic_row_faults_refuse_their_exact_member_before_missing_coverage()
     missing["checked_term_data"]["use_locations"]
         .as_array_mut()
         .unwrap()
-        .remove(i);
+        .remove(j);
     refusal(
         &missing,
         Code::InvalidPackage,
         Some(Cause::InvalidValue),
         "/checked_term_data/use_locations",
     );
+    let mut gap=value.clone();
+    gap["checked_term_data"]["use_locations"].as_array_mut().unwrap().remove(i);
+    refusal(&gap,Code::InvalidPackage,Some(Cause::InvalidValue),&format!("/checked_term_data/use_locations/{i}/location/up"));
+    gap["checked_term_data"]["use_locations"][i]["location"]=json!({"up":0,"down":[8,3]});
+    refusal(&gap,Code::InvalidPackage,Some(Cause::InvalidValue),"/checked_term_data/use_locations");
+    let mut descending=value.clone();
+    descending["checked_term_data"]["use_locations"].as_array_mut().unwrap().swap(i,j);
+    descending["checked_term_data"]["use_locations"][i]["location"]=json!({"up":0,"down":[1]});
+    refusal(&descending,Code::InvalidPackage,Some(Cause::InvalidValue),&format!("/checked_term_data/use_locations/{j}"));
+    let first=rows(&value).iter().position(|row|row["root"]["slot"]["kind"]=="formula"&&row["visit"]==0).unwrap();
+    let reached=mutate(&value,first,|row|{for member in ["application","occurrence","region"] {row[member]=rows(&value)[i][member].clone();}});
+    refusal(&reached,Code::InvalidPackage,Some(Cause::InvalidValue),&format!("/checked_term_data/use_locations/{first}/application"));
+    let mut outside=value.clone();
+    let region=json!({"source":value["lock"]["sources"][0],"start":201,"end":210});
+    let selected=&rows(&value)[i];
+    outside["source_map"].as_array_mut().unwrap().iter_mut().find(|entry|entry["node_id"]==selected["application"]&&entry["role"]=="expression"&&entry["ordinal"]==selected["occurrence"]["ordinal"]).unwrap()["regions"].as_array_mut().unwrap().push(region.clone());
+    outside["checked_term_data"]["use_locations"][i]["region"]=region;
+    refusal(&outside,Code::InvalidPackage,Some(Cause::InvalidValue),&format!("/checked_term_data/use_locations/{i}/region"));
     let mut excess = value.clone();
     excess["checked_term_data"]["use_locations"][j]["visit"] = json!(99);
     refusal(
@@ -453,11 +471,12 @@ pub(super) fn boolean_expression(
         "binary"
     };
     let body = json!({"term":"application","operator":form,"operation":{"identity":identity,"laws":[],"mode":null,"member":null,"leaves":[]},"result_type":boolean,"arguments":arguments});
-    let result = crate::support::checked_package::family_key("aaaa");
-    let key =
-        crate::support::checked_package::application_node_key("expression", form, &result, &body);
-    let id = crate::support::checked_package::node_id(&key);
-    value["semantic_graph"]["nodes"].as_array_mut().unwrap().push(json!({"node_id":id,"schema_version":"filament.checked-semantic-graph/v2","node_tag":"expression","semantic_form":form,"semantic_type":boolean,"dependencies":[],"occurrences":[{"role":"expression","ordinal":0}],"body":body}));
+    let label=format!("use-expression-{}",value["semantic_graph"]["nodes"].as_array().unwrap().len());
+    let mut node=crate::checked_package_v2_temporal::node_with_key(&label,"expression",form,body);
+    node["semantic_type"]=boolean;
+    node["occurrences"]=json!([{"role":"expression","ordinal":0}]);
+    let id=node["node_id"].clone();
+    value["semantic_graph"]["nodes"].as_array_mut().unwrap().push(node);
     id
 }
 

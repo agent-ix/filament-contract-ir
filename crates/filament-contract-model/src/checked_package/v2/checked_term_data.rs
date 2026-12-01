@@ -38,7 +38,7 @@ pub struct CheckedTermDataV2 {
 }
 
 /// One exact consuming claim occurrence and its closed body slot.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedUseLocationRoot {
     /// Local claim-bearing declaration; never a hyper body wrapper.

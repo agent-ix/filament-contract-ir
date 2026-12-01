@@ -2880,7 +2880,7 @@ fn check_hyper_shape(
         return Err(graph_defect(at_value(1).key("members").index(0)));
     }
     if finite {
-        for (at, terms) in [(2, parameters), (4, matched), (5, align_skip)] {
+        for (at, terms) in [(2, parameters), (5, align_skip)] {
             if !terms.is_empty() {
                 return Err(graph_defect(at_value(at).key("members").index(0)));
             }
@@ -2951,6 +2951,12 @@ fn check_hyper_shape(
             meter.push(&mut aliases, alias)?;
         }
     }
+    let mut match_targets=meter.vec(matched.len())?;
+    for (entry,term) in matched.iter().enumerate() {
+        node_work(meter,position)?;
+        let Some(target)=typed_reference(term) else {return Err(graph_defect(at_value(4).key("members").index(entry)));};
+        meter.push(&mut match_targets,(entry,target))?;
+    }
     // Step 2: subjects.
     let mut subject_names = meter.vec(subjects.len())?;
     for (subject_at, subject) in subjects.iter().enumerate() {
@@ -2996,6 +3002,20 @@ fn check_hyper_shape(
     {
         return Err(graph_defect(at_value(1).key("members").index(subject_at)));
     }
+    let mut match_positions=meter.vec(match_targets.len())?;
+    for (entry,target) in match_targets {
+        node_work(meter,position)?;
+        let boolean=graph.node(target).is_some_and(|(target,kind)| {
+            matches!(kind,CheckedNodeKind::Expression(_)|CheckedNodeKind::Value(super::ValueForm::Literal))
+                && graph.node(&target.semantic_type).is_some_and(|(_,kind)|kind==CheckedNodeKind::ScalarType(super::ScalarTypeForm::Boolean))
+        });
+        if !boolean {return Err(ValidationFailure::refused_at(
+            CheckedPackageRefusalCode::IllTyped,
+            at_value(4).key("members").index(entry).key("target"),
+            Some(CheckedPackageRefusalCause::NonBooleanRoot),target.clone()));}
+        let Some(&target)=graph.index.get(target) else {return Err(graph_defect(at_value(4).key("members").index(entry).key("target")));};
+        meter.push(&mut match_positions,target)?;
+    }
     // Step 3: the body.
     let body_target = value_of(6).and_then(typed_reference).cloned();
     let body_node = body_target.as_ref().and_then(|target| graph.node(target));
@@ -3014,24 +3034,23 @@ fn check_hyper_shape(
                 body_target.clone().unwrap_or_else(|| node.node_id.clone()),
             ));
         }
-        let mut expected_dependencies = meter.vec(2)?;
-        meter.push(
-            &mut expected_dependencies,
-            finite_domain
-                .clone()
-                .ok_or_else(|| graph_defect(at_value(0)))?,
-        )?;
-        meter.push(
-            &mut expected_dependencies,
-            body_target
-                .clone()
-                .ok_or_else(|| graph_defect(at_value(6)))?,
-        )?;
-        expected_dependencies.sort_unstable();
-        expected_dependencies.dedup();
-        if node.dependencies != expected_dependencies {
-            return Err(graph_defect(node_pointer(position).key("dependencies")));
+        // Graph admission owns dependency order. This pass checks membership
+        // by retained graph positions without changing either wire order or IDs.
+        let mut expected_dependencies=meter.vec(2_usize.saturating_add(match_positions.len()))?;
+        for target in [finite_domain.as_ref(),body_target.as_ref()] {
+            let target=target.and_then(|target|graph.index.get(target)).copied().ok_or_else(||graph_defect(node_pointer(position).key("dependencies")))?;
+            meter.push(&mut expected_dependencies,target)?;
         }
+        for target in match_positions {meter.push(&mut expected_dependencies,target)?;}
+        expected_dependencies.sort_unstable();expected_dependencies.dedup();
+        let mut actual_dependencies=meter.vec(node.dependencies.len())?;
+        for target in &node.dependencies {
+            node_work(meter,position)?;
+            let Some(&target)=graph.index.get(target) else {return Err(graph_defect(node_pointer(position).key("dependencies")));};
+            meter.push(&mut actual_dependencies,target)?;
+        }
+        actual_dependencies.sort_unstable();
+        if actual_dependencies!=expected_dependencies {return Err(graph_defect(node_pointer(position).key("dependencies")));}
     } else {
         let Some((wrapper, CheckedNodeKind::Temporal(TemporalForm::TemporalClause))) = body_node
         else {

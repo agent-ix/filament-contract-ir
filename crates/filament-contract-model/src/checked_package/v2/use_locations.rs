@@ -324,6 +324,7 @@ pub(super) fn validate<Body>(
             wire.claim_names.as_deref().unwrap_or_default().len(),
         )),
     )?;
+    if rows.is_empty() && names(wire).next().is_none() {return Ok(());}
     let graph = Graph::new(
         &wire.name,
         wire.semantic_graph
@@ -366,7 +367,7 @@ pub(super) fn validate<Body>(
         cost.work(Locus::Row(row_index), 1)?;
         let owner = graph.find(&row.root.declaration, &mut cost)?;
         let valid_owner = owner.is_some_and(|owner| supported(graph.nodes[owner].kind))
-            && row.root.declaration.package.as_ref() == wire.name.as_ref();
+            && graph.local(&row.root.declaration,Locus::Row(row_index),&mut cost)?;
         let mut standalone = true;
         if owner.is_some_and(|at| {
             graph.nodes[at].kind == CheckedNodeKind::Temporal(TemporalForm::TemporalClause)
@@ -430,14 +431,11 @@ pub(super) fn validate<Body>(
             }
         }
         previous = Some((root_index, row.visit));
-        let application = graph.find(&row.application, &mut cost)?;
-        let Some(application) = application.filter(|at| {
-            row.application.package.as_ref() == wire.name.as_ref()
-                && (graph.nodes[*at].kind == CheckedNodeKind::Temporal(TemporalForm::Formula)
-                    || super::body_locations::is_term(graph.nodes[*at].kind, graph.nodes[*at].term))
-        }) else {
-            return Err(invalid(cost.meter, row_index, at.key("application")));
-        };
+        let Some(application)=graph.find(&row.application,&mut cost)? else {return Err(invalid(cost.meter,row_index,at.key("application")))};
+        let node=&graph.nodes[application];
+        let local=graph.local(&row.application,Locus::Row(row_index),&mut cost)?;
+        let row_bearing=node.kind==CheckedNodeKind::Temporal(TemporalForm::Formula)||walk::expression_term(node.kind,node.term,Locus::Row(row_index),&mut cost)?;
+        if !local||!row_bearing {return Err(invalid(cost.meter,row_index,at.key("application")));}
         let (occurrence, region) = source_region(&wire.source_map, &sources, row, &mut cost)?;
         if !occurrence {
             return Err(invalid(cost.meter, row_index, at.key("occurrence")));
@@ -503,9 +501,6 @@ pub(super) fn validate<Body>(
         state.visits += 1;
         if reached != application {
             return Err(invalid(cost.meter, row_index, at.key("application")));
-        }
-        if state.missing {
-            continue;
         }
         let key = (application, row.occurrence.ordinal);
         cost.work(
