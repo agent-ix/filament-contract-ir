@@ -554,7 +554,7 @@ fn wide_document(rows: usize) -> Value {
     let operations: Vec<Value> = (0..rows)
         .map(|index| {
             json!({"identity": format!("ix://{PACKAGE}/Wide/{}", wide_operation(index)),
-                "params": []})
+                "name": wide_operation(index), "params": []})
         })
         .collect();
     document["types"]
@@ -1546,6 +1546,7 @@ fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
         .find(|ty| ty["identity"] == format!("ix://{PACKAGE}/A"))
         .expect("A type");
     a_type["operations"][0]["identity"] = json!(format!("ix://{PACKAGE}/A/{long_name}"));
+    a_type["operations"][0]["name"] = json!(long_name);
     refresh_identity(&mut longer);
     let longer_evidence = evidence_with_document(&longer, PACKAGE, &longer_document);
     let baseline_work = least_work_with_evidence(&value, &evidence);

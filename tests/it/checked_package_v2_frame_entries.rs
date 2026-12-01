@@ -6483,7 +6483,7 @@ fn vault_model_document() -> Value {
             "supertypes": [],
             "fields": [field("l"), field("h")],
             "operations": [{
-                "identity": "ix://test/vault/Vault/step",
+                "identity": "ix://test/vault/Vault/step", "name": "step",
                 "frame": {"modifies_receiver": ["ix://test/vault/Vault/l"]},
                 "params": [{"name": "i", "typeRef": "ix://test/vault/Bit", "multiplicity": one}],
             }],

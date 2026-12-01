@@ -718,6 +718,7 @@ fn checked_dispatch_candidate_cannot_borrow_another_rows_selected_operation() {
     let subtotal = document["types"][0]["operations"][0].clone();
     let mut subtotal = subtotal;
     subtotal["identity"] = json!(format!("{ORDER}/subtotal"));
+    subtotal["name"] = json!("subtotal");
     document["types"][0]["operations"]
         .as_array_mut()
         .expect("operations")
@@ -2916,6 +2917,7 @@ fn selected_flow_process_go_resolves_its_operation_and_reference_receiver() {
     document["types"][0]["identity"] = json!(flow);
     document["types"][0]["displayName"] = json!("Flow");
     document["types"][0]["operations"][0]["identity"] = json!(format!("{flow}/go"));
+    document["types"][0]["operations"][0]["name"] = json!("go");
     document["types"][0]["fields"] = json!([{
         "identity":format!("{flow}/n"), "name":"n",
         "typeRef":"ix://filament/native/Integer", "presence":"required",

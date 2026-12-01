@@ -258,6 +258,7 @@ fn ancestry_and_same_spelling_do_not_replace_the_operation_family() {
     // the subtype's independent `total` is uniquely exposed but another family.
     let mut renamed = document["types"][1]["operations"][0].clone();
     renamed["identity"] = json!(format!("{PRIORITY_ORDER}/other"));
+    renamed["name"] = json!("other");
     document["types"][1]["operations"][0]
         .as_object_mut()
         .unwrap()
@@ -293,6 +294,7 @@ fn wrong_kind_unrelated_and_cyclic_redefinition_links_refuse() {
         let mut document = family_document();
         let mut hidden = document["types"][0]["operations"][0].clone();
         hidden["identity"] = json!(format!("{ORDER}/hidden"));
+        hidden["name"] = json!("hidden");
         // The public call still resolves `total` uniquely. Its outgoing edge
         // has no bearing on that name's exposure, but cannot prove a family.
         let target = match malformed {
