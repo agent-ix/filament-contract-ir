@@ -689,6 +689,7 @@ mod metadata_tests {
             members: Vec::new(),
             temporal_profile: None,
         }];
+        let structural_keys = [std::sync::Arc::new(wire.semantic_graph.nodes[0].node_id.clone())];
         let run = |data: &CheckedTermDataV2, limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
             let mut result = None;
@@ -699,6 +700,7 @@ mod metadata_tests {
                     &[CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim)],
                     &terms,
                     &models,
+                    &structural_keys,
                     &mut WorkMeter::over(&mut budget),
                 ));
             });

@@ -465,6 +465,24 @@ fn tc495_lending_cursor_exact_work_one_short_fuses_and_drop_restart_preserves_fa
     let value = repeated_formula();
     let package = admitted(&value);
     let root = formula_root(&value);
+    assert!(matches!(
+        package.use_locations(&root, 0),
+        Err(CheckedUseLocationReadError::WorkExhausted {
+            limit: 0, consumed: 1, locus: filament_contract_model::CheckedUseLocationLocus::Root,
+        })
+    ));
+    let first_row = rows(&value).iter().position(|row| row["root"] == serde_json::to_value(&root).unwrap()).unwrap();
+    let mut first = package.use_locations(&root, u64::MAX).unwrap();
+    assert_eq!(first.next_location().unwrap().unwrap().row.visit, 0);
+    let first_paid = first.consumed_work();
+    let mut first_short = package.use_locations(&root, first_paid - 1).unwrap();
+    assert!(matches!(
+        first_short.next_location(),
+        Err(CheckedUseLocationReadError::WorkExhausted { limit, consumed, locus })
+            if limit == first_paid - 1 && consumed == first_paid
+                && locus == filament_contract_model::CheckedUseLocationLocus::Path(first_row)
+    ));
+    assert!(first_short.next_location().unwrap().is_none());
     let mut ample = package.use_locations(&root, u64::MAX).unwrap();
     let mut count = 0;
     while ample.next_location().unwrap().is_some() {
@@ -484,10 +502,11 @@ fn tc495_lending_cursor_exact_work_one_short_fuses_and_drop_restart_preserves_fa
         match short.next_location() {
             Ok(Some(_)) => {}
             Err(CheckedUseLocationReadError::WorkExhausted {
-                limit, consumed, ..
+                limit, consumed, locus
             }) => {
                 assert_eq!(limit, exact - 1);
-                assert!(consumed > limit);
+                assert_eq!(consumed, exact);
+                assert_eq!(locus, filament_contract_model::CheckedUseLocationLocus::Root);
                 break;
             }
             other => panic!("must exhaust at first unpaid step: {other:?}"),
@@ -685,8 +704,11 @@ fn tc495_strict_admission_exact_work_and_one_short_return_no_partial_package() {
         filament_contract_model::CheckedPackageLimit::Work
     );
     assert_eq!(stop.limit, high - 1);
-    assert!(stop.consumed > stop.limit);
-    assert!(stop.path.is_some());
+    assert_eq!(stop.consumed, high);
+    // The fixture selects one model. Its final owner visit is the last
+    // successful work request after checked-term-data admission.
+    let model_root = value["semantic_graph"]["nodes"].as_array().unwrap().iter().position(|node| node["owner"]["kind"] == "model_root").unwrap();
+    assert_eq!(stop.path.as_ref().unwrap().as_str(), format!("/semantic_graph/nodes/{model_root}/owner"));
 }
 
 #[test]

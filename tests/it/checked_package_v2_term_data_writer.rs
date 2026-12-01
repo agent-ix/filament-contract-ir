@@ -76,7 +76,8 @@ fn empty_term_data() -> CheckedTermDataV2 {
 #[trace("FR-051-AC-1", "FR-051-AC-4", "TC-451")]
 #[test]
 fn absent_and_present_empty_term_data_have_distinct_canonical_bytes() {
-    let package = v2_all_families();
+    let mut package = v2_all_families();
+    package.as_object_mut().unwrap().remove("checked_term_data");
     let absent = encode(&package, None, Limits::new(u64::MAX)).expect("absent sidecar encodes");
     assert_eq!(absent, canonical(&package));
 
