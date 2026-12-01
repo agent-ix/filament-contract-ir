@@ -29,13 +29,20 @@ bounded lending reads.
 4. Read deep/shared walks at exact and one-short work, cancel and restart,
    and probe an active-path cycle through the shared traversal.
 5. Re-run existing function-body and checked-term writer controls.
+6. Construct native UL-O-P01..P04/R01..R06/F01/F02 from FSpec's dedicated
+   own-root vectors. Assert genuine authored/derived names, exact occurrence
+   and region associations, all strict refusal loci and factory availability.
+7. Measure incremental work/storage for additional roots on deep/shared
+   packages, preserving exact/one-short, storage/cancellation and cycle
+   controls. Check bounded factories on retained immutable facts and clones.
 
 ## Expected Results
 
 The typed writer and reader preserve selected occurrence, region and path
 facts without rank inference. Every malformed or inconsistent row refuses
 at its provider-specified locus; missing coverage never admits. All slots
-use the same multiplicity-preserving walk in admission and typed reads.
+derive from the one multiplicity-preserving admission walk; typed reads may
+reuse its paid immutable root/row facts without repeating graph validation.
 Boundaries report attempted work and the first unpaid locus, never a
 partial view, and cursor failure is fused. Existing body locations retain
 their closed origin and traversal.

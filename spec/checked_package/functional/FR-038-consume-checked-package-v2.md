@@ -5859,7 +5859,7 @@ The reader SHALL decide this before operation admission.
 
 The strict V2 reader and canonical writer SHALL retain the optional,
 nonnull `checked_term_data.use_locations` array of FSpec FR-322
-"Consuming-use locations" (AC-557 through AC-562). Its closed shared types
+"Consuming-use locations" (AC-557 through AC-562 and AC-564 through AC-566). Its closed shared types
 are `CheckedUseLocationRoot`, `CheckedUseLocationSlot`,
 `CheckedUseSemanticLocation` and `CheckedUseLocation`. The existing five
 required checked-term arrays and function-body carrier remain unchanged.
@@ -5873,6 +5873,36 @@ It SHALL use the provider's row-by-row refusal order and member loci before
 checking missing visits at `/checked_term_data/use_locations`. Absence is
 empty for coverage, never an attribution fallback. Captured paths SHALL
 remain independent of wire visit paths and source-region selection.
+
+Consuming-root eligibility SHALL use the existing paid own-declaration
+resolver of FSpec FR-322 "Rows of one declaration". It is per exact
+`claim_names` row: every actual `claim` occurrence on its declaration's own
+node remains eligible, including equal authored declarations sharing a node.
+Derived contributing rows retain all names, occurrences and regions but do
+not require consuming coverage of the full conjunction. A supplied known
+non-own root SHALL refuse at `root/declaration`, an unknown named ordinal at
+`root/occurrence`, and missing authored coverage at the carrier array. Earlier
+name-resolution refusals and selected-region containment remain unchanged.
+With a present channel the factory SHALL return `MissingRoot` for a non-own
+root; absent-channel `Unavailable` and an eligible empty cursor remain distinct.
+
+Admission SHALL reuse the graph's paid lookup index and structural ranks for
+root ordering rather than repeatedly scanning resolved operand identities.
+Every actual lookup, scalar comparison, traversal and path step SHALL still
+be prepaid, including fallback identity comparisons. Active-path storage MAY
+be reused between roots with paid reset operations; reuse SHALL neither
+deduplicate incoming edges nor hide an active-path cycle. No default work
+increase, replacement allowance or refund is implied by reuse.
+
+The shared slot extractor and multiplicity-preserving walk SHALL establish
+exact root/row ranges during admission. An immutable admitted package MAY
+retain these paid facts for typed reads instead of rebuilding and revalidating
+its graph per requested root. Such facts SHALL be charged before retention,
+derive only from successful complete admission, and remain paired with the
+same immutable package across clones. Typed setup SHALL pay its actual index
+lookups and root-range selection, and each lending advance SHALL pay its row
+and path operations. No mutable global cache, new identity or independent
+eligibility/walk rule is introduced by this reuse.
 
 A hyperproperty's `match` members SHALL be references to Boolean expression
 nodes or Boolean literal-value nodes, in both behaviours and finite domains
@@ -7540,6 +7570,9 @@ the minimum the read uses.
 | FR-038-AC-659 | Admission and a typed lending cursor prepay setup, root/row/term/source/identity inspection, pending storage, path changes and wide ordinal bytes. Deep/shared walks retain multiplicity with no full-path expansion; exact work admits/completes, one unit short reports the first unpaid locus and attempted work without a partial view, later cursor calls are fused, and dropping/restarting preserves the package. An active-path cycle refuses at the first repeated graph node in root/walk order. | Test (TC-495; FSpec FR-322-AC-562) |
 | FR-038-AC-660 | The work-reporting consuming-use factory returns the actual paid setup prefix from its sole allowance on every failure, preserving the original error and, for exhaustion, attempted amount and first-unpaid locus. Multi-unit denials exclude the whole unpaid operation; unavailable data and missing-root/invariant failures retain earlier payments. Successful setup returns the same bounded lending cursor with cumulative paid work; the original factory keeps its return type and errors. | Test |
 | FR-038-AC-661 | `resolve_held_id` with the `NodeKey` holder resolves a node-held id to its structural key in the form `graph()` and `resolved_graph()` show it. A name and a node segment are accepted; an operand slot resolves through the holding node's row and an index segment resolves directly, each to the key at that graph index; a dependency position, written as a segment or named by a row entry, is kept as the dependency segment of that package and node. A row slot past the row, or a graph index past the graph, is refused as out of range at the segment's position in the path. `CheckedPackageV2::resolve_node_held` calls it with the holder's operand row and the package's structural keys and returns `None` for a holder past the graph and for every refusal. | Test (TC-048; FSpec FR-322 "Operand index segments") |
+| FR-038-AC-662 | Native UL-O-P01..P04 packages retain all derived name/region metadata while only own-node claim rows require consuming coverage. Equal authored occurrences and a node with both own and contributing rows remain distinct. UL-O-R01..R06 preserve exact extra-root, missing-authored-row, occurrence, region and earlier name-ambiguity refusals; native UL-O-F01/F02 preserve present non-own MissingRoot, absent Unavailable and eligible empty-cursor outcomes. | Test (TC-495; FSpec FR-322-AC-564 through AC-566) |
+| FR-038-AC-663 | Deep/shared native packages reuse paid graph ranks/indexes and active-path storage without repeated resolved-identity scans or graph-sized initialization per root. Repeated incoming edges retain every visit, cycle precedence remains canonical, and added roots have measured incremental work/storage bounded by their actual metadata/traversal rather than a fresh graph. Exact/one-short work, storage denial and cancellation preserve the original first unpaid cause and no partial admission. | Test (TC-495) |
+| FR-038-AC-664 | Typed factories reuse paid admission-derived exact root/row ranges from their immutable package and do not build a graph or revalidate every root. Exact/one-short setup and lending limits retain their paid-prefix contract, including empty/non-own/absent cases, drop/restart and fused failures. Package clones retain the same admitted facts without new mutable shared state; the package remains Send and Sync. | Test (TC-495) |
 
 
 FR-038-AC-66 is retired and its ID is not reused (ADR-0056). It required that every
