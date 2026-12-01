@@ -159,13 +159,20 @@ impl<'a> Graph<'a> {
 
     #[implements("FR-038-AC-663")]
     pub(super) fn compare<C: Charge>(
-        &self, left: usize, right: usize, cost: &mut C,
+        &self,
+        left: usize,
+        right: usize,
+        cost: &mut C,
     ) -> Result<Ordering, C::Error> {
         cost.work(CheckedUseLocationLocus::Root, 3)?;
         match (self.index.rank_at(left), self.index.rank_at(right)) {
             (Some(left), Some(right)) => Ok(left.cmp(&right)),
-            _ => cmp_ids(self.nodes[left].key, self.nodes[right].key,
-                CheckedUseLocationLocus::Root, cost),
+            _ => cmp_ids(
+                self.nodes[left].key,
+                self.nodes[right].key,
+                CheckedUseLocationLocus::Root,
+                cost,
+            ),
         }
     }
 }
@@ -311,16 +318,11 @@ impl<'a> Walk<'a> {
     }
 
     #[implements("FR-038-AC-663")]
-    pub(super) fn empty<C: Charge>(
-        graph: &Graph<'a>, cost: &mut C,
-    ) -> Result<Self, C::Error> {
+    pub(super) fn empty<C: Charge>(graph: &Graph<'a>, cost: &mut C) -> Result<Self, C::Error> {
         cost.work(CheckedUseLocationLocus::Root, count(graph.nodes.len()))?;
         cost.storage(
             CheckedUseLocationLocus::Root,
-            graph
-                .nodes
-                .len()
-                .saturating_mul(std::mem::size_of::<u64>()),
+            graph.nodes.len().saturating_mul(std::mem::size_of::<u64>()),
         )?;
         Ok(Self {
             pending: Vec::new(),
@@ -334,7 +336,10 @@ impl<'a> Walk<'a> {
     /// belong only to the current path; completed shared edges are revisited.
     #[implements("FR-038-AC-663")]
     pub(super) fn reset<C: Charge>(
-        &mut self, start: &'a CheckedTerm, mode: Mode, cost: &mut C,
+        &mut self,
+        start: &'a CheckedTerm,
+        mode: Mode,
+        cost: &mut C,
     ) -> Result<(), C::Error> {
         let at = CheckedUseLocationLocus::Root;
         cost.work(at, count(self.pending.len()).saturating_add(1))?;
@@ -469,13 +474,12 @@ impl Root<'_> {
         graph: &Graph<'_>,
         cost: &mut C,
     ) -> Result<Ordering, C::Error> {
-        Ok(
-            graph.compare(self.position, other.position, cost)?
-                .then(self.occurrence.cmp(&other.occurrence))
-                .then(self.slot.cmp(&other.slot)),
-        )
+        cost.work(CheckedUseLocationLocus::Root, 2)?;
+        Ok(graph
+            .compare(self.position, other.position, cost)?
+            .then(self.occurrence.cmp(&other.occurrence))
+            .then(self.slot.cmp(&other.slot)))
     }
-
 }
 
 pub(super) enum RootsError<E> {
@@ -510,7 +514,8 @@ pub(super) fn roots<'a, C: Charge>(
         )?;
     }
     let order = sort_indices(owners.len(), cost, |a, b, cost| {
-        Ok(graph.compare(owners[a].3, owners[b].3, cost)?
+        Ok(graph
+            .compare(owners[a].3, owners[b].3, cost)?
             .then(owners[a].1.cmp(&owners[b].1)))
     })?;
     let mut roots = Vec::new();
@@ -814,7 +819,9 @@ mod tests {
         .unwrap();
         let term = CheckedTerm::Reference { target: id.clone() };
         let mut meter = WorkMeter::new(u64::MAX);
-        let index = super::super::graph_storage::GraphIndex::build(std::iter::once(&id), &mut meter).unwrap();
+        let index =
+            super::super::graph_storage::GraphIndex::build(std::iter::once(&id), &mut meter)
+                .unwrap();
         let mut cost = super::super::use_locations::Admission { meter: &mut meter };
         let graph = Graph::new(
             "local",

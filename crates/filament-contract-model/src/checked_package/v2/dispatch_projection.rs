@@ -696,8 +696,10 @@ mod metadata_tests {
             wire.semantic_graph.nodes[0].node_id.clone(),
         )];
         let graph_index = super::super::graph_storage::GraphIndex::build(
-            wire.semantic_graph.nodes.iter().map(|node| &node.node_id), &mut WorkMeter::new(u64::MAX),
-        ).unwrap();
+            wire.semantic_graph.nodes.iter().map(|node| &node.node_id),
+            &mut WorkMeter::new(u64::MAX),
+        )
+        .unwrap();
         let run = |data: &CheckedTermDataV2, limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
             let mut result = None;

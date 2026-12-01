@@ -58,11 +58,14 @@ struct Named<'a> {
 #[implements("FR-038-AC-662")]
 #[implements("FR-038-AC-663")]
 fn find_named<'n, 'a, C: Charge>(
-    names: &'n [Named<'a>], position: usize, occurrence: u64, cost: &mut C,
+    names: &'n [Named<'a>],
+    position: usize,
+    occurrence: u64,
+    cost: &mut C,
 ) -> Result<(Option<&'n Named<'a>>, bool), C::Error> {
     let (mut low, mut high) = (0, names.len());
     while low < high {
-        cost.work(Locus::Root, 1)?;
+        cost.work(Locus::Root, 2)?;
         let mid = low + (high - low) / 2;
         if (names[mid].position, names[mid].occurrence) < (position, occurrence) {
             low = mid + 1;
@@ -70,12 +73,15 @@ fn find_named<'n, 'a, C: Charge>(
             high = mid;
         }
     }
-    cost.work(Locus::Root, 3)?;
+    cost.work(Locus::Root, 6)?;
     let next = names.get(low);
     let before = low.checked_sub(1).and_then(|at| names.get(at));
     let any = next.is_some_and(|name| name.position == position)
         || before.is_some_and(|name| name.position == position);
-    Ok((next.filter(|name| (name.position, name.occurrence) == (position, occurrence)), any))
+    Ok((
+        next.filter(|name| (name.position, name.occurrence) == (position, occurrence)),
+        any,
+    ))
 }
 #[implements("FR-038-AC-657")]
 pub(super) fn array() -> Path<'static> {
@@ -115,7 +121,14 @@ pub(super) fn names<'a, Body>(
     wire.temporal_clause_names
         .iter()
         .flatten()
-        .map(|row| (&row.declaration, row.occurrence, &row.declaration_region, true))
+        .map(|row| {
+            (
+                &row.declaration,
+                row.occurrence,
+                &row.declaration_region,
+                true,
+            )
+        })
         .chain(
             wire.claim_names
                 .iter()
@@ -287,7 +300,9 @@ fn cmp_root<C: Charge>(
     graph: &Graph<'_>,
     cost: &mut C,
 ) -> Result<Ordering, C::Error> {
-    Ok(graph.compare(root.position, position, cost)?
+    cost.work(Locus::Root, 2)?;
+    Ok(graph
+        .compare(root.position, position, cost)?
         .then(root.occurrence.cmp(&row.root.occurrence))
         .then(root.slot.cmp(&row.root.slot)))
 }
@@ -333,7 +348,8 @@ fn source_region<C: Charge>(
         let at = Locus::Source(original);
         cost.work(at, 1)?;
         let entry = &entries[original];
-        let order = position.cmp(&application)
+        let order = position
+            .cmp(&application)
             .then(entry.role.cmp(&row.occurrence.role))
             .then(entry.ordinal.cmp(&row.occurrence.ordinal));
         match order {
@@ -364,6 +380,9 @@ fn source_region<C: Charge>(
 #[implements("FR-038-AC-657")]
 #[implements("FR-038-AC-658")]
 #[implements("FR-038-AC-659")]
+#[implements("FR-038-AC-662")]
+#[implements("FR-038-AC-663")]
+#[implements("FR-038-AC-664")]
 pub(super) fn validate<Body>(
     wire: &CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],
@@ -411,45 +430,92 @@ pub(super) fn validate<Body>(
     for (declaration, occurrence, region, eligible) in names(wire, own_claim_rows) {
         cost.work(Locus::Root, 1)?;
         if let Some(position) = graph.find(declaration, &mut cost)? {
-            walk::push(&mut named, Named { declaration, occurrence, region, eligible, position },
-                Locus::Root, &mut cost)?;
+            walk::push(
+                &mut named,
+                Named {
+                    declaration,
+                    occurrence,
+                    region,
+                    eligible,
+                    position,
+                },
+                Locus::Root,
+                &mut cost,
+            )?;
         }
     }
     let order = walk::sort_indices(named.len(), &mut cost, |a, b, cost| {
         cost.work(Locus::Root, 1)?;
         Ok((named[a].position, named[a].occurrence).cmp(&(named[b].position, named[b].occurrence)))
     })?;
-    cost.storage(Locus::Root, named.len().saturating_mul(std::mem::size_of::<Named<'_>>()))?;
+    cost.storage(
+        Locus::Root,
+        named.len().saturating_mul(std::mem::size_of::<Named<'_>>()),
+    )?;
     cost.work(Locus::Root, walk::count(named.len()))?;
     let named: Vec<_> = order.into_iter().map(|at| named[at]).collect();
     let mut source_positions = Vec::new();
     for (original, entry) in wire.source_map.iter().enumerate() {
         let position = graph.find(&entry.node_id, &mut cost)?.unwrap_or(usize::MAX);
-        walk::push(&mut source_positions, (position, original), Locus::Source(original), &mut cost)?;
+        walk::push(
+            &mut source_positions,
+            (position, original),
+            Locus::Source(original),
+            &mut cost,
+        )?;
     }
     let order = walk::sort_indices(source_positions.len(), &mut cost, |a, b, cost| {
         cost.work(Locus::Root, 1)?;
         let (a_pos, a) = source_positions[a];
         let (b_pos, b) = source_positions[b];
-        Ok(a_pos.cmp(&b_pos).then(wire.source_map[a].role.cmp(&wire.source_map[b].role))
+        Ok(a_pos
+            .cmp(&b_pos)
+            .then(wire.source_map[a].role.cmp(&wire.source_map[b].role))
             .then(wire.source_map[a].ordinal.cmp(&wire.source_map[b].ordinal)))
     })?;
-    cost.storage(Locus::Root, source_positions.len().saturating_mul(std::mem::size_of::<(usize, usize)>()))?;
+    cost.storage(
+        Locus::Root,
+        source_positions
+            .len()
+            .saturating_mul(std::mem::size_of::<(usize, usize)>()),
+    )?;
     cost.work(Locus::Root, walk::count(source_positions.len()))?;
     let sources: Vec<_> = order.into_iter().map(|at| source_positions[at]).collect();
     let mut walking = Walk::empty(&graph, &mut cost)?;
-    let roots = match walk::roots(&graph, named.iter().filter(|name| name.eligible)
-        .map(|name| (name.declaration, name.occurrence, name.region, name.position)), &mut cost, &mut walking) {
+    let roots = match walk::roots(
+        &graph,
+        named.iter().filter(|name| name.eligible).map(|name| {
+            (
+                name.declaration,
+                name.occurrence,
+                name.region,
+                name.position,
+            )
+        }),
+        &mut cost,
+        &mut walking,
+    ) {
         Ok(roots) => roots,
         Err(RootsError::Budget(error)) => return Err(error),
         Err(RootsError::Cycle(at)) => return Err(cycle(cost.meter, at)),
     };
-    cost.storage(Locus::Root, roots.len().saturating_mul(std::mem::size_of::<RetainedRoot>()))?;
+    cost.storage(
+        Locus::Root,
+        roots
+            .len()
+            .saturating_mul(std::mem::size_of::<RetainedRoot>()),
+    )?;
     cost.work(Locus::Root, walk::count(roots.len()))?;
-    let mut retained: Vec<_> = roots.iter().map(|root| RetainedRoot {
-        position: root.position, occurrence: root.occurrence, slot: root.slot,
-        first: usize::MAX, end: 0,
-    }).collect();
+    let mut retained: Vec<_> = roots
+        .iter()
+        .map(|root| RetainedRoot {
+            position: root.position,
+            occurrence: root.occurrence,
+            slot: root.slot,
+            first: usize::MAX,
+            end: 0,
+        })
+        .collect();
     cost.storage(
         Locus::Root,
         roots.len().saturating_mul(std::mem::size_of::<bool>()),
@@ -467,32 +533,46 @@ pub(super) fn validate<Body>(
             && graph.local(&row.root.declaration, Locus::Row(row_index), &mut cost)?;
         let owner = match owner {
             Some(owner) if valid_owner => owner,
-            _ => return Err(invalid(cost.meter, row_index, at.key("root").key("declaration"))),
+            _ => {
+                return Err(invalid(
+                    cost.meter,
+                    row_index,
+                    at.key("root").key("declaration"),
+                ))
+            }
         };
         let (selected, any_owner) = find_named(&named, owner, row.root.occurrence, &mut cost)?;
         if graph.nodes[owner].kind == CheckedNodeKind::Temporal(TemporalForm::TemporalClause)
-            && !any_owner {
-            return Err(invalid(cost.meter, row_index, at.key("root").key("declaration")));
+            && !any_owner
+        {
+            return Err(invalid(
+                cost.meter,
+                row_index,
+                at.key("root").key("declaration"),
+            ));
         }
         let Some(selected) = selected else {
-            return Err(invalid(cost.meter, row_index, at.key("root").key("occurrence")));
+            return Err(invalid(
+                cost.meter,
+                row_index,
+                at.key("root").key("occurrence"),
+            ));
         };
         if !selected.eligible {
-            return Err(invalid(cost.meter, row_index, at.key("root").key("declaration")));
+            return Err(invalid(
+                cost.meter,
+                row_index,
+                at.key("root").key("declaration"),
+            ));
         }
-        let Some(root_index) = find_root(
-            &roots,
-            row,
-            owner,
-            &graph,
-            &mut cost,
-        )?
-        else {
+        let Some(root_index) = find_root(&roots, row, owner, &graph, &mut cost)? else {
             return Err(invalid(cost.meter, row_index, at.key("root").key("slot")));
         };
         let root = &roots[root_index];
         cost.work(Locus::Row(row_index), 1)?;
-        if retained[root_index].first == usize::MAX { retained[root_index].first = row_index; }
+        if retained[root_index].first == usize::MAX {
+            retained[root_index].first = row_index;
+        }
         retained[root_index].end = row_index + 1;
         if let Some(held) = previous {
             let order = (root_index, row.visit).cmp(&held);
@@ -514,7 +594,8 @@ pub(super) fn validate<Body>(
         if !local || !row_bearing {
             return Err(invalid(cost.meter, row_index, at.key("application")));
         }
-        let (occurrence, region) = source_region(&wire.source_map, &sources, application, row, &mut cost)?;
+        let (occurrence, region) =
+            source_region(&wire.source_map, &sources, application, row, &mut cost)?;
         if !occurrence {
             return Err(invalid(cost.meter, row_index, at.key("occurrence")));
         }
@@ -630,13 +711,22 @@ pub(super) fn validate<Body>(
     }
     for root in &mut retained {
         cost.work(Locus::Root, 1)?;
-        if root.first == usize::MAX { root.first = 0; }
+        if root.first == usize::MAX {
+            root.first = 0;
+        }
     }
     let order = walk::sort_indices(retained.len(), &mut cost, |a, b, cost| {
         cost.work(Locus::Root, 1)?;
         Ok(retained[a].key().cmp(&retained[b].key()))
     })?;
-    cost.storage(Locus::Root, retained.len().saturating_mul(std::mem::size_of::<RetainedRoot>()))?;
+    cost.storage(
+        Locus::Root,
+        retained
+            .len()
+            .saturating_mul(std::mem::size_of::<RetainedRoot>()),
+    )?;
     cost.work(Locus::Root, walk::count(retained.len()))?;
-    Ok(Retained { roots: order.into_iter().map(|at| retained[at]).collect() })
+    Ok(Retained {
+        roots: order.into_iter().map(|at| retained[at]).collect(),
+    })
 }

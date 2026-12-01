@@ -8,8 +8,8 @@ use super::{
     CheckedSourceMapEntry, NativeJoinBudget, PackageReadStage,
 };
 use crate::checked_package::common::ValidationFailure;
-use std::cmp::Ordering;
 use ix_trace_rs::implements;
+use std::cmp::Ordering;
 
 /// Row positions sorted by the key of the row each names. The rows are not
 /// owned: a lookup passes the table the positions index.

@@ -2941,8 +2941,16 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
     } else {
         require_probabilistic_sidecar(&kinds, &mut meter)?;
         body_locations::validate(wire, &kinds, &terms, &[], &mut meter)?;
-        use_locations::validate(wire, &kinds, &terms, &[], &structural_keys,
-            &graph_index, &own_claim_rows, &mut meter)?
+        use_locations::validate(
+            wire,
+            &kinds,
+            &terms,
+            &[],
+            &structural_keys,
+            &graph_index,
+            &own_claim_rows,
+            &mut meter,
+        )?
     };
     models.charge_selected_owner_visits(&mut meter)?;
     Ok(ValidatedPackage {
@@ -6891,7 +6899,7 @@ mod tests {
                     catalog: crate::checked_package::v2::operation_catalog::owned_operation_catalog(
                     ),
                     use_location_roots: None,
-            admission_binding: Default::default(),
+                    admission_binding: Default::default(),
                 }
                 .retain_original_admission();
                 let package_debug = format!("{package:?}");

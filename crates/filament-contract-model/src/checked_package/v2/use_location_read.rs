@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Bounded lending reads of admitted consuming-use locations.
 
-use super::use_location_walk::{
-    self as walk, Charge, CheckedUseLocationLocus as Locus,
-};
+use super::use_location_walk::{self as walk, Charge, CheckedUseLocationLocus as Locus};
 use super::{
     CheckedKeyOrdinal, CheckedPackageV2, CheckedUseLocationRoot, CheckedUseSemanticLocation,
 };
@@ -133,11 +131,20 @@ impl CheckedPackageV2 {
                 .as_ref()
                 .and_then(|data| data.use_locations.as_deref())
                 .ok_or(CheckedUseLocationReadError::Unavailable)?;
-            let position = self.node_index.find_using(|position| {
-                walk::cmp_ids(&self.wire.semantic_graph.nodes[position].node_id,
-                    &root.declaration, Locus::Root, &mut allowance)
-            })?.ok_or(CheckedUseLocationReadError::MissingRoot)?;
-            let roots = self.use_location_roots.as_ref()
+            let position = self
+                .node_index
+                .find_using(|position| {
+                    walk::cmp_ids(
+                        &self.wire.semantic_graph.nodes[position].node_id,
+                        &root.declaration,
+                        Locus::Root,
+                        &mut allowance,
+                    )
+                })?
+                .ok_or(CheckedUseLocationReadError::MissingRoot)?;
+            let roots = self
+                .use_location_roots
+                .as_ref()
                 .ok_or(CheckedUseLocationReadError::MissingRoot)?;
             let key = (position, root.occurrence, root.slot);
             let (mut low, mut high) = (0, roots.roots.len());
@@ -215,9 +222,12 @@ impl CheckedUseLocations<'_> {
         }
         let index = self.next;
         self.allowance.work(Locus::Row(index), 1)?;
-        let row = self.rows.get(index)
+        let row = self
+            .rows
+            .get(index)
             .ok_or(CheckedUseLocationReadError::MissingRow)?;
-        if !super::use_locations::delta(&mut self.path, &row.location, index, &mut self.allowance)? {
+        if !super::use_locations::delta(&mut self.path, &row.location, index, &mut self.allowance)?
+        {
             return Err(CheckedUseLocationReadError::MissingRow);
         }
         self.next += 1;
