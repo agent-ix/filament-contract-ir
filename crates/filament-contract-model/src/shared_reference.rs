@@ -36,8 +36,7 @@ pub struct SemanticProfileRef {
 }
 
 /// Exact reference to an artifact, independent of the artifact's bytes.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(from = "ArtifactRefWire")]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ArtifactRef {
     /// Reference schema version.
     #[serde(rename = "refVersion")]
@@ -94,6 +93,12 @@ impl From<ArtifactRefWire> for ArtifactRef {
             semantic_profile: value.semantic_profile.0,
             required_features: value.required_features,
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for ArtifactRef {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        ArtifactRefWire::deserialize(deserializer).map(Into::into)
     }
 }
 
