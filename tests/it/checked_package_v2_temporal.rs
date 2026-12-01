@@ -7043,28 +7043,104 @@ fn tc_048_a_temporal_activation_guard_reads_an_event_field_projection_node() {
 #[trace("TC-495", "FR-038-AC-658")]
 #[test]
 fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
-    use filament_contract_model::{CheckedUseLocationRoot,CheckedUseLocationSlot as Slot};
-    let (package,wrapper,hyper)=hyper_clock_fixture(&["a","b"]);
-    let read=admitted("generic hyper use ownership",&package);
-    let hyper_id:CheckedNodeId=serde_json::from_value(nodes(&package)[hyper]["node_id"].clone()).unwrap();
-    let wrapper_id:CheckedNodeId=serde_json::from_value(nodes(&package)[wrapper]["node_id"].clone()).unwrap();
-    let root=CheckedUseLocationRoot {declaration:hyper_id.clone(),occurrence:0,slot:Slot::Formula};
-    let mut cursor=read.use_locations(&root,u64::MAX).unwrap();let mut count=0;while let Some(view)=cursor.next_location().unwrap() {assert_eq!(view.row.root.declaration,hyper_id);count+=1;}assert!(count>=2);
-    assert!(!read.checked_term_data().unwrap().use_locations.as_ref().unwrap().iter().any(|row|row.root.declaration==wrapper_id));
-    let wrapper_root=CheckedUseLocationRoot {declaration:wrapper_id,occurrence:0,slot:Slot::Formula};
-    assert!(matches!(read.use_locations(&wrapper_root,u64::MAX),Err(filament_contract_model::CheckedUseLocationReadError::MissingRoot)));
-    let (mut finite,at)=finite_hyper(|_|{});claim_occurrence(&mut finite,at);settle(&mut finite);let finite_read=admitted("finite use body",&finite);
-    let finite_root=CheckedUseLocationRoot {declaration:serde_json::from_value(nodes(&finite)[at]["node_id"].clone()).unwrap(),occurrence:0,slot:Slot::HyperBody};
-    let mut body=finite_read.use_locations(&finite_root,u64::MAX).unwrap();assert!(body.next_location().unwrap().is_none());
-    for kind in ["fraction","sum"] {
-        let mut terms=count_members("positions",scalar("integer","0"),scalar("integer","9"),scalar("integer","1"));
-        terms[0]=binding("kind",word(kind));
-        terms.insert(1,if kind=="fraction" {binding("predicate",refer(&family_key("eeee")))} else {binding("value",scalar("integer","3"))});
-        if kind=="fraction" {let threshold=terms.iter_mut().find(|member|member["name"]=="threshold").unwrap();threshold["value"]=scalar("rational","1/2");}
-        let (aggregate,_)=aggregate_package(POSITIONS,terms);let aggregate_read=match read_aggregate(&aggregate) {CheckedPackageV2ReadResult::Admitted(read)=>read,other=>panic!("generic aggregate slots must admit: {other:?}")};
-        let declaration:CheckedNodeId=serde_json::from_value(aggregate["temporal_clause_names"][0]["declaration"].clone()).unwrap();
-        for slot in [if kind=="fraction" {Slot::AggregatePredicate {formula_ordinal:1}} else {Slot::AggregateValue {formula_ordinal:1}},Slot::AggregateFilter {formula_ordinal:1},Slot::AggregateThreshold {formula_ordinal:1}] {
-            let mut empty=aggregate_read.use_locations(&CheckedUseLocationRoot {declaration:declaration.clone(),occurrence:0,slot},u64::MAX).unwrap();assert!(empty.next_location().unwrap().is_none());
+    use filament_contract_model::{CheckedUseLocationRoot, CheckedUseLocationSlot as Slot};
+    let (package, wrapper, hyper) = hyper_clock_fixture(&["a", "b"]);
+    let read = admitted("generic hyper use ownership", &package);
+    let hyper_id: CheckedNodeId =
+        serde_json::from_value(nodes(&package)[hyper]["node_id"].clone()).unwrap();
+    let wrapper_id: CheckedNodeId =
+        serde_json::from_value(nodes(&package)[wrapper]["node_id"].clone()).unwrap();
+    let root = CheckedUseLocationRoot {
+        declaration: hyper_id.clone(),
+        occurrence: 0,
+        slot: Slot::Formula,
+    };
+    let mut cursor = read.use_locations(&root, u64::MAX).unwrap();
+    let mut count = 0;
+    while let Some(view) = cursor.next_location().unwrap() {
+        assert_eq!(view.row.root.declaration, hyper_id);
+        count += 1;
+    }
+    assert!(count >= 2);
+    assert!(!read
+        .checked_term_data()
+        .unwrap()
+        .use_locations
+        .as_ref()
+        .unwrap()
+        .iter()
+        .any(|row| row.root.declaration == wrapper_id));
+    let wrapper_root = CheckedUseLocationRoot {
+        declaration: wrapper_id,
+        occurrence: 0,
+        slot: Slot::Formula,
+    };
+    assert!(matches!(
+        read.use_locations(&wrapper_root, u64::MAX),
+        Err(filament_contract_model::CheckedUseLocationReadError::MissingRoot)
+    ));
+    let (mut finite, at) = finite_hyper(|_| {});
+    claim_occurrence(&mut finite, at);
+    settle(&mut finite);
+    let finite_read = admitted("finite use body", &finite);
+    let finite_root = CheckedUseLocationRoot {
+        declaration: serde_json::from_value(nodes(&finite)[at]["node_id"].clone()).unwrap(),
+        occurrence: 0,
+        slot: Slot::HyperBody,
+    };
+    let mut body = finite_read.use_locations(&finite_root, u64::MAX).unwrap();
+    assert!(body.next_location().unwrap().is_none());
+    for kind in ["fraction", "sum"] {
+        let mut terms = count_members(
+            "positions",
+            scalar("integer", "0"),
+            scalar("integer", "9"),
+            scalar("integer", "1"),
+        );
+        terms[0] = binding("kind", word(kind));
+        terms.insert(
+            1,
+            if kind == "fraction" {
+                binding("predicate", refer(&family_key("eeee")))
+            } else {
+                binding("value", scalar("integer", "3"))
+            },
+        );
+        if kind == "fraction" {
+            let threshold = terms
+                .iter_mut()
+                .find(|member| member["name"] == "threshold")
+                .unwrap();
+            threshold["value"] = scalar("rational", "1/2");
+        }
+        let (aggregate, _) = aggregate_package(POSITIONS, terms);
+        let aggregate_read = match read_aggregate(&aggregate) {
+            CheckedPackageV2ReadResult::Admitted(read) => read,
+            other => panic!("generic aggregate slots must admit: {other:?}"),
+        };
+        let declaration: CheckedNodeId =
+            serde_json::from_value(aggregate["temporal_clause_names"][0]["declaration"].clone())
+                .unwrap();
+        for slot in [
+            if kind == "fraction" {
+                Slot::AggregatePredicate { formula_ordinal: 1 }
+            } else {
+                Slot::AggregateValue { formula_ordinal: 1 }
+            },
+            Slot::AggregateFilter { formula_ordinal: 1 },
+            Slot::AggregateThreshold { formula_ordinal: 1 },
+        ] {
+            let mut empty = aggregate_read
+                .use_locations(
+                    &CheckedUseLocationRoot {
+                        declaration: declaration.clone(),
+                        occurrence: 0,
+                        slot,
+                    },
+                    u64::MAX,
+                )
+                .unwrap();
+            assert!(empty.next_location().unwrap().is_none());
         }
     }
 }
@@ -7072,26 +7148,83 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
 #[trace("TC-495", "FR-038-AC-658")]
 #[test]
 fn tc495_temporal_guard_capture_and_both_hyper_match_domains_have_exact_slots() {
-    use filament_contract_model::{CheckedUseLocationRoot,CheckedUseLocationSlot as Slot};
-    let (mut package,document,tick)=event_over_fixture();
-    let trigger=add_event_trigger(&mut package,tick);
-    let guard=crate::checked_package_v2_use_locations::boolean_expression(&mut package,"filament.op.boolean.not",vec![json!({"term":"literal","type":node_id(&aaaa()),"value_kind":"boolean","value":true})]);
-    let at=clause(&package);let mut activation=each_activation(trigger);
-    activation["members"].as_array_mut().unwrap().push(named("guard",json!({"term":"reference","target":guard})));
-    package["semantic_graph"]["nodes"][at]["body"]["arguments"][2]=activation;
-    package["semantic_graph"]["nodes"][at]["body"]["arguments"][3]=json!({"term":"aggregate","members":[named("captured",json!({"term":"reference","target":guard}))]});
+    use filament_contract_model::{CheckedUseLocationRoot, CheckedUseLocationSlot as Slot};
+    let (mut package, document, tick) = event_over_fixture();
+    let trigger = add_event_trigger(&mut package, tick);
+    let guard = crate::checked_package_v2_use_locations::boolean_expression(
+        &mut package,
+        "filament.op.boolean.not",
+        vec![json!({"term":"literal","type":node_id(&aaaa()),"value_kind":"boolean","value":true})],
+    );
+    let at = clause(&package);
+    let mut activation = each_activation(trigger);
+    activation["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(named("guard", json!({"term":"reference","target":guard})));
+    package["semantic_graph"]["nodes"][at]["body"]["arguments"][2] = activation;
+    package["semantic_graph"]["nodes"][at]["body"]["arguments"][3] = json!({"term":"aggregate","members":[named("captured",json!({"term":"reference","target":guard}))]});
     settle(&mut package);
-    let read=match read_with_model(&package,&document,CheckedPackageReadLimits::bounded()) {CheckedPackageV2ReadResult::Admitted(read)=>read,other=>panic!("generic guard/capture slots must admit: {other:?}")};
-    let owner:CheckedNodeId=serde_json::from_value(nodes(&package)[at]["node_id"].clone()).unwrap();
-    for slot in [Slot::ActivationGuard,Slot::Capture {index:0}] {let mut cursor=read.use_locations(&CheckedUseLocationRoot {declaration:owner.clone(),occurrence:0,slot},u64::MAX).unwrap();assert!(cursor.next_location().unwrap().is_some());assert!(cursor.next_location().unwrap().is_none());}
-    for finite in [false,true] {
-        let (mut package,hyper)=if finite {finite_hyper(|_|{})} else {let (package,_,hyper)=hyper_clock_fixture(&["a","b"]);(package,hyper)};
-        claim_occurrence(&mut package,hyper);
-        let matched=crate::checked_package_v2_use_locations::boolean_expression(&mut package,"filament.op.boolean.not",vec![json!({"term":"literal","type":node_id(&aaaa()),"value_kind":"boolean","value":true})]);
-        package["semantic_graph"]["nodes"][hyper]["body"]["members"][4]["value"]["members"]=json!([{"term":"reference","target":matched}]);
-        if finite {package["semantic_graph"]["nodes"][hyper]["body"]["members"][6]["value"]=json!({"term":"reference","target":matched});}
-        settle(&mut package);let read=admitted("hyper match use",&package);
-        let owner:CheckedNodeId=serde_json::from_value(nodes(&package)[hyper]["node_id"].clone()).unwrap();
-        for slot in std::iter::once(Slot::HyperMatch {index:0}).chain(finite.then_some(Slot::HyperBody)) {let mut cursor=read.use_locations(&CheckedUseLocationRoot {declaration:owner.clone(),occurrence:0,slot},u64::MAX).unwrap();assert_eq!(cursor.next_location().unwrap().unwrap().row.visit,0);assert!(cursor.next_location().unwrap().is_none());}
+    let read = match read_with_model(&package, &document, CheckedPackageReadLimits::bounded()) {
+        CheckedPackageV2ReadResult::Admitted(read) => read,
+        other => panic!("generic guard/capture slots must admit: {other:?}"),
+    };
+    let owner: CheckedNodeId =
+        serde_json::from_value(nodes(&package)[at]["node_id"].clone()).unwrap();
+    for slot in [Slot::ActivationGuard, Slot::Capture { index: 0 }] {
+        let mut cursor = read
+            .use_locations(
+                &CheckedUseLocationRoot {
+                    declaration: owner.clone(),
+                    occurrence: 0,
+                    slot,
+                },
+                u64::MAX,
+            )
+            .unwrap();
+        assert!(cursor.next_location().unwrap().is_some());
+        assert!(cursor.next_location().unwrap().is_none());
+    }
+    for finite in [false, true] {
+        let (mut package, hyper) = if finite {
+            finite_hyper(|_| {})
+        } else {
+            let (package, _, hyper) = hyper_clock_fixture(&["a", "b"]);
+            (package, hyper)
+        };
+        claim_occurrence(&mut package, hyper);
+        let matched = crate::checked_package_v2_use_locations::boolean_expression(
+            &mut package,
+            "filament.op.boolean.not",
+            vec![
+                json!({"term":"literal","type":node_id(&aaaa()),"value_kind":"boolean","value":true}),
+            ],
+        );
+        package["semantic_graph"]["nodes"][hyper]["body"]["members"][4]["value"]["members"] =
+            json!([{"term":"reference","target":matched}]);
+        if finite {
+            package["semantic_graph"]["nodes"][hyper]["body"]["members"][6]["value"] =
+                json!({"term":"reference","target":matched});
+        }
+        settle(&mut package);
+        let read = admitted("hyper match use", &package);
+        let owner: CheckedNodeId =
+            serde_json::from_value(nodes(&package)[hyper]["node_id"].clone()).unwrap();
+        for slot in
+            std::iter::once(Slot::HyperMatch { index: 0 }).chain(finite.then_some(Slot::HyperBody))
+        {
+            let mut cursor = read
+                .use_locations(
+                    &CheckedUseLocationRoot {
+                        declaration: owner.clone(),
+                        occurrence: 0,
+                        slot,
+                    },
+                    u64::MAX,
+                )
+                .unwrap();
+            assert_eq!(cursor.next_location().unwrap().unwrap().row.visit, 0);
+            assert!(cursor.next_location().unwrap().is_none());
+        }
     }
 }

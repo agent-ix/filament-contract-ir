@@ -117,7 +117,19 @@ impl CheckedPackageV2 {
                 }),
             &mut allowance,
         )?;
-        allowance.work(Locus::Root,walk::count(self.wire.temporal_clause_names.as_deref().unwrap_or_default().len()).saturating_add(walk::count(self.wire.claim_names.as_deref().unwrap_or_default().len())))?;
+        allowance.work(
+            Locus::Root,
+            walk::count(
+                self.wire
+                    .temporal_clause_names
+                    .as_deref()
+                    .unwrap_or_default()
+                    .len(),
+            )
+            .saturating_add(walk::count(
+                self.wire.claim_names.as_deref().unwrap_or_default().len(),
+            )),
+        )?;
         let roots = match walk::roots(
             &graph,
             super::use_locations::names(&self.wire),

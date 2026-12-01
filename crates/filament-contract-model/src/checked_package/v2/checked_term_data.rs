@@ -8,7 +8,7 @@ use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSo
 use quire_canonical::{Encode, FixedShape, Sink, Writer};
 use serde::{Deserialize, Serialize};
 
-/// The five producer-captured decision arrays in a present V2 sidecar.
+/// The required decision arrays and optional exact consuming-use facts.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedTermDataV2 {

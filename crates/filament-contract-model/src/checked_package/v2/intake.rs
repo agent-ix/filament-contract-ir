@@ -554,21 +554,45 @@ fn missing_probabilistic_occurrence(document: &Document, at: &[Step<'_>]) -> boo
 }
 
 /// Closed consuming-use records name a missing member rather than their parent.
+#[ix_trace_rs::string_edge]
 fn missing_use_location_field(document: &Document, at: &[Step<'_>]) -> Option<&'static str> {
-    let prefix=[Step::Key("checked_term_data"),Step::Key("use_locations")];
-    if !at.starts_with(&prefix) || !matches!(at.get(2),Some(Step::Index(_))) {return None;}
-    let value=term_at_steps(document,at)?;
-    let required:&[&str]=match &at[3..] {
-        []=>&["root","visit","application","occurrence","term_ordinal","region","location"],
-        [Step::Key("root")]=>&["declaration","occurrence","slot"],
-        [Step::Key("root"),Step::Key("slot")]=>match value.get("kind").and_then(TermNode::as_str) {
-            None=>&["kind"],Some("capture"|"hyper_match")=>&["index"],
-            Some("holds"|"aggregate_predicate"|"aggregate_value"|"aggregate_filter"|"aggregate_threshold")=>&["formula_ordinal"],_=>&[],
-        },
-        [Step::Key("location")]=>&["up","down"],
-        _=>&[],
+    let prefix = [Step::Key("checked_term_data"), Step::Key("use_locations")];
+    if !at.starts_with(&prefix) || !matches!(at.get(2), Some(Step::Index(_))) {
+        return None;
+    }
+    let value = term_at_steps(document, at)?;
+    let required: &[&str] = match &at[3..] {
+        [] => &[
+            "root",
+            "visit",
+            "application",
+            "occurrence",
+            "term_ordinal",
+            "region",
+            "location",
+        ],
+        [Step::Key("root")] => &["declaration", "occurrence", "slot"],
+        [Step::Key("root"), Step::Key("slot")] => {
+            match value.get("kind").and_then(TermNode::as_str) {
+                None => &["kind"],
+                Some("capture" | "hyper_match") => &["index"],
+                Some(
+                    "holds"
+                    | "aggregate_predicate"
+                    | "aggregate_value"
+                    | "aggregate_filter"
+                    | "aggregate_threshold",
+                ) => &["formula_ordinal"],
+                _ => &[],
+            }
+        }
+        [Step::Key("location")] => &["up", "down"],
+        _ => &[],
     };
-    required.iter().copied().find(|field|value.get(field).is_none())
+    required
+        .iter()
+        .copied()
+        .find(|field| value.get(field).is_none())
 }
 
 #[ix_trace_rs::string_edge]
