@@ -8,8 +8,8 @@
 //! package, whose `Account` object type is the declaring model.
 
 use crate::support::checked_package::{
-    canonical, domain_package_document, evidence_with_document, family_key, family_model_document,
-    model_owner, node_id, nominal_fixture_members, nominal_package, refresh_identity, select_model,
+    canonical, evidence_with_document, family_key, family_model_document, model_owner, node_id,
+    nominal_fixture_members, nominal_package, refresh_identity, select_model,
     selected_model_identities, v2_all_families, COMPLETE_VALUE_FEATURE,
 };
 use filament_contract_model::{
@@ -1281,6 +1281,23 @@ fn selected_root_workload(rows: &[(&str, &str)]) -> Value {
     )
 }
 
+fn replace_identity_text(value: &mut Value, from: &str, to: &str) {
+    match value {
+        Value::String(text) => *text = text.replace(from, to),
+        Value::Array(items) => {
+            for item in items {
+                replace_identity_text(item, from, to);
+            }
+        }
+        Value::Object(members) => {
+            for member in members.values_mut() {
+                replace_identity_text(member, from, to);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
 /// FR-369-AC-15: a workload covers the model's own and inherited operations,
 /// through supertypes of supertypes; an omitted own operation, an omitted
 /// inherited one and an operation of an unrelated model each refuse.
@@ -1422,8 +1439,8 @@ fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
 
     let mut foreign = value.clone();
     const FOREIGN: &str = "test/foreign-workload";
-    let foreign_type = format!("ix://{FOREIGN}/Outside");
-    let foreign_operation = format!("{foreign_type}/outside");
+    let foreign_type = format!("ix://{FOREIGN}/Account");
+    let foreign_operation = "deposit";
     let foreign_node_id = json!({
         "package": FOREIGN,
         "path": ["model", "object_type", foreign_type],
@@ -1449,22 +1466,15 @@ fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
     workload_node["body"]["members"][2]["value"]["members"][3]["members"][0]["value"]["target"] =
         foreign_node_id.clone();
     workload_node["body"]["members"][2]["value"]["members"][3]["members"][1]["value"]["value"] =
-        json!("outside");
+        json!(foreign_operation);
     let mut dependencies = Vec::new();
     collect_references(&workload_node["body"], &mut dependencies);
     dependencies.sort_by_key(Value::to_string);
     dependencies.dedup();
     workload_node["dependencies"] = json!(dependencies);
     refresh_identity(&mut foreign);
-    let foreign_type_document = json!({
-        "identity": foreign_type,
-        "displayName": "Outside",
-        "kind": {"module": FOREIGN, "name": "entity"},
-        "roles": [], "constraints": [], "extensions": [], "unknownPolicy": "reject",
-        "supertypes": [], "fields": [], "relationships": [],
-        "operations": [{"identity": foreign_operation, "params": []}],
-    });
-    let foreign_document = domain_package_document(FOREIGN, "1", vec![foreign_type_document]);
+    let mut foreign_document = family_model_document();
+    replace_identity_text(&mut foreign_document, PACKAGE, FOREIGN);
     let mut foreign_evidence = CheckedPackageEvidence::new();
     for identity in selected_model_identities(&foreign) {
         let document = match identity.as_str() {
