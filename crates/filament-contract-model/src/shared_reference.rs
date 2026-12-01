@@ -53,7 +53,7 @@ pub struct ArtifactRef {
 }
 
 /// Semantic projection of an artifact reference and its authored metadata.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(try_from = "SemanticRefWire")]
 pub struct SemanticRef {
     /// Complete source artifact reference.
