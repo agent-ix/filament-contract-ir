@@ -246,7 +246,7 @@ fn tc_048_envelope_refuses_indexed_dependency_reference_node() {
 // FR-038-AC-74: canonical closed envelope and forbidden old identity fields.
 // ---------------------------------------------------------------------------
 
-#[trace("TC-048", "FR-038-AC-74")]
+#[trace("TC-048", "FR-038-AC-74", "FR-038-AC-656")]
 #[test]
 fn tc_048_closed_envelope_bytes_equal_independent_canonical_json() {
     for (name, package) in fixtures() {
