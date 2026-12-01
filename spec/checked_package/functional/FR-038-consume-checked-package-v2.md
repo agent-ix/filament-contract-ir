@@ -5893,6 +5893,18 @@ and the first unpaid locus without a partial view; a failed cursor SHALL
 be fused. No full-path expansion or fixed additional depth ceiling is
 permitted. Dropping a cursor SHALL leave the admitted package unchanged.
 
+`CheckedPackageV2::use_locations_with_work(root, work_limit)` SHALL perform
+that same setup with one allowance and return the same lending cursor on
+success. On every setup failure, its `CheckedUseLocationSetupError` SHALL
+retain the original `CheckedUseLocationReadError` and the allowance's actual
+successfully paid `consumed_work`, including for unavailable data, a missing
+root or a missing row invariant. A denied operation SHALL leave that paid
+count unchanged; `WorkExhausted.consumed` SHALL remain the attempted cumulative
+work including that entire operation, with its original first-unpaid locus.
+The factory SHALL NOT reconstruct paid work from the attempted amount,
+repeat setup, or create another allowance. The existing `use_locations`
+entry SHALL preserve its return type and errors through this same setup.
+
 ### Present checked-term data and probabilistic claim admission
 
 The optional FSpec FR-322 checked-term-data sidecar is a closed, present V2
@@ -7526,6 +7538,7 @@ the minimum the read uses.
 | FR-038-AC-657 | Exact `(root, visit)` rows preserve explicitly descending selected occurrence ordinals, selected regions and repeated reaches of one application/occurrence. Root, selected occurrence, source-region membership and declaration containment, duplicate/descending keys, wrong reached application, visit/term ordinal and delta defects refuse with the provider's exact codes and loci before final missing-coverage refusal. An absent array or sidecar refuses covered visits; no coarser location is invented. | Test (TC-495; FSpec FR-322-AC-558, AC-560, AC-561) |
 | FR-038-AC-658 | The one shared slot extractor and iterative walk cover named temporal, state, probabilistic formula-event and hyper claim roots, including guards/captures where present, all aggregate components including threshold, both hyper domains' match entries and finite hyper bodies. A finite match may reference a distinct Boolean expression from its body; both domains refuse a non-reference match member as `invalid_semantic_graph` at that member and a non-Boolean-expression/non-Boolean-literal target as `ill_typed`/`non-boolean-root` at its target, before carrier admission. Hyper temporal wrappers are never standalone owners. Formula preorder counts wrappers/conjuncts and repeated edges; expression traversal follows record/tuple/option containers, passes through reference/control expressions and stops at functions/types/atomic values/foreign references. | Test (TC-495; FSpec FR-322-AC-559) |
 | FR-038-AC-659 | Admission and a typed lending cursor prepay setup, root/row/term/source/identity inspection, pending storage, path changes and wide ordinal bytes. Deep/shared walks retain multiplicity with no full-path expansion; exact work admits/completes, one unit short reports the first unpaid locus and attempted work without a partial view, later cursor calls are fused, and dropping/restarting preserves the package. An active-path cycle refuses at the first repeated graph node in root/walk order. | Test (TC-495; FSpec FR-322-AC-562) |
+| FR-038-AC-660 | The work-reporting consuming-use factory returns the actual paid setup prefix from its sole allowance on every failure, preserving the original error and, for exhaustion, attempted amount and first-unpaid locus. Multi-unit denials exclude the whole unpaid operation; unavailable data and missing-root/invariant failures retain earlier payments. Successful setup returns the same bounded lending cursor with cumulative paid work; the original factory keeps its return type and errors. | Test |
 
 
 FR-038-AC-66 is retired and its ID is not reused (ADR-0056). It required that every

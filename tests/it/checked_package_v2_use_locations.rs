@@ -3,12 +3,13 @@
 
 use crate::support::checked_package::{
     canonical, evidence_for, rebuild_complete_source_map, rebuild_use_locations, refresh_identity,
-    settle, v2_all_families,
+    settle, v2_all_families, v2_nominal,
 };
 use filament_contract_model::{
     CheckedKeyOrdinal, CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
     CheckedPackageRefusalCode as Code, CheckedPackageV2, CheckedPackageV2ReadResult,
-    CheckedUseLocationReadError, CheckedUseLocationRoot, CheckedUseLocationSlot,
+    CheckedUseLocationReadError, CheckedUseLocationRoot, CheckedUseLocationSetupError,
+    CheckedUseLocationSlot,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -536,6 +537,167 @@ fn tc495_lending_cursor_exact_work_one_short_fuses_and_drop_restart_preserves_fa
     let mut restarted = package.use_locations(&root, u64::MAX).unwrap();
     assert_eq!(restarted.next_location().unwrap().unwrap().row.visit, 0);
     assert_eq!(package.checked_term_data().unwrap(), &before);
+}
+
+fn setup_failure(
+    package: &CheckedPackageV2,
+    root: &CheckedUseLocationRoot,
+    limit: u64,
+) -> CheckedUseLocationSetupError {
+    match package.use_locations_with_work(root, limit) {
+        Err(failure) => failure,
+        Ok(_) => panic!("setup unexpectedly succeeded at work limit {limit}"),
+    }
+}
+
+#[test]
+#[trace("FR-038-AC-660")]
+fn tc495_setup_multiunit_denial_retains_paid_prefix_and_original_error() {
+    let value = repeated_formula();
+    let package = admitted(&value);
+    let root = formula_root(&value);
+    // Each previous attempted amount is an independent admission boundary:
+    // at that exact limit the previously denied operation becomes payable.
+    let mut boundary = 0;
+    for _ in 0..100 {
+        let failure = setup_failure(&package, &root, boundary);
+        assert_eq!(failure.consumed_work, boundary);
+        let CheckedUseLocationReadError::WorkExhausted {
+            consumed, locus, ..
+        } = failure.error
+        else {
+            panic!("expected setup work denial: {failure:?}");
+        };
+        assert!(consumed > boundary);
+        if consumed > boundary + 1 {
+            let limit = consumed - 1;
+            let denied = setup_failure(&package, &root, limit);
+            assert_eq!(denied.consumed_work, boundary);
+            assert!(denied.consumed_work < limit);
+            assert_eq!(
+                denied.error,
+                CheckedUseLocationReadError::WorkExhausted {
+                    limit,
+                    consumed,
+                    locus
+                }
+            );
+            assert_eq!(
+                package.use_locations(&root, limit).err(),
+                Some(denied.error)
+            );
+            return;
+        }
+        boundary = consumed;
+    }
+    panic!("fixture must encounter a multi-unit setup operation");
+}
+
+// Find the minimum allowance that reaches a non-budget error using only the
+// original factory. This oracle does not read the new paid-work report or tariff.
+fn minimum_setup_failure_work(
+    package: &CheckedPackageV2,
+    root: &CheckedUseLocationRoot,
+    expected: CheckedUseLocationReadError,
+) -> u64 {
+    let reaches_error = |limit| match package.use_locations(root, limit) {
+        Err(error) if error == expected => true,
+        Err(CheckedUseLocationReadError::WorkExhausted { .. }) => false,
+        Err(other) => panic!("unexpected setup error: {other:?}"),
+        Ok(_) => panic!("missing setup must fail"),
+    };
+    let mut high = 1_u64;
+    while !reaches_error(high) {
+        high = high.checked_mul(2).expect("finite fixture setup work");
+    }
+    let mut low = 0;
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if reaches_error(middle) {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    high
+}
+
+#[test]
+#[trace("FR-038-AC-660")]
+fn tc495_setup_nonbudget_failures_report_independently_paid_work() {
+    let value = repeated_formula();
+    let package = admitted(&value);
+    let mut root = formula_root(&value);
+    root.occurrence = u64::MAX;
+    let unavailable = admitted(&v2_nominal());
+    for (package, error) in [
+        (package.as_ref(), CheckedUseLocationReadError::MissingRoot),
+        (
+            unavailable.as_ref(),
+            CheckedUseLocationReadError::Unavailable,
+        ),
+    ] {
+        let paid = minimum_setup_failure_work(package, &root, error);
+        assert!(paid > 0);
+        for limit in [paid, u64::MAX] {
+            let failure = setup_failure(package, &root, limit);
+            assert_eq!(failure.error, error);
+            assert_eq!(failure.consumed_work, paid);
+            assert_eq!(
+                std::error::Error::source(&failure).unwrap().to_string(),
+                error.to_string()
+            );
+        }
+        assert!(matches!(
+            setup_failure(package, &root, paid - 1).error,
+            CheckedUseLocationReadError::WorkExhausted { .. }
+        ));
+    }
+}
+
+#[test]
+#[trace("FR-038-AC-657", "FR-038-AC-659", "FR-038-AC-660")]
+fn tc495_work_reporting_factory_preserves_lending_paid_work_and_fused_denial() {
+    let value = repeated_formula();
+    let package = admitted(&value);
+    let root = formula_root(&value);
+    let mut original = package.use_locations(&root, u64::MAX).unwrap();
+    let mut reporting = package.use_locations_with_work(&root, u64::MAX).unwrap();
+    assert_eq!(reporting.consumed_work(), original.consumed_work());
+    let mut first_paid = None;
+    let mut count = 0;
+    loop {
+        match (
+            original.next_location().unwrap(),
+            reporting.next_location().unwrap(),
+        ) {
+            (Some(expected), Some(actual)) => {
+                assert_eq!(actual.row, expected.row);
+                assert_eq!(actual.path, expected.path);
+                count += 1;
+            }
+            (None, None) => break,
+            _ => panic!("factories must lend the same visits"),
+        }
+        assert_eq!(reporting.consumed_work(), original.consumed_work());
+        first_paid.get_or_insert(original.consumed_work());
+    }
+    assert_eq!(count, 3);
+    assert_eq!(reporting.consumed_work(), original.consumed_work());
+    let limit = first_paid.unwrap() - 1;
+    let mut original = package.use_locations(&root, limit).unwrap();
+    let mut reporting = package.use_locations_with_work(&root, limit).unwrap();
+    let expected = original.next_location().unwrap_err();
+    assert!(matches!(
+        expected,
+        CheckedUseLocationReadError::WorkExhausted { .. }
+    ));
+    assert_eq!(reporting.next_location().unwrap_err(), expected);
+    assert_eq!(reporting.consumed_work(), original.consumed_work());
+    let paid = reporting.consumed_work();
+    assert!(reporting.next_location().unwrap().is_none());
+    assert!(reporting.next_location().unwrap().is_none());
+    assert_eq!(reporting.consumed_work(), paid);
 }
 
 pub(super) fn boolean_expression(
