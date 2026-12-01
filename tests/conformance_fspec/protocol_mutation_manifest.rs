@@ -238,16 +238,16 @@ fn current_fspec_protocol_reader_refusals_preserve_published_provenance() {
 #[test]
 #[trace("TC-048", "FR-038-AC-436", "FR-038-AC-457")]
 fn earlier_state_refusal_precedes_missing_protocol_temporal_selection() {
-    assert_paired_reader_refusal("V14", "V16", 54);
+    assert_paired_reader_refusal("V14", "V16");
 }
 
 #[test]
 #[trace("TC-048", "FR-038-AC-456", "FR-038-AC-457")]
 fn earlier_protocol_law_refusal_precedes_missing_temporal_selection() {
-    assert_paired_reader_refusal("V11", "V16", 82);
+    assert_paired_reader_refusal("V11", "V16");
 }
 
-fn assert_paired_reader_refusal(first: &str, second: &str, first_node: usize) {
+fn assert_paired_reader_refusal(first: &str, second: &str) {
     let fixtures = fixtures_dir();
     let manifest = read_json(&fixtures.join("protocol-node-mutation-manifest.json"))
         .expect("FSpec protocol mutation manifest");
@@ -298,6 +298,12 @@ fn assert_paired_reader_refusal(first: &str, second: &str, first_node: usize) {
         refusal.document_pointer.as_ref().map(|at| at.as_str()),
         expected["expect"]["document_pointer"].as_str(),
     );
+    // The refused node is the one at the published locus pointer.
+    let first_node: usize = expected["expect"]["locus"]
+        .as_str()
+        .and_then(|locus| locus.strip_prefix("/semantic_graph/nodes/"))
+        .and_then(|index| index.parse().ok())
+        .expect("published node locus");
     let mut resolved = edited.clone();
     fixture_support::resolve_operands(&mut resolved);
     assert_eq!(

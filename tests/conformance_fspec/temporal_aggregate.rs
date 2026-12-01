@@ -1053,7 +1053,57 @@ fn with_occurrences(package: &Value, units: &[Value]) -> Value {
                 .insert(source_at + ordinal, region);
         }
     }
+    cover_added_occurrences(&mut package, &clause, units.len(), &source["regions"][0]);
     package
+}
+
+/// Gives each claim occurrence `1..count` of `clause` the consuming-use rows
+/// of occurrence 0 (FSpec FR-322 "Consuming-use locations": every covered
+/// claim occurrence has one row per row-bearing visit). Occurrence `k`'s rows
+/// select the region `[8 + 3k, 9 + 3k)` of `template`'s source, which lies
+/// inside that occurrence's declaration region; each reached occurrence's
+/// source entry gains that region.
+fn cover_added_occurrences(package: &mut Value, clause: &Value, count: usize, template: &Value) {
+    let Some(rows) = package["checked_term_data"]["use_locations"]
+        .as_array()
+        .cloned()
+    else {
+        return;
+    };
+    let is_first =
+        |row: &Value| row["root"]["declaration"] == *clause && row["root"]["occurrence"] == 0;
+    let Some(last) = rows.iter().rposition(is_first) else {
+        return;
+    };
+    let mut added = Vec::new();
+    for ordinal in 1..count {
+        let mut region = template.clone();
+        region["start"] = json!(8 + 3 * ordinal);
+        region["end"] = json!(9 + 3 * ordinal);
+        for row in rows.iter().filter(|row| is_first(row)) {
+            let mut row = row.clone();
+            row["root"]["occurrence"] = json!(ordinal);
+            row["region"] = region.clone();
+            let entry = package["source_map"]
+                .as_array_mut()
+                .expect("source map")
+                .iter_mut()
+                .find(|entry| {
+                    entry["node_id"] == row["application"]
+                        && entry["role"] == row["occurrence"]["role"]
+                        && entry["ordinal"] == row["occurrence"]["ordinal"]
+                })
+                .expect("reached occurrence source entry");
+            let regions = entry["regions"].as_array_mut().expect("regions");
+            if !regions.contains(&region) {
+                regions.push(region.clone());
+            }
+            added.push(row);
+        }
+    }
+    let mut rows = rows;
+    rows.splice(last + 1..last + 1, added);
+    package["checked_term_data"]["use_locations"] = Value::Array(rows);
 }
 
 /// FR-322 "Clause source unit" (arch ruling): a clause is declared in one
