@@ -7182,11 +7182,11 @@ mod model_work_position_tests {
 #[cfg(test)]
 mod declaration_id_rows {
     use super::{declaration_id, DeclarationForm};
-    use ix_trace_rs::trace;
     use crate::checked_package::shared::CheckedNodePathSegment;
+    use ix_trace_rs::trace;
 
-    /// One row per form: the form's `[tag, form, node]` path (node: the IR node identity), ordinal 0, as
-    /// the owner join expects a selected model declaration to carry it.
+    /// One row per form: the form's `[tag, form, node]` path (node: the IR node
+    /// identity), ordinal 0, as the owner join expects a selected model declaration to carry it.
     #[test]
     #[trace("FR-038-AC-655")]
     fn each_declaration_form_has_its_tag_form_node_path() {
@@ -7218,7 +7218,14 @@ mod declaration_id_rows {
             let id = declaration_id("acme/dom", form, "ix://acme/orders/Order");
             let name = |text: &str| CheckedNodePathSegment::Name(text.into());
             assert_eq!(id.package.as_ref(), "acme/dom");
-            assert_eq!(id.path, vec![name(tag), name(semantic_form), name("ix://acme/orders/Order")]);
+            assert_eq!(
+                id.path,
+                vec![
+                    name(tag),
+                    name(semantic_form),
+                    name("ix://acme/orders/Order")
+                ]
+            );
             assert_eq!(id.ordinal, 0);
         }
     }

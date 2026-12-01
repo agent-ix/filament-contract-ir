@@ -88,8 +88,8 @@ pub use requirement_records::{
     ValueValidityRecord,
 };
 mod retained_index;
-pub use node_index::{resolve_held_id, HeldIdRefusal, HeldIn};
 pub(in crate::checked_package) use node_index::StructuralOrder;
+pub use node_index::{resolve_held_id, HeldIdRefusal, HeldIn};
 mod operation_catalog;
 mod operation_catalog_index;
 pub(in crate::checked_package) mod read_charge;
