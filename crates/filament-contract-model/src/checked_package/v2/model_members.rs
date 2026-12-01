@@ -7191,11 +7191,23 @@ mod declaration_id_rows {
             (DeclarationForm::ObjectType, "model", "object_type"),
             (DeclarationForm::StateMachine, "model", "state_machine"),
             (DeclarationForm::Process, "model", "process"),
-            (DeclarationForm::PersistenceInterface, "model", "persistence_interface"),
-            (DeclarationForm::RecordValueType, "model", "record_value_type"),
+            (
+                DeclarationForm::PersistenceInterface,
+                "model",
+                "persistence_interface",
+            ),
+            (
+                DeclarationForm::RecordValueType,
+                "model",
+                "record_value_type",
+            ),
             (DeclarationForm::TupleValueType, "model", "tuple_value_type"),
             (DeclarationForm::VariantType, "model", "variant_type"),
-            (DeclarationForm::SystemsInterface, "model", "systems_interface"),
+            (
+                DeclarationForm::SystemsInterface,
+                "model",
+                "systems_interface",
+            ),
             (DeclarationForm::Relationship, "relation", "relationship"),
             (DeclarationForm::Population, "relation", "population"),
         ];

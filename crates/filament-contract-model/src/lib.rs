@@ -327,6 +327,7 @@ pub use checked_package::{
     CheckedFairnessSupply, CheckedGuaranteeMeasure, CheckedGuaranteeProgress, CheckedOperandEntry,
 };
 pub use checked_package::{CheckedExecutionPointError, CheckedExecutionPointRefusal};
+pub use checked_package::{resolve_held_id, HeldIdRefusal, HeldIn};
 pub use checked_package::{
     CheckedModelVariantBody, CheckedModelVariantCase, CheckedVariantPayloadType,
 };
