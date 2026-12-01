@@ -100,7 +100,8 @@ mod use_location_read;
 mod use_location_walk;
 mod use_locations;
 pub use use_location_read::{
-    CheckedUseLocationRead, CheckedUseLocationReadError, CheckedUseLocations,
+    CheckedUseLocationRead, CheckedUseLocationReadError, CheckedUseLocationSetupError,
+    CheckedUseLocations,
 };
 pub use use_location_walk::CheckedUseLocationLocus;
 mod claim_names;

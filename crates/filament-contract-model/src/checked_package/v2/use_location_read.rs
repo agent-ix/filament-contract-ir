@@ -33,6 +33,17 @@ pub enum CheckedUseLocationReadError {
     },
 }
 
+/// A factory failure together with the work successfully paid before it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("{error}")]
+pub struct CheckedUseLocationSetupError {
+    /// The original setup error, including attempted work and locus on exhaustion.
+    #[source]
+    pub error: CheckedUseLocationReadError,
+    /// Successfully paid setup work, excluding the entire denied operation.
+    pub consumed_work: u64,
+}
+
 /// One row and its rebuilt path, borrowed until the cursor advances again.
 #[derive(Debug)]
 pub struct CheckedUseLocationRead<'a> {
@@ -92,89 +103,112 @@ impl CheckedPackageV2 {
         root: &CheckedUseLocationRoot,
         work_limit: u64,
     ) -> Result<CheckedUseLocations<'_>, CheckedUseLocationReadError> {
+        self.use_locations_with_work(root, work_limit)
+            .map_err(|failure| failure.error)
+    }
+
+    /// Read one exact root, retaining successfully paid setup work on every failure.
+    ///
+    /// The failure's `consumed_work` comes from the same allowance used by the
+    /// successful cursor. It excludes a denied operation in full, while the
+    /// original error retains its attempted cumulative work and unpaid locus.
+    pub fn use_locations_with_work(
+        &self,
+        root: &CheckedUseLocationRoot,
+        work_limit: u64,
+    ) -> Result<CheckedUseLocations<'_>, CheckedUseLocationSetupError> {
         let mut allowance = Allowance {
             limit: work_limit,
             consumed: 0,
         };
-        allowance.work(Locus::Root, 1)?;
-        let rows = self
-            .wire
-            .checked_term_data
-            .as_ref()
-            .and_then(|data| data.use_locations.as_deref())
-            .ok_or(CheckedUseLocationReadError::Unavailable)?;
-        let graph = Graph::new(
-            &self.wire.name,
-            self.wire
-                .semantic_graph
-                .nodes
-                .iter()
-                .zip(self.kinds.iter())
-                .enumerate()
-                .map(|(position, (node, kind))| Node {
-                    id: &node.node_id,
-                    key: self
-                        .structural_keys
-                        .get(position)
-                        .map_or(&node.node_id, AsRef::as_ref),
-                    kind: *kind,
-                    term: &node.body,
-                }),
-            &mut allowance,
-        )?;
-        allowance.work(
-            Locus::Root,
-            walk::count(
-                self.wire
-                    .temporal_clause_names
-                    .as_deref()
-                    .unwrap_or_default()
-                    .len(),
-            )
-            .saturating_add(walk::count(
-                self.wire.claim_names.as_deref().unwrap_or_default().len(),
-            )),
-        )?;
-        let roots = match walk::roots(
-            &graph,
-            super::use_locations::names(&self.wire),
-            &mut allowance,
-            Some(root),
-        ) {
-            Ok(roots) => roots,
-            Err(RootsError::Budget(error)) => return Err(error),
-            Err(RootsError::Cycle(_)) => return Err(CheckedUseLocationReadError::MissingRow),
-        };
-        let mut selected = None;
-        for candidate in &roots {
+        let setup = (|| {
             allowance.work(Locus::Root, 1)?;
-            if candidate.matches(root, &mut allowance)? {
-                selected = Some(candidate);
-                break;
+            let rows = self
+                .wire
+                .checked_term_data
+                .as_ref()
+                .and_then(|data| data.use_locations.as_deref())
+                .ok_or(CheckedUseLocationReadError::Unavailable)?;
+            let graph = Graph::new(
+                &self.wire.name,
+                self.wire
+                    .semantic_graph
+                    .nodes
+                    .iter()
+                    .zip(self.kinds.iter())
+                    .enumerate()
+                    .map(|(position, (node, kind))| Node {
+                        id: &node.node_id,
+                        key: self
+                            .structural_keys
+                            .get(position)
+                            .map_or(&node.node_id, AsRef::as_ref),
+                        kind: *kind,
+                        term: &node.body,
+                    }),
+                &mut allowance,
+            )?;
+            allowance.work(
+                Locus::Root,
+                walk::count(
+                    self.wire
+                        .temporal_clause_names
+                        .as_deref()
+                        .unwrap_or_default()
+                        .len(),
+                )
+                .saturating_add(walk::count(
+                    self.wire.claim_names.as_deref().unwrap_or_default().len(),
+                )),
+            )?;
+            let roots = match walk::roots(
+                &graph,
+                super::use_locations::names(&self.wire),
+                &mut allowance,
+                Some(root),
+            ) {
+                Ok(roots) => roots,
+                Err(RootsError::Budget(error)) => return Err(error),
+                Err(RootsError::Cycle(_)) => return Err(CheckedUseLocationReadError::MissingRow),
+            };
+            let mut selected = None;
+            for candidate in &roots {
+                allowance.work(Locus::Root, 1)?;
+                if candidate.matches(root, &mut allowance)? {
+                    selected = Some(candidate);
+                    break;
+                }
             }
-        }
-        let selected = selected.ok_or(CheckedUseLocationReadError::MissingRoot)?;
-        let walk = Walk::new(&graph, selected.start, selected.mode, &mut allowance)?;
-        let mut first = None;
-        let mut end = 0;
-        for (index, row) in rows.iter().enumerate() {
-            allowance.work(Locus::Row(index), 1)?;
-            if selected.matches(&row.root, &mut allowance)? {
-                first.get_or_insert(index);
-                end = index + 1;
+            let selected = selected.ok_or(CheckedUseLocationReadError::MissingRoot)?;
+            let walk = Walk::new(&graph, selected.start, selected.mode, &mut allowance)?;
+            let mut first = None;
+            let mut end = 0;
+            for (index, row) in rows.iter().enumerate() {
+                allowance.work(Locus::Row(index), 1)?;
+                if selected.matches(&row.root, &mut allowance)? {
+                    first.get_or_insert(index);
+                    end = index + 1;
+                }
             }
+            let next = first.unwrap_or(0);
+            Ok((graph, walk, rows, next, end))
+        })();
+        match setup {
+            Ok((graph, walk, rows, next, end)) => Ok(CheckedUseLocations {
+                graph,
+                walk,
+                rows,
+                next,
+                end,
+                path: Vec::new(),
+                allowance,
+                finished: false,
+            }),
+            Err(error) => Err(CheckedUseLocationSetupError {
+                error,
+                consumed_work: allowance.consumed,
+            }),
         }
-        let next = first.unwrap_or(0);
-        Ok(CheckedUseLocations {
-            graph,
-            walk,
-            rows,
-            next,
-            end,
-            path: Vec::new(),
-            allowance,
-            finished: false,
-        })
     }
 }
 
