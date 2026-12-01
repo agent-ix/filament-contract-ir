@@ -4436,7 +4436,7 @@ fn tc_346_a_hyperproperty_with_its_parameters_and_body_bindings_is_admitted() {
         })
         .unwrap();
     missing["source_map"].as_array_mut().unwrap().remove(at);
-    refresh_identity(&mut missing);
+    crate::support::checked_package::refresh_identity(&mut missing);
     assert_eq!(
         first_refusal("a deliberately missing synthetic source row", &missing),
         outcome(Code::InvalidSourceMap, None, "/source_map".to_owned())
