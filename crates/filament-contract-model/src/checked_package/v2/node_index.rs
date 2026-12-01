@@ -742,25 +742,41 @@ pub enum HeldIn<'a> {
         /// The resolved key of each node of the holding document's graph.
         keys: &'a [Arc<CheckedNodeId>],
     },
+    /// A node-held id read to its structural key in the form
+    /// `CheckedPackageV2::graph` and `resolved_graph` show it: operands are
+    /// slots of `row` or index segments, both naming `keys`, and a dependency
+    /// position is kept as its dependency segment.
+    NodeKey {
+        /// The holding node's operand row.
+        row: &'a [CheckedOperandEntry],
+        /// The resolved key of each node of the holding document's graph.
+        keys: &'a [Arc<CheckedNodeId>],
+    },
 }
 
 impl<'a> HeldIn<'a> {
     fn keys(self) -> &'a [Arc<CheckedNodeId>] {
         match self {
             Self::Structural => &[],
-            Self::Document { keys } | Self::Node { keys, .. } => keys,
+            Self::Document { keys } | Self::Node { keys, .. } | Self::NodeKey { keys, .. } => keys,
         }
     }
 
     fn row(self) -> Option<&'a [CheckedOperandEntry]> {
         match self {
-            Self::Node { row, .. } => Some(row),
+            Self::Node { row, .. } | Self::NodeKey { row, .. } => Some(row),
             Self::Structural | Self::Document { .. } => None,
         }
     }
 
-    fn is_document(self) -> bool {
-        matches!(self, Self::Document { .. })
+    /// Whether an index segment is held here.
+    fn holds_index(self) -> bool {
+        matches!(self, Self::Document { .. } | Self::NodeKey { .. })
+    }
+
+    /// Whether a dependency position is kept rather than refused.
+    fn keeps_foreign(self) -> bool {
+        matches!(self, Self::NodeKey { .. })
     }
 }
 
@@ -834,8 +850,9 @@ enum SegmentRefusal {
 }
 
 /// Rebuilds `id` with every operand resolved to the node segment naming its
-/// key. With `keep_foreign` a dependency position stays as written, the
-/// resolved form of a foreign operand; without it the position is refused.
+/// key. With `keep_foreign` a dependency position, written or named by a row
+/// entry, becomes its dependency segment, the resolved form of a foreign
+/// operand; without it the position is refused.
 fn rebuild_held_id(
     id: &CheckedNodeId,
     held: HeldIn<'_>,
@@ -844,7 +861,7 @@ fn rebuild_held_id(
     let keys = held.keys();
     let mut path = Vec::with_capacity(id.path.len());
     for (slot, segment) in id.path.iter().enumerate() {
-        let resolved = match held_segment(segment, held.row(), held.is_document()) {
+        let resolved = match held_segment(segment, held.row(), held.holds_index()) {
             Ok(Held::Name(name)) => CheckedNodePathSegment::Name(Arc::clone(name)),
             Ok(Held::Node(node)) => CheckedNodePathSegment::Node(Arc::clone(node)),
             Ok(Held::Graph(index)) => {
@@ -855,7 +872,12 @@ fn rebuild_held_id(
                     key.ok_or(HeldIdRefusal::OutOfRange { slot })?,
                 ))
             }
-            Ok(Held::Foreign(..)) if keep_foreign => segment.clone(),
+            Ok(Held::Foreign(package, node)) if keep_foreign => {
+                CheckedNodePathSegment::Dependency {
+                    package: Arc::clone(package),
+                    node,
+                }
+            }
             Ok(Held::Foreign(package, node)) => {
                 return Err(HeldIdRefusal::Foreign {
                     package: Arc::clone(package),
@@ -875,15 +897,17 @@ fn rebuild_held_id(
 }
 
 /// Resolves the operand segments of `id`, held as `held` says, against the
-/// holder's graph keys. The result holds only name and node segments; the
-/// resolved operands share `keys`. A dependency position, written or named by
-/// a row entry, is a [`HeldIdRefusal::Foreign`]: it needs the dependency's graph.
-#[implements("FR-038-AC-654")]
+/// holder's graph keys; the resolved operands share `keys`. A dependency
+/// position, written or named by a row entry, is a [`HeldIdRefusal::Foreign`]
+/// (it needs the dependency's graph) except in [`HeldIn::NodeKey`], which keeps
+/// it as its dependency segment. Otherwise the result holds only name and node
+/// segments.
+#[implements("FR-038-AC-654", "FR-038-AC-661")]
 pub fn resolve_held_id(
     id: &CheckedNodeId,
     held: HeldIn<'_>,
 ) -> Result<CheckedNodeId, HeldIdRefusal> {
-    rebuild_held_id(id, held, false)
+    rebuild_held_id(id, held, held.keeps_foreign())
 }
 
 /// `resolve_id` with the copy's blocks (path, package, names) charged first.
@@ -2574,7 +2598,11 @@ mod held_id_tests {
                 keys: &keys,
             };
             let out = resolve_held_id(&id, held);
-            assert_eq!(out.clone().ok(), node_held_oracle(&row, &keys, &id), "{id:?}");
+            assert_eq!(
+                out.clone().ok(),
+                node_held_oracle(&row, &keys, &id),
+                "{id:?}"
+            );
             assert_eq!(out.map(|_| ()), expected, "{id:?}");
         }
         let out = resolve_held_id(
