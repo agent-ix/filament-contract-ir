@@ -665,6 +665,10 @@ fn scalar_dependency(base: &Value, name: &str) -> Value {
         .filter(|source| source["node_id"] == id)
         .cloned()
         .collect::<Vec<_>>());
+    // Every published checked-term fact belongs to a node this retains none of.
+    if let Some(wire) = wire.as_object_mut() {
+        wire.remove("checked_term_data");
+    }
     let renamed = json!({"package":name,"path":id["path"],"ordinal":id["ordinal"]});
     checked_package::reassign_node_id(&mut wire, &id, &renamed);
     wire["name"] = json!(name);
