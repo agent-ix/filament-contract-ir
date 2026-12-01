@@ -2453,6 +2453,13 @@ pub fn rebuild_complete_source_map(package: &mut Value) {
             .find(|row| row["node_id"] == node["node_id"])
             .expect("first occurrence source row");
         for occurrence in node["occurrences"].as_array().unwrap().iter().skip(1) {
+            if package["source_map"].as_array().unwrap().iter().any(|row| {
+                row["node_id"] == node["node_id"]
+                    && row["role"] == occurrence["role"]
+                    && row["ordinal"] == occurrence["ordinal"]
+            }) {
+                continue;
+            }
             let mut row = template.clone();
             row["role"] = occurrence["role"].clone();
             row["ordinal"] = occurrence["ordinal"].clone();
