@@ -85,6 +85,120 @@ fn selected_artifact_ids_admit_hyphens_and_reject_other_punctuation() {
     assert_eq!(refusal(input).refusal, ModelRefusal::malformed());
 }
 
+/// The member name refused at `path`, naming `identity`.
+fn assert_member_name_refusal(input: Value, identity: &str, path: &[Segment]) {
+    let refused = refusal(input);
+    assert_eq!(refused.refusal, ModelRefusal::malformed());
+    assert_eq!(refused.declaration_identity.as_deref(), Some(identity));
+    assert_eq!(refused.declaration_path, Some(SegPath::from_slice(path)));
+}
+
+/// A field, operation or parameter name is FR-154's member name, the last
+/// segment of its identity; a hyphen is valid only in the owner's artifact id.
+#[trace("TC-235", "FR-154-AC-20")]
+#[test]
+fn selected_member_names_refuse_hyphens_and_other_non_member_names() {
+    const OWNER: &str = "ix://acme/orders/Widget-type";
+    const INTEGER: &str = "ix://filament/native/Integer";
+    let operation = |name: &str, param: Value| {
+        json!({"identity": format!("{OWNER}/{name}"), "name": name, "params": [param]})
+    };
+    let param = |identity: &str| {
+        json!({"identity": identity, "name": "created_at", "typeRef": INTEGER,
+            "multiplicity": multiplicity(1, Some(1))})
+    };
+    let with = |fields: Vec<Value>, operations: Vec<Value>| {
+        let mut owner = object_type(OWNER, &[], fields);
+        owner["operations"] = json!(operations);
+        document(vec![owner])
+    };
+    let fields_name = [
+        Segment::Name("fields"),
+        Segment::Index(0),
+        Segment::Name("name"),
+    ];
+    let operations_name = [
+        Segment::Name("operations"),
+        Segment::Index(0),
+        Segment::Name("name"),
+    ];
+
+    let model = selected(
+        with(
+            vec![field(OWNER, "field_name", INTEGER)],
+            vec![operation(
+                "reset_all",
+                param(&format!("{OWNER}/reset_all/created_at")),
+            )],
+        ),
+        u64::MAX,
+    )
+    .0
+    .expect("member names admit");
+    assert!(model.object_types.get(OWNER).is_some());
+
+    assert_member_name_refusal(
+        with(vec![field(OWNER, "field-name", INTEGER)], vec![]),
+        &format!("{OWNER}/field-name"),
+        &fields_name,
+    );
+    for name in [None, Some(json!(42)), Some(json!(""))] {
+        let mut declared = field(OWNER, "created_at", INTEGER);
+        match name {
+            Some(name) => declared["name"] = name,
+            None => {
+                declared.as_object_mut().expect("field").remove("name");
+            }
+        }
+        assert_member_name_refusal(
+            with(vec![declared], vec![]),
+            &format!("{OWNER}/created_at"),
+            &fields_name,
+        );
+    }
+    assert_member_name_refusal(
+        with(vec![field(OWNER, "_tmp", INTEGER)], vec![]),
+        &format!("{OWNER}/_tmp"),
+        &fields_name,
+    );
+    assert_member_name_refusal(
+        with(
+            vec![],
+            vec![operation(
+                "reset-all",
+                param(&format!("{OWNER}/reset-all/created_at")),
+            )],
+        ),
+        &format!("{OWNER}/reset-all"),
+        &operations_name,
+    );
+    assert_member_name_refusal(
+        with(
+            vec![],
+            vec![operation("_tmp", param(&format!("{OWNER}/_tmp/created_at")))],
+        ),
+        &format!("{OWNER}/_tmp"),
+        &operations_name,
+    );
+    assert_member_name_refusal(
+        with(
+            vec![],
+            vec![operation(
+                "reset_all",
+                param(&format!("{OWNER}/reset_all/created-at")),
+            )],
+        ),
+        &format!("{OWNER}/reset_all"),
+        &[
+            Segment::Name("operations"),
+            Segment::Index(0),
+            Segment::Name("params"),
+            Segment::Index(0),
+            Segment::Name("name"),
+        ],
+    );
+}
+
 #[trace("TC-048", "FR-038-AC-174", "FR-038-AC-175", "FR-038-AC-186")]
 #[test]
 fn tc_048_intake_retains_source_values_after_authentic_document_release() {
