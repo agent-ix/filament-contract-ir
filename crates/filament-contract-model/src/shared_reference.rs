@@ -169,15 +169,11 @@ impl TryFrom<SemanticRefWire> for SemanticRef {
     }
 }
 
+#[derive(Default)]
 enum RequiredOption<T> {
+    #[default]
     Missing,
     Present(Option<T>),
-}
-
-impl<T> Default for RequiredOption<T> {
-    fn default() -> Self {
-        Self::Missing
-    }
 }
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for RequiredOption<T> {
