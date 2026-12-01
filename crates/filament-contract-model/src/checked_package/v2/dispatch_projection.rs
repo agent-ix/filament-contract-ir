@@ -1,5 +1,7 @@
 //! Bounded read of producer-captured model dispatch candidates (FR-354 AC-4).
 
+use ix_trace_rs::implements;
+
 use super::checked_term_data::{
     CheckedDispatchCandidate, CheckedDispatchCandidateTable, CheckedTermDataV2,
 };
