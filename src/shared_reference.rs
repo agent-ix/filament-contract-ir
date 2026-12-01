@@ -61,7 +61,16 @@ struct Envelope {
 }
 
 /// Read a shared reference, refusing duplicate keys and unsupported feature or wire sets.
-#[implements("FR-014-AC-1", "FR-493-AC-1", "FR-494-AC-1")]
+///
+/// The caller supplies exact supported required-feature names and artifact wire identity/version
+/// pairs; this crate does not define a product feature or wire registry.
+#[implements(
+    "FR-014-AC-1",
+    "FR-014-AC-3",
+    "FR-014-AC-6",
+    "FR-493-AC-1",
+    "FR-494-AC-1"
+)]
 pub fn read_shared_reference(
     input: &[u8],
     supported_features: &BTreeSet<String>,
@@ -96,14 +105,6 @@ pub fn read_shared_reference(
         "semantic" => {
             let semantic: SemanticRef = serde_json::from_value(envelope.value)
                 .map_err(|e| error(SharedReferenceErrorCode::InvalidWire, e.to_string()))?;
-            if semantic.semantic_profile().is_none()
-                && (semantic.language().is_some() || !semantic.required_features().is_empty())
-            {
-                return Err(error(
-                    SharedReferenceErrorCode::InvalidWire,
-                    "null semanticProfile requires null language and empty requiredFeatures",
-                ));
-            }
             SharedReference::Semantic(semantic)
         }
         _ => {
@@ -187,18 +188,6 @@ fn validate(reference: &SharedReference) -> Result<(), SharedReferenceError> {
             .is_some_and(|v| v.identity.is_empty() || v.version.is_empty())
     {
         return Err(invalid("invalid ArtifactRef semantic metadata"));
-    }
-    if let SharedReference::Semantic(value) = reference {
-        if value.required_features().iter().any(String::is_empty) {
-            return Err(invalid("requiredFeatures members must be nonempty"));
-        }
-        if value.semantic_profile().is_none()
-            && (value.language().is_some() || !value.required_features().is_empty())
-        {
-            return Err(invalid(
-                "null semanticProfile requires null language and empty requiredFeatures",
-            ));
-        }
     }
     Ok(())
 }
