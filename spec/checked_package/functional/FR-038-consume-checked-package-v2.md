@@ -5855,6 +5855,35 @@ namespace. Two nodes of one namespace with that name SHALL refuse
 `ambiguous_declaration`/`ambiguous-name` at the later node in node-id order.
 The reader SHALL decide this before operation admission.
 
+### Exact consuming-use locations
+
+The strict V2 reader and canonical writer SHALL retain the optional,
+nonnull `checked_term_data.use_locations` array of FSpec FR-322
+"Consuming-use locations" (AC-557 through AC-562). Its closed shared types
+are `CheckedUseLocationRoot`, `CheckedUseLocationSlot`,
+`CheckedUseSemanticLocation` and `CheckedUseLocation`. The existing five
+required checked-term arrays and function-body carrier remain unchanged.
+
+Admission SHALL implement the provider's exhaustive root/slot joins,
+formula and expression walks, explicit `(root, visit)` association, exact
+selected expression occurrence and source-map-region membership, owning
+declaration-region containment, per-root application/occurrence term
+ordinals, canonical row order, least-up path deltas and complete coverage.
+It SHALL use the provider's row-by-row refusal order and member loci before
+checking missing visits at `/checked_term_data/use_locations`. Absence is
+empty for coverage, never an attribution fallback. Captured paths SHALL
+remain independent of wire visit paths and source-region selection.
+
+`CheckedPackageV2::use_locations(root, work_limit)` SHALL lend each exact
+root's row and current rebuilt path in visit order. Admission and typed
+reads SHALL charge roots, terms, identity/text comparisons, source joins,
+pending storage, ordinal bytes and removed/appended path entries before
+inspection or allocation. Traversal SHALL be iterative, preserve repeated
+edges and detect active-path cycles. Exhaustion SHALL report attempted work
+and the first unpaid locus without a partial view; a failed cursor SHALL
+be fused. No full-path expansion or fixed additional depth ceiling is
+permitted. Dropping a cursor SHALL leave the admitted package unchanged.
+
 ### Present checked-term data and probabilistic claim admission
 
 The optional FSpec FR-322 checked-term-data sidecar is a closed, present V2
@@ -5865,7 +5894,7 @@ distinct on read
 and write. A present object missing any array, or containing an unknown member,
 is malformed wire at the missing object or offending member. The public typed
 `CheckedTermDataV2` and private owned, raw-intake and borrowed-encode wire paths
-use this same five-array shape; a nonempty `probabilistic_claims` array is not
+use this same five-required-array shape with optional `use_locations`; a nonempty `probabilistic_claims` array is not
 refused merely for being nonempty.
 
 For `protocol_locations`, the strict reader SHALL join each row's `application`
@@ -7497,6 +7526,11 @@ IR-661's planned relationship-navigation-only refusal does not reinstate AC-66.
 The timed-slot criteria FR-038-AC-335 through FR-038-AC-340 consume FSpec [FR-322](https://github.com/agent-ix/filament-specification/blob/main/spec/objects/interfaces/FR-322-checked-package-artifact.md), AC-148..150 and AC-155..157. Owner [ruling #485](https://github.com/agent-ix/filament-specification/pull/485) (`81078f14`) withdrew indexed presence (PR-02); the empty-guard-root control is GD-01 rather than withdrawn SL-08. IR #775 supplies public-reader qualification of all 19 currently published SL/SR/PR/GD cases and their earlier-stage controls.
 
 
+
+| FR-038-AC-656 | The public typed writer and strict reader retain an absent or present nonnull `use_locations` array with closed root, slot, row and relative-location types; all eleven slot shapes and wide path ordinal strings round-trip, while extra/missing members, wrong types, unknown slots, non-expression row roles and unsafe visit/term/slot/up ordinals refuse `malformed_wire` at their member loci. Existing five-array and body-location shapes remain unchanged. | Test (TC-495; FSpec FR-322-AC-557) |
+| FR-038-AC-657 | Exact `(root, visit)` rows preserve explicitly descending selected occurrence ordinals, selected regions and repeated reaches of one application/occurrence. Root, selected occurrence, source-region membership and declaration containment, duplicate/descending keys, wrong reached application, visit/term ordinal and delta defects refuse with the provider's exact codes and loci before final missing-coverage refusal. An absent array or sidecar refuses covered visits; no coarser location is invented. | Test (TC-495; FSpec FR-322-AC-558, AC-560, AC-561) |
+| FR-038-AC-658 | The one shared slot extractor and iterative walk cover named temporal, state, probabilistic formula-event and hyper claim roots, including guards/captures where present, all aggregate components including threshold, both hyper domains' match entries and finite hyper bodies. Hyper temporal wrappers are never standalone owners. Formula preorder counts wrappers/conjuncts and repeated edges; expression traversal follows record/tuple/option containers, passes through reference/control expressions and stops at functions/types/atomic values/foreign references. | Test (TC-495; FSpec FR-322-AC-559) |
+| FR-038-AC-659 | Admission and a typed lending cursor prepay setup, root/row/term/source/identity inspection, pending storage, path changes and wide ordinal bytes. Deep/shared walks retain multiplicity with no full-path expansion; exact work admits/completes, one unit short reports the first unpaid locus and attempted work without a partial view, later cursor calls are fused, and dropping/restarting preserves the package. An active-path cycle refuses at the first repeated graph node in root/walk order. | Test (TC-495; FSpec FR-322-AC-562) |
 
 ## Dependencies
 
