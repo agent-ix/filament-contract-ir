@@ -801,6 +801,7 @@ impl DeclarationForm {
 
 /// The structural identity a selected model declaration must carry. The
 /// owner join still checks this label against the actual graph node.
+#[implements("FR-038-AC-655")]
 pub(super) fn declaration_id(identity: &str, form: DeclarationForm, node: &str) -> CheckedNodeId {
     CheckedNodeId {
         package: identity.into(),
@@ -813,6 +814,7 @@ pub(super) fn declaration_id(identity: &str, form: DeclarationForm, node: &str) 
     }
 }
 
+#[implements("FR-038-AC-655")]
 pub(super) fn declaration_id_in(
     identity: &str,
     form: DeclarationForm,
@@ -7180,12 +7182,13 @@ mod model_work_position_tests {
 #[cfg(test)]
 mod declaration_id_rows {
     use super::{declaration_id, DeclarationForm};
+    use ix_trace_rs::trace;
     use crate::checked_package::shared::CheckedNodePathSegment;
 
     /// One row per form: the form's `[tag, form, node]` path, ordinal 0, as
     /// the owner join expects a selected model declaration to carry it.
     #[test]
-    #[ix_trace_rs::trace("FR-322-AC-55")]
+    #[trace("FR-038-AC-655")]
     fn each_declaration_form_has_its_tag_form_node_path() {
         let rows = [
             (DeclarationForm::ObjectType, "model", "object_type"),

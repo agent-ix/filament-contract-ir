@@ -878,7 +878,7 @@ fn rebuild_held_id(
 /// holder's graph keys. The result holds only name and node segments; the
 /// resolved operands share `keys`. A dependency position, written or named by
 /// a row entry, is a [`HeldIdRefusal::Foreign`]: it needs the dependency's graph.
-#[implements("FR-322-AC-278", "FR-322-AC-279")]
+#[implements("FR-038-AC-654")]
 pub fn resolve_held_id(
     id: &CheckedNodeId,
     held: HeldIn<'_>,
@@ -2319,7 +2319,7 @@ mod held_id_tests {
     }
 
     #[test]
-    #[trace("FR-322-AC-278")]
+    #[trace("FR-038-AC-654")]
     fn a_name_is_accepted_in_every_context() {
         let keys = keys();
         let row = row();
@@ -2337,7 +2337,7 @@ mod held_id_tests {
     }
 
     #[test]
-    #[trace("FR-322-AC-278")]
+    #[trace("FR-038-AC-654")]
     fn a_node_segment_is_accepted_in_memory_in_every_context() {
         let keys = keys();
         let row = row();
@@ -2358,7 +2358,7 @@ mod held_id_tests {
     }
 
     #[test]
-    #[trace("FR-322-AC-278", "FR-322-AC-279")]
+    #[trace("FR-038-AC-654", "FR-038-AC-520")]
     fn an_index_segment_resolves_only_in_a_document_held_id() {
         let keys = keys();
         let row = row();
@@ -2393,7 +2393,7 @@ mod held_id_tests {
     }
 
     #[test]
-    #[trace("FR-322-AC-278", "FR-322-AC-279")]
+    #[trace("FR-038-AC-654", "FR-038-AC-520")]
     fn an_operand_segment_resolves_only_through_a_row() {
         let keys = keys();
         let row = row();
@@ -2431,7 +2431,7 @@ mod held_id_tests {
     }
 
     #[test]
-    #[trace("FR-322-AC-278", "FR-322-AC-521")]
+    #[trace("FR-038-AC-654")]
     fn a_dependency_position_is_a_foreign_refusal_in_every_context() {
         let keys = keys();
         let row = row();
@@ -2467,7 +2467,7 @@ mod held_id_tests {
     }
 
     #[test]
-    #[trace("FR-322-AC-278")]
+    #[trace("FR-038-AC-654")]
     fn the_slot_of_the_refused_segment_is_reported() {
         let keys = keys();
         let long = id(vec![
