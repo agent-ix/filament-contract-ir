@@ -1350,6 +1350,7 @@ fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
         ("B", "step"),
         ("Base", "ping"),
         ("Leaf", "run"),
+        ("Mid", "ping"),
         ("Mid", "pong"),
     ];
     let value = assemble_models(
