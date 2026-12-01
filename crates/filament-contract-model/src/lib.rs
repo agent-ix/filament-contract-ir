@@ -293,6 +293,7 @@ pub use checked_package::{
     ProtocolCorrelationProvenance, ProtocolCorrelationReadError, ProtocolCorrelationRow,
     ProtocolCorrelationTable, UnavailableCorrelationProvenance,
 };
+pub use checked_package::{resolve_held_id, HeldIdRefusal, HeldIn};
 pub use checked_package::{
     term_ordinals, ApplicationOperator, CheckedAbstractionField, CheckedAbstractionFrame,
     CheckedAbstractionObject, CheckedAbstractionParameter, CheckedAbstractionPopulation,

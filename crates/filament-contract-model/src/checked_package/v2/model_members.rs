@@ -801,6 +801,7 @@ impl DeclarationForm {
 
 /// The structural identity a selected model declaration must carry. The
 /// owner join still checks this label against the actual graph node.
+#[implements("FR-038-AC-655")]
 pub(super) fn declaration_id(identity: &str, form: DeclarationForm, node: &str) -> CheckedNodeId {
     CheckedNodeId {
         package: identity.into(),
@@ -813,6 +814,7 @@ pub(super) fn declaration_id(identity: &str, form: DeclarationForm, node: &str) 
     }
 }
 
+#[implements("FR-038-AC-655")]
 pub(super) fn declaration_id_in(
     identity: &str,
     form: DeclarationForm,
@@ -7174,5 +7176,57 @@ mod model_work_position_tests {
         assert_eq!(allocated, 0);
         assert_eq!(caller.read_storage_consumed(), 0);
         assert_eq!(caller.take_prepaid_diagnostic(), Some(false));
+    }
+}
+
+#[cfg(test)]
+mod declaration_id_rows {
+    use super::{declaration_id, DeclarationForm};
+    use crate::checked_package::shared::CheckedNodePathSegment;
+    use ix_trace_rs::trace;
+
+    /// One row per form: the form's `[tag, form, node]` path (node: the IR node
+    /// identity), ordinal 0, as the owner join expects a selected model declaration to carry it.
+    #[test]
+    #[trace("FR-038-AC-655")]
+    fn each_declaration_form_has_its_tag_form_node_path() {
+        let rows = [
+            (DeclarationForm::ObjectType, "model", "object_type"),
+            (DeclarationForm::StateMachine, "model", "state_machine"),
+            (DeclarationForm::Process, "model", "process"),
+            (
+                DeclarationForm::PersistenceInterface,
+                "model",
+                "persistence_interface",
+            ),
+            (
+                DeclarationForm::RecordValueType,
+                "model",
+                "record_value_type",
+            ),
+            (DeclarationForm::TupleValueType, "model", "tuple_value_type"),
+            (DeclarationForm::VariantType, "model", "variant_type"),
+            (
+                DeclarationForm::SystemsInterface,
+                "model",
+                "systems_interface",
+            ),
+            (DeclarationForm::Relationship, "relation", "relationship"),
+            (DeclarationForm::Population, "relation", "population"),
+        ];
+        for (form, tag, semantic_form) in rows {
+            let id = declaration_id("acme/dom", form, "ix://acme/orders/Order");
+            let name = |text: &str| CheckedNodePathSegment::Name(text.into());
+            assert_eq!(id.package.as_ref(), "acme/dom");
+            assert_eq!(
+                id.path,
+                vec![
+                    name(tag),
+                    name(semantic_form),
+                    name("ix://acme/orders/Order")
+                ]
+            );
+            assert_eq!(id.ordinal, 0);
+        }
     }
 }
