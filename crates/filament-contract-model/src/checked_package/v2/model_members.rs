@@ -4043,8 +4043,8 @@ fn member_identity<'v>(member: View<'v>, owner: &str) -> Result<&'v str, ModelRe
     Ok(identity)
 }
 
-/// Records FR-154's member-name refusal at `path`.`name`, naming `named`,
-/// when `member`'s identity is `<owner>/<segment>` and its `name` is not a
+/// Records FR-154's member-name refusal under `row` at `path`.`name`, naming
+/// `named`, when `member`'s identity is `<owner>/<segment>` and its `name` is not a
 /// member name equal to that segment. A member whose identity has another
 /// shape is left to the identity check.
 #[implements("FR-154-AC-14", "FR-154-AC-20")]
@@ -4053,6 +4053,7 @@ fn check_member_name<'v>(
     owner: &str,
     named: View<'v>,
     path: &[Segment],
+    row: Row,
     defects: &mut Defects<'v>,
 ) {
     let Some(segment) = member
@@ -4067,7 +4068,7 @@ fn check_member_name<'v>(
     if !name.is_some_and(|name| is_member_name(name) && name == segment) {
         defects.context(named);
         defects.push(
-            Row::MemberName,
+            row,
             &joined(path, Segment::Name("name")),
             ModelRefusal::malformed(),
         );
@@ -4300,24 +4301,29 @@ fn semantic_ir_value_type(value: View<'_>, unit_refs: &UnitRefs) -> Option<Value
     semantic_ir_value_type_charged(value, unit_refs, &mut budget).expect("unmetered fixture")
 }
 
-/// FR-154's declaration-refusal order for one node. Member identity collisions
-/// and member names precede reference checks (FR-154-AC-13, FR-154-AC-14); other
-/// duplicate declarations retain the table's later row.
+/// FR-154's declaration-refusal order for one node. Within one operation,
+/// parameter collisions and parameter names precede reference checks
+/// (FR-154-AC-14); a field or operation collision and its name check keep
+/// the table's later "Two nodes share one identity" row.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Row {
     /// The node is not valid for its meaning, including a reference that
     /// names a node of the wrong meaning.
     Meaning,
-    /// A repeated identity among one owner's fields and operations, or one
-    /// operation's parameters, suppresses the name checks of both members.
-    MemberDuplicate,
-    /// A field's, operation's or operation parameter's declared name is
-    /// invalid for its identity.
-    MemberName,
+    /// A repeated operation parameter identity suppresses checks of both names.
+    ParameterDuplicate,
+    /// An operation parameter's declared name is invalid for its identity.
+    ParameterName,
     /// A reference names no node or member of the package.
     Reference,
+    /// A field or operation repeats the identity of an earlier field or
+    /// operation of its owner.
+    MemberDuplicate,
     /// A relationship identity names a declaration already read in this document.
     Duplicate,
+    /// A field's or operation's declared name is invalid for its identity,
+    /// checked after the repeated-identity rows.
+    MemberName,
     /// A multiplicity has `lower > upper`.
     Multiplicity,
 }
@@ -5605,7 +5611,7 @@ pub(super) fn read_semantic_ir(
                     }
                     selected.document_pointer = Some(pointer);
                     selected.declaration_path = Some(refusal.path);
-                    if refusal.row == Row::MemberDuplicate {
+                    if matches!(refusal.row, Row::ParameterDuplicate | Row::MemberDuplicate) {
                         selected.declaration_origin = None;
                     }
                     return Err(selected.into());
@@ -6621,11 +6627,13 @@ fn semantic_ir_object_type<'v>(
     };
     let fields_path = [Segment::Name("fields")];
     let operations_path = [Segment::Name("operations")];
-    let colliding = repeated_identities(
+    let repeated_members = repeated_identities(
         &[
             (&fields_path, &field_rows),
             (&operations_path, &operation_rows),
         ],
+        Row::MemberDuplicate,
+        false,
         defects,
         budget,
     )?;
@@ -6677,8 +6685,8 @@ fn semantic_ir_object_type<'v>(
                 ModelRefusal::malformed(),
             );
         }
-        if !colliding.contains(&(0, index)) {
-            check_member_name(field, node, field, &base, defects);
+        if !repeated_members.contains(&(0, index)) {
+            check_member_name(field, node, field, &base, Row::MemberName, defects);
         }
         fields.push(FieldDecl {
             identity: identity_of(field, node, &base, defects, budget)?,
@@ -6692,26 +6700,39 @@ fn semantic_ir_object_type<'v>(
         defects.context(operation);
         let base = [Segment::Name("operations"), Segment::Index(index)];
         let operation_identity = identity_of(operation, node, &base, defects, budget)?;
-        if !colliding.contains(&(1, index)) {
-            check_member_name(operation, node, operation, &base, defects);
+        if !repeated_members.contains(&(1, index)) {
+            check_member_name(operation, node, operation, &base, Row::MemberName, defects);
         }
         let params_path = joined(&base, Segment::Name("params"));
         let declared = items_at(operation, "params", &params_path, defects);
         let mut parameters = budget.vec(declared.len(), F)?;
-        let colliding = repeated_identities(&[(&params_path, &declared)], defects, budget)?;
+        let colliding_params = repeated_identities(
+            &[(&params_path, &declared)],
+            Row::ParameterDuplicate,
+            true,
+            defects,
+            budget,
+        )?;
         for (position, parameter) in declared.iter().enumerate() {
             defects.context(parameter);
             let at = joined(&params_path, Segment::Index(position));
-            let repeated = colliding.contains(&(0, position));
+            let repeated = colliding_params.contains(&(0, position));
             if !repeated && parameter.get("identity").is_some() {
                 identity_of(parameter, &operation_identity, &at, defects, budget)?;
             }
             if !repeated {
-                check_member_name(parameter, &operation_identity, operation, &at, defects);
+                check_member_name(
+                    parameter,
+                    &operation_identity,
+                    operation,
+                    &at,
+                    Row::ParameterName,
+                    defects,
+                );
             }
             parameters.push(references.slot(parameter, &at, defects, budget)?);
         }
-        drop(colliding);
+        drop(colliding_params);
         defects.context(operation);
         let result = match operation.get("returns") {
             Some(returns) => Some(references.slot(
@@ -6794,7 +6815,7 @@ fn semantic_ir_object_type<'v>(
             None => defects.push(Row::Meaning, &path, ModelRefusal::malformed()),
         }
     }
-    drop(colliding);
+    drop(repeated_members);
     Ok((
         FieldBearingTypeDecl {
             interface,
@@ -6808,12 +6829,15 @@ fn semantic_ir_object_type<'v>(
 
 /// FR-154's repeated-identity row over one owner's member lists, read in
 /// order as one sequence: a member whose identity an earlier member declares
-/// refuses as a conflicting binding at its own path, naming that identity.
-/// Returns the (list, position) of every colliding member, the earlier one
-/// included; the collision suppresses the name check of each.
+/// refuses under `row` as a conflicting binding at its own path, naming that
+/// identity. Returns the (list, position) of every refused member, and of
+/// the earlier member it repeats when `with_first`; the caller skips the name
+/// check of each.
 #[implements("FR-154-AC-13")]
 fn repeated_identities<'v>(
     lists: &[(&[Segment], &List<'v>)],
+    row: Row,
+    with_first: bool,
     defects: &mut Defects<'v>,
     budget: &mut Budget<'_, '_>,
 ) -> Result<SortedSet<(usize, usize)>, ValidationFailure> {
@@ -6827,11 +6851,13 @@ fn repeated_identities<'v>(
                 continue;
             };
             if let Some(&first) = seen.get(identity) {
-                colliding.insert(budget, first, F)?;
+                if with_first {
+                    colliding.insert(budget, first, F)?;
+                }
                 colliding.insert(budget, (list, position), F)?;
                 defects.context(member);
                 defects.push(
-                    Row::MemberDuplicate,
+                    row,
                     &joined(path, Segment::Index(position)),
                     ModelRefusal::new(
                         CheckedPackageRefusalCode::InvalidModelBinding,

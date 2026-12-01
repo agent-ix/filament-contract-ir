@@ -297,6 +297,69 @@ fn selected_repeated_field_and_operation_identities_refuse_at_later_member() {
             &operations_0,
         );
     }
+
+    // Three fields with one identity: each later field is refused, and the
+    // first in member-path order reports.
+    assert_repeated_member_refusal(
+        document(vec![with(
+            vec![field(OWNER, "a", INTEGER), renamed("a"), renamed("a")],
+            vec![],
+        )]),
+        &shared,
+        &fields_1,
+    );
+    // The first member's name check still runs, but a member-name refusal
+    // follows the "Two nodes share one identity" row in FR-154's table, so
+    // the repeat at `fields[1]` reports.
+    let mut misnamed_first = field(OWNER, "a", INTEGER);
+    misnamed_first["name"] = json!("_tmp");
+    assert_repeated_member_refusal(
+        document(vec![with(vec![misnamed_first, renamed("a")], vec![])]),
+        &shared,
+        &fields_1,
+    );
+}
+
+/// A field or operation collision keeps its row in FR-154's table, after
+/// the missing-name rows: an unresolved field type earlier on the same owner
+/// reports first, and the repeat reports only once nothing earlier fails.
+#[trace("TC-234", "FR-154-AC-13")]
+#[test]
+fn selected_repeated_member_identity_reports_after_missing_names() {
+    const OWNER: &str = "ix://acme/orders/Widget";
+    const INTEGER: &str = "ix://filament/native/Integer";
+    let shared = format!("{OWNER}/b");
+    let repeated = |first_type: &str| {
+        document(vec![object_type(
+            OWNER,
+            &[],
+            vec![
+                field(OWNER, "a", first_type),
+                field(OWNER, "b", INTEGER),
+                field(OWNER, "b", INTEGER),
+            ],
+        )])
+    };
+
+    let refused = refusal(repeated("ix://acme/orders/Nope"));
+    assert_eq!(
+        refused.refusal,
+        ModelRefusal::new(Code::MissingDeclaration, Cause::MissingName)
+    );
+    assert_eq!(
+        refused.declaration_path,
+        Some(SegPath::from_slice(&[
+            Segment::Name("fields"),
+            Segment::Index(0),
+            Segment::Name("typeRef"),
+        ]))
+    );
+
+    assert_repeated_member_refusal(
+        repeated(INTEGER),
+        &shared,
+        &[Segment::Name("fields"), Segment::Index(2)],
+    );
 }
 
 #[trace("TC-048", "FR-038-AC-174", "FR-038-AC-175", "FR-038-AC-186")]
