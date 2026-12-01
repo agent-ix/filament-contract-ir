@@ -3978,7 +3978,7 @@ fn is_artifact_id(text: &str) -> bool {
 }
 
 /// Whether `text` is an FR-154 member name, `^[A-Za-z][A-Za-z0-9_]*$`.
-fn is_object_id(text: &str) -> bool {
+fn is_member_name(text: &str) -> bool {
     let mut bytes = text.bytes();
     bytes
         .next()
@@ -4041,6 +4041,37 @@ fn member_identity<'v>(member: View<'v>, owner: &str) -> Result<&'v str, ModelRe
         return Err(ModelRefusal::malformed());
     }
     Ok(identity)
+}
+
+/// Records FR-154's member-name refusal at `path`.`name`, naming `named`,
+/// when `member`'s identity is `<owner>/<segment>` and its `name` is not a
+/// member name equal to that segment. A member whose identity has another
+/// shape is left to the identity check.
+#[implements("FR-154-AC-14", "FR-154-AC-20")]
+fn check_member_name<'v>(
+    member: View<'v>,
+    owner: &str,
+    named: View<'v>,
+    path: &[Segment],
+    defects: &mut Defects<'v>,
+) {
+    let Some(segment) = member
+        .get("identity")
+        .and_then(View::as_str)
+        .and_then(|identity| identity.strip_prefix(owner))
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return;
+    };
+    let name = member.get("name").and_then(View::as_str);
+    if !name.is_some_and(|name| is_member_name(name) && name == segment) {
+        defects.context(named);
+        defects.push(
+            Row::MemberName,
+            &joined(path, Segment::Name("name")),
+            ModelRefusal::malformed(),
+        );
+    }
 }
 
 type RationalValueError = (ModelRefusal, RationalPath);
@@ -4270,7 +4301,7 @@ fn semantic_ir_value_type(value: View<'_>, unit_refs: &UnitRefs) -> Option<Value
 }
 
 /// FR-154's declaration-refusal order for one node. Parameter collisions and
-/// names precede reference checks within an operation (FR-154-AC-14); other
+/// member names precede reference checks within an operation (FR-154-AC-14); other
 /// duplicate declarations retain the table's later row.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Row {
@@ -4279,8 +4310,9 @@ enum Row {
     Meaning,
     /// A repeated operation parameter identity suppresses checks of both names.
     ParameterDuplicate,
-    /// An operation parameter's declared name is invalid for its identity.
-    ParameterName,
+    /// A field's, operation's or operation parameter's declared name is
+    /// invalid for its identity.
+    MemberName,
     /// A reference names no node or member of the package.
     Reference,
     /// A relationship identity names a declaration already read in this document.
@@ -4512,7 +4544,7 @@ fn check_selected_meaning<'v>(
                 let base = [Segment::Name("steps"), Segment::Index(index)];
                 defects.context(step);
                 let name = step.get("name").and_then(View::as_str);
-                if let Some(name) = name.filter(|name| is_object_id(name)) {
+                if let Some(name) = name.filter(|name| is_member_name(name)) {
                     if !names.insert(budget, name, SET_FORM)? {
                         defects.push(
                             Row::Meaning,
@@ -6628,6 +6660,7 @@ fn semantic_ir_object_type<'v>(
                 ModelRefusal::malformed(),
             );
         }
+        check_member_name(field, node, field, &base, defects);
         fields.push(FieldDecl {
             identity: identity_of(field, node, &base, defects, budget)?,
             slot,
@@ -6646,6 +6679,7 @@ fn semantic_ir_object_type<'v>(
         defects.context(operation);
         let base = [Segment::Name("operations"), Segment::Index(index)];
         let operation_identity = identity_of(operation, node, &base, defects, budget)?;
+        check_member_name(operation, node, operation, &base, defects);
         let params_path = joined(&base, Segment::Name("params"));
         let declared = items_at(operation, "params", &params_path, defects);
         let mut parameters = budget.vec(declared.len(), F)?;
@@ -6680,22 +6714,7 @@ fn semantic_ir_object_type<'v>(
                 identity_of(parameter, &operation_identity, &at, defects, budget)?;
             }
             if !colliding.contains(&position) {
-                let name = parameter.get("name").and_then(View::as_str);
-                let identity_name = parameter
-                    .get("identity")
-                    .and_then(View::as_str)
-                    .and_then(|identity| identity.strip_prefix(operation_identity.as_ref()))
-                    .and_then(|suffix| suffix.strip_prefix('/'));
-                if identity_name.is_some()
-                    && !name.is_some_and(|name| is_object_id(name) && identity_name == Some(name))
-                {
-                    defects.context(operation);
-                    defects.push(
-                        Row::ParameterName,
-                        &joined(&at, Segment::Name("name")),
-                        ModelRefusal::malformed(),
-                    );
-                }
+                check_member_name(parameter, &operation_identity, operation, &at, defects);
             }
             parameters.push(references.slot(parameter, &at, defects, budget)?);
         }

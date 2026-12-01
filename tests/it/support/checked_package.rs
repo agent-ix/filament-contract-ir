@@ -90,7 +90,7 @@ pub fn family_model_document() -> Value {
         .collect::<Vec<_>>();
     let operations = ["deposit", "withdraw"]
         .into_iter()
-        .map(|name| json!({"identity": format!("{FAMILY_OBJECT}/{name}"), "params": []}))
+        .map(|name| json!({"identity": format!("{FAMILY_OBJECT}/{name}"), "name": name, "params": []}))
         .collect::<Vec<_>>();
     json!({
         "contractVersion": "2.0.0",

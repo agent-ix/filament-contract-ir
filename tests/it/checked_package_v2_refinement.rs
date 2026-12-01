@@ -170,7 +170,7 @@ fn selected_form_document() -> Value {
         "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}
     }]);
     declared["operations"] = json!([{
-        "identity":format!("ix://{MODEL_IDENTITY}/Flow/go"),
+        "identity":format!("ix://{MODEL_IDENTITY}/Flow/go"), "name": "go",
         "params":[{"identity":format!("ix://{MODEL_IDENTITY}/Flow/go/step"),
             "name":"step", "typeRef":"ix://filament/native/Integer",
             "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}],
@@ -6762,7 +6762,7 @@ fn operation_model_nodes() -> (Value, Value, Value, Value) {
             "roles": [], "constraints": [], "extensions": [], "unknownPolicy": "reject",
             "supertypes": [], "fields": [],
             "operations": [{
-                "identity": "ix://test/refinement/Worker/run",
+                "identity": "ix://test/refinement/Worker/run", "name": "run",
                 "params": [
                     {"identity":"ix://test/refinement/Worker/run/count", "name":"count", "typeRef":"ix://filament/native/Integer", "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}},
                     {"identity":"ix://test/refinement/Worker/run/confirmed", "name":"confirmed", "typeRef":"ix://filament/native/Boolean", "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}

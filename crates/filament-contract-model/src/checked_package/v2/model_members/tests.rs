@@ -106,14 +106,16 @@ fn record_wrong_kind_type_refs_retain_field_identity_and_type_ref_path() {
                     "name":"advance", "stepKind":"command", "consumes":[], "emits":[]}]);
             }
             "machine" => {
-                other["operations"] = json!([{"identity":format!("{OTHER}/toggle"), "params":[]}]);
+                other["operations"] =
+                    json!([{"identity":format!("{OTHER}/toggle"), "name": "toggle", "params":[]}]);
                 other["states"] = json!([{"identity":format!("{OTHER}/open"), "name":"open"}]);
                 other["transitions"] = json!([{"identity":format!("{OTHER}/transition"),
                     "from":format!("{OTHER}/open"), "to":format!("{OTHER}/open"),
                     "trigger":format!("{OTHER}/toggle"), "emits":[]}]);
             }
             "persistence" => {
-                other["operations"] = json!([{"identity":format!("{OTHER}/save"), "params":[]}]);
+                other["operations"] =
+                    json!([{"identity":format!("{OTHER}/save"), "name": "save", "params":[]}]);
                 other["persists"] = json!([ACCOUNT]);
             }
             "namespace" => {
@@ -184,7 +186,8 @@ fn specializing(short: &str, kind: &str, supertypes: &[&str]) -> Value {
                 "name": "advance", "stepKind": "command", "consumes": [], "emits": []}]);
         }
         "machine" => {
-            declared["operations"] = json!([{"identity": format!("{node}/toggle"), "params": []}]);
+            declared["operations"] =
+                json!([{"identity": format!("{node}/toggle"), "name": "toggle", "params": []}]);
             declared["states"] = json!([{"identity": format!("{node}/open"), "name": "open"}]);
             declared["transitions"] = json!([{"identity": format!("{node}/transition"),
                 "from": format!("{node}/open"), "to": format!("{node}/open"),
@@ -596,7 +599,8 @@ fn operation_redefinitions_select_the_most_derived_member() {
         object_type(CHILD, &[GADGET], vec![]),
     ];
     for (position, owner) in [WIDGET, GADGET, CHILD].into_iter().enumerate() {
-        let mut operation = json!({"identity": format!("{owner}/act"), "params": []});
+        let mut operation =
+            json!({"identity": format!("{owner}/act"), "name": "act", "params": []});
         if owner != WIDGET {
             operation["redefines"] = json!(format!("{WIDGET}/act"));
         }
@@ -614,7 +618,7 @@ fn operation_redefinitions_select_the_most_derived_member() {
 fn inherited_operation_binders_use_named_receiver_and_retained_result() {
     let mut parent = object_type(WIDGET, &[], vec![]);
     parent["operations"] = json!([{
-        "identity": format!("{WIDGET}/act"),
+        "identity": format!("{WIDGET}/act"), "name": "act",
         "params": [{
             "typeRef": "ix://filament/native/Integer",
             "multiplicity": multiplicity(1, Some(1))
@@ -752,7 +756,7 @@ fn operation_redefinitions_refuse_malformed_and_missing_targets() {
     ] {
         let mut declared = object_type(WIDGET, &[], vec![]);
         declared["operations"] = json!([
-            {"identity": format!("{WIDGET}/act"), "params": [parameter], "redefines": target},
+            {"identity": format!("{WIDGET}/act"), "name": "act", "params": [parameter], "redefines": target},
         ]);
         assert_eq!(read(&document(vec![declared])).map(|_| ()), Err(expected));
     }
@@ -776,7 +780,7 @@ fn operation_parameter_names_are_validated_at_selection() {
         json!("other"),
     ] {
         let mut object = object_type(WIDGET, &[], vec![]);
-        object["operations"] = json!([{"identity": operation, "params": [parameter(name, &format!("{operation}/n"))]}]);
+        object["operations"] = json!([{"identity": operation, "name": "act", "params": [parameter(name, &format!("{operation}/n"))]}]);
         assert_eq!(
             read(&document(vec![object])).map(|_| ()),
             Err(ModelRefusal::malformed())
@@ -785,13 +789,13 @@ fn operation_parameter_names_are_validated_at_selection() {
     let mut object = object_type(WIDGET, &[], vec![]);
     let mut missing = parameter(json!("n"), &format!("{operation}/n"));
     missing.as_object_mut().expect("parameter").remove("name");
-    object["operations"] = json!([{"identity": operation, "params": [missing]}]);
+    object["operations"] = json!([{"identity": operation, "name": "act", "params": [missing]}]);
     assert_eq!(
         read(&document(vec![object])).map(|_| ()),
         Err(ModelRefusal::malformed())
     );
     let mut object = object_type(WIDGET, &[], vec![]);
-    object["operations"] = json!([{"identity": operation, "params": [
+    object["operations"] = json!([{"identity": operation, "name": "act", "params": [
         parameter(json!(""), &format!("{operation}/n")),
         parameter(json!("n"), &format!("{operation}/n"))]}]);
     let repeated = document(vec![object]);
@@ -826,7 +830,7 @@ fn operation_parameter_names_are_validated_at_selection() {
     );
     assert_eq!(refusal.declaration_origin, None);
     let mut object = object_type(WIDGET, &[], vec![]);
-    object["operations"] = json!([{"identity": operation, "params": [
+    object["operations"] = json!([{"identity": operation, "name": "act", "params": [
         parameter(json!("n"), &format!("{operation}/n")),
         parameter(json!("N"), &format!("{operation}/N"))]}]);
     assert!(read(&document(vec![object])).is_ok());
@@ -838,7 +842,7 @@ fn operation_parameter_name_refusal_retains_the_operation_origin() {
     let operation = format!("{WIDGET}/act");
     let mut object = object_type(WIDGET, &[], vec![]);
     object["operations"] = json!([{
-        "identity": operation,
+        "identity": operation, "name": "act",
         "origin": {"source": {"sourceIdentity": WIDGET, "path": "Widget.md",
             "startLine": 3, "startColumn": 7}},
         "params": [{"identity": format!("{operation}/n"), "name": "other",
@@ -940,7 +944,7 @@ fn tc_048_relationship_slot_does_not_change_nested_field_operation_or_parameter_
     document["types"][0]["fields"] =
         json!([field(WIDGET, "count", "ix://filament/native/Integer")]);
     document["types"][0]["operations"] = json!([{
-        "identity": format!("{WIDGET}/inspect"),
+        "identity": format!("{WIDGET}/inspect"), "name": "inspect",
         "params": [{"identity": format!("{WIDGET}/inspect/item"), "name": "item",
             "typeRef": "ix://filament/native/Integer",
             "multiplicity": multiplicity(1, Some(1))}],

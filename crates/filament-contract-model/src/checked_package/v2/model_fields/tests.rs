@@ -1068,7 +1068,7 @@ fn tc_227_a_field_read_charges_the_table_and_an_operation_keeps_the_walk() {
     // `total`, an operation of the root type.
     let root = format!("{ORDERS}C1");
     chain["types"][0]["operations"] = json!([{
-        "identity": format!("{root}/total"),
+        "identity": format!("{root}/total"), "name": "total",
         "params": [],
         "returns": {"typeRef": "ix://filament/native/Integer", "multiplicity": multiplicity(1, Some(1))},
     }]);
@@ -2047,13 +2047,13 @@ fn tc_472_retained_operations_and_relationships_allocate_exactly_what_they_reque
     };
     let mut widget = object_type(WIDGET, &[], vec![]);
     widget["operations"] = json!([
-        {"identity": format!("{WIDGET}/act"), "params": [
+        {"identity": format!("{WIDGET}/act"), "name": "act", "params": [
             parameter("one", "ix://filament/native/Integer", 1, Some(1)),
             parameter("many", "ix://filament/native/String", 0, None),
             parameter("few", "ix://filament/native/Boolean", 1, Some(4)),
             parameter("other", "ix://acme/orders/Gadget", 1, Some(1)),
         ]},
-        {"identity": format!("{WIDGET}/rest"), "params": []},
+        {"identity": format!("{WIDGET}/rest"), "name": "rest", "params": []},
     ]);
     widget["relationships"] = json!([relationship()]);
     let model = read(&document(vec![widget, object_type(GADGET, &[], vec![])])).expect("reads");
@@ -2092,7 +2092,8 @@ fn tc_472_operation_resolution_allocates_exactly_what_it_requests() {
         format!("{ORDERS}Third"),
     );
     let operation = |identity: String, redefines: Option<String>| {
-        let mut operation = json!({"identity": identity, "params": []});
+        let name = identity.rsplit('/').next().unwrap_or_default().to_owned();
+        let mut operation = json!({"identity": identity, "name": name, "params": []});
         if let Some(target) = redefines {
             operation["redefines"] = json!(target);
         }
@@ -2180,7 +2181,7 @@ fn retained_record_binders_allocate_exactly_what_they_request() {
 fn retained_operation_classes_allocate_exactly_what_they_request() {
     let original = format!("{ORDERS}Widget");
     let mut object = object_type(&original, &[], vec![]);
-    object["operations"] = json!([{"identity":format!("{original}/act"), "params":[{
+    object["operations"] = json!([{"identity":format!("{original}/act"), "name": "act", "params":[{
         "identity":format!("{original}/act/value"), "name":"value", "typeRef":"ix://filament/native/Integer", "multiplicity":multiplicity(1, Some(1))
     }]}]);
     let fixture = build_fixture(

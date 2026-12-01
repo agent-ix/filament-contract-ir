@@ -97,7 +97,7 @@ fn document_with(chain: usize) -> Value {
                 } else {
                     json!([])
                 };
-                json!({"identity": format!("ix://{PACKAGE}/{name}/{operation}"), "params": params})
+                json!({"identity": format!("ix://{PACKAGE}/{name}/{operation}"), "name": operation, "params": params})
             })
             .collect();
         document["types"]
@@ -554,7 +554,7 @@ fn wide_document(rows: usize) -> Value {
     let operations: Vec<Value> = (0..rows)
         .map(|index| {
             json!({"identity": format!("ix://{PACKAGE}/Wide/{}", wide_operation(index)),
-                "params": []})
+                "name": wide_operation(index), "params": []})
         })
         .collect();
     document["types"]
@@ -1286,7 +1286,7 @@ fn add_selected_test_type(document: &mut Value, name: &str, operations: &[&str])
         .iter()
         .map(|operation| {
             json!({
-                "identity": format!("ix://{PACKAGE}/{name}/{operation}"),
+                "identity": format!("ix://{PACKAGE}/{name}/{operation}"), "name": operation,
                 "params": [],
             })
         })
@@ -1528,7 +1528,7 @@ fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
         "a foreign selected-package declaration is located at the declaring target"
     );
 
-    let long_name = "step-with-a-longer-caller-name";
+    let long_name = "step_with_a_longer_caller_name";
     let mut longer = value.clone();
     let longer_workload = longer["semantic_graph"]["nodes"]
         .as_array_mut()
@@ -1546,6 +1546,7 @@ fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
         .find(|ty| ty["identity"] == format!("ix://{PACKAGE}/A"))
         .expect("A type");
     a_type["operations"][0]["identity"] = json!(format!("ix://{PACKAGE}/A/{long_name}"));
+    a_type["operations"][0]["name"] = json!(long_name);
     refresh_identity(&mut longer);
     let longer_evidence = evidence_with_document(&longer, PACKAGE, &longer_document);
     let baseline_work = least_work_with_evidence(&value, &evidence);
