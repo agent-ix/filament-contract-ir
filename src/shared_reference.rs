@@ -61,7 +61,7 @@ struct Envelope {
 }
 
 /// Read a shared reference, refusing duplicate decoded keys and unsupported features.
-#[implements("FR-014-AC-1")]
+#[implements("FR-014-AC-1", "FR-493-AC-1", "FR-494-AC-1")]
 pub fn read_shared_reference(
     input: &[u8],
     supported_features: &BTreeSet<String>,
@@ -117,7 +117,7 @@ pub fn read_shared_reference(
 }
 
 /// Encode a shared reference using its selected closed envelope.
-#[implements("FR-014-AC-1")]
+#[implements("FR-014-AC-1", "FR-493-AC-1", "FR-494-AC-1")]
 pub fn write_shared_reference(
     reference: &SharedReference,
 ) -> Result<Vec<u8>, SharedReferenceError> {
