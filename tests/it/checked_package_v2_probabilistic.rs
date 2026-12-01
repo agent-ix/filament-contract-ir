@@ -8,8 +8,8 @@
 //! package, whose `Account` object type is the declaring model.
 
 use crate::support::checked_package::{
-    canonical, evidence_with_document, family_key, family_model_document, model_owner, node_id,
-    nominal_fixture_members, nominal_package, refresh_identity, select_model,
+    canonical, domain_package_document, evidence_with_document, family_key, family_model_document,
+    model_owner, node_id, nominal_fixture_members, nominal_package, refresh_identity, select_model,
     selected_model_identities, v2_all_families, COMPLETE_VALUE_FEATURE,
 };
 use filament_contract_model::{
