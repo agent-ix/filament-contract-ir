@@ -4414,6 +4414,18 @@ fn tc_346_a_hyperproperty_with_its_parameters_and_body_bindings_is_admitted() {
         CheckedPackageV2ReadResult::Admitted(_) => {}
         other => panic!("expected admission, read {other:?}"),
     }
+    // Source reconstruction retains synthetic expression facts after the
+    // wrapper loses its standalone root. A later identity refresh must not
+    // repair an intentionally removed source-map member.
+    let synthetic = nodes(&package).iter().find(|node| {
+        node["semantic_form"] == "formula"
+            && node["occurrences"] == json!([{"role":"generated","ordinal":0},{"role":"expression","ordinal":0}])
+    }).unwrap()["node_id"].clone();
+    let mut missing = package.clone();
+    let at = missing["source_map"].as_array().unwrap().iter().position(|entry| entry["node_id"] == synthetic && entry["role"] == "expression" && entry["ordinal"] == 0).unwrap();
+    missing["source_map"].as_array_mut().unwrap().remove(at);
+    refresh_identity(&mut missing);
+    assert_eq!(first_refusal("a deliberately missing synthetic source row", &missing), outcome(Code::InvalidSourceMap, None, "/source_map".to_owned()));
 }
 
 /// A hyper clause is named by the `claim_names` rows of its `hyperproperty`

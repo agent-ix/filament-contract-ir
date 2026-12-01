@@ -2436,6 +2436,7 @@ pub fn rebuild_source_map(package: &mut Value) {
         &source,
     );
     package["source_map"] = source_map;
+    use_location_inputs::retain_generated_expression_sources(package);
     rebuild_body_locations(package);
 }
 

@@ -94,9 +94,9 @@ fn walk(
     result
 }
 
-/// Build explicit source associations for the fixture's invented source unit.
-/// Tests of association selection replace these generated facts with their own.
-pub fn rebuild_use_locations(package: &mut Value) {
+/// Retain this constructor's synthetic occurrence pair only during explicit
+/// source reconstruction, so identity refresh cannot repair a negative mutation.
+pub(super) fn retain_generated_expression_sources(package: &mut Value) {
     // Retain correspondence for the precise synthetic occurrence pair this
     // constructor appends. A later settle maps the first occurrence only,
     // even when a graph edit removes the root that originally reached it.
@@ -132,6 +132,11 @@ pub fn rebuild_use_locations(package: &mut Value) {
     if let Some(entries) = package["source_map"].as_array_mut() {
         entries.extend(retained);
     }
+}
+
+/// Build explicit source associations for the fixture's invented source unit.
+/// Tests of association selection replace these generated facts with their own.
+pub fn rebuild_use_locations(package: &mut Value) {
     let Some(nodes) = package["semantic_graph"]["nodes"].as_array() else {
         return;
     };
