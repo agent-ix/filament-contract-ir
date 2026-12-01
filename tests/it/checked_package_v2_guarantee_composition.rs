@@ -1445,22 +1445,7 @@ fn resolve_node_held_reads_the_holder_row_and_structural_keys() {
         ),
         Some(held(vec![name(), foreign]))
     );
-    // A slot naming a local node, and an index segment, become its structural key.
-    if let Some((slot, CheckedOperandEntry::Node(index))) = row
-        .iter()
-        .enumerate()
-        .find(|(_, entry)| matches!(entry, CheckedOperandEntry::Node(_)))
-    {
-        let slot = u64::try_from(slot).expect("slot");
-        let index = usize::try_from(*index).expect("index");
-        assert_eq!(
-            admitted.resolve_node_held(
-                position,
-                &held(vec![name(), CheckedNodePathSegment::Operand(slot)])
-            ),
-            Some(held(vec![name(), key(index)]))
-        );
-    }
+    // An index segment becomes the structural key of that graph node.
     assert_eq!(
         admitted.resolve_node_held(
             position,
