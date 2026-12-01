@@ -6033,19 +6033,27 @@ no partial view, then ends the cursor. Dropping the cursor cancels the read.
 One complete traversal retains linear state and charges linear work in the
 graph, rows, walk and encoded entries, without eagerly storing every full path.
 
-The additive `body_locations_with_budget(function, budget, cancel)` factory
-SHALL borrow the caller's original `NativeJoinBudget` and cancellation handle
-through the cursor's lifetime. It SHALL use the same body-walk and path-delta
-implementation as the work-limited cursor, without creating or resetting an
-allowance. Every graph/index inspection, body/member or owner comparison,
+The additive `body_locations_with_budget(function, budget)` factory SHALL
+accept the original caller-owned charging interface. The cursor SHALL retain
+that interface (which may borrow the original meter) through its lifetime,
+without manufacturing a NativeJoinBudget when the caller owns another meter.
+The interface SHALL receive every work/storage charge with its full amount and
+non-owning input locus, before the corresponding operation, and SHALL return
+its original typed denial or cancellation unchanged. A native convenience
+adapter SHALL borrow the original NativeJoinBudget and Cancel through the same
+interface; it SHALL create no allowance. Both funded and work-limited cursors
+SHALL use the same body-walk and path-delta implementation, without creating
+or resetting an allowance. Every graph/index inspection, body/member or owner comparison,
 ordering and slot lookup, traversal/pending step, copied path entry and byte of
 wide ordinal text SHALL be paid before it occurs. Every owned container,
 reserved element and copied dynamic payload SHALL be admitted under FR-358's
 logical-storage rule before allocation or copying; this is not strict-reader
-read storage. The cursor SHALL poll the original cancellation handle at each
-charge and preserve its exact cause without inventing an exhausted resource.
-Factory and advance failures SHALL preserve original paid counters, the full
-first denied charge and original configured bound and non-owning input locus;
+read storage. The original caller interface SHALL check its cancellation at each charge and
+preserve its exact cause without inventing an exhausted resource. The native
+adapter SHALL poll its original Cancel at each charge. Factory and advance
+failures SHALL preserve the caller's original error; the native adapter's
+error SHALL retain original paid counters, the full first denied charge,
+configured bound and non-owning input locus;
 a denied charge consumes no allowance. No failed setup yields a cursor, no
 failed advance yields a row/path view, and subsequent advances are fused.
 Dropping or restarting never refunds paid work/storage. Existing work-limited
@@ -7593,7 +7601,7 @@ the minimum the read uses.
 | FR-038-AC-664 | Typed factories reuse paid admission-derived exact root/row ranges from their immutable package and do not build a graph or revalidate every root. Exact/one-short setup and lending limits retain their paid-prefix contract, including empty/non-own/absent cases, drop/restart and fused failures. Package clones retain the same admitted facts without new mutable shared state; the package remains Send and Sync. | Test (TC-495) |
 
 
-| FR-038-AC-665 | The caller-funded body cursor lends the same exact admitted rows/paths as the existing work-limited cursor on deep and shared/repeated bodies, under the original preconsumed NativeJoinBudget and Cancel. Exact work/storage bounds complete; one-short work or storage refuses before the unpaid operation/view, preserving the original bound, denied amount, locus and paid prefix, including setup failures. Wide BeyondSafe ordinal payload copies are charged before copying. Cancellation retains its original cause and paid prefix; failure is fused, dropping/restarting retains cumulative charges, and no fresh allowance or partial cursor/view appears. | Test (TC-491; FR-358-AC-2, AC-3) |
+| FR-038-AC-665 | The caller-funded body cursor lends the same exact admitted rows/paths as the existing work-limited cursor on deep and shared/repeated bodies, through both a caller's original charging interface and the native adapter's preconsumed NativeJoinBudget/Cancel. Exact work/storage bounds complete; one-short work or storage refuses before the unpaid operation/view, preserving the original bound, denied amount, locus and paid prefix, including setup failures. Wide BeyondSafe ordinal payload copies are charged before copying. Cancellation retains its original cause and paid prefix; failure is fused, dropping/restarting retains cumulative charges, and no fresh allowance or partial cursor/view appears. | Test (TC-491; FR-358-AC-2, AC-3) |
 
 FR-038-AC-66 is retired and its ID is not reused (ADR-0056). It required that every
 application of operator class `case`, `temporal_formula` or `temporal_fairness` be
