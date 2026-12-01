@@ -47,6 +47,7 @@ use crate::checked_package::shared::{
     CheckedArtifactRef, CheckedNodeId, CheckedNodePathSegment, CheckedPackageRefusalCause,
     CheckedPackageRefusalCode, JsonPointer,
 };
+use ix_trace_rs::implements;
 use filament_walk::{Children, Walk};
 #[cfg(test)]
 use serde_json::Value;
@@ -2768,6 +2769,8 @@ pub(super) fn validate_hyperproperties(
 }
 
 /// FR-402 steps 1 and 2 of one node with a `behaviours` domain.
+#[implements("FR-038-AC-530")]
+#[implements("FR-038-AC-658")]
 fn check_hyper_shape(
     position: usize,
     graph: &StepGraph<'_, '_>,

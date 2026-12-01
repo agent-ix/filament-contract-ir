@@ -140,6 +140,7 @@ impl<'a> Graph<'a> {
         Ok(Self { nodes, index, name })
     }
 
+    #[implements("FR-038-AC-659")]
     pub(super) fn local<C:Charge>(&self,id:&CheckedNodeId,at:CheckedUseLocationLocus,cost:&mut C)->Result<bool,C::Error> {
         cost.work(at,count(id.package.len()).saturating_add(count(self.name.len())))?;
         Ok(id.package.as_ref()==self.name)
@@ -250,6 +251,8 @@ fn operation<C: Charge>(
 }
 
 /// Prepay control-operation comparisons before using the shared body term set.
+#[implements("FR-038-AC-658")]
+#[implements("FR-038-AC-659")]
 pub(super) fn expression_term<C: Charge>(kind: CheckedNodeKind,term:&CheckedTerm,at:CheckedUseLocationLocus,cost:&mut C)->Result<bool,C::Error> {
     cost.work(at,1)?;
     if let (CheckedNodeKind::Expression(_),CheckedTerm::Application {operation,..})=(kind,term) {
