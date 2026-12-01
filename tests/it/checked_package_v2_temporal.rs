@@ -7114,10 +7114,16 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
             threshold["value"] = scalar("rational", "1/2");
         }
         let (mut aggregate, formula) = aggregate_package(POSITIONS, terms);
-        if kind=="fraction" {
-            let rational=push_member_scalar(&mut aggregate,"rational");
-            let threshold=aggregate["semantic_graph"]["nodes"][formula]["body"]["arguments"][0]["members"].as_array_mut().unwrap().iter_mut().find(|member|member["name"]=="threshold").unwrap();
-            threshold["value"]["type"]=node_id(&rational);
+        if kind == "fraction" {
+            let rational = push_member_scalar(&mut aggregate, "rational");
+            let threshold = aggregate["semantic_graph"]["nodes"][formula]["body"]["arguments"][0]
+                ["members"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|member| member["name"] == "threshold")
+                .unwrap();
+            threshold["value"]["type"] = node_id(&rational);
             settle(&mut aggregate);
         }
         let aggregate_read = match read_aggregate(&aggregate) {
@@ -7209,21 +7215,44 @@ fn tc495_temporal_guard_capture_and_both_hyper_match_domains_have_exact_slots() 
         package["semantic_graph"]["nodes"][hyper]["body"]["members"][4]["value"]["members"] =
             json!([{"term":"reference","target":matched}]);
         if finite {
-            let body=crate::checked_package_v2_use_locations::boolean_expression(&mut package,"filament.op.boolean.not",vec![json!({"term":"literal","type":node_id(&aaaa()),"value_kind":"boolean","value":false})]);
-            package["semantic_graph"]["nodes"][hyper]["body"]["members"][6]["value"]=json!({"term":"reference","target":body});
+            let body = crate::checked_package_v2_use_locations::boolean_expression(
+                &mut package,
+                "filament.op.boolean.not",
+                vec![
+                    json!({"term":"literal","type":node_id(&aaaa()),"value_kind":"boolean","value":false}),
+                ],
+            );
+            package["semantic_graph"]["nodes"][hyper]["body"]["members"][6]["value"] =
+                json!({"term":"reference","target":body});
         }
         settle(&mut package);
         let read = admitted("hyper match use", &package);
         let owner: CheckedNodeId =
             serde_json::from_value(nodes(&package)[hyper]["node_id"].clone()).unwrap();
-        let mut malformed=package.clone();
-        malformed["semantic_graph"]["nodes"][hyper]["body"]["members"][4]["value"]["members"][0]=json!({"term":"literal","type":node_id(&aaaa()),"value_kind":"boolean","value":true});
+        let mut malformed = package.clone();
+        malformed["semantic_graph"]["nodes"][hyper]["body"]["members"][4]["value"]["members"][0] =
+            json!({"term":"literal","type":node_id(&aaaa()),"value_kind":"boolean","value":true});
         settle(&mut malformed);
-        assert_eq!(first_refusal("non-reference hyper match",&malformed),outcome(Code::InvalidSemanticGraph,None,at_body(hyper,"/members/4/value/members/0")));
-        let mut wrong_kind=package.clone();
-        wrong_kind["semantic_graph"]["nodes"][hyper]["body"]["members"][4]["value"]["members"][0]=refer(&aaaa());
+        assert_eq!(
+            first_refusal("non-reference hyper match", &malformed),
+            outcome(
+                Code::InvalidSemanticGraph,
+                None,
+                at_body(hyper, "/members/4/value/members/0")
+            )
+        );
+        let mut wrong_kind = package.clone();
+        wrong_kind["semantic_graph"]["nodes"][hyper]["body"]["members"][4]["value"]["members"][0] =
+            refer(&aaaa());
         settle(&mut wrong_kind);
-        assert_eq!(first_refusal("non-expression hyper match",&wrong_kind),outcome(Code::IllTyped,Some(Cause::NonBooleanRoot),at_body(hyper,"/members/4/value/members/0/target")));
+        assert_eq!(
+            first_refusal("non-expression hyper match", &wrong_kind),
+            outcome(
+                Code::IllTyped,
+                Some(Cause::NonBooleanRoot),
+                at_body(hyper, "/members/4/value/members/0/target")
+            )
+        );
         for slot in
             std::iter::once(Slot::HyperMatch { index: 0 }).chain(finite.then_some(Slot::HyperBody))
         {

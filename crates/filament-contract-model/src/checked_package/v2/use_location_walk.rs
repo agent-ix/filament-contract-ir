@@ -141,9 +141,17 @@ impl<'a> Graph<'a> {
     }
 
     #[implements("FR-038-AC-659")]
-    pub(super) fn local<C:Charge>(&self,id:&CheckedNodeId,at:CheckedUseLocationLocus,cost:&mut C)->Result<bool,C::Error> {
-        cost.work(at,count(id.package.len()).saturating_add(count(self.name.len())))?;
-        Ok(id.package.as_ref()==self.name)
+    pub(super) fn local<C: Charge>(
+        &self,
+        id: &CheckedNodeId,
+        at: CheckedUseLocationLocus,
+        cost: &mut C,
+    ) -> Result<bool, C::Error> {
+        cost.work(
+            at,
+            count(id.package.len()).saturating_add(count(self.name.len())),
+        )?;
+        Ok(id.package.as_ref() == self.name)
     }
 
     #[implements("FR-038-AC-659")]
@@ -253,12 +261,21 @@ fn operation<C: Charge>(
 /// Prepay control-operation comparisons before using the shared body term set.
 #[implements("FR-038-AC-658")]
 #[implements("FR-038-AC-659")]
-pub(super) fn expression_term<C: Charge>(kind: CheckedNodeKind,term:&CheckedTerm,at:CheckedUseLocationLocus,cost:&mut C)->Result<bool,C::Error> {
-    cost.work(at,1)?;
-    if let (CheckedNodeKind::Expression(_),CheckedTerm::Application {operation,..})=(kind,term) {
-        if let Some(identity)=operation.identity() {cost.work(at,count(identity.len()).saturating_mul(3))?;}
+pub(super) fn expression_term<C: Charge>(
+    kind: CheckedNodeKind,
+    term: &CheckedTerm,
+    at: CheckedUseLocationLocus,
+    cost: &mut C,
+) -> Result<bool, C::Error> {
+    cost.work(at, 1)?;
+    if let (CheckedNodeKind::Expression(_), CheckedTerm::Application { operation, .. }) =
+        (kind, term)
+    {
+        if let Some(identity) = operation.identity() {
+            cost.work(at, count(identity.len()).saturating_mul(3))?;
+        }
     }
-    Ok(is_term(kind,term))
+    Ok(is_term(kind, term))
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -361,7 +378,9 @@ impl<'a> Walk<'a> {
                     cost.work(CheckedUseLocationLocus::Root, 1)?;
                     match term {
                         CheckedTerm::Reference { target } => {
-                            if !graph.local(target,CheckedUseLocationLocus::Root,cost)? {continue;}
+                            if !graph.local(target, CheckedUseLocationLocus::Root, cost)? {
+                                continue;
+                            }
                             if let Some(position) = graph.find(target, cost)? {
                                 let kind = graph.nodes[position].kind;
                                 let follows = match self.mode {
@@ -480,8 +499,8 @@ pub(super) fn roots<'a, C: Charge>(
     cost: &mut C,
     wanted: Option<&CheckedUseLocationRoot>,
 ) -> Result<Vec<Root<'a>>, RootsError<C::Error>> {
-    let mut owners=Vec::new();
-    for (declaration,occurrence,region) in names {
+    let mut owners = Vec::new();
+    for (declaration, occurrence, region) in names {
         cost.work(CheckedUseLocationLocus::Root, 1)?;
         if let Some(wanted) = wanted {
             if occurrence != wanted.occurrence
@@ -498,16 +517,29 @@ pub(super) fn roots<'a, C: Charge>(
         let Some(position) = graph.find(declaration, cost)? else {
             continue;
         };
-        if !graph.local(declaration,CheckedUseLocationLocus::Root,cost)? {continue;}
-        push(&mut owners,(declaration,occurrence,region,position),CheckedUseLocationLocus::Root,cost)?;
+        if !graph.local(declaration, CheckedUseLocationLocus::Root, cost)? {
+            continue;
+        }
+        push(
+            &mut owners,
+            (declaration, occurrence, region, position),
+            CheckedUseLocationLocus::Root,
+            cost,
+        )?;
     }
-    let order=sort_indices(owners.len(),cost,|a,b,cost| {
-        Ok(cmp_ids(graph.nodes[owners[a].3].key,graph.nodes[owners[b].3].key,CheckedUseLocationLocus::Root,cost)?.then(owners[a].1.cmp(&owners[b].1)))
+    let order = sort_indices(owners.len(), cost, |a, b, cost| {
+        Ok(cmp_ids(
+            graph.nodes[owners[a].3].key,
+            graph.nodes[owners[b].3].key,
+            CheckedUseLocationLocus::Root,
+            cost,
+        )?
+        .then(owners[a].1.cmp(&owners[b].1)))
     })?;
-    let mut roots=Vec::new();
+    let mut roots = Vec::new();
     for at in order {
-        let (declaration,occurrence,region,position)=owners[at];
-        let node=&graph.nodes[position];
+        let (declaration, occurrence, region, position) = owners[at];
+        let node = &graph.nodes[position];
         let mut clause = None;
         let mut formula = None;
         match node.kind {
@@ -864,32 +896,96 @@ mod tests {
         ));
     }
     #[test]
-    #[trace("TC-495","FR-038-AC-659")]
+    #[trace("TC-495", "FR-038-AC-659")]
     fn tc495_cycle_precedence_uses_the_merged_canonical_owner_order() {
         use serde_json::json;
-        let id=|name:&str|serde_json::from_value::<CheckedNodeId>(json!({"package":"local","path":[name],"ordinal":0})).unwrap();
-        let ids=[id("z-root"),id("z-formula"),id("a-root"),id("a-formula")];
-        let reference=|id:&CheckedNodeId|json!({"term":"reference","target":id});
-        let application=|operator:&str,identity:&str,arguments:Vec<serde_json::Value>|serde_json::from_value::<CheckedTerm>(json!({"term":"application","operator":operator,"operation":{"identity":identity,"laws":[],"mode":null,"member":null,"leaves":[]},"result_type":id("boolean"),"arguments":arguments})).unwrap();
-        let clause=|target:&CheckedNodeId| {let mut args=vec![json!({"term":"aggregate","members":[]});5];args.push(reference(target));application("temporal","filament.op.temporal.clause",args)};
-        let terms=[clause(&ids[1]),application("temporal_formula","filament.op.temporal.not",vec![reference(&ids[1])]),clause(&ids[3]),application("temporal_formula","filament.op.temporal.not",vec![reference(&ids[3])])];
-        let kinds=[TemporalForm::TemporalClause,TemporalForm::Formula,TemporalForm::TemporalClause,TemporalForm::Formula];
-        let mut meter=WorkMeter::new(u64::MAX);let mut cost=super::super::use_locations::Admission {meter:&mut meter};
-        let graph=Graph::new("local",ids.iter().zip(terms.iter()).zip(kinds.iter()).map(|((id,term),kind)|Node {id,key:id,kind:CheckedNodeKind::Temporal(*kind),term}),&mut cost).unwrap();
-        let region:CheckedSourceRegion=serde_json::from_value(json!({"source":{"authority":"local","identity":"source"},"start":0,"end":20})).unwrap();
-        let owners=[(&ids[0],0,&region),(&ids[2],0,&region)];
-        assert!(matches!(roots(&graph,owners.into_iter(),&mut cost,None),Err(RootsError::Cycle(3))));
+        let id = |name: &str| {
+            serde_json::from_value::<CheckedNodeId>(
+                json!({"package":"local","path":[name],"ordinal":0}),
+            )
+            .unwrap()
+        };
+        let ids = [id("z-root"), id("z-formula"), id("a-root"), id("a-formula")];
+        let reference = |id: &CheckedNodeId| json!({"term":"reference","target":id});
+        let application = |operator: &str, identity: &str, arguments: Vec<serde_json::Value>| {
+            serde_json::from_value::<CheckedTerm>(json!({"term":"application","operator":operator,"operation":{"identity":identity,"laws":[],"mode":null,"member":null,"leaves":[]},"result_type":id("boolean"),"arguments":arguments})).unwrap()
+        };
+        let clause = |target: &CheckedNodeId| {
+            let mut args = vec![json!({"term":"aggregate","members":[]}); 5];
+            args.push(reference(target));
+            application("temporal", "filament.op.temporal.clause", args)
+        };
+        let terms = [
+            clause(&ids[1]),
+            application(
+                "temporal_formula",
+                "filament.op.temporal.not",
+                vec![reference(&ids[1])],
+            ),
+            clause(&ids[3]),
+            application(
+                "temporal_formula",
+                "filament.op.temporal.not",
+                vec![reference(&ids[3])],
+            ),
+        ];
+        let kinds = [
+            TemporalForm::TemporalClause,
+            TemporalForm::Formula,
+            TemporalForm::TemporalClause,
+            TemporalForm::Formula,
+        ];
+        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cost = super::super::use_locations::Admission { meter: &mut meter };
+        let graph = Graph::new(
+            "local",
+            ids.iter()
+                .zip(terms.iter())
+                .zip(kinds.iter())
+                .map(|((id, term), kind)| Node {
+                    id,
+                    key: id,
+                    kind: CheckedNodeKind::Temporal(*kind),
+                    term,
+                }),
+            &mut cost,
+        )
+        .unwrap();
+        let region: CheckedSourceRegion = serde_json::from_value(
+            json!({"source":{"authority":"local","identity":"source"},"start":0,"end":20}),
+        )
+        .unwrap();
+        let owners = [(&ids[0], 0, &region), (&ids[2], 0, &region)];
+        assert!(matches!(
+            roots(&graph, owners.into_iter(), &mut cost, None),
+            Err(RootsError::Cycle(3))
+        ));
     }
 
     #[test]
-    #[trace("TC-495","FR-038-AC-659")]
+    #[trace("TC-495", "FR-038-AC-659")]
     fn tc495_a_hundred_thousand_deltas_retain_one_current_path() {
-        use super::super::{CheckedKeyOrdinal,CheckedUseLocation};
-        let mut meter=WorkMeter::new(u64::MAX);let mut cost=super::super::use_locations::Admission {meter:&mut meter};
-        let empty=CheckedUseLocation {up:0,down:Vec::new()};
-        let append=CheckedUseLocation {up:0,down:vec![CheckedKeyOrdinal::Safe(0)]};
-        let mut path=Vec::new();
-        for visit in 0..100_000 {assert!(super::super::use_locations::delta(&mut path,if visit==0 {&empty} else {&append},visit,&mut cost).unwrap());assert_eq!(path.len(),visit);}
+        use super::super::{CheckedKeyOrdinal, CheckedUseLocation};
+        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cost = super::super::use_locations::Admission { meter: &mut meter };
+        let empty = CheckedUseLocation {
+            up: 0,
+            down: Vec::new(),
+        };
+        let append = CheckedUseLocation {
+            up: 0,
+            down: vec![CheckedKeyOrdinal::Safe(0)],
+        };
+        let mut path = Vec::new();
+        for visit in 0..100_000 {
+            assert!(super::super::use_locations::delta(
+                &mut path,
+                if visit == 0 { &empty } else { &append },
+                visit,
+                &mut cost
+            )
+            .unwrap());
+            assert_eq!(path.len(), visit);
+        }
     }
-
 }

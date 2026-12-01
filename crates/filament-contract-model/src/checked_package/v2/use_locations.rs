@@ -324,7 +324,9 @@ pub(super) fn validate<Body>(
             wire.claim_names.as_deref().unwrap_or_default().len(),
         )),
     )?;
-    if rows.is_empty() && names(wire).next().is_none() {return Ok(());}
+    if rows.is_empty() && names(wire).next().is_none() {
+        return Ok(());
+    }
     let graph = Graph::new(
         &wire.name,
         wire.semantic_graph
@@ -367,7 +369,7 @@ pub(super) fn validate<Body>(
         cost.work(Locus::Row(row_index), 1)?;
         let owner = graph.find(&row.root.declaration, &mut cost)?;
         let valid_owner = owner.is_some_and(|owner| supported(graph.nodes[owner].kind))
-            && graph.local(&row.root.declaration,Locus::Row(row_index),&mut cost)?;
+            && graph.local(&row.root.declaration, Locus::Row(row_index), &mut cost)?;
         let mut standalone = true;
         if owner.is_some_and(|at| {
             graph.nodes[at].kind == CheckedNodeKind::Temporal(TemporalForm::TemporalClause)
@@ -431,11 +433,16 @@ pub(super) fn validate<Body>(
             }
         }
         previous = Some((root_index, row.visit));
-        let Some(application)=graph.find(&row.application,&mut cost)? else {return Err(invalid(cost.meter,row_index,at.key("application")))};
-        let node=&graph.nodes[application];
-        let local=graph.local(&row.application,Locus::Row(row_index),&mut cost)?;
-        let row_bearing=node.kind==CheckedNodeKind::Temporal(TemporalForm::Formula)||walk::expression_term(node.kind,node.term,Locus::Row(row_index),&mut cost)?;
-        if !local||!row_bearing {return Err(invalid(cost.meter,row_index,at.key("application")));}
+        let Some(application) = graph.find(&row.application, &mut cost)? else {
+            return Err(invalid(cost.meter, row_index, at.key("application")));
+        };
+        let node = &graph.nodes[application];
+        let local = graph.local(&row.application, Locus::Row(row_index), &mut cost)?;
+        let row_bearing = node.kind == CheckedNodeKind::Temporal(TemporalForm::Formula)
+            || walk::expression_term(node.kind, node.term, Locus::Row(row_index), &mut cost)?;
+        if !local || !row_bearing {
+            return Err(invalid(cost.meter, row_index, at.key("application")));
+        }
         let (occurrence, region) = source_region(&wire.source_map, &sources, row, &mut cost)?;
         if !occurrence {
             return Err(invalid(cost.meter, row_index, at.key("occurrence")));
