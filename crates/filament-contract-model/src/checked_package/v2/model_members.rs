@@ -4316,8 +4316,8 @@ enum Row {
     ParameterName,
     /// A reference names no node or member of the package.
     Reference,
-    /// A field or operation repeats the identity of an earlier field or
-    /// operation of its owner.
+    /// A field, operation, clause, state, transition or step repeats the
+    /// identity of an earlier member of its owner.
     MemberDuplicate,
     /// A relationship identity names a declaration already read in this document.
     Duplicate,
@@ -6602,7 +6602,7 @@ fn operation_frame(
 /// when there is none.
 // Reads a selected domain package document's supertype references.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-#[implements("FR-038-AC-643")]
+#[implements("FR-038-AC-643", "FR-154-AC-12", "FR-154-AC-20")]
 fn semantic_ir_object_type<'v>(
     value: View<'v>,
     node: &str,
@@ -6627,10 +6627,32 @@ fn semantic_ir_object_type<'v>(
     };
     let fields_path = [Segment::Name("fields")];
     let operations_path = [Segment::Name("operations")];
+    // A clause, state, transition or step nests under its owner like a field
+    // or an operation, so reusing a field or operation name repeats its
+    // identity; these lists follow the operations in the one sequence.
+    let nested = |member: &'static str| {
+        if event {
+            List::empty()
+        } else {
+            list(value, member).unwrap_or_default()
+        }
+    };
+    let clause_rows = nested("clauses");
+    let state_rows = nested("states");
+    let transition_rows = nested("transitions");
+    let step_rows = nested("steps");
+    let clauses_path = [Segment::Name("clauses")];
+    let states_path = [Segment::Name("states")];
+    let transitions_path = [Segment::Name("transitions")];
+    let steps_path = [Segment::Name("steps")];
     let repeated_members = repeated_identities(
         &[
             (&fields_path, &field_rows),
             (&operations_path, &operation_rows),
+            (&clauses_path, &clause_rows),
+            (&states_path, &state_rows),
+            (&transitions_path, &transition_rows),
+            (&steps_path, &step_rows),
         ],
         Row::MemberDuplicate,
         false,

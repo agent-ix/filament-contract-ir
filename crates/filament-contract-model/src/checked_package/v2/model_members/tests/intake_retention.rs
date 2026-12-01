@@ -362,6 +362,97 @@ fn selected_repeated_member_identity_reports_after_missing_names() {
     );
 }
 
+/// A clause, state, transition or step whose member name is also the name of
+/// a field or operation of its owner shares that member's identity and
+/// refuses once as a conflicting binding at its own path, naming the shared
+/// identity; the same name in another owner is a distinct identity.
+#[trace("TC-235", "FR-154-AC-12", "FR-154-AC-20")]
+#[test]
+fn selected_clause_state_transition_or_step_reusing_a_field_or_operation_name_refuses() {
+    const MACHINE: &str = "ix://acme/orders/Lifecycle";
+    const PROCESS: &str = "ix://acme/orders/Fulfilment";
+    const OTHER: &str = "ix://acme/orders/Other";
+    const INTEGER: &str = "ix://filament/native/Integer";
+    let member = |owner: &str, name: &str| format!("{owner}/{name}");
+    let machine = |state: &str, transition: &str, clause: &str| {
+        let mut declared = specializing("Lifecycle", "machine", &[]);
+        declared["fields"] = json!([field(MACHINE, "created_at", INTEGER)]);
+        declared["states"] = json!([
+            {"identity": member(MACHINE, "open"), "name": "open"},
+            {"identity": member(MACHINE, state), "name": state},
+        ]);
+        declared["transitions"][0]["identity"] = json!(member(MACHINE, transition));
+        declared["clauses"] = json!([{"identity": member(MACHINE, clause), "clauseId": clause,
+            "language": "quire", "text": "true"}]);
+        declared
+    };
+    let process = |step: &str| {
+        let mut declared = specializing("Fulfilment", "process", &[]);
+        declared["steps"][0]["identity"] = json!(member(PROCESS, step));
+        declared["steps"][0]["name"] = json!(step);
+        declared
+    };
+    let other = object_type(OTHER, &[], vec![field(OTHER, "closed", INTEGER)]);
+    let at = |list: &'static str, index: usize| [Segment::Name(list), Segment::Index(index)];
+
+    let admitted = selected(
+        specializing_document(vec![
+            machine("closed", "close", "Consistent"),
+            process("advance"),
+            other.clone(),
+        ]),
+        u64::MAX,
+    )
+    .0
+    .expect("distinct member names admit, and a name reused in another owner admits");
+    assert!(admitted.object_types.get(MACHINE).is_some());
+    assert!(admitted.object_types.get(PROCESS).is_some());
+
+    for (state, transition, clause, shared, path) in [
+        (
+            "created_at",
+            "close",
+            "Consistent",
+            "created_at",
+            at("states", 1),
+        ),
+        ("toggle", "close", "Consistent", "toggle", at("states", 1)),
+        (
+            "closed",
+            "created_at",
+            "Consistent",
+            "created_at",
+            at("transitions", 0),
+        ),
+        (
+            "closed",
+            "toggle",
+            "Consistent",
+            "toggle",
+            at("transitions", 0),
+        ),
+        (
+            "closed",
+            "close",
+            "created_at",
+            "created_at",
+            at("clauses", 0),
+        ),
+        ("closed", "close", "toggle", "toggle", at("clauses", 0)),
+    ] {
+        assert_repeated_member_refusal(
+            specializing_document(vec![machine(state, transition, clause), other.clone()]),
+            &member(MACHINE, shared),
+            &path,
+        );
+    }
+    assert_repeated_member_refusal(
+        specializing_document(vec![process("run")]),
+        &member(PROCESS, "run"),
+        &at("steps", 0),
+    );
+}
+
 #[trace("TC-048", "FR-038-AC-174", "FR-038-AC-175", "FR-038-AC-186")]
 #[test]
 fn tc_048_intake_retains_source_values_after_authentic_document_release() {
