@@ -1485,7 +1485,11 @@ fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
         CheckedPackageV2ReadResult::Refused(refusal) => refusal,
         other => panic!("a foreign selected-package operation is refused: {other:?}"),
     };
-    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+    assert_eq!(
+        refusal.code,
+        CheckedPackageRefusalCode::InvalidPackage,
+        "foreign selected declaration refusal: {refusal:?}"
+    );
     assert_eq!(
         refusal.cause,
         Some(CheckedPackageRefusalCause::InvalidValue)
