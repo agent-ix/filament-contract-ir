@@ -338,15 +338,15 @@ fn source_region<C: Charge>(
     row: &CheckedUseSemanticLocation,
     cost: &mut C,
 ) -> Result<(bool, bool), C::Error> {
-    // Source-map rows are already canonical. Binary lookup pays each identity
-    // comparison and then each selected source reference and interval.
+    // Resolve original source IDs once; this private position index then pays
+    // each tuple comparison and selected source reference/interval inspection.
     let mut low = 0;
     let mut high = index.len();
     while low < high {
         let mid = low + (high - low) / 2;
         let (position, original) = index[mid];
         let at = Locus::Source(original);
-        cost.work(at, 1)?;
+        cost.work(at, 3)?;
         let entry = &entries[original];
         let order = position
             .cmp(&application)
@@ -445,7 +445,7 @@ pub(super) fn validate<Body>(
         }
     }
     let order = walk::sort_indices(named.len(), &mut cost, |a, b, cost| {
-        cost.work(Locus::Root, 1)?;
+        cost.work(Locus::Root, 2)?;
         Ok((named[a].position, named[a].occurrence).cmp(&(named[b].position, named[b].occurrence)))
     })?;
     cost.storage(
@@ -465,7 +465,7 @@ pub(super) fn validate<Body>(
         )?;
     }
     let order = walk::sort_indices(source_positions.len(), &mut cost, |a, b, cost| {
-        cost.work(Locus::Root, 1)?;
+        cost.work(Locus::Root, 3)?;
         let (a_pos, a) = source_positions[a];
         let (b_pos, b) = source_positions[b];
         Ok(a_pos
@@ -716,7 +716,7 @@ pub(super) fn validate<Body>(
         }
     }
     let order = walk::sort_indices(retained.len(), &mut cost, |a, b, cost| {
-        cost.work(Locus::Root, 1)?;
+        cost.work(Locus::Root, 3)?;
         Ok(retained[a].key().cmp(&retained[b].key()))
     })?;
     cost.storage(

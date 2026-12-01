@@ -152,8 +152,8 @@ impl<'a> Graph<'a> {
         id: &CheckedNodeId,
         cost: &mut C,
     ) -> Result<Option<usize>, C::Error> {
-        self.index.find_using(id, |left, right| {
-            cmp_ids(left, right, CheckedUseLocationLocus::Root, cost)
+        self.index.find_using(id, |position, left, right| {
+            cmp_ids(left, right, CheckedUseLocationLocus::Node(position), cost)
         })
     }
 
@@ -514,6 +514,7 @@ pub(super) fn roots<'a, C: Charge>(
         )?;
     }
     let order = sort_indices(owners.len(), cost, |a, b, cost| {
+        cost.work(CheckedUseLocationLocus::Root, 1)?;
         Ok(graph
             .compare(owners[a].3, owners[b].3, cost)?
             .then(owners[a].1.cmp(&owners[b].1)))
@@ -521,6 +522,7 @@ pub(super) fn roots<'a, C: Charge>(
     let mut roots = Vec::new();
     for at in order {
         let (_declaration, occurrence, region, position) = owners[at];
+        let owner_position = position;
         let node = &graph.nodes[position];
         let mut clause = None;
         let mut formula = None;
@@ -531,7 +533,7 @@ pub(super) fn roots<'a, C: Charge>(
                     push(
                         &mut roots,
                         Root {
-                            position,
+                            position: owner_position,
                             occurrence,
                             slot: Slot::StateCondition,
                             region,
@@ -549,7 +551,7 @@ pub(super) fn roots<'a, C: Charge>(
                         push(
                             &mut roots,
                             Root {
-                                position,
+                                position: owner_position,
                                 occurrence,
                                 slot: Slot::HyperMatch {
                                     index: count(index),
@@ -578,7 +580,7 @@ pub(super) fn roots<'a, C: Charge>(
                         push(
                             &mut roots,
                             Root {
-                                position,
+                                position: owner_position,
                                 occurrence,
                                 slot: Slot::HyperBody,
                                 region,
@@ -602,7 +604,7 @@ pub(super) fn roots<'a, C: Charge>(
                         push(
                             &mut roots,
                             Root {
-                                position,
+                                position: owner_position,
                                 occurrence,
                                 slot: Slot::ActivationGuard,
                                 region,
@@ -625,7 +627,7 @@ pub(super) fn roots<'a, C: Charge>(
                     push(
                         &mut roots,
                         Root {
-                            position,
+                            position: owner_position,
                             occurrence,
                             slot: Slot::ActivationGuard,
                             region,
@@ -643,7 +645,7 @@ pub(super) fn roots<'a, C: Charge>(
                         push(
                             &mut roots,
                             Root {
-                                position,
+                                position: owner_position,
                                 occurrence,
                                 slot: Slot::Capture {
                                     index: count(index),
@@ -663,7 +665,7 @@ pub(super) fn roots<'a, C: Charge>(
             push(
                 &mut roots,
                 Root {
-                    position,
+                    position: owner_position,
                     occurrence,
                     slot: Slot::Formula,
                     region,
@@ -687,7 +689,7 @@ pub(super) fn roots<'a, C: Charge>(
                         push(
                             &mut roots,
                             Root {
-                                position,
+                                position: owner_position,
                                 occurrence,
                                 slot: Slot::Holds {
                                     formula_ordinal: ordinal,
@@ -732,7 +734,7 @@ pub(super) fn roots<'a, C: Charge>(
                                 push(
                                     &mut roots,
                                     Root {
-                                        position,
+                                        position: owner_position,
                                         occurrence,
                                         slot,
                                         region,
@@ -811,22 +813,31 @@ mod tests {
     use ix_trace_rs::trace;
 
     #[test]
-    #[trace("TC-495", "FR-038-AC-659")]
+    #[trace("TC-495", "FR-038-AC-659", "FR-038-AC-663")]
     fn tc495_active_path_cycle_is_reported_at_the_repeated_node() {
         let id: CheckedNodeId = serde_json::from_value(
             serde_json::json!({"package":"local","path":["cycle"],"ordinal":0}),
         )
         .unwrap();
-        let term = CheckedTerm::Reference { target: id.clone() };
-        let mut meter = WorkMeter::new(u64::MAX);
-        let index =
-            super::super::graph_storage::GraphIndex::build(std::iter::once(&id), &mut meter)
-                .unwrap();
+        let mut ids = vec![id];
+        ids.extend((0..1000).map(|at| {
+            serde_json::from_value::<CheckedNodeId>(
+                serde_json::json!({"package":"local","path":[format!("padding-{at}")],"ordinal":0}),
+            )
+            .unwrap()
+        }));
+        let term = CheckedTerm::Reference {
+            target: ids[0].clone(),
+        };
+        let mut budget =
+            super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut meter = WorkMeter::over(&mut budget);
+        let index = super::super::graph_storage::GraphIndex::build(ids.iter(), &mut meter).unwrap();
         let mut cost = super::super::use_locations::Admission { meter: &mut meter };
         let graph = Graph::new(
             "local",
-            std::iter::once(Node {
-                key: &id,
+            ids.iter().map(|id| Node {
+                key: id,
                 kind: CheckedNodeKind::Expression(ExpressionForm::Binary),
                 term: &term,
             }),
@@ -843,6 +854,35 @@ mod tests {
             walk.next(&graph, &mut cost).unwrap(),
             Step::Cycle(0)
         ));
+        let stored = cost.meter.budget_mut().unwrap().read_storage_consumed();
+        let paid = cost.meter.consumed();
+        for _ in 0..256 {
+            walk.reset(&term, Mode::Expression, &mut cost).unwrap();
+            assert!(
+                matches!(walk.next(&graph, &mut cost).unwrap(), Step::Node(0)),
+                "old active stamps and pending exits do not leak into another root"
+            );
+            assert!(matches!(
+                walk.next(&graph, &mut cost).unwrap(),
+                Step::Cycle(0)
+            ));
+        }
+        assert_eq!(
+            cost.meter.budget_mut().unwrap().read_storage_consumed(),
+            stored,
+            "one original caller pays the workspace once; reset requests no new graph block"
+        );
+        assert!(cost.meter.consumed() > paid);
+        assert!(cost.meter.consumed() - paid < 256 * 1024,
+            "each real reset/walk pays scalar lookup/traversal work, not 1001 stamp initializations");
+        // Epoch wrap is the only full stamp clear, and pays that whole scan
+        // before making an old generation current again.
+        walk.epoch = u64::MAX;
+        walk.active[0] = 1;
+        let paid = cost.meter.consumed();
+        walk.reset(&term, Mode::Expression, &mut cost).unwrap();
+        assert!(cost.meter.consumed() - paid >= graph.nodes.len() as u64);
+        assert!(matches!(walk.next(&graph, &mut cost).unwrap(), Step::Node(0)));
     }
     #[test]
     #[trace("TC-495", "FR-038-AC-659")]

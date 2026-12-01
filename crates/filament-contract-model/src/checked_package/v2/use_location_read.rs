@@ -137,7 +137,7 @@ impl CheckedPackageV2 {
                     walk::cmp_ids(
                         &self.wire.semantic_graph.nodes[position].node_id,
                         &root.declaration,
-                        Locus::Root,
+                        Locus::Node(position),
                         &mut allowance,
                     )
                 })?
@@ -149,7 +149,7 @@ impl CheckedPackageV2 {
             let key = (position, root.occurrence, root.slot);
             let (mut low, mut high) = (0, roots.roots.len());
             while low < high {
-                allowance.work(Locus::Root, 1)?;
+                allowance.work(Locus::Root, 3)?;
                 let mid = low + (high - low) / 2;
                 match roots.roots[mid].key().cmp(&key) {
                     std::cmp::Ordering::Less => low = mid + 1,

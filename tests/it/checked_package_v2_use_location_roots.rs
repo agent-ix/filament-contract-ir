@@ -57,8 +57,31 @@ fn assert_refusal(v: &Value, code: Code, cause: Cause, pointer: &str) {
     assert_eq!(failure.loci[0].path.as_ref().unwrap().as_str(), pointer);
 }
 fn fixture(shape: Shape) -> Fixture {
+    fixture_padded(shape, 0)
+}
+fn fixture_padded(shape: Shape, padding: usize) -> Fixture {
     let mut value = StatePackage::new().value;
     resolve_operands(&mut value);
+    if padding > 0 {
+        let integer = nodes(&value)
+            .iter()
+            .find(|node| node["node_tag"] == "scalar_type" && node["semantic_form"] == "integer")
+            .unwrap()["node_id"]
+            .clone();
+        for index in 0..padding {
+            let mut node = crate::checked_package_v2_temporal::node_with_key(
+                &format!("padding-{index}"),
+                "value",
+                "literal",
+                json!({"term":"literal","type":integer,"value_kind":"integer","value":(100_000 + index).to_string()}),
+            );
+            node["semantic_type"] = integer.clone();
+            value["semantic_graph"]["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .push(node);
+        }
+    }
     if shape == Shape::Atomic {
         value["semantic_graph"]["nodes"]
             .as_array_mut()
@@ -261,7 +284,24 @@ fn fixture(shape: Shape) -> Fixture {
     });
     rebuild_use_locations(&mut value);
     value["claim_names"] = all_names;
-    value["source_map"] = all_sources;
+    for original in all_sources.as_array().unwrap().iter().filter(|entry| {
+        entry["role"] == "expression"
+            && (entry["node_id"] == a_expression
+                || entry["node_id"] == b_expression
+                || entry["node_id"] == g_expression)
+    }) {
+        let selected = value["source_map"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| {
+                entry["node_id"] == original["node_id"]
+                    && entry["role"] == original["role"]
+                    && entry["ordinal"] == original["ordinal"]
+            })
+            .unwrap();
+        *selected = original.clone();
+    }
     for row in value["checked_term_data"]["use_locations"]
         .as_array_mut()
         .unwrap()
@@ -536,4 +576,119 @@ fn own_root_native_empty_roots_distinguish_unavailable_and_non_own_factory_reque
         p.use_locations(&root(&f.a, 0), 100_000).err(),
         Some(Error::Unavailable)
     );
+}
+
+#[test]
+#[trace("TC-495", "FR-038-AC-663", "FR-038-AC-664")]
+fn own_root_factory_uses_the_paid_index_instead_of_initializing_the_padded_graph() {
+    let f = fixture_padded(Shape::Distinct, 512);
+    let mut limits = CheckedPackageReadLimits::bounded();
+    limits.work = 8_000_000; // Explicit finite admission policy for the larger fixture.
+    let package =
+        match crate::read_and_account(&canonical(&f.value), limits, &evidence_for(&f.value)) {
+            CheckedPackageV2ReadResult::Admitted(package) => package,
+            other => panic!("padded native fixture: {other:?}"),
+        };
+    assert!(package.graph().nodes().len() > 512);
+    // Initializing another graph-sized node/stamp table would alone exceed
+    // this allowance. Paid borrowed lookup and one exact row fit it.
+    let mut cursor = package
+        .use_locations(&root(&f.a, 0), 4096)
+        .expect("the existing paid index is reused");
+    let row = cursor.next_location().unwrap().unwrap();
+    assert_eq!(
+        (
+            row.row.visit,
+            row.row.occurrence.ordinal,
+            row.row.region.start
+        ),
+        (0, 0, 1010)
+    );
+    assert!(cursor.next_location().unwrap().is_none());
+    let exact = cursor.consumed_work();
+    assert!(exact < 4096);
+    let mut exact_cursor = package.use_locations(&root(&f.a, 0), exact).unwrap();
+    assert!(exact_cursor.next_location().unwrap().is_some());
+    assert!(exact_cursor.next_location().unwrap().is_none());
+    let mut short = package.use_locations(&root(&f.a, 0), exact - 1).unwrap();
+    assert!(short.next_location().unwrap().is_some());
+    let failure = short.next_location().unwrap_err();
+    assert!(
+        matches!(failure, Error::WorkExhausted{consumed, limit, ..} if consumed == exact && limit == exact - 1)
+    );
+    let paid = short.consumed_work();
+    assert!(short.next_location().unwrap().is_none());
+    assert_eq!(short.consumed_work(), paid);
+}
+
+#[test]
+#[trace("TC-495", "FR-038-AC-662", "FR-038-AC-663", "FR-038-AC-664")]
+fn own_root_order_and_factory_ranges_survive_a_real_graph_permutation() {
+    use crate::support::checked_package::reassign_node_ids;
+    use filament_contract_model::CheckedNodeId;
+    use std::collections::BTreeMap;
+    let f = fixture(Shape::OwnAndContributor);
+    let original = admit(&f.value);
+    let mut permuted = f.value.clone();
+    resolve_operands(&mut permuted);
+    let replacements: BTreeMap<CheckedNodeId, CheckedNodeId> = nodes(&permuted)
+        .iter()
+        .enumerate()
+        .map(|(at, node)| {
+            (
+                serde_json::from_value(node["node_id"].clone()).unwrap(),
+                original.structural_key_at(at).unwrap().clone(),
+            )
+        })
+        .collect();
+    reassign_node_ids(&mut permuted, &replacements);
+    permuted["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let changed = admit(&permuted);
+    let snapshot = |package: &CheckedPackageV2| {
+        package
+            .checked_term_data()
+            .unwrap()
+            .use_locations
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    package
+                        .structural_key(&row.root.declaration)
+                        .unwrap()
+                        .clone(),
+                    row.root.occurrence,
+                    row.root.slot,
+                    row.visit,
+                    package.structural_key(&row.application).unwrap().clone(),
+                    row.occurrence.clone(),
+                    row.term_ordinal,
+                    row.region.clone(),
+                    row.location.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        snapshot(&original),
+        snapshot(&changed),
+        "canonical structural order and all selected facts survive changed graph positions"
+    );
+    for name in ["Q1", "Q2", "Q3"] {
+        let row = changed.claim_name_for_path(&[name]).unwrap();
+        let selected = root(
+            &serde_json::to_value(&row.declaration).unwrap(),
+            row.occurrence.ordinal,
+        );
+        let mut cursor = changed.use_locations(&selected, 100_000).unwrap();
+        let mut visits = Vec::new();
+        while let Some(row) = cursor.next_location().unwrap() {
+            visits.push(row.row.visit);
+        }
+        assert_eq!(visits, if name == "Q3" { vec![0, 1, 2] } else { vec![0] });
+    }
 }
