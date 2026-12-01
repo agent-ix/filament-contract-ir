@@ -185,7 +185,8 @@ impl<'de> Deserialize<'de> for CheckedUseLocationSlot {
     #[implements("FR-038-AC-656")]
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_newtype_struct(
-            super::document_de::CLOSED_ENUM_TOKEN, UseLocationSlotVisitor,
+            super::document_de::CLOSED_ENUM_TOKEN,
+            UseLocationSlotVisitor,
         )
     }
 }

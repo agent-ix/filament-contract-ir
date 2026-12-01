@@ -468,10 +468,15 @@ fn tc495_lending_cursor_exact_work_one_short_fuses_and_drop_restart_preserves_fa
     assert!(matches!(
         package.use_locations(&root, 0),
         Err(CheckedUseLocationReadError::WorkExhausted {
-            limit: 0, consumed: 1, locus: filament_contract_model::CheckedUseLocationLocus::Root,
+            limit: 0,
+            consumed: 1,
+            locus: filament_contract_model::CheckedUseLocationLocus::Root,
         })
     ));
-    let first_row = rows(&value).iter().position(|row| row["root"] == serde_json::to_value(&root).unwrap()).unwrap();
+    let first_row = rows(&value)
+        .iter()
+        .position(|row| row["root"] == serde_json::to_value(&root).unwrap())
+        .unwrap();
     let mut first = package.use_locations(&root, u64::MAX).unwrap();
     assert_eq!(first.next_location().unwrap().unwrap().row.visit, 0);
     let first_paid = first.consumed_work();
@@ -502,11 +507,16 @@ fn tc495_lending_cursor_exact_work_one_short_fuses_and_drop_restart_preserves_fa
         match short.next_location() {
             Ok(Some(_)) => {}
             Err(CheckedUseLocationReadError::WorkExhausted {
-                limit, consumed, locus
+                limit,
+                consumed,
+                locus,
             }) => {
                 assert_eq!(limit, exact - 1);
                 assert_eq!(consumed, exact);
-                assert_eq!(locus, filament_contract_model::CheckedUseLocationLocus::Root);
+                assert_eq!(
+                    locus,
+                    filament_contract_model::CheckedUseLocationLocus::Root
+                );
                 break;
             }
             other => panic!("must exhaust at first unpaid step: {other:?}"),
@@ -707,8 +717,16 @@ fn tc495_strict_admission_exact_work_and_one_short_return_no_partial_package() {
     assert_eq!(stop.consumed, high);
     // The fixture selects one model. Its final owner visit is the last
     // successful work request after checked-term-data admission.
-    let model_root = value["semantic_graph"]["nodes"].as_array().unwrap().iter().position(|node| node["owner"]["kind"] == "model_root").unwrap();
-    assert_eq!(stop.path.as_ref().unwrap().as_str(), format!("/semantic_graph/nodes/{model_root}/owner"));
+    let model_root = value["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|node| node["owner"]["kind"] == "model_root")
+        .unwrap();
+    assert_eq!(
+        stop.path.as_ref().unwrap().as_str(),
+        format!("/semantic_graph/nodes/{model_root}/owner")
+    );
 }
 
 #[test]

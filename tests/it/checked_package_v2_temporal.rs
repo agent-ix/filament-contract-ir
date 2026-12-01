@@ -7130,31 +7130,64 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         let filter = crate::checked_package_v2_use_locations::boolean_expression(
             &mut aggregate,
             "filament.op.boolean.not",
-            vec![json!({"term":"literal","type":node_id(&aaaa()),"value_kind":"boolean","value":false})],
+            vec![
+                json!({"term":"literal","type":node_id(&aaaa()),"value_kind":"boolean","value":false}),
+            ],
         );
-        components.push(("filter", Slot::AggregateFilter { formula_ordinal: 1 }, filter));
+        components.push((
+            "filter",
+            Slot::AggregateFilter { formula_ordinal: 1 },
+            filter,
+        ));
         if kind == "fraction" {
             let predicate = crate::checked_package_v2_use_locations::boolean_expression(
                 &mut aggregate,
                 "filament.op.boolean.not",
-                vec![json!({"term":"literal","type":node_id(&aaaa()),"value_kind":"boolean","value":true})],
+                vec![
+                    json!({"term":"literal","type":node_id(&aaaa()),"value_kind":"boolean","value":true}),
+                ],
             );
-            components.push(("predicate", Slot::AggregatePredicate { formula_ordinal: 1 }, predicate));
+            components.push((
+                "predicate",
+                Slot::AggregatePredicate { formula_ordinal: 1 },
+                predicate,
+            ));
         } else {
-            let integer = nodes(&aggregate).iter().find(|node| node["node_tag"] == "scalar_type" && node["semantic_form"] == "integer").unwrap()["node_id"].clone();
+            let integer = nodes(&aggregate)
+                .iter()
+                .find(|node| {
+                    node["node_tag"] == "scalar_type" && node["semantic_form"] == "integer"
+                })
+                .unwrap()["node_id"]
+                .clone();
             for (name, slot, left, right) in [
-                ("value", Slot::AggregateValue { formula_ordinal: 1 }, "1", "2"),
-                ("threshold", Slot::AggregateThreshold { formula_ordinal: 1 }, "3", "4"),
+                (
+                    "value",
+                    Slot::AggregateValue { formula_ordinal: 1 },
+                    "1",
+                    "2",
+                ),
+                (
+                    "threshold",
+                    Slot::AggregateThreshold { formula_ordinal: 1 },
+                    "3",
+                    "4",
+                ),
             ] {
-                let mut node = node_with_key(&fresh(), "expression", "binary", json!({
-                    "term":"application","operator":"binary",
-                    "operation":{"identity":"filament.op.integer.add","laws":[],"mode":null,"member":null,"leaves":[]},
-                    "result_type":integer,
-                    "arguments":[
-                        {"term":"literal","type":integer,"value_kind":"integer","value":left},
-                        {"term":"literal","type":integer,"value_kind":"integer","value":right}
-                    ]
-                }));
+                let mut node = node_with_key(
+                    &fresh(),
+                    "expression",
+                    "binary",
+                    json!({
+                        "term":"application","operator":"binary",
+                        "operation":{"identity":"filament.op.integer.add","laws":[],"mode":null,"member":null,"leaves":[]},
+                        "result_type":integer,
+                        "arguments":[
+                            {"term":"literal","type":integer,"value_kind":"integer","value":left},
+                            {"term":"literal","type":integer,"value_kind":"integer","value":right}
+                        ]
+                    }),
+                );
                 node["semantic_type"] = integer.clone();
                 node["occurrences"] = json!([{"role":"expression","ordinal":0}]);
                 let id = node["node_id"].clone();
@@ -7164,28 +7197,58 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         }
         let mut expected = Vec::new();
         for (name, slot, application) in components {
-            let position = nodes(&aggregate).iter().position(|node| node["node_id"] == application).unwrap();
-            let members = aggregate["semantic_graph"]["nodes"][formula]["body"]["arguments"][0]["members"].as_array_mut().unwrap();
-            members.iter_mut().find(|member| member["name"] == name).unwrap()["value"] = json!({"term":"reference","target":application});
+            let position = nodes(&aggregate)
+                .iter()
+                .position(|node| node["node_id"] == application)
+                .unwrap();
+            let members = aggregate["semantic_graph"]["nodes"][formula]["body"]["arguments"][0]
+                ["members"]
+                .as_array_mut()
+                .unwrap();
+            members
+                .iter_mut()
+                .find(|member| member["name"] == name)
+                .unwrap()["value"] = json!({"term":"reference","target":application});
             expected.push((slot, position));
         }
         settle(&mut aggregate);
         let source = aggregate["lock"]["sources"][0].clone();
-        aggregate["temporal_clause_names"][0]["declaration_region"] = json!({"source":source,"start":0,"end":1000});
-        let declaration: CheckedNodeId = serde_json::from_value(aggregate["temporal_clause_names"][0]["declaration"].clone()).unwrap();
+        aggregate["temporal_clause_names"][0]["declaration_region"] =
+            json!({"source":source,"start":0,"end":1000});
+        let declaration: CheckedNodeId =
+            serde_json::from_value(aggregate["temporal_clause_names"][0]["declaration"].clone())
+                .unwrap();
         let mut associations = Vec::new();
         for (index, (slot, position)) in expected.into_iter().enumerate() {
             let application = nodes(&aggregate)[position]["node_id"].clone();
             let region = json!({"source":source,"start":100+index*10,"end":101+index*10});
-            aggregate["source_map"].as_array_mut().unwrap().iter_mut().find(|entry| entry["node_id"] == application && entry["role"] == "expression" && entry["ordinal"] == 0).unwrap()["regions"] = json!([region]);
-            let root = CheckedUseLocationRoot { declaration: declaration.clone(), occurrence: 0, slot };
+            aggregate["source_map"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|entry| {
+                    entry["node_id"] == application
+                        && entry["role"] == "expression"
+                        && entry["ordinal"] == 0
+                })
+                .unwrap()["regions"] = json!([region]);
+            let root = CheckedUseLocationRoot {
+                declaration: declaration.clone(),
+                occurrence: 0,
+                slot,
+            };
             let root_json = serde_json::to_value(&root).unwrap();
-            let row = aggregate["checked_term_data"]["use_locations"].as_array_mut().unwrap().iter_mut().find(|row| row["root"] == root_json).unwrap();
+            let row = aggregate["checked_term_data"]["use_locations"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["root"] == root_json)
+                .unwrap();
             row["application"] = application.clone();
             row["occurrence"] = json!({"role":"expression","ordinal":0});
             row["region"] = region.clone();
             row["location"] = json!({"up":0,"down":[77+index]});
-            associations.push((root, application, region, 77+index));
+            associations.push((root, application, region, 77 + index));
         }
         let aggregate_read = match read_aggregate(&aggregate) {
             CheckedPackageV2ReadResult::Admitted(read) => read,
@@ -7194,11 +7257,22 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         for (root, application, region, coordinate) in associations {
             let mut cursor = aggregate_read.use_locations(&root, u64::MAX).unwrap();
             let selected = cursor.next_location().unwrap().unwrap();
-            assert_eq!(serde_json::to_value(&selected.row.application).unwrap(), application);
-            assert_eq!(selected.row.occurrence.role, filament_contract_model::CheckedOccurrenceRole::Expression);
+            assert_eq!(
+                serde_json::to_value(&selected.row.application).unwrap(),
+                application
+            );
+            assert_eq!(
+                selected.row.occurrence.role,
+                filament_contract_model::CheckedOccurrenceRole::Expression
+            );
             assert_eq!(selected.row.occurrence.ordinal, 0);
             assert_eq!(serde_json::to_value(&selected.row.region).unwrap(), region);
-            assert_eq!(selected.path, &[filament_contract_model::CheckedKeyOrdinal::Safe(coordinate as u64)]);
+            assert_eq!(
+                selected.path,
+                &[filament_contract_model::CheckedKeyOrdinal::Safe(
+                    coordinate as u64
+                )]
+            );
             assert!(cursor.next_location().unwrap().is_none());
         }
     }
@@ -7272,7 +7346,8 @@ fn tc495_temporal_guard_capture_and_both_hyper_match_domains_have_exact_slots() 
             package["semantic_graph"]["nodes"][hyper]["body"]["members"][6]["value"] =
                 json!({"term":"reference","target":body});
             let mut dependencies = vec![
-                package["semantic_graph"]["nodes"][hyper]["body"]["members"][0]["value"]["target"].clone(),
+                package["semantic_graph"]["nodes"][hyper]["body"]["members"][0]["value"]["target"]
+                    .clone(),
                 body,
                 matched.clone(),
             ];

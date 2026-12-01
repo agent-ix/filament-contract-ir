@@ -101,21 +101,37 @@ pub fn rebuild_use_locations(package: &mut Value) {
     // constructor appends. A later settle maps the first occurrence only,
     // even when a graph edit removes the root that originally reached it.
     let mut retained = Vec::new();
-    for node in package["semantic_graph"]["nodes"].as_array().into_iter().flatten() {
-        if node["occurrences"] != json!([{"role":"generated","ordinal":0},{"role":"expression","ordinal":0}]) {
+    for node in package["semantic_graph"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if node["occurrences"]
+            != json!([{"role":"generated","ordinal":0},{"role":"expression","ordinal":0}])
+        {
             continue;
         }
         let entries = package["source_map"].as_array().into_iter().flatten();
-        if entries.clone().any(|entry| entry["node_id"] == node["node_id"] && entry["role"] == "expression" && entry["ordinal"] == 0) {
+        if entries.clone().any(|entry| {
+            entry["node_id"] == node["node_id"]
+                && entry["role"] == "expression"
+                && entry["ordinal"] == 0
+        }) {
             continue;
         }
-        if let Some(template) = entries.into_iter().find(|entry| entry["node_id"] == node["node_id"] && entry["role"] == "generated" && entry["ordinal"] == 0) {
+        if let Some(template) = entries.into_iter().find(|entry| {
+            entry["node_id"] == node["node_id"]
+                && entry["role"] == "generated"
+                && entry["ordinal"] == 0
+        }) {
             let mut entry = template.clone();
             entry["role"] = json!("expression");
             retained.push(entry);
         }
     }
-    if let Some(entries) = package["source_map"].as_array_mut() { entries.extend(retained); }
+    if let Some(entries) = package["source_map"].as_array_mut() {
+        entries.extend(retained);
+    }
     let Some(nodes) = package["semantic_graph"]["nodes"].as_array() else {
         return;
     };
