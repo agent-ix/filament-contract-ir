@@ -1281,6 +1281,28 @@ fn selected_root_workload(rows: &[(&str, &str)]) -> Value {
     )
 }
 
+fn add_selected_test_type(document: &mut Value, name: &str, operations: &[&str]) {
+    let operations: Vec<_> = operations
+        .iter()
+        .map(|operation| {
+            json!({
+                "identity": format!("ix://{PACKAGE}/{name}/{operation}"),
+                "params": [],
+            })
+        })
+        .collect();
+    document["types"]
+        .as_array_mut()
+        .expect("types")
+        .push(json!({
+            "identity": format!("ix://{PACKAGE}/{name}"), "displayName": name,
+            "kind": {"module": PACKAGE, "name": "entity"},
+            "roles": [], "constraints": [], "extensions": [], "unknownPolicy": "reject",
+            "supertypes": [], "fields": [], "relationships": [],
+            "operations": operations,
+        }));
+}
+
 fn replace_identity_text(value: &mut Value, from: &str, to: &str) {
     match value {
         Value::String(text) => *text = text.replace(from, to),
@@ -1345,22 +1367,12 @@ fn the_public_reader_checks_own_and_transitively_inherited_operations() {
 
 /// FSpec FR-640-AC-15: a model-root workload covers every operation in the
 /// selected package, including equal names on unrelated object types.
-#[trace("TC-476", "FR-369-AC-15")]
+#[trace("TC-476", "FR-369-AC-15", "FR-369-AC-17")]
 #[test]
 fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
     let mut selected_document = document();
-    for name in ["A", "B"] {
-        selected_document["types"]
-            .as_array_mut()
-            .expect("types")
-            .push(json!({
-                "identity": format!("ix://{PACKAGE}/{name}"), "displayName": name,
-                "kind": {"module": PACKAGE, "name": "entity"},
-                "roles": [], "constraints": [], "extensions": [], "unknownPolicy": "reject",
-                "supertypes": [], "fields": [], "relationships": [],
-                "operations": [{"identity": format!("ix://{PACKAGE}/{name}/step"), "params": []}],
-            }));
-    }
+    add_selected_test_type(&mut selected_document, "A", &["step"]);
+    add_selected_test_type(&mut selected_document, "B", &["step"]);
 
     let rows = [
         ("A", "step"),
@@ -1548,6 +1560,62 @@ fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
         CheckedPackageV2::read(&canonical(&longer), cutoff, &longer_evidence),
         CheckedPackageV2ReadResult::Incomplete(_)
     ));
+    assert_selected_root_workload_charges_selected_declarations_and_operations();
+}
+
+fn assert_selected_root_workload_charges_selected_declarations_and_operations() {
+    let workload_cost = |include_c: bool, c_has_operation: bool| {
+        let mut selected_document = document();
+        add_selected_test_type(&mut selected_document, "A", &["step"]);
+        add_selected_test_type(&mut selected_document, "B", &["step"]);
+        if include_c {
+            add_selected_test_type(
+                &mut selected_document,
+                "C",
+                if c_has_operation { &["added"] } else { &[] },
+            );
+        }
+        let mut selected_types = vec!["A", "B"];
+        if include_c {
+            selected_types.push("C");
+        }
+        let mut rows = vec![
+            ("A", "step"),
+            ("Account", "deposit"),
+            ("Account", "withdraw"),
+            ("B", "step"),
+            ("Base", "ping"),
+        ];
+        if c_has_operation {
+            rows.push(("C", "added"));
+        }
+        rows.extend([("Leaf", "run"), ("Mid", "ping"), ("Mid", "pong")]);
+        let with = assemble_models(
+            0,
+            &selected_types,
+            vec![(
+                probabilistic("rooted", "workload", selected_root_workload(&rows)),
+                "declaration",
+            )],
+        );
+        let without = assemble_models(0, &selected_types, vec![]);
+        let with_evidence = evidence_with_document(&with, PACKAGE, &selected_document);
+        let without_evidence = evidence_with_document(&without, PACKAGE, &selected_document);
+        least_work_with_evidence(&with, &with_evidence)
+            - least_work_with_evidence(&without, &without_evidence)
+    };
+
+    let baseline = workload_cost(false, false);
+    let extra_declaration = workload_cost(true, false);
+    let extra_operation = workload_cost(true, true);
+    assert!(
+        extra_declaration > baseline,
+        "selected declaration scan grows work: {baseline} then {extra_declaration}"
+    );
+    assert!(
+        extra_operation > extra_declaration,
+        "direct operation scan grows work: {extra_declaration} then {extra_operation}"
+    );
 }
 
 /// FR-369-AC-16: FR-405's rule that a reward reads only the operation's
@@ -1764,7 +1832,7 @@ fn least_work_with_evidence(
         let middle = low + (high - low) / 2;
         let mut limits = CheckedPackageReadLimits::bounded();
         limits.work = middle;
-        match CheckedPackageV2::read(&bytes, limits, &evidence) {
+        match CheckedPackageV2::read(&bytes, limits, evidence) {
             CheckedPackageV2ReadResult::Incomplete(_) => low = middle + 1,
             _ => high = middle,
         }

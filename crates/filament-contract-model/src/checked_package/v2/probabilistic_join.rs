@@ -166,8 +166,7 @@ fn visit(meter: &mut WorkMeter, holder: usize, at: Path<'static>) -> Result<(), 
     )
 }
 
-/// Charges caller-text bytes before comparing two operation names. The
-/// comparison deliberately examines the common-length byte prefix in full.
+/// Compares caller text in byte order, paying before each byte is inspected.
 fn same_caller_text(
     meter: &mut WorkMeter,
     holder: usize,
@@ -175,48 +174,109 @@ fn same_caller_text(
     left: &str,
     right: &str,
 ) -> Result<bool, ValidationFailure> {
-    stage_storage::work(
-        meter,
-        &Site::new(PackageReadStage::Graph, holder, FORM, at),
-        u64::try_from(left.len().min(right.len())).unwrap_or(u64::MAX),
-    )?;
-    let mut equal = left.len() == right.len();
+    Ok(compare_caller_text(meter, holder, at, left, right)? == std::cmp::Ordering::Equal)
+}
+
+fn compare_caller_text(
+    meter: &mut WorkMeter,
+    holder: usize,
+    at: Path<'static>,
+    left: &str,
+    right: &str,
+) -> Result<std::cmp::Ordering, ValidationFailure> {
+    use std::cmp::Ordering;
+
     for (left, right) in left.bytes().zip(right.bytes()) {
-        equal &= left == right;
+        stage_storage::work(
+            meter,
+            &Site::new(PackageReadStage::Graph, holder, FORM, at),
+            1,
+        )?;
+        match left.cmp(&right) {
+            Ordering::Equal => {}
+            order => return Ok(order),
+        }
     }
-    Ok(equal)
+    Ok(left.len().cmp(&right.len()))
 }
 
-/// Charges the text carried by structural IDs before using them as workload
-/// ordering keys.
-fn node_id_text_bytes(id: &CheckedNodeId) -> usize {
-    id.package
+fn compare_checked_node_id(
+    meter: &mut WorkMeter,
+    holder: usize,
+    at: Path<'static>,
+    left: &CheckedNodeId,
+    right: &CheckedNodeId,
+) -> Result<std::cmp::Ordering, ValidationFailure> {
+    use std::cmp::Ordering;
+
+    let package = compare_caller_text(meter, holder, at, &left.package, &right.package)?;
+    if package != Ordering::Equal {
+        return Ok(package);
+    }
+    for (left, right) in left.path.iter().zip(&right.path) {
+        let rank = |segment: &CheckedNodePathSegment| match segment {
+            CheckedNodePathSegment::Name(_) => 0,
+            CheckedNodePathSegment::Index(_) => 1,
+            CheckedNodePathSegment::Operand(_) => 2,
+            CheckedNodePathSegment::Dependency { .. } => 3,
+            CheckedNodePathSegment::Node(_) => 4,
+        };
+        let order = rank(left).cmp(&rank(right));
+        if order != Ordering::Equal {
+            return Ok(order);
+        }
+        let order = match (left, right) {
+            (CheckedNodePathSegment::Name(left), CheckedNodePathSegment::Name(right)) => {
+                compare_caller_text(meter, holder, at, left, right)?
+            }
+            (CheckedNodePathSegment::Index(left), CheckedNodePathSegment::Index(right))
+            | (CheckedNodePathSegment::Operand(left), CheckedNodePathSegment::Operand(right)) => {
+                left.cmp(right)
+            }
+            (
+                CheckedNodePathSegment::Dependency {
+                    package: left_package,
+                    node: left_node,
+                },
+                CheckedNodePathSegment::Dependency {
+                    package: right_package,
+                    node: right_node,
+                },
+            ) => compare_caller_text(meter, holder, at, left_package, right_package)?
+                .then_with(|| left_node.cmp(right_node)),
+            (CheckedNodePathSegment::Node(left), CheckedNodePathSegment::Node(right)) => {
+                if std::sync::Arc::ptr_eq(left, right) {
+                    Ordering::Equal
+                } else {
+                    compare_checked_node_id(meter, holder, at, left, right)?
+                }
+            }
+            _ => unreachable!("equal segment ranks have matching variants"),
+        };
+        if order != Ordering::Equal {
+            return Ok(order);
+        }
+    }
+    Ok(left
+        .path
         .len()
-        .saturating_add(id.path.iter().fold(0_usize, |total, segment| {
-            total.saturating_add(match segment {
-                CheckedNodePathSegment::Name(name) => name.len(),
-                CheckedNodePathSegment::Node(node) => node_id_text_bytes(node),
-                CheckedNodePathSegment::Dependency { package, .. } => package.len(),
-                CheckedNodePathSegment::Index(_) | CheckedNodePathSegment::Operand(_) => 0,
-            })
-        }))
+        .cmp(&right.path.len())
+        .then_with(|| left.ordinal.cmp(&right.ordinal)))
 }
 
-fn charge_workload_ordering_key(
+fn compare_workload_ordering_key(
     meter: &mut WorkMeter,
     holder: usize,
     at: Path<'static>,
     previous: (&CheckedNodeId, &str),
     current: (&CheckedNodeId, &str),
-) -> Result<(), ValidationFailure> {
-    let bytes = node_id_text_bytes(previous.0)
-        .saturating_add(node_id_text_bytes(current.0))
-        .saturating_add(previous.1.len().min(current.1.len()));
-    stage_storage::work(
-        meter,
-        &Site::new(PackageReadStage::Graph, holder, FORM, at),
-        u64::try_from(bytes).unwrap_or(u64::MAX),
-    )
+) -> Result<std::cmp::Ordering, ValidationFailure> {
+    let declaring = compare_checked_node_id(meter, holder, at, previous.0, current.0)?;
+    if declaring == std::cmp::Ordering::Equal {
+        compare_caller_text(meter, holder, at, previous.1, current.1)
+    } else {
+        Ok(declaring)
+    }
 }
 
 fn own_operation_metered<'a>(
@@ -1054,8 +1114,9 @@ impl<'a> Join<'a> {
                 return Err(invalid(meter, holder, operation_at));
             }
             if let Some(earlier) = previous {
-                charge_workload_ordering_key(meter, holder, row_at, earlier, (declaring, name))?;
-                if earlier >= (declaring, name) {
+                if compare_workload_ordering_key(meter, holder, row_at, earlier, (declaring, name))?
+                    >= std::cmp::Ordering::Equal
+                {
                     return Err(invalid(meter, holder, row_at));
                 }
             }
@@ -1142,8 +1203,9 @@ impl<'a> Join<'a> {
                 return Err(invalid(meter, holder, operation_at));
             }
             if let Some(earlier) = previous {
-                charge_workload_ordering_key(meter, holder, row_at, earlier, (declaring, name))?;
-                if earlier >= (declaring, name) {
+                if compare_workload_ordering_key(meter, holder, row_at, earlier, (declaring, name))?
+                    >= std::cmp::Ordering::Equal
+                {
                     return Err(invalid(meter, holder, row_at));
                 }
             }
