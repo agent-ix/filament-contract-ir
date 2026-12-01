@@ -96,11 +96,13 @@ pub(in crate::checked_package) mod read_charge;
 pub use operation_catalog::{initialize_operation_catalog, CatalogReadError};
 mod body_location_read;
 mod body_locations;
-mod use_locations;
-mod use_location_walk;
 mod use_location_read;
+mod use_location_walk;
+mod use_locations;
+pub use use_location_read::{
+    CheckedUseLocationRead, CheckedUseLocationReadError, CheckedUseLocations,
+};
 pub use use_location_walk::CheckedUseLocationLocus;
-pub use use_location_read::{CheckedUseLocationRead,CheckedUseLocationReadError,CheckedUseLocations};
 mod claim_names;
 mod composition_coordinates;
 mod declaration_region;
@@ -2927,7 +2929,13 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
     )?;
     if let Some(data) = wire.checked_term_data.as_ref() {
         dispatch_projection::validate_checked_term_data(
-            data, wire, &kinds, &terms, &models, &structural_keys, &mut meter,
+            data,
+            wire,
+            &kinds,
+            &terms,
+            &models,
+            &structural_keys,
+            &mut meter,
         )?;
     } else {
         require_probabilistic_sidecar(&kinds, &mut meter)?;

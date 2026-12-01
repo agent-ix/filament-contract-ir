@@ -28,11 +28,13 @@ pub struct CheckedTermDataV2 {
     #[serde(deserialize_with = "super::document_de::exact_vec")]
     pub body_locations: Vec<CheckedBodySemanticLocation>,
     /// Exact consuming-use associations; absence still requires complete coverage.
-    #[serde(default, skip_serializing_if = "Option::is_none",
-        deserialize_with = "super::document_de::exact_nonnull_optional_vec")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::document_de::exact_nonnull_optional_vec"
+    )]
     pub use_locations: Option<Vec<CheckedUseSemanticLocation>>,
 }
-
 
 /// One exact consuming claim occurrence and its closed body slot.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -132,79 +134,99 @@ impl<'de> Deserialize<'de> for CheckedUseLocationSlot {
         struct Empty {}
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct Formula { formula_ordinal: u64 }
+        struct Formula {
+            formula_ordinal: u64,
+        }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct Index { index: u64 }
+        struct Index {
+            index: u64,
+        }
         struct Visitor;
         impl<'de> serde::de::Visitor<'de> for Visitor {
             type Value = CheckedUseLocationSlot;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("a closed consuming-use slot")
             }
-            fn visit_newtype_struct<D2: serde::Deserializer<'de>>(self, inner: D2) -> Result<Self::Value, D2::Error> {
+            fn visit_newtype_struct<D2: serde::Deserializer<'de>>(
+                self,
+                inner: D2,
+            ) -> Result<Self::Value, D2::Error> {
                 Ok(match Wire::deserialize(inner)? {
                     Wire::Formula => CheckedUseLocationSlot::Formula,
-                    Wire::Holds { formula_ordinal } => CheckedUseLocationSlot::Holds { formula_ordinal },
+                    Wire::Holds { formula_ordinal } => {
+                        CheckedUseLocationSlot::Holds { formula_ordinal }
+                    }
                     Wire::ActivationGuard => CheckedUseLocationSlot::ActivationGuard,
                     Wire::Capture { index } => CheckedUseLocationSlot::Capture { index },
-                    Wire::AggregatePredicate { formula_ordinal } => CheckedUseLocationSlot::AggregatePredicate { formula_ordinal },
-                    Wire::AggregateValue { formula_ordinal } => CheckedUseLocationSlot::AggregateValue { formula_ordinal },
-                    Wire::AggregateFilter { formula_ordinal } => CheckedUseLocationSlot::AggregateFilter { formula_ordinal },
-                    Wire::AggregateThreshold { formula_ordinal } => CheckedUseLocationSlot::AggregateThreshold { formula_ordinal },
+                    Wire::AggregatePredicate { formula_ordinal } => {
+                        CheckedUseLocationSlot::AggregatePredicate { formula_ordinal }
+                    }
+                    Wire::AggregateValue { formula_ordinal } => {
+                        CheckedUseLocationSlot::AggregateValue { formula_ordinal }
+                    }
+                    Wire::AggregateFilter { formula_ordinal } => {
+                        CheckedUseLocationSlot::AggregateFilter { formula_ordinal }
+                    }
+                    Wire::AggregateThreshold { formula_ordinal } => {
+                        CheckedUseLocationSlot::AggregateThreshold { formula_ordinal }
+                    }
                     Wire::StateCondition => CheckedUseLocationSlot::StateCondition,
                     Wire::HyperMatch { index } => CheckedUseLocationSlot::HyperMatch { index },
                     Wire::HyperBody => CheckedUseLocationSlot::HyperBody,
                 })
             }
-            fn visit_enum<A: serde::de::EnumAccess<'de>>(self, record: A) -> Result<Self::Value, A::Error> {
+            fn visit_enum<A: serde::de::EnumAccess<'de>>(
+                self,
+                record: A,
+            ) -> Result<Self::Value, A::Error> {
                 use serde::de::VariantAccess;
                 let (tag, fields) = record.variant::<Tag>()?;
                 Ok(match tag {
                     Tag::Formula => {
                         let _: Empty = fields.newtype_variant()?;
                         CheckedUseLocationSlot::Formula
-                    },
+                    }
                     Tag::Holds => {
                         let Formula { formula_ordinal } = fields.newtype_variant()?;
                         CheckedUseLocationSlot::Holds { formula_ordinal }
-                    },
+                    }
                     Tag::ActivationGuard => {
                         let _: Empty = fields.newtype_variant()?;
                         CheckedUseLocationSlot::ActivationGuard
-                    },
+                    }
                     Tag::Capture => {
                         let Index { index } = fields.newtype_variant()?;
                         CheckedUseLocationSlot::Capture { index }
-                    },
+                    }
                     Tag::AggregatePredicate => {
                         let Formula { formula_ordinal } = fields.newtype_variant()?;
                         CheckedUseLocationSlot::AggregatePredicate { formula_ordinal }
-                    },
+                    }
                     Tag::AggregateValue => {
                         let Formula { formula_ordinal } = fields.newtype_variant()?;
                         CheckedUseLocationSlot::AggregateValue { formula_ordinal }
-                    },
+                    }
                     Tag::AggregateFilter => {
                         let Formula { formula_ordinal } = fields.newtype_variant()?;
                         CheckedUseLocationSlot::AggregateFilter { formula_ordinal }
-                    },
+                    }
                     Tag::AggregateThreshold => {
                         let Formula { formula_ordinal } = fields.newtype_variant()?;
                         CheckedUseLocationSlot::AggregateThreshold { formula_ordinal }
-                    },
+                    }
                     Tag::StateCondition => {
                         let _: Empty = fields.newtype_variant()?;
                         CheckedUseLocationSlot::StateCondition
-                    },
+                    }
                     Tag::HyperMatch => {
                         let Index { index } = fields.newtype_variant()?;
                         CheckedUseLocationSlot::HyperMatch { index }
-                    },
+                    }
                     Tag::HyperBody => {
                         let _: Empty = fields.newtype_variant()?;
                         CheckedUseLocationSlot::HyperBody
-                    },
+                    }
                 })
             }
         }
@@ -760,12 +782,30 @@ macro_rules! encode_record {
 }
 
 impl Encode for CheckedTermDataV2 {
-    fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), quire_canonical::Error> {
+    fn encode_into<S: Sink + ?Sized>(
+        &self,
+        writer: &mut Writer<'_, S>,
+    ) -> Result<(), quire_canonical::Error> {
         writer.begin_object()?;
-        encode_field!(writer, "equality_decisions", &self.equality_decisions, elements);
-        encode_field!(writer, "protocol_locations", &self.protocol_locations, elements);
+        encode_field!(
+            writer,
+            "equality_decisions",
+            &self.equality_decisions,
+            elements
+        );
+        encode_field!(
+            writer,
+            "protocol_locations",
+            &self.protocol_locations,
+            elements
+        );
         encode_field!(writer, "dispatch_tables", &self.dispatch_tables, elements);
-        encode_field!(writer, "probabilistic_claims", &self.probabilistic_claims, elements);
+        encode_field!(
+            writer,
+            "probabilistic_claims",
+            &self.probabilistic_claims,
+            elements
+        );
         encode_field!(writer, "body_locations", &self.body_locations, elements);
         if let Some(rows) = &self.use_locations {
             encode_field!(writer, "use_locations", rows, elements);
@@ -984,9 +1024,21 @@ impl Encode for CheckedEffectiveId {
     }
 }
 
-encode_record!(CheckedUseLocationRoot { declaration: encoded, occurrence: fixed, slot: fixed });
-encode_record!(CheckedUseLocation { up: fixed, down: fixed });
+encode_record!(CheckedUseLocationRoot {
+    declaration: encoded,
+    occurrence: fixed,
+    slot: fixed
+});
+encode_record!(CheckedUseLocation {
+    up: fixed,
+    down: fixed
+});
 encode_record!(CheckedUseSemanticLocation {
-    root: encoded, visit: fixed, application: encoded, occurrence: fixed,
-    term_ordinal: fixed, region: fixed, location: encoded,
+    root: encoded,
+    visit: fixed,
+    application: encoded,
+    occurrence: fixed,
+    term_ordinal: fixed,
+    region: fixed,
+    location: encoded,
 });

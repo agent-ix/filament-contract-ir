@@ -2,9 +2,11 @@
 //! One prepaid root extractor and multiplicity-preserving walk for use locations.
 
 use super::body_locations::{is_term, is_walk_node};
-use super::{CheckedBindingNameKind, CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole,
+use super::{
+    CheckedBindingNameKind, CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole,
     CheckedSourceRegion, CheckedTerm, CheckedUseLocationRoot, CheckedUseLocationSlot as Slot,
-    ClaimForm, StateForm, TemporalForm};
+    ClaimForm, StateForm, TemporalForm,
+};
 use std::cmp::Ordering;
 
 /// Borrowed first-unpaid position in the consuming-use operation.
@@ -28,20 +30,36 @@ pub(super) trait Charge {
     fn storage(&mut self, at: CheckedUseLocationLocus, bytes: usize) -> Result<(), Self::Error>;
 }
 
-pub(super) fn count(value: usize) -> u64 { u64::try_from(value).unwrap_or(u64::MAX) }
+pub(super) fn count(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
 
-pub(super) fn push<T, C: Charge>(values: &mut Vec<T>, value: T, at: CheckedUseLocationLocus, cost: &mut C) -> Result<(), C::Error> {
+pub(super) fn push<T, C: Charge>(
+    values: &mut Vec<T>,
+    value: T,
+    at: CheckedUseLocationLocus,
+    cost: &mut C,
+) -> Result<(), C::Error> {
     cost.work(at, 1)?;
     if values.len() == values.capacity() {
         let capacity = values.capacity().saturating_mul(2).max(4);
-        cost.storage(at, capacity.saturating_sub(values.capacity()).saturating_mul(std::mem::size_of::<T>()))?;
+        cost.storage(
+            at,
+            capacity
+                .saturating_sub(values.capacity())
+                .saturating_mul(std::mem::size_of::<T>()),
+        )?;
         values.reserve_exact(capacity - values.len());
     }
     values.push(value);
     Ok(())
 }
 
-pub(super) fn id_cost<C: Charge>(id: &CheckedNodeId, at: CheckedUseLocationLocus, cost: &mut C) -> Result<(), C::Error> {
+pub(super) fn id_cost<C: Charge>(
+    id: &CheckedNodeId,
+    at: CheckedUseLocationLocus,
+    cost: &mut C,
+) -> Result<(), C::Error> {
     cost.work(at, 1)?;
     cost.work(at, count(id.package.len()))?;
     for part in &id.path {
@@ -49,18 +67,29 @@ pub(super) fn id_cost<C: Charge>(id: &CheckedNodeId, at: CheckedUseLocationLocus
         use crate::checked_package::shared::CheckedNodePathSegment;
         match part {
             CheckedNodePathSegment::Name(text) => cost.work(at, count(text.len()))?,
-            CheckedNodePathSegment::Dependency {package, ..} => cost.work(at, count(package.len()))?,
+            CheckedNodePathSegment::Dependency { package, .. } => {
+                cost.work(at, count(package.len()))?
+            }
             // Wire IDs are flat; caller-provided structural IDs retain their
             // native iterative comparison. Their shared subtrees are prepaid
             // when compared below through their canonical wire root lookup.
-            CheckedNodePathSegment::Node(_) | CheckedNodePathSegment::Index(_) | CheckedNodePathSegment::Operand(_) => {}
+            CheckedNodePathSegment::Node(_)
+            | CheckedNodePathSegment::Index(_)
+            | CheckedNodePathSegment::Operand(_) => {}
         }
     }
     Ok(())
 }
 
-pub(super) fn cmp_ids<C: Charge>(a: &CheckedNodeId, b: &CheckedNodeId, at: CheckedUseLocationLocus, cost: &mut C) -> Result<Ordering, C::Error> {
-    id_cost(a, at, cost)?; id_cost(b, at, cost)?; Ok(a.cmp(b))
+pub(super) fn cmp_ids<C: Charge>(
+    a: &CheckedNodeId,
+    b: &CheckedNodeId,
+    at: CheckedUseLocationLocus,
+    cost: &mut C,
+) -> Result<Ordering, C::Error> {
+    id_cost(a, at, cost)?;
+    id_cost(b, at, cost)?;
+    Ok(a.cmp(b))
 }
 
 pub(super) struct Node<'a> {
@@ -77,80 +106,129 @@ pub(super) struct Graph<'a> {
 }
 
 impl<'a> Graph<'a> {
-    pub(super) fn new<C: Charge>(name: &'a str, nodes: impl ExactSizeIterator<Item=Node<'a>>, cost: &mut C) -> Result<Self, C::Error> {
+    pub(super) fn new<C: Charge>(
+        name: &'a str,
+        nodes: impl ExactSizeIterator<Item = Node<'a>>,
+        cost: &mut C,
+    ) -> Result<Self, C::Error> {
         cost.work(CheckedUseLocationLocus::Root, count(nodes.len()))?;
-        cost.storage(CheckedUseLocationLocus::Root, nodes.len().saturating_mul(std::mem::size_of::<Node<'_>>()))?;
+        cost.storage(
+            CheckedUseLocationLocus::Root,
+            nodes.len().saturating_mul(std::mem::size_of::<Node<'_>>()),
+        )?;
         let nodes: Vec<_> = nodes.collect();
-        cost.storage(CheckedUseLocationLocus::Root, nodes.len().saturating_mul(std::mem::size_of::<usize>()))?;
-        let mut index = Vec::with_capacity(nodes.len());
-        // Insertion by binary search makes every identity comparison fallible:
-        // a denied charge stops before another comparison or insertion.
-        for position in 0..nodes.len() {
-            let mut low = 0; let mut high = index.len();
-            while low < high {
-                let mid = low + (high-low)/2;
-                let held: usize = index[mid];
-                if cmp_ids(nodes[held].id, nodes[position].id, CheckedUseLocationLocus::Node(position), cost)? == Ordering::Less { low=mid+1; } else { high=mid; }
-            }
-            cost.work(CheckedUseLocationLocus::Node(position), count(index.len()-low).saturating_add(1))?;
-            index.insert(low, position);
-        }
-        Ok(Self {nodes,index,name})
+        let index=sort_indices(nodes.len(),cost,|a,b,cost|cmp_ids(nodes[a].id,nodes[b].id,CheckedUseLocationLocus::Node(a),cost))?;
+        Ok(Self { nodes, index, name })
     }
 
-    pub(super) fn find<C: Charge>(&self, id: &CheckedNodeId, cost: &mut C) -> Result<Option<usize>, C::Error> {
-        let mut low=0; let mut high=self.index.len();
-        while low<high {
-            let mid=low+(high-low)/2; let position=self.index[mid];
-            match cmp_ids(self.nodes[position].id,id,CheckedUseLocationLocus::Node(position),cost)? {
-                Ordering::Less=>low=mid+1, Ordering::Greater=>high=mid, Ordering::Equal=>return Ok(Some(position)),
+    pub(super) fn find<C: Charge>(
+        &self,
+        id: &CheckedNodeId,
+        cost: &mut C,
+    ) -> Result<Option<usize>, C::Error> {
+        let mut low = 0;
+        let mut high = self.index.len();
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let position = self.index[mid];
+            match cmp_ids(
+                self.nodes[position].id,
+                id,
+                CheckedUseLocationLocus::Node(position),
+                cost,
+            )? {
+                Ordering::Less => low = mid + 1,
+                Ordering::Greater => high = mid,
+                Ordering::Equal => return Ok(Some(position)),
             }
         }
         Ok(None)
     }
 }
 
-pub(super) fn binding<'a, C: Charge>(term: &'a CheckedTerm, wanted: &str, cost: &mut C) -> Result<Option<&'a CheckedTerm>, C::Error> {
-    cost.work(CheckedUseLocationLocus::Root,1)?;
-    let CheckedTerm::Aggregate {members,..}=term else {return Ok(None)};
+pub(super) fn binding<'a, C: Charge>(
+    term: &'a CheckedTerm,
+    wanted: &str,
+    cost: &mut C,
+) -> Result<Option<&'a CheckedTerm>, C::Error> {
+    cost.work(CheckedUseLocationLocus::Root, 1)?;
+    let CheckedTerm::Aggregate { members, .. } = term else {
+        return Ok(None);
+    };
     for member in members {
-        cost.work(CheckedUseLocationLocus::Root,1)?;
-        if let CheckedTerm::Binding {name,value,..}=member {
-            let text=match name.kind() {
-                CheckedBindingNameKind::Body=>"body",CheckedBindingNameKind::Parameters=>"parameters",
-                CheckedBindingNameKind::Optional=>"optional",CheckedBindingNameKind::Clause=>"clause",CheckedBindingNameKind::Other(text)=>text,
+        cost.work(CheckedUseLocationLocus::Root, 1)?;
+        if let CheckedTerm::Binding { name, value, .. } = member {
+            let text = match name.kind() {
+                CheckedBindingNameKind::Body => "body",
+                CheckedBindingNameKind::Parameters => "parameters",
+                CheckedBindingNameKind::Optional => "optional",
+                CheckedBindingNameKind::Clause => "clause",
+                CheckedBindingNameKind::Other(text) => text,
             };
-            cost.work(CheckedUseLocationLocus::Root,count(text.len()).saturating_add(count(wanted.len())))?;
-            if text==wanted {return Ok(Some(value));}
+            cost.work(
+                CheckedUseLocationLocus::Root,
+                count(text.len()).saturating_add(count(wanted.len())),
+            )?;
+            if text == wanted {
+                return Ok(Some(value));
+            }
         }
     }
     Ok(None)
 }
 
 pub(super) fn arguments(term: &CheckedTerm) -> &[CheckedTerm] {
-    match term {CheckedTerm::Application {arguments,..}=>arguments,_=>&[]}
+    match term {
+        CheckedTerm::Application { arguments, .. } => arguments,
+        _ => &[],
+    }
 }
 
 fn reference(term: &CheckedTerm) -> Option<&CheckedNodeId> {
-    match term {CheckedTerm::Reference {target}=>Some(target),_=>None}
+    match term {
+        CheckedTerm::Reference { target } => Some(target),
+        _ => None,
+    }
 }
 
 fn members(term: &CheckedTerm) -> &[CheckedTerm] {
-    match term {CheckedTerm::Aggregate {members,..}=>members,_=>&[]}
+    match term {
+        CheckedTerm::Aggregate { members, .. } => members,
+        _ => &[],
+    }
 }
 
-fn operation<C: Charge>(term: &CheckedTerm, identity: &str, cost: &mut C) -> Result<bool,C::Error> {
-    cost.work(CheckedUseLocationLocus::Root,1)?;
-    let held=match term {CheckedTerm::Application {operation,..}=>operation.identity(),_=>None};
-    if let Some(held)=held {cost.work(CheckedUseLocationLocus::Root,count(held.len()).saturating_add(count(identity.len())))?;}
-    Ok(held==Some(identity))
+fn operation<C: Charge>(
+    term: &CheckedTerm,
+    identity: &str,
+    cost: &mut C,
+) -> Result<bool, C::Error> {
+    cost.work(CheckedUseLocationLocus::Root, 1)?;
+    let held = match term {
+        CheckedTerm::Application { operation, .. } => operation.identity(),
+        _ => None,
+    };
+    if let Some(held) = held {
+        cost.work(
+            CheckedUseLocationLocus::Root,
+            count(held.len()).saturating_add(count(identity.len())),
+        )?;
+    }
+    Ok(held == Some(identity))
 }
 
-#[derive(Clone,Copy,Eq,PartialEq)]
-pub(super) enum Mode {Formula,Expression}
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Mode {
+    Formula,
+    Expression,
+}
 
-#[derive(Clone,Copy)]
-enum Task<'a> { Term(&'a CheckedTerm), Enter(usize), Exit(usize) }
+#[derive(Clone, Copy)]
+enum Task<'a> {
+    Term(&'a CheckedTerm),
+    Enter(usize),
+    Exit(usize),
+}
 
 pub(super) struct Walk<'a> {
     pending: Vec<Task<'a>>,
@@ -159,54 +237,134 @@ pub(super) struct Walk<'a> {
 }
 
 /// A repeated active node is distinct from a previously completed shared edge.
-pub(super) enum Step {Node(usize),Cycle(usize),End}
+pub(super) enum Step {
+    Node(usize),
+    Cycle(usize),
+    End,
+}
 
 impl<'a> Walk<'a> {
-    pub(super) fn new<C: Charge>(graph: &Graph<'a>, start: &'a CheckedTerm, mode: Mode, cost: &mut C) -> Result<Self,C::Error> {
-        cost.work(CheckedUseLocationLocus::Root,count(graph.nodes.len()))?;
-        cost.storage(CheckedUseLocationLocus::Root,graph.nodes.len().saturating_mul(std::mem::size_of::<bool>()))?;
-        let mut walk=Self {pending:Vec::new(),active:vec![false;graph.nodes.len()],mode};
-        push(&mut walk.pending,Task::Term(start),CheckedUseLocationLocus::Root,cost)?;
+    pub(super) fn new<C: Charge>(
+        graph: &Graph<'a>,
+        start: &'a CheckedTerm,
+        mode: Mode,
+        cost: &mut C,
+    ) -> Result<Self, C::Error> {
+        cost.work(CheckedUseLocationLocus::Root, count(graph.nodes.len()))?;
+        cost.storage(
+            CheckedUseLocationLocus::Root,
+            graph
+                .nodes
+                .len()
+                .saturating_mul(std::mem::size_of::<bool>()),
+        )?;
+        let mut walk = Self {
+            pending: Vec::new(),
+            active: vec![false; graph.nodes.len()],
+            mode,
+        };
+        push(
+            &mut walk.pending,
+            Task::Term(start),
+            CheckedUseLocationLocus::Root,
+            cost,
+        )?;
         Ok(walk)
     }
 
-    pub(super) fn next<C: Charge>(&mut self,graph: &Graph<'a>,cost: &mut C)->Result<Step,C::Error> {
+    pub(super) fn next<C: Charge>(
+        &mut self,
+        graph: &Graph<'a>,
+        cost: &mut C,
+    ) -> Result<Step, C::Error> {
         while !self.pending.is_empty() {
-            cost.work(CheckedUseLocationLocus::Root,1)?;
-            let Some(task)=self.pending.pop() else {return Ok(Step::End)};
+            cost.work(CheckedUseLocationLocus::Root, 1)?;
+            let Some(task) = self.pending.pop() else {
+                return Ok(Step::End);
+            };
             match task {
-                Task::Exit(position)=>self.active[position]=false,
-                Task::Enter(position)=> {
-                    let at=CheckedUseLocationLocus::Node(position);cost.work(at,1)?;
-                    if self.active[position] {return Ok(Step::Cycle(position));}
-                    self.active[position]=true;
-                    push(&mut self.pending,Task::Exit(position),at,cost)?;
-                    let node=&graph.nodes[position];
-                    let bearing=match self.mode {
-                        Mode::Formula=>node.kind==CheckedNodeKind::Temporal(TemporalForm::Formula),
-                        Mode::Expression=>is_term(node.kind,node.term),
+                Task::Exit(position) => self.active[position] = false,
+                Task::Enter(position) => {
+                    let at = CheckedUseLocationLocus::Node(position);
+                    cost.work(at, 1)?;
+                    if self.active[position] {
+                        return Ok(Step::Cycle(position));
+                    }
+                    self.active[position] = true;
+                    push(&mut self.pending, Task::Exit(position), at, cost)?;
+                    let node = &graph.nodes[position];
+                    let bearing = match self.mode {
+                        Mode::Formula => {
+                            node.kind == CheckedNodeKind::Temporal(TemporalForm::Formula)
+                        }
+                        Mode::Expression => is_term(node.kind, node.term),
                     };
-                    let stop=self.mode==Mode::Formula && (
-                        operation(node.term,"filament.op.temporal.holds",cost)? || operation(node.term,"filament.op.temporal.aggregate",cost)?);
-                    if !stop {push(&mut self.pending,Task::Term(node.term),at,cost)?;}
-                    if bearing {return Ok(Step::Node(position));}
+                    let stop = self.mode == Mode::Formula
+                        && (operation(node.term, "filament.op.temporal.holds", cost)?
+                            || operation(node.term, "filament.op.temporal.aggregate", cost)?);
+                    if !stop {
+                        push(&mut self.pending, Task::Term(node.term), at, cost)?;
+                    }
+                    if bearing {
+                        return Ok(Step::Node(position));
+                    }
                 }
-                Task::Term(term)=> {
-                    cost.work(CheckedUseLocationLocus::Root,1)?;
+                Task::Term(term) => {
+                    cost.work(CheckedUseLocationLocus::Root, 1)?;
                     match term {
-                        CheckedTerm::Reference {target}=> {
-                            cost.work(CheckedUseLocationLocus::Root,count(target.package.len()).saturating_add(count(graph.name.len())))?;
-                            if target.package.as_ref()!=graph.name {continue;}
-                            if let Some(position)=graph.find(target,cost)? {
-                                let kind=graph.nodes[position].kind;
-                                let follows=match self.mode {Mode::Formula=>kind==CheckedNodeKind::Temporal(TemporalForm::Formula),Mode::Expression=>is_walk_node(kind)};
-                                if follows {push(&mut self.pending,Task::Enter(position),CheckedUseLocationLocus::Node(position),cost)?;}
+                        CheckedTerm::Reference { target } => {
+                            cost.work(
+                                CheckedUseLocationLocus::Root,
+                                count(target.package.len()).saturating_add(count(graph.name.len())),
+                            )?;
+                            if target.package.as_ref() != graph.name {
+                                continue;
+                            }
+                            if let Some(position) = graph.find(target, cost)? {
+                                let kind = graph.nodes[position].kind;
+                                let follows = match self.mode {
+                                    Mode::Formula => {
+                                        kind == CheckedNodeKind::Temporal(TemporalForm::Formula)
+                                    }
+                                    Mode::Expression => is_walk_node(kind),
+                                };
+                                if follows {
+                                    push(
+                                        &mut self.pending,
+                                        Task::Enter(position),
+                                        CheckedUseLocationLocus::Node(position),
+                                        cost,
+                                    )?;
+                                }
                             }
                         }
-                        CheckedTerm::Application {arguments,..}=>for child in arguments.iter().rev() {push(&mut self.pending,Task::Term(child),CheckedUseLocationLocus::Root,cost)?;},
-                        CheckedTerm::Aggregate {members,..}=>for child in members.iter().rev() {push(&mut self.pending,Task::Term(child),CheckedUseLocationLocus::Root,cost)?;},
-                        CheckedTerm::Binding {value,..}=>push(&mut self.pending,Task::Term(value),CheckedUseLocationLocus::Root,cost)?,
-                        _=>{},
+                        CheckedTerm::Application { arguments, .. } => {
+                            for child in arguments.iter().rev() {
+                                push(
+                                    &mut self.pending,
+                                    Task::Term(child),
+                                    CheckedUseLocationLocus::Root,
+                                    cost,
+                                )?;
+                            }
+                        }
+                        CheckedTerm::Aggregate { members, .. } => {
+                            for child in members.iter().rev() {
+                                push(
+                                    &mut self.pending,
+                                    Task::Term(child),
+                                    CheckedUseLocationLocus::Root,
+                                    cost,
+                                )?;
+                            }
+                        }
+                        CheckedTerm::Binding { value, .. } => push(
+                            &mut self.pending,
+                            Task::Term(value),
+                            CheckedUseLocationLocus::Root,
+                            cost,
+                        )?,
+                        _ => {}
                     }
                 }
             }
@@ -216,6 +374,7 @@ impl<'a> Walk<'a> {
 }
 
 /// Borrowed root metadata; source claim identity and location are never inferred.
+#[derive(Clone,Copy)]
 pub(super) struct Root<'a> {
     pub(super) declaration: &'a CheckedNodeId,
     pub(super) key: &'a CheckedNodeId,
@@ -227,98 +386,319 @@ pub(super) struct Root<'a> {
 }
 
 impl Root<'_> {
-    pub(super) fn compare<C:Charge>(&self,other:&Self,cost:&mut C)->Result<Ordering,C::Error> {
-        Ok(cmp_ids(self.key,other.key,CheckedUseLocationLocus::Root,cost)?.then(self.occurrence.cmp(&other.occurrence)).then(self.slot.cmp(&other.slot)))
+    pub(super) fn compare<C: Charge>(
+        &self,
+        other: &Self,
+        cost: &mut C,
+    ) -> Result<Ordering, C::Error> {
+        Ok(
+            cmp_ids(self.key, other.key, CheckedUseLocationLocus::Root, cost)?
+                .then(self.occurrence.cmp(&other.occurrence))
+                .then(self.slot.cmp(&other.slot)),
+        )
     }
-    pub(super) fn matches<C:Charge>(&self,other:&CheckedUseLocationRoot,cost:&mut C)->Result<bool,C::Error> {
-        Ok(cmp_ids(self.declaration,&other.declaration,CheckedUseLocationLocus::Root,cost)?==Ordering::Equal && self.occurrence==other.occurrence && self.slot==other.slot)
+    pub(super) fn matches<C: Charge>(
+        &self,
+        other: &CheckedUseLocationRoot,
+        cost: &mut C,
+    ) -> Result<bool, C::Error> {
+        Ok(cmp_ids(
+            self.declaration,
+            &other.declaration,
+            CheckedUseLocationLocus::Root,
+            cost,
+        )? == Ordering::Equal
+            && self.occurrence == other.occurrence
+            && self.slot == other.slot)
     }
 }
 
-pub(super) enum RootsError<E> {Budget(E),Cycle(usize)}
-impl<E> From<E> for RootsError<E> {fn from(value:E)->Self {Self::Budget(value)}}
+pub(super) enum RootsError<E> {
+    Budget(E),
+    Cycle(usize),
+}
+impl<E> From<E> for RootsError<E> {
+    fn from(value: E) -> Self {
+        Self::Budget(value)
+    }
+}
 
 /// Extract only roots owned by named claim occurrences. The caller supplies
 /// already-admitted claim names and whole declaration regions.
-pub(super) fn roots<'a,C:Charge>(graph:&Graph<'a>,names:impl Iterator<Item=(&'a CheckedNodeId,u64,&'a CheckedSourceRegion)>,cost:&mut C)->Result<Vec<Root<'a>>,RootsError<C::Error>> {
-    let mut roots=Vec::new();
-    for (declaration,occurrence,region) in names {
-        cost.work(CheckedUseLocationLocus::Root,1)?;
-        let Some(position)=graph.find(declaration,cost)? else {continue};
-        let node=&graph.nodes[position];
-        if node.id.package.as_ref()!=graph.name {continue;}
-        let mut clause=None;let mut formula=None;
+pub(super) fn roots<'a, C: Charge>(
+    graph: &Graph<'a>,
+    names: impl Iterator<Item = (&'a CheckedNodeId, u64, &'a CheckedSourceRegion)>,
+    cost: &mut C,
+) -> Result<Vec<Root<'a>>, RootsError<C::Error>> {
+    let mut roots = Vec::new();
+    for (declaration, occurrence, region) in names {
+        cost.work(CheckedUseLocationLocus::Root, 1)?;
+        let Some(position) = graph.find(declaration, cost)? else {
+            continue;
+        };
+        let node = &graph.nodes[position];
+        if node.id.package.as_ref() != graph.name {
+            continue;
+        }
+        let mut clause = None;
+        let mut formula = None;
         match node.kind {
-            CheckedNodeKind::Temporal(TemporalForm::TemporalClause)=>clause=Some(node.term),
-            CheckedNodeKind::State(StateForm::StateClause)=>if let Some(start)=arguments(node.term).get(2) {
-                push(&mut roots,Root {declaration,key:node.key,occurrence,slot:Slot::StateCondition,region,start,mode:Mode::Expression},CheckedUseLocationLocus::Root,cost)?;
-            },
-            CheckedNodeKind::Claim(ClaimForm::Hyperproperty)=> {
-                if let Some(matched)=binding(node.term,"match",cost)? {
-                    for (index,start) in members(matched).iter().enumerate() {
-                        push(&mut roots,Root {declaration,key:node.key,occurrence,slot:Slot::HyperMatch {index:count(index)},region,start,mode:Mode::Expression},CheckedUseLocationLocus::Root,cost)?;
+            CheckedNodeKind::Temporal(TemporalForm::TemporalClause) => clause = Some(node.term),
+            CheckedNodeKind::State(StateForm::StateClause) => {
+                if let Some(start) = arguments(node.term).get(2) {
+                    push(
+                        &mut roots,
+                        Root {
+                            declaration,
+                            key: node.key,
+                            occurrence,
+                            slot: Slot::StateCondition,
+                            region,
+                            start,
+                            mode: Mode::Expression,
+                        },
+                        CheckedUseLocationLocus::Root,
+                        cost,
+                    )?;
+                }
+            }
+            CheckedNodeKind::Claim(ClaimForm::Hyperproperty) => {
+                if let Some(matched) = binding(node.term, "match", cost)? {
+                    for (index, start) in members(matched).iter().enumerate() {
+                        push(
+                            &mut roots,
+                            Root {
+                                declaration,
+                                key: node.key,
+                                occurrence,
+                                slot: Slot::HyperMatch {
+                                    index: count(index),
+                                },
+                                region,
+                                start,
+                                mode: Mode::Expression,
+                            },
+                            CheckedUseLocationLocus::Root,
+                            cost,
+                        )?;
                     }
                 }
-                if let Some(body)=binding(node.term,"body",cost)? {
-                    let target=if let Some(id)=reference(body) {graph.find(id,cost)?} else {None};
-                    if target.is_some_and(|at|graph.nodes[at].kind==CheckedNodeKind::Temporal(TemporalForm::TemporalClause)) {
-                        clause=target.map(|at|graph.nodes[at].term);
+                if let Some(body) = binding(node.term, "body", cost)? {
+                    let target = if let Some(id) = reference(body) {
+                        graph.find(id, cost)?
                     } else {
-                        push(&mut roots,Root {declaration,key:node.key,occurrence,slot:Slot::HyperBody,region,start:body,mode:Mode::Expression},CheckedUseLocationLocus::Root,cost)?;
+                        None
+                    };
+                    if target.is_some_and(|at| {
+                        graph.nodes[at].kind
+                            == CheckedNodeKind::Temporal(TemporalForm::TemporalClause)
+                    }) {
+                        clause = target.map(|at| graph.nodes[at].term);
+                    } else {
+                        push(
+                            &mut roots,
+                            Root {
+                                declaration,
+                                key: node.key,
+                                occurrence,
+                                slot: Slot::HyperBody,
+                                region,
+                                start: body,
+                                mode: Mode::Expression,
+                            },
+                            CheckedUseLocationLocus::Root,
+                            cost,
+                        )?;
                     }
                 }
             }
-            CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim)=> {
-                if let Some(form)=binding(node.term,"form",cost)? {
-                    if let Some(event)=binding(form,"event",cost)? {formula=binding(event,"formula",cost)?;}
+            CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim) => {
+                if let Some(form) = binding(node.term, "form", cost)? {
+                    if let Some(event) = binding(form, "event", cost)? {
+                        formula = binding(event, "formula", cost)?;
+                    }
                 }
-                if let Some(activation)=binding(node.term,"activation",cost)? {
-                    if let Some(start)=binding(activation,"guard",cost)? {
-                        push(&mut roots,Root {declaration,key:node.key,occurrence,slot:Slot::ActivationGuard,region,start,mode:Mode::Expression},CheckedUseLocationLocus::Root,cost)?;
+                if let Some(activation) = binding(node.term, "activation", cost)? {
+                    if let Some(start) = binding(activation, "guard", cost)? {
+                        push(
+                            &mut roots,
+                            Root {
+                                declaration,
+                                key: node.key,
+                                occurrence,
+                                slot: Slot::ActivationGuard,
+                                region,
+                                start,
+                                mode: Mode::Expression,
+                            },
+                            CheckedUseLocationLocus::Root,
+                            cost,
+                        )?;
                     }
                 }
             }
-            _=>{},
+            _ => {}
         }
-        if let Some(clause)=clause {
-            let args=arguments(clause);formula=args.get(5);
-            if let Some(activation)=args.get(2) {
-                if let Some(start)=binding(activation,"guard",cost)? {push(&mut roots,Root {declaration,key:node.key,occurrence,slot:Slot::ActivationGuard,region,start,mode:Mode::Expression},CheckedUseLocationLocus::Root,cost)?;}
+        if let Some(clause) = clause {
+            let args = arguments(clause);
+            formula = args.get(5);
+            if let Some(activation) = args.get(2) {
+                if let Some(start) = binding(activation, "guard", cost)? {
+                    push(
+                        &mut roots,
+                        Root {
+                            declaration,
+                            key: node.key,
+                            occurrence,
+                            slot: Slot::ActivationGuard,
+                            region,
+                            start,
+                            mode: Mode::Expression,
+                        },
+                        CheckedUseLocationLocus::Root,
+                        cost,
+                    )?;
+                }
             }
-            if let Some(captures)=args.get(3) {
-                for (index,capture) in members(captures).iter().enumerate() {
-                    if let CheckedTerm::Binding {value:start,..}=capture {push(&mut roots,Root {declaration,key:node.key,occurrence,slot:Slot::Capture {index:count(index)},region,start,mode:Mode::Expression},CheckedUseLocationLocus::Root,cost)?;}
+            if let Some(captures) = args.get(3) {
+                for (index, capture) in members(captures).iter().enumerate() {
+                    if let CheckedTerm::Binding { value: start, .. } = capture {
+                        push(
+                            &mut roots,
+                            Root {
+                                declaration,
+                                key: node.key,
+                                occurrence,
+                                slot: Slot::Capture {
+                                    index: count(index),
+                                },
+                                region,
+                                start,
+                                mode: Mode::Expression,
+                            },
+                            CheckedUseLocationLocus::Root,
+                            cost,
+                        )?;
+                    }
                 }
             }
         }
-        if let Some(start)=formula {
-            push(&mut roots,Root {declaration,key:node.key,occurrence,slot:Slot::Formula,region,start,mode:Mode::Formula},CheckedUseLocationLocus::Root,cost)?;
-            let mut walk=Walk::new(graph,start,Mode::Formula,cost)?;let mut ordinal=0;
+        if let Some(start) = formula {
+            push(
+                &mut roots,
+                Root {
+                    declaration,
+                    key: node.key,
+                    occurrence,
+                    slot: Slot::Formula,
+                    region,
+                    start,
+                    mode: Mode::Formula,
+                },
+                CheckedUseLocationLocus::Root,
+                cost,
+            )?;
+            let mut walk = Walk::new(graph, start, Mode::Formula, cost)?;
+            let mut ordinal = 0;
             loop {
-                let position=match walk.next(graph,cost)? {Step::End=>break,Step::Cycle(at)=>return Err(RootsError::Cycle(at)),Step::Node(at)=>at};
-                let term=graph.nodes[position].term;
-                if operation(term,"filament.op.temporal.holds",cost)? {
-                    if let Some(start)=arguments(term).first() {push(&mut roots,Root {declaration,key:node.key,occurrence,slot:Slot::Holds {formula_ordinal:ordinal},region,start,mode:Mode::Expression},CheckedUseLocationLocus::Root,cost)?;}
-                } else if operation(term,"filament.op.temporal.aggregate",cost)? {
-                    if let Some(aggregate)=arguments(term).first() {
-                        for (name,slot) in [("predicate",Slot::AggregatePredicate {formula_ordinal:ordinal}),("value",Slot::AggregateValue {formula_ordinal:ordinal}),("filter",Slot::AggregateFilter {formula_ordinal:ordinal}),("threshold",Slot::AggregateThreshold {formula_ordinal:ordinal})] {
-                            if let Some(start)=binding(aggregate,name,cost)? {push(&mut roots,Root {declaration,key:node.key,occurrence,slot,region,start,mode:Mode::Expression},CheckedUseLocationLocus::Root,cost)?;}
+                let position = match walk.next(graph, cost)? {
+                    Step::End => break,
+                    Step::Cycle(at) => return Err(RootsError::Cycle(at)),
+                    Step::Node(at) => at,
+                };
+                let term = graph.nodes[position].term;
+                if operation(term, "filament.op.temporal.holds", cost)? {
+                    if let Some(start) = arguments(term).first() {
+                        push(
+                            &mut roots,
+                            Root {
+                                declaration,
+                                key: node.key,
+                                occurrence,
+                                slot: Slot::Holds {
+                                    formula_ordinal: ordinal,
+                                },
+                                region,
+                                start,
+                                mode: Mode::Expression,
+                            },
+                            CheckedUseLocationLocus::Root,
+                            cost,
+                        )?;
+                    }
+                } else if operation(term, "filament.op.temporal.aggregate", cost)? {
+                    if let Some(aggregate) = arguments(term).first() {
+                        for (name, slot) in [
+                            (
+                                "predicate",
+                                Slot::AggregatePredicate {
+                                    formula_ordinal: ordinal,
+                                },
+                            ),
+                            (
+                                "value",
+                                Slot::AggregateValue {
+                                    formula_ordinal: ordinal,
+                                },
+                            ),
+                            (
+                                "filter",
+                                Slot::AggregateFilter {
+                                    formula_ordinal: ordinal,
+                                },
+                            ),
+                            (
+                                "threshold",
+                                Slot::AggregateThreshold {
+                                    formula_ordinal: ordinal,
+                                },
+                            ),
+                        ] {
+                            if let Some(start) = binding(aggregate, name, cost)? {
+                                push(
+                                    &mut roots,
+                                    Root {
+                                        declaration,
+                                        key: node.key,
+                                        occurrence,
+                                        slot,
+                                        region,
+                                        start,
+                                        mode: Mode::Expression,
+                                    },
+                                    CheckedUseLocationLocus::Root,
+                                    cost,
+                                )?;
+                            }
                         }
                     }
                 }
-                ordinal+=1;
+                ordinal += 1;
             }
         }
     }
-    // Charge every comparison before the sort. Fallible binary insertion
-    // keeps the first unpaid comparison observable and preserves graph order.
-    let mut sorted:Vec<Root<'a>>=Vec::new();
-    for root in roots {
-        let mut low=0;let mut high=sorted.len();
-        while low<high {let mid=low+(high-low)/2;if sorted[mid].compare(&root,cost)?==Ordering::Less {low=mid+1;} else {high=mid;}}
-        push(&mut sorted,root,CheckedUseLocationLocus::Root,cost)?;
-        cost.work(CheckedUseLocationLocus::Root,count(sorted.len()-1-low))?;
-        sorted[low..].rotate_right(1);
+    let order=sort_indices(roots.len(),cost,|a,b,cost|roots[a].compare(&roots[b],cost))?;
+    cost.storage(CheckedUseLocationLocus::Root,roots.len().saturating_mul(std::mem::size_of::<Root<'_>>()))?;
+    Ok(order.into_iter().map(|at|roots[at]).collect())
+}
+
+/// Stable bottom-up merge sort with prepaid storage and fallible comparisons.
+pub(super) fn sort_indices<C:Charge>(len:usize,cost:&mut C,mut compare:impl FnMut(usize,usize,&mut C)->Result<Ordering,C::Error>)->Result<Vec<usize>,C::Error> {
+    let at=CheckedUseLocationLocus::Root;
+    cost.work(at,count(len))?;
+    cost.storage(at,len.saturating_mul(std::mem::size_of::<usize>()).saturating_mul(2))?;
+    let mut order:Vec<_>=(0..len).collect();let mut buffer=Vec::with_capacity(len);let mut width=1;
+    while width<len {
+        buffer.clear();
+        for base in (0..len).step_by(width.saturating_mul(2)) {
+            let mid=base.saturating_add(width).min(len);let end=mid.saturating_add(width).min(len);
+            let mut left=base;let mut right=mid;
+            while left<mid||right<end {
+                cost.work(at,1)?;
+                if right==end||(left<mid&&compare(order[left],order[right],cost)?!=Ordering::Greater) {buffer.push(order[left]);left+=1;} else {buffer.push(order[right]);right+=1;}
+            }
+        }
+        std::mem::swap(&mut order,&mut buffer);width=width.saturating_mul(2);
     }
-    Ok(sorted)
+    Ok(order)
 }
