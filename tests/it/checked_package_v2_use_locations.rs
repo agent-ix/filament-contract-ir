@@ -453,9 +453,15 @@ fn tc495_closed_slot_and_row_grammar_rejects_missing_extra_and_unsafe_members() 
     for slot in slots {
         let encoded = serde_json::to_value(slot).unwrap();
         assert_eq!(
-            serde_json::from_value::<CheckedUseLocationSlot>(encoded).unwrap(),
+            serde_json::from_value::<CheckedUseLocationSlot>(encoded.clone()).unwrap(),
             slot
         );
+        let mut extra = encoded.clone();
+        extra["extra"] = json!(0);
+        assert!(serde_json::from_value::<CheckedUseLocationSlot>(extra).is_err());
+        let mut missing = encoded;
+        missing.as_object_mut().unwrap().remove("kind");
+        assert!(serde_json::from_value::<CheckedUseLocationSlot>(missing).is_err());
     }
 }
 
