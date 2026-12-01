@@ -134,8 +134,10 @@ mod expression;
 mod identity;
 mod limits;
 mod output_mapping;
+mod shared_reference;
 pub mod selected_population;
 pub mod source_obligation;
+pub use shared_reference::{ArtifactRef, LanguageRef, SemanticProfileRef, SemanticRef, WireRef};
 mod wire;
 
 pub use binding::{
