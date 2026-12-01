@@ -2766,10 +2766,10 @@ fn orders_document() -> Value {
         }],
         "types": [
             domain_type(ORDER_NODE, &[], vec![domain_field(ORDER_NODE, "total")], json!([
-                {"identity": format!("{ORDER_NODE}/scaled"),
+                {"identity": format!("{ORDER_NODE}/scaled"), "name": "scaled",
                     "params": [named_slot(NATIVE_INTEGER, "n")],
                  "returns": slot(NATIVE_INTEGER)},
-                {"identity": format!("{ORDER_NODE}/reset"), "params": []},
+                {"identity": format!("{ORDER_NODE}/reset"), "name": "reset", "params": []},
             ])),
             domain_type(SUB_NODE, &[ORDER_NODE], vec![], json!([])),
             domain_type(LEFT_NODE, &[], vec![domain_field(LEFT_NODE, "shared")], json!([])),

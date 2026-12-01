@@ -100,9 +100,7 @@ fn assert_member_name_refusal(input: Value, identity: &str, path: &[Segment]) {
 fn selected_member_names_refuse_hyphens_and_other_non_member_names() {
     const OWNER: &str = "ix://acme/orders/Widget-type";
     const INTEGER: &str = "ix://filament/native/Integer";
-    let operation = |name: &str, param: Value| {
-        json!({"identity": format!("{OWNER}/{name}"), "name": name, "params": [param]})
-    };
+    let operation = |name: &str, param: Value| json!({"identity": format!("{OWNER}/{name}"), "name": name, "params": [param]});
     let param = |identity: &str| {
         json!({"identity": identity, "name": "created_at", "typeRef": INTEGER,
             "multiplicity": multiplicity(1, Some(1))})
@@ -175,7 +173,10 @@ fn selected_member_names_refuse_hyphens_and_other_non_member_names() {
     assert_member_name_refusal(
         with(
             vec![],
-            vec![operation("_tmp", param(&format!("{OWNER}/_tmp/created_at")))],
+            vec![operation(
+                "_tmp",
+                param(&format!("{OWNER}/_tmp/created_at")),
+            )],
         ),
         &format!("{OWNER}/_tmp"),
         &operations_name,

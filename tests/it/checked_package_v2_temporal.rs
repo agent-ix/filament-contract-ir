@@ -58,7 +58,8 @@ fn domain_type(node: &str, supertypes: &[&str], operations: Value) -> Value {
 /// `Order { scaled(Integer): Integer; reset() }`, `Sub: Order`, and
 /// `Both: Left, Right` where `Left` and `Right` each declare `act`.
 pub(super) fn orders_document() -> Value {
-    let act = |owner: &str| json!([{"identity": format!("{owner}/act"), "params": []}]);
+    let act =
+        |owner: &str| json!([{"identity": format!("{owner}/act"), "name": "act", "params": []}]);
     json!({
         "contractVersion": "2.0.0",
         "package": {"identity": ORDERS, "version": ORDERS_VERSION},
@@ -68,9 +69,9 @@ pub(super) fn orders_document() -> Value {
         }],
         "types": [
             domain_type(ORDER_NODE, &[], json!([
-                {"identity": format!("{ORDER_NODE}/scaled"), "params": [slot(NATIVE_INTEGER)],
+                {"identity": format!("{ORDER_NODE}/scaled"), "name": "scaled", "params": [slot(NATIVE_INTEGER)],
                  "returns": slot(NATIVE_INTEGER)},
-                {"identity": format!("{ORDER_NODE}/reset"), "params": []},
+                {"identity": format!("{ORDER_NODE}/reset"), "name": "reset", "params": []},
             ])),
             domain_type(SUB_NODE, &[ORDER_NODE], json!([])),
             domain_type(LEFT_NODE, &[], act(LEFT_NODE)),
@@ -2109,7 +2110,8 @@ fn fairness_resolves_the_most_derived_operation_redefinition() {
     for redefined in [true, false] {
         let mut document = orders_document();
         for (position, owner) in [(1, SUB_NODE), (4, BOTH_NODE)] {
-            let mut operation = json!({"identity": format!("{owner}/scaled"), "params": []});
+            let mut operation =
+                json!({"identity": format!("{owner}/scaled"), "name": "scaled", "params": []});
             if redefined {
                 operation["redefines"] = json!(format!("{ORDER_NODE}/scaled"));
             }

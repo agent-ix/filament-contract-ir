@@ -297,7 +297,7 @@ fn wrong_kind_unrelated_and_cyclic_redefinition_links_refuse() {
         // has no bearing on that name's exposure, but cannot prove a family.
         let target = match malformed {
             "field" => {
-                document["types"][0]["fields"] = json!([{"identity":format!("{ORDER}/marker"),"typeRef":"ix://filament/native/Integer","multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true},"presence":"required"}]);
+                document["types"][0]["fields"] = json!([{"identity":format!("{ORDER}/marker"),"name":"marker","typeRef":"ix://filament/native/Integer","multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true},"presence":"required"}]);
                 format!("{ORDER}/marker")
             }
             "unrelated" => format!("{CUSTOMER}/total"),

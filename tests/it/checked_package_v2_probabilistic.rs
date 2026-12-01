@@ -97,7 +97,7 @@ fn document_with(chain: usize) -> Value {
                 } else {
                     json!([])
                 };
-                json!({"identity": format!("ix://{PACKAGE}/{name}/{operation}"), "params": params})
+                json!({"identity": format!("ix://{PACKAGE}/{name}/{operation}"), "name": operation, "params": params})
             })
             .collect();
         document["types"]
@@ -1286,7 +1286,7 @@ fn add_selected_test_type(document: &mut Value, name: &str, operations: &[&str])
         .iter()
         .map(|operation| {
             json!({
-                "identity": format!("ix://{PACKAGE}/{name}/{operation}"),
+                "identity": format!("ix://{PACKAGE}/{name}/{operation}"), "name": operation,
                 "params": [],
             })
         })

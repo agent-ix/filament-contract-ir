@@ -949,7 +949,7 @@ fn tc_230_selected_model_operation_parameter_and_result_resolve_checked_unit() {
         "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true},
     });
     document["types"][0]["operations"] = json!([{
-        "identity": "ix://acme/owners/Point/advance",
+        "identity": "ix://acme/owners/Point/advance", "name": "advance",
         "params": [slot.clone()], "returns": slot,
     }]);
     refresh_identity(&mut package);
@@ -2290,7 +2290,8 @@ fn tc_228_operation_and_invariant_clause_owners_join_only_their_kind() {
     let operation = format!("{object}/op");
     let absent_operation = format!("{object}/absent");
     let field = format!("{object}/field");
-    document["types"][0]["operations"] = json!([{"identity": operation, "params": []}]);
+    document["types"][0]["operations"] =
+        json!([{"identity": operation, "name": "op", "params": []}]);
     document["types"][0]["fields"] = json!([{
         "identity": field, "name": "field", "typeRef": "ix://filament/native/Integer",
         "presence": "required", "nullable": false, "defaultKind": "none",
@@ -2361,7 +2362,8 @@ fn kernel_is_refused_on_invariant_and_precondition_clause_functions_only() {
     let (base, mut document) = model_package();
     let object = "ix://acme/owners/Point";
     let operation = format!("{object}/op");
-    document["types"][0]["operations"] = json!([{"identity": operation, "params": []}]);
+    document["types"][0]["operations"] =
+        json!([{"identity": operation, "name": "op", "params": []}]);
     for (declared, clause, admitted) in [
         (object, "invariant", false),
         (operation.as_str(), "precondition", false),

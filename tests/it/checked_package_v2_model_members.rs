@@ -188,7 +188,7 @@ fn domain_document(extra: Value) -> Value {
         "roles": [], "constraints": [], "extensions": [], "unknownPolicy": "reject",
         "supertypes": [], "fields": [],
         "operations": [{
-            "identity": "ix://acme/orders/Order/total",
+            "identity": "ix://acme/orders/Order/total", "name": "total",
             "params": [slot(None, "ix://filament/native/Integer")],
             "returns": slot(None, "ix://filament/native/Integer"),
         }],
