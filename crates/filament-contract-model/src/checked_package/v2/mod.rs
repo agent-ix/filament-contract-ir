@@ -1602,6 +1602,8 @@ pub struct CheckedPackageV2 {
     node_index: Arc<PositionIndex>,
     /// Graph-local wire IDs rebuilt as shared, document-independent keys.
     structural_keys: Vec<std::sync::Arc<CheckedNodeId>>,
+    /// Exact consuming roots and row ranges proved by complete admission.
+    use_location_roots: Option<Arc<use_locations::Retained>>,
     /// Model terminal declarations retained in structural node-key order.
     terminal_rows: Arc<Vec<TerminalRow>>,
     /// The admitted probabilistic claim nodes in structural node-key order.
@@ -2219,6 +2221,7 @@ impl CheckedPackageV2 {
             selected_documents,
             lowering_facts,
             structural_keys,
+            use_locations,
         } = validated;
         let site = |form| read_charge::Site::new(PackageReadStage::Retained, 0, form);
         let selections = &wire.lock.dependency_selections;
@@ -2339,6 +2342,11 @@ impl CheckedPackageV2 {
         let source_index = read_charge::new_arc(budget, package, source_index)?;
         let selected_documents = read_charge::new_arc(budget, package, selected_documents)?;
         let slot_view = read_charge::new_arc(budget, package, std::sync::OnceLock::new())?;
+        let use_location_roots = if use_locations.roots.is_empty() {
+            None
+        } else {
+            Some(read_charge::new_arc(budget, package, use_locations)?)
+        };
         let package = Self {
             admission_binding: None,
             wire,
@@ -2351,6 +2359,7 @@ impl CheckedPackageV2 {
             terminal_rows,
             probabilistic_claims,
             slot_view,
+            use_location_roots,
             source_index,
             lowering_facts,
             bytes: limits.bytes,
@@ -2785,6 +2794,7 @@ struct ValidatedPackage {
     selected_documents: Vec<Arc<quire_canonical::Document>>,
     lowering_facts: Vec<lower::LoweringNodeFacts>,
     structural_keys: Vec<std::sync::Arc<CheckedNodeId>>,
+    use_locations: use_locations::Retained,
 }
 
 struct ValidatedGraph<'w> {
@@ -2800,6 +2810,8 @@ struct ValidatedGraph<'w> {
     /// Whether the graph stage already ran the package-wide source-map check
     /// to success, so the package stage does not pay for it again.
     source_map_checked: bool,
+    /// Result of the one admitted declaration-set/own-node resolver, by row.
+    own_claim_rows: Vec<bool>,
 }
 
 struct ValidationArgs<'a> {
@@ -2849,6 +2861,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         declarations,
         lowering_facts,
         source_map_checked,
+        own_claim_rows,
     } = validate_graph(
         catalog,
         wire,
@@ -2913,7 +2926,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         evidence,
         &mut meter,
     )?;
-    if let Some(data) = wire.checked_term_data.as_ref() {
+    let use_locations = if let Some(data) = wire.checked_term_data.as_ref() {
         dispatch_projection::validate_checked_term_data(
             data,
             wire,
@@ -2921,13 +2934,16 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &terms,
             &models,
             &structural_keys,
+            &graph_index,
+            &own_claim_rows,
             &mut meter,
-        )?;
+        )?
     } else {
         require_probabilistic_sidecar(&kinds, &mut meter)?;
         body_locations::validate(wire, &kinds, &terms, &[], &mut meter)?;
-        use_locations::validate(wire, &kinds, &terms, &[], &structural_keys, &mut meter)?;
-    }
+        use_locations::validate(wire, &kinds, &terms, &[], &structural_keys,
+            &graph_index, &own_claim_rows, &mut meter)?
+    };
     models.charge_selected_owner_visits(&mut meter)?;
     Ok(ValidatedPackage {
         kinds,
@@ -2938,6 +2954,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         selected_documents: documents,
         lowering_facts,
         structural_keys,
+        use_locations,
     })
 }
 
@@ -4875,7 +4892,7 @@ fn validate_graph<'w>(
         meter,
     )?;
     claim_names::validate_refinement_names(&kinds, &terms, &graph.nodes, meter)?;
-    claim_names::validate(
+    let own_claim_rows = claim_names::validate(
         wire.claim_names.as_deref(),
         wire.temporal_clause_names.as_deref(),
         &graph.nodes,
@@ -5457,6 +5474,7 @@ fn validate_graph<'w>(
         declarations,
         lowering_facts,
         source_map_checked: source_map_checked.get(),
+        own_claim_rows,
     })
 }
 
@@ -6872,7 +6890,8 @@ mod tests {
                     closure_index: Default::default(),
                     catalog: crate::checked_package::v2::operation_catalog::owned_operation_catalog(
                     ),
-                    admission_binding: Default::default(),
+                    use_location_roots: None,
+            admission_binding: Default::default(),
                 }
                 .retain_original_admission();
                 let package_debug = format!("{package:?}");

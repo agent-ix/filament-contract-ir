@@ -505,6 +505,7 @@ mod tests {
             direct_dependencies: Vec::new(),
             closure_index: Default::default(),
             catalog: crate::checked_package::v2::operation_catalog::owned_operation_catalog(),
+            use_location_roots: None,
             admission_binding: Default::default(),
         }
         .retain_original_admission()

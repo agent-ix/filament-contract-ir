@@ -18,6 +18,7 @@ use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code, CheckedSourceRef,
 };
 use quire_canonical::{Encode, Error, Sink, Writer};
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 /// One declared name of a state-clause, refinement or claim declaration.
@@ -137,6 +138,7 @@ fn malformed(index: usize, at: Path<'_>, meter: &mut WorkMeter) -> ValidationFai
 }
 
 #[allow(clippy::too_many_arguments)]
+#[implements("FR-038-AC-662")]
 pub(super) fn validate(
     rows: Option<&[ClaimNameRow]>,
     temporal: Option<&[TemporalClauseName]>,
@@ -148,7 +150,7 @@ pub(super) fn validate(
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     meter: &mut WorkMeter,
-) -> Result<(), ValidationFailure> {
+) -> Result<Vec<bool>, ValidationFailure> {
     let all = rows.unwrap_or_default();
     let capacity = all.len();
     let mut seen: Vec<(&CheckedNodeId, &CheckedOccurrence)> = Vec::new();
@@ -446,8 +448,9 @@ pub(super) fn validate(
             }
         }
     }
-    own_nodes(all, &row_node, &row_declaration, &row_name, meter)?;
-    one_namespace(all, temporal.unwrap_or_default(), meter)
+    let own = own_nodes(all, &row_node, &row_declaration, &row_name, meter)?;
+    one_namespace(all, temporal.unwrap_or_default(), meter)?;
+    Ok(own)
 }
 
 /// The graph positions of the body wrappers (FR-402): the `temporal_clause`
@@ -516,15 +519,16 @@ fn declaration_key(row: &ClaimNameRow) -> DeclarationKey<'_> {
 /// declaration"). A name without one is ambiguous at its last row, naming its
 /// first and last rows. The rows are paid for once to build the node sets, once
 /// to group them by name, and each set element compared is one visit.
+#[implements("FR-038-AC-662")]
 fn own_nodes(
     rows: &[ClaimNameRow],
     row_node: &[usize],
     row_declaration: &[usize],
     row_name: &[usize],
     meter: &mut WorkMeter,
-) -> Result<(), ValidationFailure> {
+) -> Result<Vec<bool>, ValidationFailure> {
     if rows.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let count = rows.len();
     // (node, declaration) pairs, sorted: each node's set is a contiguous run.
@@ -548,6 +552,9 @@ fn own_nodes(
         &sets[start..end]
     };
     let mut nodes: Vec<usize> = stage_storage::vec(meter, &site(0, root()), count)?;
+    let mut own_rows = stage_storage::vec(meter, &site(0, root()), count)?;
+    stage_storage::work(meter, &site(0, root()), count as u64)?;
+    own_rows.resize(count, false);
     let mut at = 0;
     while at < grouped.len() {
         let name = grouped[at].0;
@@ -556,6 +563,7 @@ fn own_nodes(
         nodes.extend(grouped[at..end].iter().map(|(_, row)| row_node[*row]));
         nodes.sort_unstable();
         nodes.dedup();
+        let mut selected = nodes.first().copied();
         if nodes.len() > 1 {
             // The own node, if any, has the strictly smallest set.
             let smallest = nodes.iter().map(|node| set_of(*node).len()).min();
@@ -566,6 +574,7 @@ fn own_nodes(
                 (Some(own), None) => Some(*own),
                 _ => None,
             };
+            selected = own;
             let nested = match own {
                 Some(own) => {
                     let inner = set_of(own);
@@ -601,9 +610,13 @@ fn own_nodes(
                 ));
             }
         }
+        for (_, row) in &grouped[at..end] {
+            stage_storage::work(meter, &site(*row, root().index(*row)), 1)?;
+            own_rows[*row] = Some(row_node[*row]) == selected;
+        }
         at = end;
     }
-    Ok(())
+    Ok(own_rows)
 }
 
 /// Two refinement nodes of one package may not share a `name`

@@ -895,11 +895,22 @@ impl<'g> GraphIndex<'g> {
         id: &CheckedNodeId,
         meter: &mut WorkMeter,
     ) -> Result<Option<usize>, ValidationFailure> {
+        self.find_using(id, |left, right| meter.compare_ids(left, right))
+    }
+
+    /// Reuse the graph's paid ordered entries with the caller's comparison
+    /// accounting, without constructing another graph index.
+    #[implements("FR-038-AC-663")]
+    pub(super) fn find_using<E>(
+        &self,
+        id: &CheckedNodeId,
+        mut compare: impl FnMut(&CheckedNodeId, &CheckedNodeId) -> Result<Ordering, E>,
+    ) -> Result<Option<usize>, E> {
         let mut lower = 0;
         let mut upper = self.entries.len();
         while lower < upper {
             let middle = lower + (upper - lower) / 2;
-            match meter.compare_ids(self.entries[middle].0, id)? {
+            match compare(self.entries[middle].0, id)? {
                 Ordering::Less => lower = middle + 1,
                 Ordering::Greater => upper = middle,
                 Ordering::Equal => return Ok(Some(self.entries[middle].1)),
