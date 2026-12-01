@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 /// Wire identity and version selected by an artifact reference.
@@ -52,19 +53,47 @@ pub struct ArtifactRef {
 }
 
 /// Semantic projection of an artifact reference and its authored metadata.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(try_from = "SemanticRefWire")]
 pub struct SemanticRef {
     /// Complete source artifact reference.
-    pub artifact: ArtifactRef,
+    artifact: ArtifactRef,
     /// Language metadata.
-    pub language: Option<LanguageRef>,
+    language: Option<LanguageRef>,
     /// Semantic profile metadata.
     #[serde(rename = "semanticProfile")]
-    pub semantic_profile: Option<SemanticProfileRef>,
+    semantic_profile: Option<SemanticProfileRef>,
     /// Duplicate-free required feature set.
+    #[serde(rename = "requiredFeatures")]
     #[serde(deserialize_with = "deserialize_feature_set")]
-    pub required_features: BTreeSet<String>,
+    required_features: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SemanticRefWire {
+    artifact: ArtifactRef,
+    language: Option<LanguageRef>,
+    #[serde(rename = "semanticProfile")]
+    semantic_profile: Option<SemanticProfileRef>,
+    #[serde(
+        rename = "requiredFeatures",
+        deserialize_with = "deserialize_feature_set"
+    )]
+    required_features: BTreeSet<String>,
+}
+
+impl TryFrom<SemanticRefWire> for SemanticRef {
+    type Error = &'static str;
+
+    fn try_from(value: SemanticRefWire) -> Result<Self, Self::Error> {
+        Self::from_artifact(
+            value.artifact,
+            value.language,
+            value.semantic_profile,
+            value.required_features,
+        )
+    }
 }
 
 fn deserialize_feature_set<'de, D>(deserializer: D) -> Result<BTreeSet<String>, D::Error>
@@ -75,7 +104,9 @@ where
     let mut features = BTreeSet::new();
     for value in values {
         if value.is_empty() || !features.insert(value) {
-            return Err(serde::de::Error::custom("empty or duplicate required feature"));
+            return Err(serde::de::Error::custom(
+                "empty or duplicate required feature",
+            ));
         }
     }
     Ok(features)
@@ -83,13 +114,44 @@ where
 
 impl SemanticRef {
     /// Derive semantic metadata without loading or fetching the referenced artifact.
-    pub fn from_artifact(artifact: ArtifactRef, language: Option<LanguageRef>, semantic_profile: Option<SemanticProfileRef>, required_features: BTreeSet<String>) -> Result<Self, &'static str> {
+    #[implements("FR-494-AC-1", "FR-494-AC-2")]
+    pub fn from_artifact(
+        artifact: ArtifactRef,
+        language: Option<LanguageRef>,
+        semantic_profile: Option<SemanticProfileRef>,
+        required_features: BTreeSet<String>,
+    ) -> Result<Self, &'static str> {
         if semantic_profile.is_none() && (language.is_some() || !required_features.is_empty()) {
             return Err("null semantic profile requires null language and no required features");
         }
         if required_features.iter().any(String::is_empty) {
             return Err("required features must be nonempty");
         }
-        Ok(Self { artifact, language, semantic_profile, required_features })
+        Ok(Self {
+            artifact,
+            language,
+            semantic_profile,
+            required_features,
+        })
+    }
+
+    /// Return the complete source artifact reference.
+    pub fn artifact(&self) -> &ArtifactRef {
+        &self.artifact
+    }
+
+    /// Return the copied language metadata.
+    pub fn language(&self) -> Option<&LanguageRef> {
+        self.language.as_ref()
+    }
+
+    /// Return the copied semantic profile metadata.
+    pub fn semantic_profile(&self) -> Option<&SemanticProfileRef> {
+        self.semantic_profile.as_ref()
+    }
+
+    /// Return the duplicate-free required feature set.
+    pub fn required_features(&self) -> &BTreeSet<String> {
+        &self.required_features
     }
 }

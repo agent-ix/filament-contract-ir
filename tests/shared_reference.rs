@@ -12,7 +12,10 @@ fn artifact() -> ArtifactRef {
         kind: "source".into(),
         authority: "authority".into(),
         identity: "identity".into(),
-        wire: WireRef { identity: "json".into(), version: "1".into() },
+        wire: WireRef {
+            identity: "json".into(),
+            version: "1".into(),
+        },
     }
 }
 
@@ -21,7 +24,10 @@ fn artifact() -> ArtifactRef {
 fn artifact_reference_round_trips_closed_shape() {
     let reference = SharedReference::Artifact(artifact());
     let encoded = write_shared_reference(&reference).unwrap();
-    assert_eq!(read_shared_reference(&encoded, &BTreeSet::new()).unwrap(), reference);
+    assert_eq!(
+        read_shared_reference(&encoded, &BTreeSet::new()).unwrap(),
+        reference
+    );
 }
 
 #[test]
@@ -37,28 +43,53 @@ fn semantic_reference_enforces_null_profile_invariant() {
 fn semantic_reference_retains_whole_artifact() {
     let input = br#"{"wireVersion":"ix.shared-reference/2-draft","kind":"semantic","value":{"artifact":{"refVersion":"ix.artifact-ref/3-draft","kind":"source","authority":"a","identity":"i","wire":{"identity":"json","version":"1"}},"language":null,"semanticProfile":{"identity":"profile","version":"1"},"requiredFeatures":["f"]}}"#;
     let features = BTreeSet::from(["f".to_owned()]);
-    let SharedReference::Semantic(value) = read_shared_reference(input, &features).unwrap() else { panic!("semantic envelope") };
-    assert_eq!(value.artifact, artifact());
-    assert_eq!(value.required_features, features);
+    let SharedReference::Semantic(value) = read_shared_reference(input, &features).unwrap() else {
+        panic!("semantic envelope")
+    };
+    assert_eq!(value.artifact(), &artifact());
+    assert_eq!(value.required_features(), &features);
 }
 
 #[test]
 #[trace("FR-014-AC-1")]
 fn reader_rejects_duplicate_decoded_members_and_features() {
     let duplicate_key = br#"{"wireVersion":"ix.shared-reference/2-draft","kind":"artifact","value":{"refVersion":"ix.artifact-ref/3-draft","kind":"source","authority":"a","identity":"i","wire":{"identity":"json","version":"1"},"ident\u0069ty":"j"}}"#;
-    assert_eq!(read_shared_reference(duplicate_key, &BTreeSet::new()).unwrap_err().code, SharedReferenceErrorCode::InvalidWire);
+    assert_eq!(
+        read_shared_reference(duplicate_key, &BTreeSet::new())
+            .unwrap_err()
+            .code,
+        SharedReferenceErrorCode::InvalidWire
+    );
     let duplicate_feature = br#"{"wireVersion":"ix.shared-reference/2-draft","kind":"semantic","value":{"artifact":{"refVersion":"ix.artifact-ref/3-draft","kind":"source","authority":"a","identity":"i","wire":{"identity":"json","version":"1"}},"language":null,"semanticProfile":{"identity":"p","version":"1"},"requiredFeatures":["f","f"]}}"#;
-    assert_eq!(read_shared_reference(duplicate_feature, &BTreeSet::from(["f".to_owned()])).unwrap_err().code, SharedReferenceErrorCode::InvalidWire);
+    assert_eq!(
+        read_shared_reference(duplicate_feature, &BTreeSet::from(["f".to_owned()]))
+            .unwrap_err()
+            .code,
+        SharedReferenceErrorCode::InvalidWire
+    );
 }
 
 #[test]
 #[trace("FR-014-AC-1")]
 fn reader_distinguishes_versions_and_supported_features() {
-    let unknown_version = br#"{"wireVersion":"ix.shared-reference/9","kind":"artifact","value":{}}"#;
-    assert_eq!(read_shared_reference(unknown_version, &BTreeSet::new()).unwrap_err().code, SharedReferenceErrorCode::UnsupportedVersion);
+    let unknown_version =
+        br#"{"wireVersion":"ix.shared-reference/9","kind":"artifact","value":{}}"#;
+    assert_eq!(
+        read_shared_reference(unknown_version, &BTreeSet::new())
+            .unwrap_err()
+            .code,
+        SharedReferenceErrorCode::UnsupportedVersion
+    );
     let unsupported = br#"{"wireVersion":"ix.shared-reference/2-draft","kind":"semantic","value":{"artifact":{"refVersion":"ix.artifact-ref/3-draft","kind":"source","authority":"a","identity":"i","wire":{"identity":"json","version":"1"}},"language":null,"semanticProfile":{"identity":"p","version":"1"},"requiredFeatures":["f"]}}"#;
-    assert_eq!(read_shared_reference(unsupported, &BTreeSet::new()).unwrap_err().code, SharedReferenceErrorCode::UnsupportedFeature);
+    assert_eq!(
+        read_shared_reference(unsupported, &BTreeSet::new())
+            .unwrap_err()
+            .code,
+        SharedReferenceErrorCode::UnsupportedFeature
+    );
 }
 
 #[allow(dead_code)]
-fn semantic_type_is_owned_by_model(value: SemanticRef) -> SemanticRef { value }
+fn semantic_type_is_owned_by_model(value: SemanticRef) -> SemanticRef {
+    value
+}
