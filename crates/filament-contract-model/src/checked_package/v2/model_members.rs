@@ -6592,6 +6592,30 @@ fn operation_frame(
     }))
 }
 
+#[string_edge]
+fn valid_clause_language(language: &str) -> bool {
+    if matches!(language, "filament" | "ocl" | "sysml" | "fretish") {
+        return true;
+    }
+    let Some((namespace, name)) = language.split_once(':') else {
+        return false;
+    };
+    namespace
+        .bytes()
+        .next()
+        .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        && namespace.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'-')
+        })
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
 /// One object type or systems interface; every failure of the node is
 /// recorded in `defects`, and the declaration returned is meaningful only
 /// when there is none.
@@ -6654,8 +6678,16 @@ fn semantic_ir_object_type<'v>(
         defects,
         budget,
     )?;
-    for (index, clause) in clause_rows.iter().enumerate() {
-        if clause.get("language").and_then(View::as_str) == Some("quire") {
+    for (index, clause) in list(value, "clauses")
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+    {
+        if !clause
+            .get("language")
+            .and_then(View::as_str)
+            .is_some_and(valid_clause_language)
+        {
             defects.context(clause);
             defects.push(
                 Row::Meaning,

@@ -47,31 +47,46 @@ fn refusal(document: Value) -> SelectionRefusal {
 
 #[trace("FR-379-AC-5")]
 #[test]
-fn selected_old_clause_language_refuses_at_its_original_member() {
-    for mixed in [false, true] {
-        let mut owner = object_type(WIDGET, &[], vec![]);
-        owner["clauses"] = json!([
-            {"clauseId":"Old", "language":"quire", "text":"original body"}
-        ]);
-        if mixed {
-            owner["clauses"].as_array_mut().unwrap().push(json!({
-                "clauseId":"New", "language":"filament", "text":"new body"
-            }));
+fn selected_invalid_clause_languages_refuse_at_their_original_member() {
+    for language in [
+        "quire", "fsl", "Filament", "QUIRE", "", "unknown", "Acme:tla", "acme:", "a:b:c",
+    ] {
+        for mixed in [false, true] {
+            let mut owner = object_type(WIDGET, &[], vec![]);
+            owner["clauses"] = json!([
+                {"clauseId":"Old", "language":language, "text":"original body"}
+            ]);
+            let identity = format!("{WIDGET}/Old");
+            owner["clauses"][0]["identity"] = json!(identity);
+            owner["clauses"][0]["origin"] = source("clause.md");
+            if mixed {
+                owner["clauses"].as_array_mut().unwrap().push(json!({
+                    "clauseId":"New", "language":"filament", "text":"new body"
+                }));
+            }
+            let refused = refusal(document(vec![owner]));
+            assert_eq!(refused.refusal, ModelRefusal::malformed());
+            assert_eq!(
+                refused.declaration_identity.as_deref(),
+                Some(identity.as_str())
+            );
+            assert_eq!(
+                refused.declaration_origin,
+                Some(expected_source("clause.md"))
+            );
+            assert_eq!(
+                refused.document_pointer.as_ref().map(|path| path.as_str()),
+                Some("/types/0/clauses/0/language")
+            );
+            assert_eq!(
+                refused.declaration_path,
+                Some(SegPath::from_slice(&[
+                    Segment::Name("clauses"),
+                    Segment::Index(0),
+                    Segment::Name("language")
+                ]))
+            );
         }
-        let refused = refusal(document(vec![owner]));
-        assert_eq!(refused.refusal, ModelRefusal::malformed());
-        assert_eq!(
-            refused.document_pointer.as_ref().map(|path| path.as_str()),
-            Some("/types/0/clauses/0/language")
-        );
-        assert_eq!(
-            refused.declaration_path,
-            Some(SegPath::from_slice(&[
-                Segment::Name("clauses"),
-                Segment::Index(0),
-                Segment::Name("language")
-            ]))
-        );
     }
 }
 
