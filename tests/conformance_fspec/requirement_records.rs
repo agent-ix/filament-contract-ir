@@ -946,7 +946,9 @@ fn tc_488_a_thousand_requirement_records_share_a_thousand_guard_frames_with_line
             work <= work_limit,
             "reader work {work} exceeded {work_limit}"
         );
-        println!("shared frames: records={record_count}, work={work}/{work_limit}, storage={storage}");
+        println!(
+            "shared frames: records={record_count}, work={work}/{work_limit}, storage={storage}"
+        );
         storage
     };
 
