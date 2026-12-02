@@ -427,7 +427,12 @@ fn canonical_writer_preserves_optional_rows_without_changing_other_facts() {
         serde_json::from_value(wire["type_invariant_forms"][0].clone()).unwrap();
     let supplied = vec![row.clone(), row.clone()];
     let mut baseline = None;
-    for rows in [None, Some(&[][..]), Some(supplied.as_slice())] {
+    for rows in [
+        None,
+        Some(&[][..]),
+        Some(std::slice::from_ref(&row)),
+        Some(supplied.as_slice()),
+    ] {
         let bytes = encode_checked_package_v2_with_type_invariant_forms(
             package.name(),
             package.lock(),
@@ -455,6 +460,23 @@ fn canonical_writer_preserves_optional_rows_without_changing_other_facts() {
         )
         .unwrap();
         let mut encoded: Value = serde_json::from_slice(&bytes).unwrap();
+        if rows.is_some_and(|rows| rows.len() == 1) {
+            match CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence) {
+                CheckedPackageV2ReadResult::Admitted(readback) => {
+                    let mut ledger = NativeJoinBudget::unlimited();
+                    let cancel = Cancel::new();
+                    let borrowed = readback
+                        .type_invariant_forms_with_budget(&mut CheckedNativeTraversalBudget::new(
+                            &mut ledger,
+                            &cancel,
+                        ))
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(borrowed[0].row, &row);
+                }
+                other => panic!("typed writer output must read: {other:?}"),
+            }
+        }
         match rows {
             None => assert!(encoded.get("type_invariant_forms").is_none()),
             Some(rows) => assert_eq!(
@@ -469,6 +491,207 @@ fn canonical_writer_preserves_optional_rows_without_changing_other_facts() {
         match &baseline {
             None => baseline = Some(encoded),
             Some(expected) => assert_eq!(&encoded, expected),
+        }
+    }
+}
+
+#[trace("FR-379-AC-3")]
+#[test]
+fn changed_receiver_body_binding_and_applicability_cannot_be_admitted() {
+    use CheckedPackageRefusalCause as Cause;
+    use CheckedPackageRefusalCode as Code;
+    let (base, evidence) = fixture();
+    let self_pos = base["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|n| n["semantic_form"] == "parameter")
+        .unwrap();
+    let mut wrong_receiver = base.clone();
+    let mut parameter = base["semantic_graph"]["nodes"][self_pos].clone();
+    parameter["node_id"] = node_id("invariant/subtype-self");
+    parameter["semantic_type"] = base["type_invariant_forms"][0]["applies_to"][1].clone();
+    wrong_receiver["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(parameter);
+    wrong_receiver["type_invariant_forms"][0]["self_parameter"] = node_id("invariant/subtype-self");
+    settle(&mut wrong_receiver);
+    index_fixture_node_ids(&mut wrong_receiver);
+    refusal(
+        &wrong_receiver,
+        &evidence,
+        Code::InvalidModelBinding,
+        Some(Cause::MalformedDeclaration),
+        "/type_invariant_forms/0/self_parameter",
+    );
+
+    let mut binding = base.clone();
+    let mut other = base["semantic_graph"]["nodes"][self_pos].clone();
+    other["node_id"] = node_id("invariant/other");
+    other["body"]["members"][0]["value"]["value"] = json!("other");
+    binding["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(other);
+    let projection = binding["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|n| n["semantic_form"] == "query")
+        .unwrap();
+    projection["body"]["arguments"][0]["target"] = node_id("invariant/other");
+    settle(&mut binding);
+    index_fixture_node_ids(&mut binding);
+    refusal(
+        &binding,
+        &evidence,
+        Code::InvalidModelBinding,
+        Some(Cause::MalformedDeclaration),
+        "/type_invariant_forms/0/self_parameter",
+    );
+
+    for values in [
+        json!([
+            base["type_invariant_forms"][0]["applies_to"][1],
+            base["type_invariant_forms"][0]["applies_to"][0]
+        ]),
+        json!([node_id("missing-applicable")]),
+    ] {
+        let missing = values[0] == node_id("missing-applicable");
+        let mut wire = base.clone();
+        wire["type_invariant_forms"][0]["applies_to"] = values;
+        refusal(
+            &wire,
+            &evidence,
+            if missing {
+                Code::MissingDeclaration
+            } else {
+                Code::InvalidModelBinding
+            },
+            Some(if missing {
+                Cause::MissingName
+            } else {
+                Cause::MalformedDeclaration
+            }),
+            "/type_invariant_forms/0/applies_to",
+        );
+    }
+    let mut non_boolean = base.clone();
+    let amount = base["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["semantic_form"] == "query")
+        .unwrap()["node_id"]
+        .clone();
+    non_boolean["type_invariant_forms"][0]["body"] = amount;
+    refusal(
+        &non_boolean,
+        &evidence,
+        Code::IllTyped,
+        Some(Cause::OperatorIneligible),
+        "/type_invariant_forms/0/body",
+    );
+}
+
+#[trace("FR-379-AC-3")]
+#[test]
+fn row_order_coverage_and_an_earlier_ordinary_defect_keep_their_precedence() {
+    use CheckedPackageRefusalCode as Code;
+    let (base, _) = fixture();
+    let mut model = selected();
+    model["types"][0]["clauses"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"clauseId":"Positive","language":"quire","text":"self.amount >= 0"}));
+    let evidence = evidence_with_document(&base, IDENTITY, &model);
+    refusal(
+        &base,
+        &evidence,
+        Code::InvalidSemanticGraph,
+        None,
+        "/type_invariant_forms",
+    );
+    let mut wire = base.clone();
+    let mut second = wire["type_invariant_forms"][0].clone();
+    second["clause"] = json!("Positive");
+    wire["type_invariant_forms"]
+        .as_array_mut()
+        .unwrap()
+        .push(second);
+    let _ = admit(&wire, &evidence);
+    wire["type_invariant_forms"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    refusal(
+        &wire,
+        &evidence,
+        Code::InvalidSemanticGraph,
+        None,
+        "/type_invariant_forms/1",
+    );
+    let pos = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|n| n["semantic_form"] == "parameter")
+        .unwrap();
+    wire["semantic_graph"]["nodes"][pos]["body"]["members"][1]["value"]["value"] = json!("-1");
+    refusal(
+        &wire,
+        &evidence,
+        Code::InvalidSemanticGraph,
+        None,
+        &format!("/semantic_graph/nodes/{pos}/body"),
+    );
+}
+
+#[trace("FR-379-AC-4")]
+#[test]
+fn projection_exact_and_one_short_preserve_the_original_native_denial() {
+    let (wire, evidence) = fixture();
+    let package = admit(&wire, &evidence);
+    let cancel = Cancel::new();
+    let mut measured = NativeJoinBudget::unlimited();
+    let rows = package
+        .type_invariant_forms_with_budget(&mut CheckedNativeTraversalBudget::new(
+            &mut measured,
+            &cancel,
+        ))
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let used = measured.consumed();
+    for (work, storage, success) in [
+        (used.work, used.storage, true),
+        (used.work - 1, used.storage, false),
+        (used.work, used.storage - 1, false),
+    ] {
+        let mut ledger = NativeJoinBudget::new(work, storage);
+        let outcome = package.type_invariant_forms_with_budget(
+            &mut CheckedNativeTraversalBudget::new(&mut ledger, &cancel),
+        );
+        if success {
+            assert_eq!(outcome.unwrap().unwrap().len(), 1);
+            assert_eq!(ledger.consumed(), used);
+        } else {
+            let Err(CheckedReferenceTraversalError::Budget(
+                CheckedTraversalBudgetError::Exhausted {
+                    denied,
+                    paid,
+                    bound,
+                    locus,
+                },
+            )) = outcome
+            else {
+                panic!("original native exhaustion");
+            };
+            assert_eq!(ledger.first_unpaid(), Some(denied));
+            assert_eq!(ledger.consumed(), paid);
+            assert_eq!(ledger.first_unpaid_locus(), Some(locus));
+            assert_eq!(bound, if work < used.work { work } else { storage });
         }
     }
 }

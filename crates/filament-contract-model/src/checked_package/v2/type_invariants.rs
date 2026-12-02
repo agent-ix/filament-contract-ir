@@ -76,6 +76,7 @@ fn site(row: usize, path: Path<'static>) -> Site<'static> {
     )
 }
 
+#[implements("FR-379-AC-4")]
 fn work(
     meter: &mut WorkMeter,
     row: usize,
@@ -89,6 +90,7 @@ fn work(
     )
 }
 
+#[implements("FR-379-AC-3")]
 fn refuse(
     meter: &mut WorkMeter,
     row: usize,
@@ -107,6 +109,7 @@ fn refuse(
     )
 }
 
+#[implements("FR-379-AC-3")]
 fn missing(meter: &mut WorkMeter, row: usize, path: Path<'static>) -> ValidationFailure {
     refuse(
         meter,
@@ -117,6 +120,7 @@ fn missing(meter: &mut WorkMeter, row: usize, path: Path<'static>) -> Validation
     )
 }
 
+#[implements("FR-379-AC-3")]
 fn malformed(meter: &mut WorkMeter, row: usize, path: Path<'static>) -> ValidationFailure {
     refuse(
         meter,
@@ -229,6 +233,7 @@ fn invariant<E>(
     Ok(true)
 }
 
+#[implements("FR-379-AC-3")]
 fn parameter_binding(term: &CheckedTerm) -> Option<(&str, &str)> {
     let [name, level] = typed_aggregate(term)? else {
         return None;
@@ -242,6 +247,7 @@ fn parameter_binding(term: &CheckedTerm) -> Option<(&str, &str)> {
     Some((name.as_str()?, level.as_str()?))
 }
 
+#[implements("FR-379-AC-3")]
 fn eligible(kind: CheckedNodeKind) -> bool {
     matches!(
         kind,
@@ -401,6 +407,7 @@ pub(super) fn check_shape<Body>(
     Ok(())
 }
 
+#[implements("FR-379-AC-2")]
 fn model_owner<'a, Body, E>(
     wire: &'a CheckedPackageWireV2<Body>,
     position: usize,
