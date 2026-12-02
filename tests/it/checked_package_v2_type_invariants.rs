@@ -958,6 +958,10 @@ fn fold_and_case_locals_are_scoped_to_their_own_bodies() {
                 "arguments":arguments
             }),
         );
+        if is_fold {
+            expression["body"]["operation"]["member"] =
+                json!({"kind":"type_argument","declaration":node_id(&money)});
+        }
         expression["occurrences"][0]["role"] = json!("expression");
         nodes.push(expression);
         nodes
