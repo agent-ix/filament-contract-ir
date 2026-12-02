@@ -28,6 +28,13 @@ name = "monitor_plan_public"
 path = "tests/monitor_plan_public.rs"
 test = false
 
+# The original FSL witness export is supplied by reference in this explicit
+# producer lane, outside ordinary tests and without copying producer fixtures.
+[[test]]
+name = "consuming_use_producer"
+path = "tests/consuming_use_producer.rs"
+test = false
+
 [features]
 # Test-only deterministic allocation-failure injection for the output-mapping
 # pipeline. Outside the stable surface (FR-019); enabled only by the root
