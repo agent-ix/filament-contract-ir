@@ -1530,7 +1530,7 @@ mod comparison_funding_tests {
     }
 
     #[test]
-    #[trace("FR-038-AC-597", "FR-038-AC-663", "FR-038-AC-669", "FR-358-AC-12")]
+    #[trace("FR-038-AC-597", "FR-038-AC-663", "FR-038-AC-669")]
     fn graph_index_merges_long_native_ordered_runs_with_linear_funded_work() {
         fn build(len: usize, work: u64) -> Result<(u64, u64), ValidationFailure> {
             let ids: Vec<_> = (0..len)
