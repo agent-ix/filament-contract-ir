@@ -28,6 +28,14 @@ pub(super) trait Charge {
     type Error;
     fn work(&mut self, at: CheckedUseLocationLocus, amount: u64) -> Result<(), Self::Error>;
     fn storage(&mut self, at: CheckedUseLocationLocus, bytes: usize) -> Result<(), Self::Error>;
+    // Additive original-owner clients distinguish initialized LEN from the
+    // historical reader's original reservation policy.
+    fn store(&mut self, _: CheckedUseLocationLocus, _: usize, _: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn clear(&mut self, _: CheckedUseLocationLocus, _: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 pub(super) fn count(value: usize) -> u64 {
@@ -767,7 +775,7 @@ pub(super) fn roots<'a, C: Charge>(
 pub(super) fn sort_indices<C: Charge>(
     len: usize,
     cost: &mut C,
-    mut compare: impl FnMut(usize, usize, &mut C) -> Result<Ordering, C::Error>,
+    compare: impl FnMut(usize, usize, &mut C) -> Result<Ordering, C::Error>,
 ) -> Result<Vec<usize>, C::Error> {
     let at = CheckedUseLocationLocus::Root;
     cost.work(at, count(len))?;
@@ -776,10 +784,25 @@ pub(super) fn sort_indices<C: Charge>(
         len.saturating_mul(std::mem::size_of::<usize>())
             .saturating_mul(2),
     )?;
-    let mut order: Vec<_> = (0..len).collect();
-    let mut buffer = Vec::with_capacity(len);
+    let order: Vec<_> = (0..len).collect();
+    let buffer = Vec::with_capacity(len);
+    sort_prepared_indices(order, buffer, cost, compare)
+}
+
+/// The existing merge owner over caller-prepared scalar buffers. Historical
+/// admission and funded SDK preparation share every ordering step.
+#[implements("FR-038-AC-666", "FR-038-AC-669")]
+pub(super) fn sort_prepared_indices<C: Charge>(
+    mut order: Vec<usize>,
+    mut buffer: Vec<usize>,
+    cost: &mut C,
+    mut compare: impl FnMut(usize, usize, &mut C) -> Result<Ordering, C::Error>,
+) -> Result<Vec<usize>, C::Error> {
+    let at = CheckedUseLocationLocus::Root;
+    let len = order.len();
     let mut width = 1;
     while width < len {
+        cost.clear(at, buffer.len())?;
         buffer.clear();
         for base in (0..len).step_by(width.saturating_mul(2)) {
             let mid = base.saturating_add(width).min(len);
@@ -792,9 +815,11 @@ pub(super) fn sort_indices<C: Charge>(
                     || (left < mid
                         && compare(order[left], order[right], cost)? != Ordering::Greater)
                 {
+                    cost.store(at, 1, std::mem::size_of::<usize>())?;
                     buffer.push(order[left]);
                     left += 1;
                 } else {
+                    cost.store(at, 1, std::mem::size_of::<usize>())?;
                     buffer.push(order[right]);
                     right += 1;
                 }

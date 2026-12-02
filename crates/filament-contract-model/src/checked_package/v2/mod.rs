@@ -66,6 +66,8 @@ mod native_join_storage;
 mod natural;
 mod node_index;
 mod node_lookup;
+mod node_order;
+pub use node_order::{with_checked_node_order, CheckedNodeOrderIndex, CheckedNodeOrderRank};
 mod probabilistic;
 mod probabilistic_claim_read;
 mod probabilistic_join;

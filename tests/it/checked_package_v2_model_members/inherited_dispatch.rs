@@ -222,10 +222,10 @@ fn direct_and_inherited_operations_retain_complete_producer_rows() {
             document["types"][1]["operations"] = json!([]);
         }
         let package = family_package(&document, context);
-        // The fixture's canonical writer adds its current consuming-use
-        // associations after settling operand rows. Compare the complete
-        // sidecar actually supplied to the reader, including those rows.
-        let wire: Value = serde_json::from_slice(&canonical(&package)).unwrap();
+        // The fixture's indexed writer adds current consuming-use facts
+        // while settling identities. Compare the complete sidecar actually
+        // supplied to the reader, including those rows.
+        let wire: Value = serde_json::from_slice(&indexed_bytes(&package)).unwrap();
         let evidence = evidence_with_document(&package, IDENTITY, &document);
         let result = read(&package, &evidence);
         let CheckedPackageV2ReadResult::Admitted(admitted) = result else {

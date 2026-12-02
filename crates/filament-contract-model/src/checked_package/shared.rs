@@ -1373,7 +1373,6 @@ struct NodeIdComparisonFrame<'a> {
     left: &'a [CheckedNodePathSegment],
     right: &'a [CheckedNodePathSegment],
     ordinals: (u64, u64),
-    projections: (NodeComparisonProjection<'a>, NodeComparisonProjection<'a>),
 }
 
 /// Borrowed top-level interpretation already used by wire/foreign lookups.
@@ -1517,7 +1516,7 @@ impl<'a> CheckedNodeIdOrder<'a> {
         right_key: &'a CheckedNodeId,
         charge: &mut dyn FnMut(NodeComparisonEvent) -> Result<(), E>,
         fallible: bool,
-        mut projections: (NodeComparisonProjection<'a>, NodeComparisonProjection<'a>),
+        projections: (NodeComparisonProjection<'a>, NodeComparisonProjection<'a>),
     ) -> Result<std::cmp::Ordering, NodeComparisonFailure<E>> {
         use std::cmp::Ordering;
         let mut paid = |event| charge(event).map_err(NodeComparisonFailure::Caller);
@@ -1559,15 +1558,22 @@ impl<'a> CheckedNodeIdOrder<'a> {
                     let Some(frame) = frames.pop() else {
                         return Ok(Ordering::Equal);
                     };
-                    (left, right, ordinals, projections) =
-                        (frame.left, frame.right, frame.ordinals, frame.projections);
+                    (left, right, ordinals) = (frame.left, frame.right, frame.ordinals);
                 }
                 (None, Some(_)) => return Ok(Ordering::Less),
                 (Some(_), None) => return Ok(Ordering::Greater),
                 (Some((head_left, rest_left)), Some((head_right, rest_right))) => {
                     (left, right) = (rest_left, rest_right);
-                    let projected_left = projected_segment(head_left, projections.0, &mut paid)?;
-                    let projected_right = projected_segment(head_right, projections.1, &mut paid)?;
+                    let active = if frames.is_empty() {
+                        projections
+                    } else {
+                        (
+                            NodeComparisonProjection::Direct,
+                            NodeComparisonProjection::Direct,
+                        )
+                    };
+                    let projected_left = projected_segment(head_left, active.0, &mut paid)?;
+                    let projected_right = projected_segment(head_right, active.1, &mut paid)?;
                     let original_left = head_left;
                     let original_right = head_right;
                     let head_left = projected_left.as_ref().unwrap_or(original_left);
@@ -1671,12 +1677,7 @@ impl<'a> CheckedNodeIdOrder<'a> {
                                         left,
                                         right,
                                         ordinals,
-                                        projections,
                                     });
-                                    projections = (
-                                        NodeComparisonProjection::Direct,
-                                        NodeComparisonProjection::Direct,
-                                    );
                                     (left, right) = (a.path.as_slice(), b.path.as_slice());
                                     ordinals = (a.ordinal, b.ordinal);
                                 }

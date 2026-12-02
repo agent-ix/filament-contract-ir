@@ -468,6 +468,7 @@ fn source_type_identity(node: &str) -> Option<(&str, &str)> {
     node.strip_prefix("ix://")?.rsplit_once('/')
 }
 
+#[implements("FR-038-AC-391", "FR-038-AC-617")]
 fn validate_probabilistic_claims<Body>(
     data: &CheckedTermDataV2,
     wire: &CheckedPackageWireV2<Body>,
@@ -500,7 +501,9 @@ fn validate_probabilistic_claims<Body>(
     let mut previous = None;
     for (row_index, claim) in claims.iter().enumerate() {
         let row = root.index(row_index);
-        stage_storage::work(meter, &data_site(row_index, row), 1)?;
+        super::observe_allocation_class("probabilistic_claim_row", || {
+            stage_storage::work(meter, &data_site(row_index, row), 1)
+        })?;
         if repeated == Some(row_index) {
             return Err(conflicting(meter, row_index, row));
         }

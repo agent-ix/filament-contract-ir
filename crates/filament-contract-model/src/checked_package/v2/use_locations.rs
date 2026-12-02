@@ -17,7 +17,7 @@ use super::{
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedSourceMapEntry, CheckedSourceRegion};
-use ix_trace_rs::implements;
+use ix_trace_rs::{implements, string_edge};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
@@ -215,9 +215,7 @@ fn shape(
                 CheckedKeyOrdinal::Safe(value) => *value <= MAX_SAFE,
                 CheckedKeyOrdinal::BeyondSafe(text) => {
                     stage_storage::work(meter, &data_site(index, at), walk::count(text.len()))?;
-                    (text.len() > 16 || (text.len() == 16 && text.as_ref() > "9007199254740991"))
-                        && !text.starts_with('0')
-                        && text.bytes().all(|b| b.is_ascii_digit())
+                    intake_beyond_safe_ordinal(text)
                 }
             };
             if !valid {
@@ -226,6 +224,16 @@ fn shape(
         }
     }
     Ok(())
+}
+
+/// Intake only the received decimal ordinal spelling; graph and source joins
+/// remain outside this marker. The caller pays the complete text inspection.
+#[string_edge]
+#[implements("FR-038-AC-656")]
+fn intake_beyond_safe_ordinal(text: &str) -> bool {
+    (text.len() > 16 || (text.len() == 16 && text > "9007199254740991"))
+        && !text.starts_with('0')
+        && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Apply the independent captured delta after prepaying all inspection/copy work.
