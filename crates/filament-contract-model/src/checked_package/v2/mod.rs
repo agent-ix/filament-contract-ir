@@ -5111,10 +5111,10 @@ fn validate_graph<'w>(
         &terms,
         &index,
         &owners,
-        &wire.lock.profile_selections,
         dependencies,
         &guarantee_composition::CompositionSources {
             entries: &name_sources,
+            profile_selections: &wire.lock.profile_selections,
             generic: &generic_source_map,
         },
         meter,

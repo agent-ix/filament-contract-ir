@@ -439,6 +439,7 @@ fn malformed(at: Path<'static>, locus: &CheckedNodeId, meter: &mut WorkMeter) ->
 /// indexed entries and the package-wide check that must refuse first.
 pub(super) struct CompositionSources<'a, 'g> {
     pub(super) entries: &'a super::declaration_region::SourceEntries<'a>,
+    pub(super) profile_selections: &'a [CheckedSelection],
     pub(super) generic: &'g dyn Fn(&mut WorkMeter) -> Result<(), ValidationFailure>,
 }
 
@@ -451,7 +452,6 @@ pub(super) fn validate<Body: super::model_members::EmptyAggregateBody>(
     terms: &[Option<CheckedTerm>],
     index: &super::graph_storage::GraphIndex<'_>,
     owners: &ModelOwners<'_>,
-    profile_selections: &[CheckedSelection],
     dependencies: &SuppliedDependencies<'_>,
     sources: &CompositionSources<'_, '_>,
     meter: &mut WorkMeter,
@@ -480,7 +480,7 @@ pub(super) fn validate<Body: super::model_members::EmptyAggregateBody>(
         check_composition(
             &site,
             &graph,
-            profile_selections,
+            sources.profile_selections,
             dependencies,
             sources,
             &mut generic_checked,
@@ -816,7 +816,7 @@ fn check_composition_profile<Body>(
         PackageReadStage::Graph,
         site.position,
         "composition_profile",
-        at.clone(),
+        at,
     );
     let mut matches = 0_usize;
     for selection in profile_selections {
