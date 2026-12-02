@@ -2661,6 +2661,18 @@ mod tests {
         let integer_type = scalar_id("integer");
         let text_type_key = std::sync::Arc::new(text_type.clone());
         let integer_type_key = std::sync::Arc::new(integer_type.clone());
+        let key_value = CheckedNodeId {
+            package: "fixture".into(),
+            path: vec![CheckedNodePathSegment::Name("key-value".into())],
+            ordinal: 0,
+        };
+        let payload_value = CheckedNodeId {
+            package: "fixture".into(),
+            path: vec![CheckedNodePathSegment::Name("payload-value".into())],
+            ordinal: 0,
+        };
+        let key_value_key = std::sync::Arc::new(key_value.clone());
+        let payload_value_key = std::sync::Arc::new(payload_value.clone());
         let map_type = CheckedNodeId {
             package: "fixture".into(),
             path: vec![
@@ -2678,6 +2690,17 @@ mod tests {
                 CheckedNodePathSegment::Name("value".into()),
                 CheckedNodePathSegment::Name("map_value".into()),
                 CheckedNodePathSegment::Node(map_type_key.clone()),
+            ],
+            ordinal: 0,
+        };
+        let ref_map_value = CheckedNodeId {
+            package: "fixture".into(),
+            path: vec![
+                CheckedNodePathSegment::Name("value".into()),
+                CheckedNodePathSegment::Name("map_value".into()),
+                CheckedNodePathSegment::Node(map_type_key.clone()),
+                CheckedNodePathSegment::Node(key_value_key.clone()),
+                CheckedNodePathSegment::Node(payload_value_key.clone()),
             ],
             ordinal: 0,
         };
@@ -2730,26 +2753,61 @@ mod tests {
                 {"term":"literal","type":integer_type,"value_kind":"integer","value":"1"}
             ]}
         ]});
-        let make_map_node = |body: &Value| CheckedSemanticNodeV2 {
-            node_id: map_value.clone(),
-            schema_version: "filament.checked-semantic-graph/v2".into(),
-            node_tag: "value".into(),
-            semantic_form: "map_value".into(),
-            semantic_type: map_type.clone(),
-            dependencies: Vec::new(),
-            occurrences: Vec::new(),
-            recursion_group: None,
-            declaration: None,
-            owner: None,
-            owner_model: None,
-            check_mode: None,
-            body: super::super::CheckedJson::from_serializable(body).expect("map value body"),
+        let ref_map_body = json!({"term":"aggregate","members":[
+            {"term":"aggregate","members":[
+                {"term":"reference","target":key_value},
+                {"term":"reference","target":payload_value}
+            ]}
+        ]});
+        let make_map_node = |node_id: &CheckedNodeId,
+                             body: &Value,
+                             dependencies: Vec<CheckedNodeId>| {
+            CheckedSemanticNodeV2 {
+                node_id: node_id.clone(),
+                schema_version: "filament.checked-semantic-graph/v2".into(),
+                node_tag: "value".into(),
+                semantic_form: "map_value".into(),
+                semantic_type: map_type.clone(),
+                dependencies,
+                occurrences: Vec::new(),
+                recursion_group: None,
+                declaration: None,
+                owner: None,
+                owner_model: None,
+                check_mode: None,
+                body: super::super::CheckedJson::from_serializable(body).expect("map value body"),
+            }
         };
         let mut nodes = vec![
             scalar(text_type.clone(), "text"),
             scalar(integer_type.clone(), "integer"),
+            {
+                let mut node = scalar(key_value.clone(), "literal");
+                node.node_tag = "value".into();
+                node.semantic_type = text_type.clone();
+                node.body = super::super::CheckedJson::from_serializable(
+                    &json!({"term":"literal","type":text_type,"value_kind":"text","value":"k"}),
+                )
+                .expect("key value body");
+                node
+            },
+            {
+                let mut node = scalar(payload_value.clone(), "literal");
+                node.node_tag = "value".into();
+                node.semantic_type = integer_type.clone();
+                node.body = super::super::CheckedJson::from_serializable(
+                    &json!({"term":"literal","type":integer_type,"value_kind":"integer","value":"1"}),
+                )
+                .expect("payload value body");
+                node
+            },
             map_type_node,
-            make_map_node(&map_body),
+            make_map_node(&map_value, &map_body, Vec::new()),
+            make_map_node(
+                &ref_map_value,
+                &ref_map_body,
+                vec![key_value.clone(), payload_value.clone()],
+            ),
         ];
         nodes.sort_by(|left, right| left.node_id.cmp(&right.node_id));
         let kinds: Vec<_> = nodes
@@ -2764,7 +2822,12 @@ mod tests {
             .collect();
         let terms: Vec<_> = nodes
             .iter()
-            .map(|node| Some(CheckedTerm::decode_admitted(&node.body.to_value()).expect("term")))
+            .map(|node| {
+                Some(
+                    CheckedTerm::decode_admitted(&node.body.to_value())
+                        .unwrap_or_else(|error| panic!("term for {:?}: {error:?}", node.node_id)),
+                )
+            })
             .collect();
         let keys: Vec<_> = nodes
             .iter()
@@ -2775,6 +2838,10 @@ mod tests {
                     integer_type_key.clone()
                 } else if node.node_id == map_type {
                     map_type_key.clone()
+                } else if node.node_id == key_value {
+                    key_value_key.clone()
+                } else if node.node_id == payload_value {
+                    payload_value_key.clone()
                 } else {
                     std::sync::Arc::new(node.node_id.clone())
                 }
@@ -2812,6 +2879,33 @@ mod tests {
                 .expect("dependency rank")
                 .1
         });
+        let ref_map_position = nodes
+            .iter()
+            .position(|node| node.node_id == ref_map_value)
+            .expect("reference map value node");
+        let dependency_ranks: Vec<_> = nodes[ref_map_position]
+            .dependencies
+            .iter()
+            .map(|dependency| {
+                let position = nodes
+                    .iter()
+                    .position(|node| node.node_id == *dependency)
+                    .expect("dependency node");
+                (
+                    dependency.clone(),
+                    order.rank(&keys[position]).expect("dependency rank"),
+                )
+            })
+            .collect();
+        nodes[ref_map_position]
+            .dependencies
+            .sort_by_key(|dependency| {
+                dependency_ranks
+                    .iter()
+                    .find(|(id, _)| id == dependency)
+                    .expect("dependency rank")
+                    .1
+            });
         let index: GraphIndex<'_> = nodes
             .iter()
             .enumerate()
@@ -2835,7 +2929,11 @@ mod tests {
             .iter()
             .position(|node| node.node_id == map_value)
             .expect("map node");
-        empty[map_position] = make_map_node(&json!({"term":"aggregate","members":[]}));
+        empty[map_position] = make_map_node(
+            &map_value,
+            &json!({"term":"aggregate","members":[]}),
+            Vec::new(),
+        );
         let empty_terms: Vec<_> = empty
             .iter()
             .map(|node| Some(CheckedTerm::decode_admitted(&node.body.to_value()).expect("term")))
@@ -2857,7 +2955,7 @@ mod tests {
             .iter()
             .position(|node| node.node_id == map_value)
             .expect("map node");
-        invalid[position] = make_map_node(&wrong);
+        invalid[position] = make_map_node(&map_value, &wrong, Vec::new());
         let invalid_terms: Vec<_> = invalid
             .iter()
             .map(|node| Some(CheckedTerm::decode_admitted(&node.body.to_value()).expect("term")))
@@ -2870,6 +2968,30 @@ mod tests {
         assert_eq!(
             refusal.code,
             CheckedPackageRefusalCode::InvalidSemanticGraph
+        );
+
+        let mut wrong_dependencies = nodes.clone();
+        let ref_position = wrong_dependencies
+            .iter()
+            .position(|node| node.node_id == ref_map_value)
+            .expect("reference map node");
+        wrong_dependencies[ref_position].dependencies.pop();
+        let Err(ValidationFailure::Refused(refusal)) =
+            validate(&wrong_dependencies, &kinds, &terms, &index, &keys)
+        else {
+            panic!("incomplete referenced-target dependencies were admitted");
+        };
+        assert_eq!(
+            refusal.code,
+            CheckedPackageRefusalCode::InvalidSemanticGraph
+        );
+        assert_eq!(
+            refusal.loci[0]
+                .path
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref(),
+            Some(format!("/semantic_graph/nodes/{ref_position}/dependencies").as_str())
         );
     }
 
