@@ -806,7 +806,10 @@ pub(super) fn sort_prepared_values<T: Copy, C: Charge>(
 ) -> Result<Vec<T>, C::Error> {
     let at = CheckedUseLocationLocus::Root;
     let len = order.len();
-    while len > 1 {
+    if len < 2 {
+        return Ok(order);
+    }
+    loop {
         let mut mid = ordered_run_end(&mut order, 0, cost, &mut compare)?;
         if mid == len {
             return Ok(order);
@@ -845,7 +848,6 @@ pub(super) fn sort_prepared_values<T: Copy, C: Charge>(
             return Ok(order);
         }
     }
-    Ok(order)
 }
 
 /// Prepare an ascending run, reversing only a fully funded strict descent.
