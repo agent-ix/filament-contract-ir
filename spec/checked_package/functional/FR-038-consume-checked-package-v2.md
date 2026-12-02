@@ -6063,6 +6063,63 @@ to the funded caller, without reproducing a walk or retrocharging its result.
 Existing work-limited factory signatures and captured row/path semantics remain
 available.
 
+### Original-caller typed traversal admission
+
+The additive funded SDK reads SHALL use one `CheckedTraversalBudget` interface.
+A `CheckedTraversalCharge` SHALL distinguish work, ownership storage and an
+original allocation reservation. Ownership storage SHALL report a
+`CheckedTraversalFootprint` with separate `logical_units` under FR-358 and
+`owned_bytes`: fixed owner-defined container/entry overhead plus the lengths of
+buffers actually owned or being stored. `owned_bytes` SHALL NOT be inferred
+from allocator capacity or resident memory. Allocation reservations SHALL carry
+the original owner's requested bytes separately; they SHALL NOT be relabeled
+as either ownership measure. Every event SHALL carry a non-owning input locus.
+The caller adapter SHALL fund its applicable measure from its original meter,
+retain its original first denial/cancellation, and return its original typed
+error unchanged. A native convenience adapter SHALL use the original native
+logical counters and Cancel without resetting or constructing an allowance.
+No SDK read SHALL estimate or retrocharge a completed traversal.
+
+The funded body cursor SHALL use these owner events through its sole body-walk
+implementation. A native work-limited cursor retains its legacy boundary; it
+is not a substitute for caller-funded ownership accounting.
+
+`with_checked_node_order` SHALL provide a transient, sealed borrowed-ID order
+index for one preparation callback. Its branded rank keys SHALL use precisely
+`CheckedNodeId::Ord` order/equality with allocation-free scalar comparison;
+they SHALL NOT escape the callback or become namespace, node or emission
+identities. Index construction and arbitrary lookup SHALL use the original
+identity comparison owner, whose work, actual frame ownership and original
+pre-growth reservation events occur before the corresponding operation. The
+index SHALL accept duplicate IDs and give equal IDs equal ranks; a nonmember
+lookup SHALL return None. Input-position rank reads SHALL reuse the paid index.
+No graph or identity normalization SHALL be duplicated or reindexed.
+
+The funded reference-target visitor SHALL reuse the original iterative typed
+term traversal, preserving reference-only semantics and exact order for every
+closed specialized body. It SHALL inspect skipped operands under work admission
+and fund its actual pending entries before storage/growth; it SHALL neither
+materialize an uncharged targets Vec nor recurse through nested terms. Literal
+type IDs, operation-member IDs and dependency references remain outside this
+reference-only view. The visitor SHALL propagate the original caller error and
+only expose its successfully paid callback prefix.
+
+The funded literal read SHALL preserve `CheckedLiteralRead` and native owned
+integers, rational parts and decimal coefficient/scale. It SHALL use the Exact
+owner's reserved parsing through original reservation events, with the existing
+IR-owned arithmetic-work bounds and cancellation boundary; it SHALL NOT decode
+numbers again in a consumer or format native numbers for reparsing. Decimal
+text buffers and copied bytes SHALL be admitted before creation. Text remains
+borrowed. An original caller denial is distinct from a physical owner-allocation
+failure and malformed directly decoded literals retain their existing result.
+
+Funded/borrowed model-field projection SHALL retain the actual admitted
+DECLARING node evidence, effective field order, member types and hierarchy
+refusals of the existing object/record getters. It SHALL use the retained owner
+indexes under original caller admission. It SHALL not infer declaring owners
+from a prepared consumer model, clone an uncharged complete field Vec, or copy
+names/member-type payloads without original owner admission.
+
 For each nonempty `protocol_locations` or `body_locations` array, the reader
 builds one sorted node-position index, one source-map occurrence index and one
 node-occurrence index. The node index is shared with the body walk. It charges
@@ -7606,6 +7663,12 @@ the minimum the read uses.
 
 
 | FR-038-AC-665 | The caller-funded body cursor lends the same exact admitted rows/paths as the existing work-limited cursor on deep and shared/repeated bodies, through both a caller's original charging interface and the native adapter's preconsumed NativeJoinBudget/Cancel. Exact work/storage bounds complete; one-short work or storage refuses before the unpaid operation/view, preserving the original bound, denied amount, locus and paid prefix, including setup failures. Wide BeyondSafe ordinal payload copies are charged before copying. Cancellation retains its original cause and paid prefix; failure is fused, dropping/restarting retains cumulative charges, and no fresh allowance or partial cursor/view appears. | Test (TC-491; FR-358-AC-2, AC-3) |
+
+| FR-038-AC-666 | The sealed funded native-order index preserves original ID order/equality on flat, deep/shared, mixed-segment and duplicate inputs and graph permutations; scalar input-rank comparison allocates nothing. Unknown queries return None, exact/one-short work/storage and denied original comparison growth retain actual paid prefix and original caller error, and branded ranks cannot escape or mix indexes. | Test (FR-358-AC-2, AC-3) |
+| FR-038-AC-667 | The funded reference-target visitor matches existing reference-only ordering for ordinary terms and every specialized body, including binder, nominal, operation-anchor, extension and refinement terms. Deep/shared and skipped-operand controls prove iterative traversal and ownership admission before actual growth; denied work/storage/cancellation preserves original caller failure and its paid prefix without a fabricated targets result. | Test (FR-358-AC-2, AC-3) |
+| FR-038-AC-668 | The funded literal read returns the same native scalar data as the existing literal reader, including large integer/rational parts, signed decimal coefficient/scale, borrowed text and malformed-input outcomes. Original work, owned-buffer and Exact limb-block denials occur before their operations and retain original error/paid prefix, including zero/exact/one-short/cancellation; callers can move native results without to_string/reparse. | Test (FR-358-AC-2, AC-3) |
+| FR-038-AC-669 | One original-caller hook serves body, ordering, reference, literal and field SDK reads. Events independently preserve native logical units, owner-defined fixed overhead plus actual owned buffer LEN bytes, and original reservation requests. No capacity-to-retained conversion, substituted/reset allowance, counter refund, retrocharge or failure relabeling occurs. Native and external adapters return their actual first denial/cancellation. | Test (FR-358-AC-2, AC-3; FSL FR-255 Behavior14) |
+| FR-038-AC-670 | Funded/borrowed object and record field projection preserves exact effective field order, names/member types and actual declaring-node evidence on inherited/redefined fields, including unrelated same-named owners. Unknown/wrong-kind/ambiguous/missing-owner outcomes remain exact; original work/storage/cancellation stops before corresponding lookup/copy/store without publishing a partial field view or guessing owner metadata. | Test (FR-358-AC-2, AC-3) |
 
 FR-038-AC-66 is retired and its ID is not reused (ADR-0056). It required that every
 application of operator class `case`, `temporal_formula` or `temporal_fairness` be
