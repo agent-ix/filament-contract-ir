@@ -2023,10 +2023,14 @@ fn resolve_source_frames(value: &Value) -> Result<(Value, ContractFrameKeys), Va
     }
     // Compare shallow interned descriptors: a long chain of source keys must
     // not compare every deep prefix again during duplicate detection.
-    let order = super::StructuralOrder::build_unmetered(&[&source_keys])
+    let ranks = super::node_index::unmetered_structural_ranks(&[&source_keys])
         .ok_or_else(|| malformed(table_at.clone(), CheckedPackageRefusalCause::InvalidValue))?;
     let mut seen = BTreeSet::new();
-    for (position, token) in source_keys.iter().map(|key| order.token(key)).enumerate() {
+    for (position, token) in source_keys
+        .iter()
+        .map(|key| ranks.rank_index(key))
+        .enumerate()
+    {
         if !seen.insert(token) {
             return Err(malformed(
                 table_at.clone().index(position),
@@ -2897,16 +2901,17 @@ impl ContractPackageWireV1 {
             |at| malformed(at, CheckedPackageRefusalCause::InvalidValue),
             &mut super::native_join_budget::NativeJoinBudget::unlimited(),
         )?;
-        let order =
-            super::StructuralOrder::build_unmetered(&[&structural_keys]).ok_or_else(|| {
+        let ranks = super::node_index::unmetered_structural_ranks(&[&structural_keys]).ok_or_else(
+            || {
                 malformed(
                     JsonPointer::root().key("semantic_graph").key("nodes"),
                     CheckedPackageRefusalCause::InvalidValue,
                 )
-            })?;
+            },
+        )?;
         let structural_tokens = structural_keys
             .iter()
-            .map(|key| order.token(key))
+            .map(|key| ranks.rank_index(key))
             .collect::<Vec<_>>();
         let mut seen = BTreeSet::new();
         let mut edges = 0_u64;

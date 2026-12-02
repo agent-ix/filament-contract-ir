@@ -19,330 +19,173 @@ use crate::checked_package::shared::{
     push_index, push_key, CheckedPackageRefusal, CheckedPackageRefusalCode,
     CheckedPackageRefusalLocation, JsonPointer,
 };
+use filament_exact::{NodeRankTable, RankError, RankRequest, RankReservation};
 use ix_trace_rs::implements;
 use quire_canonical::{Document, Items, Members, Node, NodeRef};
 use std::sync::Arc;
 
-/// The sentinel of a pointer-table slot whose key has no entry yet.
-const NO_ENTRY: usize = usize::MAX;
-
-struct OrderEntry<'k> {
-    key: &'k super::CheckedNodeId,
-    parent: Option<usize>,
-    left: Option<usize>,
-    right: Option<usize>,
-    size: usize,
-    priority: u64,
+/// One reservation of a structural rank build, presented before it is made.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum StructuralRankRequest {
+    /// A reservation of the shared rank table's `kind` list, with the full
+    /// size of the block the list grows to.
+    Table {
+        /// The rank-table list the reservation grows.
+        kind: RankReservation,
+        /// The full size in bytes of the list's new block.
+        block: usize,
+    },
+    /// The listed-operand check's flags, one byte per distinct identity.
+    Listed {
+        /// The size in bytes of the flag block.
+        block: usize,
+    },
 }
 
-/// The structural order of the resolved keys of one or more graphs, in
-/// `CheckedNodeId::cmp` order, built once and charged once.
-///
-/// Equal keys, whichever document built them, share one entry, so an entry is
-/// an equality token; the entries' positions in the order are dense ranks. A
-/// key is found by its `Arc`'s address in a sorted pointer table and an
-/// arbitrary resolved ID by descending the order, so no lookup allocates. The
-/// order is a balanced tree whose entries enter children before parents, so a
-/// parent's comparison reads the positions of its operands and never walks a
-/// shared operand spine, whatever the depth.
-///
-/// Every table is charged to the budget's read storage before it is made: the
-/// pointer table (`16` bytes a key), the entries, the worklist and the rank
-/// table. Implements: FR-038 "Budget-charged strict read", stage `NodeIndex`.
-pub(in crate::checked_package) struct StructuralOrder<'k> {
-    entries: Vec<OrderEntry<'k>>,
-    /// Key addresses in ascending order, with the entry of each.
-    pointers: Vec<(*const super::CheckedNodeId, usize)>,
-    root: Option<usize>,
-    random: u64,
-    /// The position of each entry in the order.
-    positions: Vec<usize>,
+impl StructuralRankRequest {
+    /// The full size in bytes of the block the request makes.
+    pub(super) fn block(self) -> usize {
+        match self {
+            Self::Table { block, .. } | Self::Listed { block } => block,
+        }
+    }
 }
 
-impl<'k> StructuralOrder<'k> {
-    /// Orders every key of `lists`, and every operand reachable from them,
-    /// charging at the node-index stage's table index 0. `None` when an
-    /// operand is not itself one of the listed keys.
-    pub(super) fn build(
-        lists: &[&'k [Arc<super::CheckedNodeId>]],
-        budget: &mut NativeJoinBudget,
-        site: Site,
-    ) -> Result<Option<Self>, ValidationFailure> {
-        let total = lists.iter().map(|list| list.len()).sum();
-        let mut pointers: Vec<(*const super::CheckedNodeId, usize)> =
-            read_charge::with_capacity(budget, site, total)?;
-        for list in lists {
-            pointers.extend(list.iter().map(|key| (Arc::as_ptr(key), NO_ENTRY)));
+/// The bytes each list of one rank-table build or probe holds. A list grows
+/// by the additional bytes the table requests, so its new block is what it
+/// held plus that request.
+#[derive(Default)]
+struct HeldBlocks {
+    entries: usize,
+    addresses: usize,
+    worklist: usize,
+}
+
+impl HeldBlocks {
+    fn held(&mut self, kind: RankReservation) -> &mut usize {
+        match kind {
+            RankReservation::Entries => &mut self.entries,
+            RankReservation::Addresses => &mut self.addresses,
+            RankReservation::Worklist => &mut self.worklist,
         }
-        pointers.sort_unstable_by_key(|(pointer, _)| *pointer);
-        pointers.dedup_by_key(|(pointer, _)| *pointer);
-        let entries = read_charge::with_capacity(budget, site, pointers.len())?;
-        let mut order = Self {
-            entries,
-            pointers,
-            root: None,
-            random: 0x9e37_79b9_7f4a_7c15,
-            positions: Vec::new(),
-        };
-        let mut pending: Vec<(&'k super::CheckedNodeId, bool)> = Vec::new();
-        for root in lists.iter().flat_map(|list| list.iter()) {
-            read_charge::push(budget, site, &mut pending, (root.as_ref(), false))?;
-            while let Some((key, finish)) = pending.pop() {
-                let Some(slot) = order.slot(std::ptr::from_ref(key)) else {
-                    return Ok(None);
-                };
-                if order.pointers[slot].1 != NO_ENTRY {
-                    continue;
-                }
-                if finish {
-                    let Some(entry) = order.insert(key) else {
-                        return Ok(None);
-                    };
-                    order.pointers[slot].1 = entry;
-                } else {
-                    read_charge::push(budget, site, &mut pending, (key, true))?;
-                    for segment in key.path.iter().rev() {
-                        if let CheckedNodePathSegment::Node(child) = segment {
-                            read_charge::push(budget, site, &mut pending, (child.as_ref(), false))?;
-                        }
-                    }
-                }
-            }
-        }
-        order.positions = read_charge::filled(budget, site, order.entries.len(), 0usize)?;
-        let mut stack: Vec<usize> = Vec::new();
-        let (mut at, mut next) = (order.root, 0usize);
-        while at.is_some() || !stack.is_empty() {
-            while let Some(current) = at {
-                read_charge::push(budget, site, &mut stack, current)?;
-                at = order.entries[current].left;
-            }
-            let Some(current) = stack.pop() else { break };
-            order.positions[current] = next;
-            next += 1;
-            at = order.entries[current].right;
-        }
-        Ok(Some(order))
     }
 
-    /// [`Self::build`] under a budget that charges nothing, for readers that
-    /// hold no caller budget.
-    pub(in crate::checked_package) fn build_unmetered(
-        lists: &[&'k [Arc<super::CheckedNodeId>]],
-    ) -> Option<Self> {
-        let mut budget = NativeJoinBudget::unlimited();
-        let site = Site::new(PackageReadStage::NodeIndex, 0, "node_index");
-        Self::build(lists, &mut budget, site).ok().flatten()
-    }
-
-    /// The equality token of a key built into the order: keys that are equal
-    /// share one, in whichever document they were built.
-    pub(super) fn token(&self, key: &Arc<super::CheckedNodeId>) -> Option<usize> {
-        let slot = self.slot(Arc::as_ptr(key))?;
-        Some(self.pointers[slot].1).filter(|entry| *entry != NO_ENTRY)
-    }
-
-    /// The dense rank of a key built into the order, in `CheckedNodeId::cmp`
-    /// order: equal keys share a rank.
-    pub(in crate::checked_package) fn rank(
-        &self,
-        key: &Arc<super::CheckedNodeId>,
-    ) -> Option<usize> {
-        self.positions.get(self.token(key)?).copied()
-    }
-
-    #[allow(dead_code)] // Consumed by the graph validators' import index.
-    /// The token of a resolved ID equal to a key of the order, found without
-    /// allocating, or `None` when no key equals it or an operand of it is not
-    /// a key of the order.
-    pub(super) fn find(&self, id: &super::CheckedNodeId) -> Option<usize> {
-        let mut at = self.root;
-        while let Some(current) = at {
-            at = match self.compare(id, self.entries[current].key)? {
-                std::cmp::Ordering::Equal => return Some(current),
-                std::cmp::Ordering::Less => self.entries[current].left,
-                std::cmp::Ordering::Greater => self.entries[current].right,
-            };
+    /// The request as the full block its list grows to.
+    fn request(&mut self, request: RankRequest) -> StructuralRankRequest {
+        let held = self.held(request.kind);
+        *held = held.saturating_add(request.bytes);
+        StructuralRankRequest::Table {
+            kind: request.kind,
+            block: *held,
         }
-        None
     }
+}
 
-    fn slot(&self, address: *const super::CheckedNodeId) -> Option<usize> {
-        self.pointers
-            .binary_search_by_key(&address, |(pointer, _)| *pointer)
-            .ok()
+/// The structural ranks of every key of `lists` and every operand reachable
+/// from them, in `CheckedNodeId::cmp` order, from filament-exact's shared
+/// rank table: equal keys, whichever document built them, share one rank.
+///
+/// The address index and entry list are reserved for every listed key up
+/// front, so `policy` then sees only worklist growth and, last, the
+/// listed-operand flags, each with the full block size before it is made.
+/// `Ok(None)` when an operand is not itself a listed key: when the reachable
+/// nodes outnumber the listed keys (the table would grow past its up-front
+/// lists, and that request is not presented) or an operand equals no listed
+/// key.
+#[implements("FR-038-AC-673")]
+pub(super) fn structural_ranks<'k, E>(
+    lists: &[&'k [Arc<CheckedNodeId>]],
+    policy: &mut impl FnMut(StructuralRankRequest) -> Result<(), E>,
+) -> Result<Option<NodeRankTable<'k, CheckedNodeId>>, RankError<E>> {
+    let listed = lists.iter().map(|list| list.len()).sum();
+    let mut blocks = HeldBlocks::default();
+    // `None`: the table would grow past the listed keys.
+    let built = NodeRankTable::build(
+        lists
+            .iter()
+            .copied()
+            .flat_map(|list| list.iter().map(|key| &**key)),
+        listed,
+        &mut |request: RankRequest| {
+            let past_listed =
+                request.kind != RankReservation::Worklist && *blocks.held(request.kind) > 0;
+            if past_listed {
+                return Err(None);
+            }
+            policy(blocks.request(request)).map_err(Some)
+        },
+    );
+    let table = match built {
+        Ok(table) => table,
+        Err(RankError::Policy(None)) => return Ok(None),
+        Err(RankError::Policy(Some(refusal))) => return Err(RankError::Policy(refusal)),
+        Err(RankError::Allocation { requested }) => {
+            return Err(RankError::Allocation { requested })
+        }
+        Err(RankError::Capacity { requested }) => return Err(RankError::Capacity { requested }),
+    };
+    let block = table.len();
+    policy(StructuralRankRequest::Listed { block }).map_err(RankError::Policy)?;
+    let mut flags: Vec<bool> = Vec::new();
+    flags
+        .try_reserve_exact(block)
+        .map_err(|_| RankError::Allocation { requested: block })?;
+    flags.resize(block, false);
+    for key in lists.iter().copied().flatten() {
+        if let Some(flag) = table.rank_index(key).and_then(|rank| flags.get_mut(rank)) {
+            *flag = true;
+        }
     }
+    Ok(flags.iter().all(|listed| *listed).then_some(table))
+}
 
-    fn entry_of(&self, operand: &Arc<super::CheckedNodeId>) -> Option<usize> {
-        let slot = self.slot(Arc::as_ptr(operand))?;
-        Some(self.pointers[slot].1).filter(|entry| *entry != NO_ENTRY)
-    }
+/// [`structural_ranks`] charged to `budget`'s read storage at `site`.
+#[implements("FR-038-AC-673")]
+pub(super) fn charged_structural_ranks<'k>(
+    lists: &[&'k [Arc<CheckedNodeId>]],
+    budget: &mut NativeJoinBudget,
+    site: Site,
+) -> Result<Option<NodeRankTable<'k, CheckedNodeId>>, ValidationFailure> {
+    let built = structural_ranks(lists, &mut |request| {
+        read_charge::charge(budget, site, request.block() as u128)
+    });
+    built.map_err(|error| rank_failure(error, budget))
+}
 
-    fn size(&self, index: Option<usize>) -> usize {
-        index.map_or(0, |at| self.entries[at].size)
-    }
+/// [`structural_ranks`] with every request admitted, for readers that hold
+/// no caller budget.
+pub(in crate::checked_package) fn unmetered_structural_ranks<'k>(
+    lists: &[&'k [Arc<CheckedNodeId>]],
+) -> Option<NodeRankTable<'k, CheckedNodeId>> {
+    structural_ranks(lists, &mut |_| Ok::<(), std::convert::Infallible>(()))
+        .ok()
+        .flatten()
+}
 
-    fn position(&self, mut at: usize) -> usize {
-        let mut position = self.size(self.entries[at].left);
-        while let Some(parent) = self.entries[at].parent {
-            if self.entries[parent].right == Some(at) {
-                position += self.size(self.entries[parent].left) + 1;
-            }
-            at = parent;
-        }
-        position
-    }
+/// The rank of the identity of `ranks` equal to `id`, which need not share a
+/// listed key's storage: its nodes outside the table are ranked as a probe,
+/// each request presented to `policy` with its full block size first.
+#[implements("FR-038-AC-673")]
+pub(super) fn probe_rank<E>(
+    ranks: &NodeRankTable<'_, CheckedNodeId>,
+    id: &CheckedNodeId,
+    policy: &mut impl FnMut(StructuralRankRequest) -> Result<(), E>,
+) -> Result<Option<usize>, RankError<E>> {
+    let mut blocks = HeldBlocks::default();
+    ranks.rank_probe_index(id, &mut |request| policy(blocks.request(request)))
+}
 
-    /// `CheckedNodeId::cmp`, reading operand order from the tree. `None` when
-    /// an operand of either ID is not in the order yet.
-    fn compare(
-        &self,
-        left: &super::CheckedNodeId,
-        right: &super::CheckedNodeId,
-    ) -> Option<std::cmp::Ordering> {
-        use std::cmp::Ordering;
-        let package = left.package.cmp(&right.package);
-        if package != Ordering::Equal {
-            return Some(package);
+/// A rank-table failure as the read's outcome: the budget's own denial, or
+/// for a native allocation failure the budget's denial record.
+pub(super) fn rank_failure(
+    error: RankError<ValidationFailure>,
+    budget: &NativeJoinBudget,
+) -> ValidationFailure {
+    match error {
+        RankError::Policy(failure) => failure,
+        RankError::Allocation { .. } | RankError::Capacity { .. } => {
+            super::budgeted_read::denial(budget)
         }
-        for (a, b) in left.path.iter().zip(&right.path) {
-            let order = match (a, b) {
-                (CheckedNodePathSegment::Name(a), CheckedNodePathSegment::Name(b)) => a.cmp(b),
-                (CheckedNodePathSegment::Index(a), CheckedNodePathSegment::Index(b))
-                | (CheckedNodePathSegment::Operand(a), CheckedNodePathSegment::Operand(b)) => {
-                    a.cmp(b)
-                }
-                (CheckedNodePathSegment::Node(a), CheckedNodePathSegment::Node(b)) => {
-                    let (a, b) = (self.entry_of(a)?, self.entry_of(b)?);
-                    self.position(a).cmp(&self.position(b))
-                }
-                (CheckedNodePathSegment::Name(_), _) => Ordering::Less,
-                (_, CheckedNodePathSegment::Name(_)) => Ordering::Greater,
-                (CheckedNodePathSegment::Index(_), _) => Ordering::Less,
-                (CheckedNodePathSegment::Operand(_), CheckedNodePathSegment::Index(_)) => {
-                    Ordering::Greater
-                }
-                (CheckedNodePathSegment::Operand(_), _) => Ordering::Less,
-                (
-                    CheckedNodePathSegment::Dependency {
-                        package: a,
-                        node: x,
-                    },
-                    CheckedNodePathSegment::Dependency {
-                        package: b,
-                        node: y,
-                    },
-                ) => a.cmp(b).then(x.cmp(y)),
-                (CheckedNodePathSegment::Dependency { .. }, CheckedNodePathSegment::Node(_)) => {
-                    Ordering::Less
-                }
-                (CheckedNodePathSegment::Dependency { .. }, _) => Ordering::Greater,
-                (CheckedNodePathSegment::Node(_), _) => Ordering::Greater,
-            };
-            if order != Ordering::Equal {
-                return Some(order);
-            }
-        }
-        Some(
-            left.path
-                .len()
-                .cmp(&right.path.len())
-                .then_with(|| left.ordinal.cmp(&right.ordinal)),
-        )
-    }
-
-    fn rotate_up(&mut self, child: usize) {
-        let Some(parent) = self.entries[child].parent else {
-            return;
-        };
-        let grand = self.entries[parent].parent;
-        if self.entries[parent].left == Some(child) {
-            let moved = self.entries[child].right;
-            self.entries[parent].left = moved;
-            if let Some(moved) = moved {
-                self.entries[moved].parent = Some(parent);
-            }
-            self.entries[child].right = Some(parent);
-        } else {
-            let moved = self.entries[child].left;
-            self.entries[parent].right = moved;
-            if let Some(moved) = moved {
-                self.entries[moved].parent = Some(parent);
-            }
-            self.entries[child].left = Some(parent);
-        }
-        self.entries[parent].parent = Some(child);
-        self.entries[child].parent = grand;
-        if let Some(grand) = grand {
-            if self.entries[grand].left == Some(parent) {
-                self.entries[grand].left = Some(child);
-            } else {
-                self.entries[grand].right = Some(child);
-            }
-        } else {
-            self.root = Some(child);
-        }
-        self.entries[parent].size =
-            1 + self.size(self.entries[parent].left) + self.size(self.entries[parent].right);
-        self.entries[child].size =
-            1 + self.size(self.entries[child].left) + self.size(self.entries[child].right);
-    }
-
-    /// Enters `key`, or returns the entry of the key equal to it. `None` when
-    /// an operand has no entry yet.
-    fn insert(&mut self, key: &'k super::CheckedNodeId) -> Option<usize> {
-        use std::cmp::Ordering;
-        let mut parent = None;
-        let mut at = self.root;
-        let mut side = Ordering::Equal;
-        while let Some(current) = at {
-            side = self.compare(key, self.entries[current].key)?;
-            if side == Ordering::Equal {
-                return Some(current);
-            }
-            parent = Some(current);
-            at = if side == Ordering::Less {
-                self.entries[current].left
-            } else {
-                self.entries[current].right
-            };
-        }
-        // The priority is for tree balance only; it never identifies a
-        // package, file or tool, and it does not affect structural order.
-        self.random = self
-            .random
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        let index = self.entries.len();
-        self.entries.push(OrderEntry {
-            key,
-            parent,
-            left: None,
-            right: None,
-            size: 1,
-            priority: self.random,
-        });
-        if let Some(parent) = parent {
-            if side == Ordering::Less {
-                self.entries[parent].left = Some(index);
-            } else {
-                self.entries[parent].right = Some(index);
-            }
-            let mut ancestor = Some(parent);
-            while let Some(current) = ancestor {
-                self.entries[current].size += 1;
-                ancestor = self.entries[current].parent;
-            }
-        } else {
-            self.root = Some(index);
-        }
-        while let Some(parent) = self.entries[index].parent {
-            if self.entries[index].priority <= self.entries[parent].priority {
-                break;
-            }
-            self.rotate_up(index);
-        }
-        Some(index)
     }
 }
 
@@ -1902,12 +1745,17 @@ pub(super) fn restore_slots(id: &mut super::CheckedNodeId, row: &[CheckedOperand
 
 #[cfg(test)]
 mod tests {
-    use super::{contains_inline_node_path, malformed_at, StructuralOrder};
+    use super::{
+        charged_structural_ranks, contains_inline_node_path, malformed_at, probe_rank,
+        structural_ranks, unmetered_structural_ranks, StructuralRankRequest,
+    };
     use crate::checked_package::v2::native_join_budget::{
         NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
     };
     use crate::checked_package::v2::read_charge::Site;
+    use crate::checked_package::v2::structural_order_oracle::{OracleTable, StructuralOrder};
     use crate::checked_package::v2::{CheckedNodeId, CheckedNodePathSegment};
+    use filament_exact::RankReservation;
     use ix_trace_rs::trace;
     use quire_canonical::Node;
     use std::sync::Arc;
@@ -1938,67 +1786,71 @@ mod tests {
         Site::new(PackageReadStage::NodeIndex, 0, "node_index")
     }
 
-    /// The order ranks keys as `CheckedNodeId::cmp` does, gives equal keys of
-    /// two documents one token, and finds a resolved ID without allocating.
-    ///
-    /// Trace: TC-472, FR-038-AC-500.
+    /// The ranks order keys as `CheckedNodeId::cmp` does, give equal keys of
+    /// two documents one rank, and rank an independently built ID as a probe.
     #[test]
-    fn structural_order_ranks_like_cmp_and_shares_tokens_across_documents() {
+    #[trace("TC-472", "FR-038-AC-673")]
+    fn structural_ranks_rank_like_cmp_and_share_ranks_across_documents() {
         let first = chain(3000, 1);
         let second = chain(3000, 1);
         let other = chain(3000, 2);
-        let order = StructuralOrder::build_unmetered(&[&first, &second, &other])
+        let ranks = unmetered_structural_ranks(&[&first, &second, &other])
             .expect("every operand is a listed key");
         for (a, b) in first.iter().zip(&second) {
             assert!(!Arc::ptr_eq(a, b));
-            assert_eq!(order.token(a), order.token(b));
-            assert_eq!(order.rank(a), order.rank(b));
+            assert_eq!(ranks.rank_index(a), ranks.rank_index(b));
         }
         for left in first.iter().step_by(97) {
             for right in other.iter().step_by(211) {
                 assert_eq!(
                     left.as_ref().cmp(right.as_ref()),
-                    order.rank(left).cmp(&order.rank(right))
+                    ranks.rank_index(left).cmp(&ranks.rank_index(right))
                 );
             }
         }
         // The two tops differ only in ordinal, deep below the equal spine.
         let (top, rival) = (first.last().unwrap(), other.last().unwrap());
-        assert_eq!(top.cmp(rival), order.rank(top).cmp(&order.rank(rival)));
-        assert_ne!(order.token(top), order.token(rival));
+        assert_eq!(
+            top.cmp(rival),
+            ranks.rank_index(top).cmp(&ranks.rank_index(rival))
+        );
+        assert_ne!(ranks.rank_index(top), ranks.rank_index(rival));
+        let accept = &mut |_| Ok::<(), ()>(());
         let copy = CheckedNodeId::clone(&second[10]);
-        assert_eq!(order.find(&copy), order.token(&first[10]));
+        assert_eq!(
+            probe_rank(&ranks, &copy, accept),
+            Ok(ranks.rank_index(&first[10]))
+        );
         let absent = CheckedNodeId {
             package: "q".into(),
             path: vec![CheckedNodePathSegment::Name("n".into())],
             ordinal: 0,
         };
-        assert_eq!(order.find(&absent), None);
+        assert_eq!(probe_rank(&ranks, &absent, accept), Ok(None));
     }
 
-    /// The order's tables are charged exactly: the measured requirement
-    /// admits and one byte below is denied at the node-index locus.
-    ///
-    /// Trace: TC-472, FR-038-AC-500, FR-358-AC-13.
+    /// The ranks' tables are charged exactly: the measured requirement admits
+    /// and one byte below is denied at the calling locus.
     #[test]
-    fn structural_order_is_charged_to_the_byte_at_the_node_index_locus() {
+    #[trace("TC-472", "FR-038-AC-673")]
+    fn structural_ranks_are_charged_to_the_byte_at_the_calling_locus() {
         let keys = chain(200, 0);
         let mut measure = NativeJoinBudget::unlimited();
         assert!(
-            StructuralOrder::build(&[&keys], &mut measure, node_index_site())
+            charged_structural_ranks(&[&keys], &mut measure, node_index_site())
                 .expect("charged")
                 .is_some()
         );
         let required = measure.read_storage_consumed();
         let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
         assert!(
-            StructuralOrder::build(&[&keys], &mut exact, node_index_site())
+            charged_structural_ranks(&[&keys], &mut exact, node_index_site())
                 .expect("exact allowance admits")
                 .is_some()
         );
         assert_eq!(exact.read_storage_consumed(), required);
         let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required - 1);
-        assert!(StructuralOrder::build(&[&keys], &mut short, node_index_site()).is_err());
+        assert!(charged_structural_ranks(&[&keys], &mut short, node_index_site()).is_err());
         assert_eq!(
             short.first_unpaid_locus(),
             Some(NativeJoinLocus {
@@ -2006,6 +1858,150 @@ mod tests {
                 form: "node_index",
             })
         );
+    }
+
+    /// A deep chain, the same chain built again, keys sharing its operands,
+    /// flat keys of every leaf segment kind, and a second list repeating some
+    /// keys of the first.
+    fn parity_corpus() -> (Vec<Arc<CheckedNodeId>>, Vec<Arc<CheckedNodeId>>) {
+        let mut keys = chain(64, 3);
+        keys.extend(chain(32, 0));
+        let spine = keys[..64].to_vec();
+        for (at, operand) in spine.iter().enumerate().step_by(5) {
+            for ordinal in 0..2 {
+                keys.push(key("shared", Some(operand), ordinal + at as u64));
+            }
+        }
+        for number in 0..8_u64 {
+            for segment in [
+                CheckedNodePathSegment::Index(number),
+                CheckedNodePathSegment::Operand(number),
+                CheckedNodePathSegment::Dependency {
+                    package: "dep".into(),
+                    node: number,
+                },
+            ] {
+                keys.push(Arc::new(CheckedNodeId {
+                    package: "p".into(),
+                    path: vec![CheckedNodePathSegment::Name("flat".into()), segment],
+                    ordinal: 0,
+                }));
+            }
+        }
+        let repeated = keys.iter().step_by(9).cloned().collect();
+        (keys, repeated)
+    }
+
+    /// The old order's table for a rank-table request kind.
+    fn oracle_table(request: StructuralRankRequest) -> OracleTable {
+        match request {
+            StructuralRankRequest::Table { kind, .. } => match kind {
+                RankReservation::Addresses => OracleTable::Pointers,
+                RankReservation::Entries => OracleTable::Entries,
+                RankReservation::Worklist => OracleTable::Worklist,
+            },
+            StructuralRankRequest::Listed { .. } => OracleTable::Positions,
+        }
+    }
+
+    /// Cumulative-charge parity with the per-graph structural order the
+    /// reader used before: the same ranks, the same calling site, a request
+    /// kind sequence that is a subsequence of the old one, a total at most
+    /// the old one, and at every read-storage limit from zero to the larger
+    /// total a first denial at the first request whose cumulative charge
+    /// exceeds the limit.
+    #[test]
+    #[trace("TC-472", "FR-038-AC-673")]
+    fn structural_ranks_keep_charge_sites_and_first_denial() {
+        let (keys, repeated) = parity_corpus();
+        let lists: [&[Arc<CheckedNodeId>]; 2] = [&keys, &repeated];
+        let site = Site::new(PackageReadStage::Graph, 7, "graph_ranks");
+        let mut kernel: Vec<(OracleTable, usize)> = Vec::new();
+        let ranks = structural_ranks(&lists, &mut |request| {
+            kernel.push((oracle_table(request), request.block()));
+            Ok::<(), ()>(())
+        })
+        .expect("admitted")
+        .expect("every operand is listed");
+        let mut oracle: Vec<(OracleTable, usize)> = Vec::new();
+        let order = StructuralOrder::build(&lists, &mut |table, bytes| {
+            oracle.push((table, bytes));
+            Ok(())
+        })
+        .expect("admitted")
+        .expect("every operand is listed");
+        for key in keys.iter().chain(&repeated) {
+            assert_eq!(ranks.rank_index(key), order.rank(key));
+        }
+        let mut rest = oracle.iter().map(|(table, _)| *table);
+        for (table, _) in &kernel {
+            assert!(
+                rest.any(|old| old == *table),
+                "{table:?} out of the old order's sequence: {kernel:?} against {oracle:?}"
+            );
+        }
+        let total = |requests: &[(OracleTable, usize)]| -> u64 {
+            requests.iter().map(|(_, bytes)| *bytes as u64).sum()
+        };
+        let (kernel_total, oracle_total) = (total(&kernel), total(&oracle));
+        assert!(
+            kernel_total <= oracle_total,
+            "ranks charge {kernel_total} bytes, the old order {oracle_total}"
+        );
+        let mut prefix = Vec::with_capacity(kernel.len());
+        let mut sum = 0_u64;
+        for (_, bytes) in &kernel {
+            sum += *bytes as u64;
+            prefix.push(sum);
+        }
+        for limit in 0..=oracle_total.max(kernel_total) {
+            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let built = charged_structural_ranks(&lists, &mut budget, site);
+            match prefix.iter().position(|cumulative| *cumulative > limit) {
+                None => {
+                    assert!(matches!(built, Ok(Some(_))), "limit {limit} admits");
+                    assert_eq!(budget.read_storage_consumed(), kernel_total);
+                }
+                Some(first) => {
+                    assert!(built.is_err(), "limit {limit} refuses");
+                    assert_eq!(budget.first_unpaid_locus(), Some(site.locus()));
+                    assert_eq!(
+                        budget.first_unpaid_resource().map(|(_, amount)| amount),
+                        Some(kernel[first].1 as u128),
+                        "limit {limit}: the first overrun is request {first}"
+                    );
+                    let paid = first.checked_sub(1).map_or(0, |before| prefix[before]);
+                    assert_eq!(budget.read_storage_consumed(), paid);
+                }
+            }
+        }
+    }
+
+    /// An operand that is not a listed key gives no ranks, whether the
+    /// reachable nodes outnumber the listed keys or repeated keys leave room.
+    #[test]
+    #[trace("TC-472", "FR-038-AC-673")]
+    fn an_unlisted_operand_gives_no_structural_ranks() {
+        let keys = chain(6, 0);
+        let top = &keys[5..];
+        assert!(StructuralOrder::build_unmetered(&[top]).is_none());
+        assert!(unmetered_structural_ranks(&[top]).is_none());
+        // Three listed handles of one key leave room for its one operand.
+        let pair = chain(2, 0);
+        let repeated = [
+            Arc::clone(&pair[1]),
+            Arc::clone(&pair[1]),
+            Arc::clone(&pair[1]),
+        ];
+        let lists: [&[Arc<CheckedNodeId>]; 1] = [&repeated];
+        assert!(StructuralOrder::build_unmetered(&lists).is_none());
+        assert!(unmetered_structural_ranks(&lists).is_none());
+        let mut budget = NativeJoinBudget::unlimited();
+        assert!(matches!(
+            charged_structural_ranks(&lists, &mut budget, node_index_site()),
+            Ok(None)
+        ));
+        assert!(unmetered_structural_ranks(&[&keys]).is_some());
     }
 
     fn pointer_document() -> quire_canonical::Document {

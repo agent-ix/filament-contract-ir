@@ -238,16 +238,43 @@ impl<'b> WorkMeter<'b> {
         });
     }
 
-    /// The structural order of every key of `lists`, charged to the caller's
+    /// The structural ranks of every key of `lists`, charged to the caller's
     /// budget at the site now charged (or unmetered under a meter with its
     /// own limit). `None` when an operand is not itself a listed key.
-    pub(super) fn structural_order<'k>(
+    #[implements("FR-038-AC-673")]
+    pub(super) fn structural_ranks<'k>(
         &mut self,
         lists: &[&'k [std::sync::Arc<CheckedNodeId>]],
-    ) -> Result<Option<super::StructuralOrder<'k>>, ValidationFailure> {
+    ) -> Result<Option<filament_exact::NodeRankTable<'k, CheckedNodeId>>, ValidationFailure> {
         match self.budget_and_site() {
-            Some((budget, site)) => super::StructuralOrder::build(lists, budget, site),
-            None => Ok(super::StructuralOrder::build_unmetered(lists)),
+            Some((budget, site)) => {
+                super::node_index::charged_structural_ranks(lists, budget, site)
+            }
+            None => Ok(super::node_index::unmetered_structural_ranks(lists)),
+        }
+    }
+
+    /// The rank in `ranks` of the identity equal to `id`, ranking the nodes of
+    /// `id` outside the table as a probe, charged like
+    /// [`Self::structural_ranks`]. `None` when no identity equals `id`.
+    #[implements("FR-038-AC-673")]
+    pub(super) fn probe_rank(
+        &mut self,
+        ranks: &filament_exact::NodeRankTable<'_, CheckedNodeId>,
+        id: &CheckedNodeId,
+    ) -> Result<Option<usize>, ValidationFailure> {
+        match self.budget_and_site() {
+            Some((budget, site)) => {
+                let probed = super::node_index::probe_rank(ranks, id, &mut |request| {
+                    super::read_charge::charge(budget, site, request.block() as u128)
+                });
+                probed.map_err(|error| super::node_index::rank_failure(error, budget))
+            }
+            None => Ok(super::node_index::probe_rank(ranks, id, &mut |_| {
+                Ok::<(), std::convert::Infallible>(())
+            })
+            .ok()
+            .flatten()),
         }
     }
 
@@ -822,15 +849,15 @@ impl<'g> GraphIndex<'g> {
         structural_keys: &[std::sync::Arc<CheckedNodeId>],
         meter: &mut WorkMeter,
     ) -> Result<Self, ValidationFailure> {
-        let order = meter.structural_order(&[structural_keys])?;
+        let table = meter.structural_ranks(&[structural_keys])?;
         // `None`: an operand is not itself a key, which leaves every
         // comparison of this graph on `CheckedNodeId::cmp`.
-        let Some(order) = order else {
+        let Some(table) = table else {
             return Ok(self);
         };
         let mut ranks = meter.vec(structural_keys.len())?;
         for key in structural_keys {
-            let Some(rank) = order.rank(key) else {
+            let Some(rank) = table.rank_index(key) else {
                 return Ok(self);
             };
             ranks.push(rank);
@@ -1330,10 +1357,14 @@ mod rank_tests {
     }
 
     fn ranks_of(keys: &[Arc<CheckedNodeId>]) -> Vec<usize> {
-        let order = crate::checked_package::v2::StructuralOrder::build_unmetered(&[keys])
-            .expect("graph keys rank");
+        let table = filament_exact::NodeRankTable::build(
+            keys.iter().map(|key| &**key),
+            keys.len(),
+            &mut |_| Ok::<(), ()>(()),
+        )
+        .expect("graph keys rank");
         keys.iter()
-            .map(|key| order.rank(key).expect("every key is in the order"))
+            .map(|key| table.rank_index(key).expect("every key is in the table"))
             .collect()
     }
 

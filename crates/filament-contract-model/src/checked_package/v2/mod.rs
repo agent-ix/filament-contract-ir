@@ -90,7 +90,8 @@ pub use requirement_records::{
     ValueValidityRecord,
 };
 mod retained_index;
-pub(in crate::checked_package) use node_index::StructuralOrder;
+#[cfg(test)]
+mod structural_order_oracle;
 pub use node_index::{resolve_held_id, HeldIdRefusal, HeldIn};
 mod operation_catalog;
 mod operation_catalog_index;

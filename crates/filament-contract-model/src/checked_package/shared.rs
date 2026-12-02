@@ -1960,13 +1960,17 @@ mod structural_node_identity_tests {
         JsonPointer, RefusalFields,
     };
 
-    /// Ranks of `keys` in `CheckedNodeId::cmp` order, from the charged
-    /// structural order under a budget that charges nothing.
+    /// Ranks of `keys` in `CheckedNodeId::cmp` order, from the shared rank
+    /// table with every request admitted.
     fn rank_checked_node_ids(keys: &[std::sync::Arc<CheckedNodeId>]) -> Vec<usize> {
-        let order = crate::checked_package::v2::StructuralOrder::build_unmetered(&[keys])
-            .expect("keys are their own operands");
+        let table = filament_exact::NodeRankTable::build(
+            keys.iter().map(|key| &**key),
+            keys.len(),
+            &mut |_| Ok::<(), ()>(()),
+        )
+        .expect("the table builds");
         keys.iter()
-            .map(|key| order.rank(key).expect("every key is in the order"))
+            .map(|key| table.rank_index(key).expect("every key is in the table"))
             .collect()
     }
 
