@@ -5,12 +5,14 @@ use super::body_locations::{is_term, is_walk_node};
 use super::checked_term_data::{
     CheckedBodyLocationOrigin, CheckedBodySemanticLocation, CheckedKeyOrdinal,
 };
+use super::traversal_budget::{
+    CheckedNativeTraversalBudget, CheckedTraversalBudget, CheckedTraversalBudgetError,
+};
 use super::{
     CheckedBindingNameKind, CheckedNodeId, CheckedNodeKind, CheckedPackageV2, CheckedTerm,
-    NativeJoinBudget, NativeJoinCharge, NativeJoinChargeKind, NativeJoinDeniedCharge,
-    NativeJoinLocus, NativeJoinLocusSource,
+    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
 };
-use filament_exact::{Cancel, CancelCause};
+use filament_exact::Cancel;
 use ix_trace_rs::implements;
 use std::cmp::Ordering;
 
@@ -36,58 +38,15 @@ pub enum CheckedBodyLocationReadError {
     },
 }
 
-/// Stable class of a caller-funded body-location failure.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CheckedBodyLocationBudgetErrorCode {
-    /// The original native work or logical-storage allowance denied a charge.
-    Exhausted,
-    /// The original cancellation handle stopped the traversal.
-    Cancelled,
-}
-
-/// Original failure and paid prefix of a caller-funded body-location operation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum CheckedBodyLocationBudgetError {
-    /// A denied charge, excluded in full from the paid prefix.
-    #[error("body location traversal exhausted {denied:?} at {locus:?}")]
-    Exhausted {
-        /// Original first denied charge.
-        denied: NativeJoinDeniedCharge,
-        /// Original configured bound of its resource.
-        bound: u64,
-        /// Original cumulative successfully paid counters.
-        paid: NativeJoinCharge,
-        /// Non-owning original input coordinate.
-        locus: NativeJoinLocus,
-    },
-    /// Cancellation retains its actual cause and never invents a meter denial.
-    #[error("body location traversal cancelled: {cause:?}")]
-    Cancelled {
-        /// Cause on the original handle.
-        cause: CancelCause,
-        /// Original cumulative successfully paid counters.
-        paid: NativeJoinCharge,
-        /// Input coordinate of the interrupted operation.
-        locus: NativeJoinLocus,
-    },
-}
-impl CheckedBodyLocationBudgetError {
-    /// Stable failure category, independent of diagnostic wording.
-    pub const fn code(&self) -> CheckedBodyLocationBudgetErrorCode {
-        match self {
-            Self::Exhausted { .. } => CheckedBodyLocationBudgetErrorCode::Exhausted,
-            Self::Cancelled { .. } => CheckedBodyLocationBudgetErrorCode::Cancelled,
-        }
-    }
-}
-
 /// Stable class of a generic caller-funded cursor error.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckedBodyLocationCursorErrorCode {
     /// A semantic body-reader failure.
     Read,
-    /// The original caller rejected a work or storage charge.
+    /// The original caller rejected a traversal event.
     Budget,
+    /// A physical host allocation failed after original caller admission.
+    Allocation,
 }
 
 /// Semantic body failure or the original caller's unchanged typed error.
@@ -99,6 +58,14 @@ pub enum CheckedBodyLocationCursorError<E> {
     /// The original caller's exact error, without an inferred resource cause.
     #[error(transparent)]
     Budget(E),
+    /// A physical allocation failure, distinct from the caller's meter.
+    #[error("body cursor allocation of {requested} bytes failed: {source}")]
+    Allocation {
+        /// Original requested allocation width.
+        requested: usize,
+        /// Original host allocation error.
+        source: std::collections::TryReserveError,
+    },
 }
 impl<E> CheckedBodyLocationCursorError<E> {
     /// Stable category, independent of the caller's diagnostic wording.
@@ -106,35 +73,8 @@ impl<E> CheckedBodyLocationCursorError<E> {
         match self {
             Self::Read(_) => CheckedBodyLocationCursorErrorCode::Read,
             Self::Budget(_) => CheckedBodyLocationCursorErrorCode::Budget,
+            Self::Allocation { .. } => CheckedBodyLocationCursorErrorCode::Allocation,
         }
-    }
-}
-
-/// Original caller-owned work/storage admission, including cancellation.
-///
-/// The caller must admit each full charge before returning success and return
-/// its original typed failure on denial/cancellation. The cursor neither owns
-/// replacement counters nor reconstructs a caller's failure from a delta.
-pub trait CheckedBodyLocationBudget {
-    /// Original caller error, preserved verbatim by the cursor.
-    type Error;
-    /// Admit the complete work or logical-storage charge before the operation.
-    fn charge(
-        &mut self,
-        kind: NativeJoinChargeKind,
-        amount: u128,
-        locus: NativeJoinLocus,
-    ) -> Result<(), Self::Error>;
-}
-impl<B: CheckedBodyLocationBudget + ?Sized> CheckedBodyLocationBudget for &mut B {
-    type Error = B::Error;
-    fn charge(
-        &mut self,
-        kind: NativeJoinChargeKind,
-        amount: u128,
-        locus: NativeJoinLocus,
-    ) -> Result<(), Self::Error> {
-        (**self).charge(kind, amount, locus)
     }
 }
 
@@ -168,7 +108,7 @@ pub struct CheckedBodyLocations<'a> {
 
 /// Lending body cursor borrowing its caller's original ledger and cancellation.
 /// Dropping it releases private traversal storage without refunding charges.
-pub struct CheckedBodyLocationsWithBudget<'p, B: CheckedBodyLocationBudget> {
+pub struct CheckedBodyLocationsWithBudget<'p, B: CheckedTraversalBudget> {
     state: State<'p>,
     cost: Caller<B>,
 }
@@ -197,9 +137,36 @@ fn row_at(position: usize) -> At {
 trait Cost {
     type Error;
     fn work(&mut self, at: At, amount: u128) -> Result<(), Self::Error>;
-    fn storage(&mut self, at: At, amount: u128) -> Result<(), Self::Error>;
-    // Complete funded accounting also includes inspections omitted by the
-    // historical work-limit tariff. Both modes execute this same state machine.
+    fn own(&mut self, at: At, units: u128, bytes: u128) -> Result<(), Self::Error>;
+    fn allocate<T>(
+        &mut self,
+        values: &mut Vec<T>,
+        capacity: usize,
+        at: At,
+    ) -> Result<(), Self::Error>;
+    fn growth(&mut self, at: At, additional: usize) -> Result<(), Self::Error>;
+    fn reservation(&mut self, at: At, bytes: usize) -> Result<(), Self::Error>;
+    fn text(&mut self, text: &str, at: At) -> Result<(), Self::Error>;
+    fn ordinal(
+        &mut self,
+        entry: &CheckedKeyOrdinal,
+        at: At,
+    ) -> Result<CheckedKeyOrdinal, Self::Error>;
+    fn compare(
+        &mut self,
+        a: &CheckedNodeId,
+        b: &CheckedNodeId,
+        at: At,
+    ) -> Result<Ordering, Self::Error>;
+    fn position(
+        &mut self,
+        package: &CheckedPackageV2,
+        id: &CheckedNodeId,
+    ) -> Result<Option<usize>, Self::Error>;
+    fn sort(&mut self, slots: &[(usize, usize)], at: At) -> Result<Vec<usize>, Self::Error>;
+    // Both modes execute the same State; these inspections were absent from
+    // the historical work-limit tariff and remain absent in that mode.
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
     fn inspection(&mut self, at: At, amount: u128) -> Result<(), Self::Error> {
         self.work(at, amount)
     }
@@ -222,8 +189,68 @@ impl Cost for Allowance {
         }
         Ok(())
     }
-    fn storage(&mut self, _: At, _: u128) -> Result<(), Self::Error> {
+    fn own(&mut self, _: At, _: u128, _: u128) -> Result<(), Self::Error> {
         Ok(())
+    }
+    fn allocate<T>(
+        &mut self,
+        values: &mut Vec<T>,
+        capacity: usize,
+        _: At,
+    ) -> Result<(), Self::Error> {
+        values.reserve_exact(capacity.saturating_sub(values.len()));
+        Ok(())
+    }
+    fn growth(&mut self, at: At, additional: usize) -> Result<(), Self::Error> {
+        self.work(at, additional as u128)
+    }
+    fn reservation(&mut self, _: At, _: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn text(&mut self, _: &str, _: At) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn ordinal(
+        &mut self,
+        entry: &CheckedKeyOrdinal,
+        _: At,
+    ) -> Result<CheckedKeyOrdinal, Self::Error> {
+        Ok(entry.clone())
+    }
+    fn compare(
+        &mut self,
+        a: &CheckedNodeId,
+        b: &CheckedNodeId,
+        at: At,
+    ) -> Result<Ordering, Self::Error> {
+        legacy_compare(a, b, at, self)
+    }
+    fn position(
+        &mut self,
+        package: &CheckedPackageV2,
+        id: &CheckedNodeId,
+    ) -> Result<Option<usize>, Self::Error> {
+        package.node_index.find_using(|position| {
+            self.compare(
+                &package.wire.semantic_graph.nodes[position].node_id,
+                id,
+                node_at(position),
+            )
+        })
+    }
+    fn sort(&mut self, slots: &[(usize, usize)], at: At) -> Result<Vec<usize>, Self::Error> {
+        super::use_location_walk::sort_indices(
+            slots.len(),
+            &mut Comparison { cost: self, at },
+            |left, right, paid| {
+                super::use_location_walk::Charge::work(
+                    paid,
+                    super::CheckedUseLocationLocus::Root,
+                    2,
+                )?;
+                Ok(slots[left].cmp(&slots[right]))
+            },
+        )
     }
     fn inspection(&mut self, _: At, _: u128) -> Result<(), Self::Error> {
         Ok(())
@@ -232,99 +259,187 @@ impl Cost for Allowance {
         error
     }
 }
-/// Borrowing convenience adapter for the original native ledger and Cancel.
-/// It never creates or resets an allowance or cancellation handle.
-pub struct CheckedBodyLocationNativeBudget<'b> {
-    budget: &'b mut NativeJoinBudget,
-    cancel: &'b Cancel,
-}
-impl<'b> CheckedBodyLocationNativeBudget<'b> {
-    /// Borrow the caller's original cumulative ledger and cancellation handle.
-    pub fn new(budget: &'b mut NativeJoinBudget, cancel: &'b Cancel) -> Self {
-        Self { budget, cancel }
-    }
-    /// Original cumulative paid counters, including charges preceding this read.
-    pub fn consumed(&self) -> NativeJoinCharge {
-        self.budget.consumed()
-    }
-}
-impl CheckedBodyLocationNativeBudget<'_> {
-    #[implements("FR-038-AC-665")]
-    fn admit(
-        &mut self,
-        at: At,
-        kind: NativeJoinChargeKind,
-        amount: u128,
-    ) -> Result<(), CheckedBodyLocationBudgetError> {
-        if let Some(denied) = self.budget.first_unpaid() {
-            return Err(CheckedBodyLocationBudgetError::Exhausted {
-                denied,
-                bound: match denied.kind {
-                    NativeJoinChargeKind::Work => self.budget.work_limit(),
-                    NativeJoinChargeKind::Storage => self.budget.storage_limit(),
-                },
-                paid: self.budget.consumed(),
-                locus: self.budget.first_unpaid_locus().unwrap_or(at.0),
-            });
-        }
-        if self.cancel.poll() {
-            return Err(CheckedBodyLocationBudgetError::Cancelled {
-                cause: self.cancel.cause().expect("poll retains its first cause"),
-                paid: self.budget.consumed(),
-                locus: at.0,
-            });
-        }
-        self.budget
-            .accounted_charge(kind, amount, at.0)
-            .map_err(|denied| CheckedBodyLocationBudgetError::Exhausted {
-                denied,
-                bound: match denied.kind {
-                    NativeJoinChargeKind::Work => self.budget.work_limit(),
-                    NativeJoinChargeKind::Storage => self.budget.storage_limit(),
-                },
-                paid: self.budget.consumed(),
-                locus: self.budget.first_unpaid_locus().unwrap_or(at.0),
-            })
-    }
-}
-impl CheckedBodyLocationBudget for CheckedBodyLocationNativeBudget<'_> {
-    type Error = CheckedBodyLocationBudgetError;
-    #[implements("FR-038-AC-665")]
-    fn charge(
-        &mut self,
-        kind: NativeJoinChargeKind,
-        amount: u128,
-        locus: NativeJoinLocus,
-    ) -> Result<(), Self::Error> {
-        self.admit(At(locus), kind, amount)
-    }
-}
 struct Caller<B>(B);
-impl<B: CheckedBodyLocationBudget> Cost for Caller<B> {
+impl<B: CheckedTraversalBudget> Cost for Caller<B> {
     type Error = CheckedBodyLocationCursorError<B::Error>;
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
     fn work(&mut self, at: At, amount: u128) -> Result<(), Self::Error> {
-        self.0
-            .charge(NativeJoinChargeKind::Work, amount, at.0)
+        super::traversal_budget::work(&mut self.0, amount, at.0)
             .map_err(CheckedBodyLocationCursorError::Budget)
     }
-    fn storage(&mut self, at: At, amount: u128) -> Result<(), Self::Error> {
-        self.0
-            .charge(NativeJoinChargeKind::Storage, amount, at.0)
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    fn own(&mut self, at: At, units: u128, bytes: u128) -> Result<(), Self::Error> {
+        super::traversal_budget::own(&mut self.0, units, bytes, at.0)
             .map_err(CheckedBodyLocationCursorError::Budget)
+    }
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    fn allocate<T>(
+        &mut self,
+        values: &mut Vec<T>,
+        capacity: usize,
+        at: At,
+    ) -> Result<(), Self::Error> {
+        if capacity <= values.capacity() {
+            return Ok(());
+        }
+        let requested = capacity.saturating_mul(std::mem::size_of::<T>());
+        self.reservation(at, requested)?;
+        values
+            .try_reserve_exact(capacity.saturating_sub(values.len()))
+            .map_err(|source| CheckedBodyLocationCursorError::Allocation { requested, source })
+    }
+    fn growth(&mut self, _: At, _: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    fn reservation(&mut self, at: At, bytes: usize) -> Result<(), Self::Error> {
+        super::traversal_budget::reserve(&mut self.0, bytes, at.0)
+            .map_err(CheckedBodyLocationCursorError::Budget)
+    }
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    fn text(&mut self, text: &str, at: At) -> Result<(), Self::Error> {
+        // The inline Box handle is already part of its ordinal entry's width.
+        self.own(
+            at,
+            text.len() as u128 + 1,
+            (std::mem::size_of::<String>() as u128) + text.len() as u128,
+        )?;
+        super::traversal_budget::reserve(&mut self.0, text.len(), at.0)
+            .map_err(CheckedBodyLocationCursorError::Budget)
+    }
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    fn ordinal(
+        &mut self,
+        entry: &CheckedKeyOrdinal,
+        _: At,
+    ) -> Result<CheckedKeyOrdinal, Self::Error> {
+        match entry {
+            CheckedKeyOrdinal::Safe(value) => Ok(CheckedKeyOrdinal::Safe(*value)),
+            CheckedKeyOrdinal::BeyondSafe(text) => {
+                // Its original LEN ownership/work/reservation were admitted
+                // before the path mutation. This is the text's only growth.
+                let mut copy = String::new();
+                copy.try_reserve_exact(text.len()).map_err(|source| {
+                    CheckedBodyLocationCursorError::Allocation {
+                        requested: text.len(),
+                        source,
+                    }
+                })?;
+                copy.push_str(text);
+                Ok(CheckedKeyOrdinal::BeyondSafe(copy.into_boxed_str()))
+            }
+        }
+    }
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    fn compare(
+        &mut self,
+        a: &CheckedNodeId,
+        b: &CheckedNodeId,
+        at: At,
+    ) -> Result<Ordering, Self::Error> {
+        super::traversal_budget::compare_ids(a, b, &mut self.0, at.0).map_err(comparison_failure)
+    }
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    fn position(
+        &mut self,
+        package: &CheckedPackageV2,
+        id: &CheckedNodeId,
+    ) -> Result<Option<usize>, Self::Error> {
+        super::traversal_budget::node_position(package, id, &mut self.0, package_at().0)
+            .map_err(comparison_failure)
+    }
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    fn sort(&mut self, slots: &[(usize, usize)], at: At) -> Result<Vec<usize>, Self::Error> {
+        self.own(at, 2, (2 * std::mem::size_of::<Vec<usize>>()) as u128)?;
+        let mut order = Vec::new();
+        let mut buffer = Vec::new();
+        self.work(at, slots.len() as u128)?;
+        self.own(
+            at,
+            slots.len() as u128,
+            (slots.len() * std::mem::size_of::<usize>()) as u128,
+        )?;
+        self.allocate(&mut order, slots.len(), at)?;
+        self.allocate(&mut buffer, slots.len(), at)?;
+        order.extend(0..slots.len());
+        super::use_location_walk::sort_prepared_indices(
+            order,
+            buffer,
+            &mut FundedSort { cost: self, at },
+            |left, right, paid| {
+                paid.cost.work(paid.at, 1)?;
+                let order = slots[left].0.cmp(&slots[right].0);
+                if order.is_eq() {
+                    paid.cost.work(paid.at, 1)?;
+                    Ok(slots[left].1.cmp(&slots[right].1))
+                } else {
+                    Ok(order)
+                }
+            },
+        )
     }
     fn read(&self, error: CheckedBodyLocationReadError) -> Self::Error {
         CheckedBodyLocationCursorError::Read(error)
     }
 }
-
-// The existing compact-identity comparator owns its scratch layout. A byte
-// reservation plus one container conservatively covers its logical handles.
-struct Comparison<'a, C> {
+#[implements("FR-038-AC-665", "FR-038-AC-669")]
+fn comparison_failure<E>(
+    error: super::traversal_budget::CheckedNodeComparisonError<E>,
+) -> CheckedBodyLocationCursorError<E> {
+    match error {
+        super::traversal_budget::CheckedNodeComparisonError::Budget(error) => {
+            CheckedBodyLocationCursorError::Budget(error)
+        }
+        super::traversal_budget::CheckedNodeComparisonError::Allocation { requested, source } => {
+            CheckedBodyLocationCursorError::Allocation { requested, source }
+        }
+    }
+}
+struct FundedSort<'a, C> {
     cost: &'a mut C,
     at: At,
 }
-impl<C: Cost> super::use_location_walk::Charge for Comparison<'_, C> {
+impl<C: Cost> super::use_location_walk::Charge for FundedSort<'_, C> {
     type Error = C::Error;
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    fn work(&mut self, _: super::CheckedUseLocationLocus, units: u64) -> Result<(), Self::Error> {
+        self.cost.work(self.at, u128::from(units))
+    }
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    fn storage(
+        &mut self,
+        _: super::CheckedUseLocationLocus,
+        bytes: usize,
+    ) -> Result<(), Self::Error> {
+        self.cost.reservation(self.at, bytes)
+    }
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    fn store(
+        &mut self,
+        _: super::CheckedUseLocationLocus,
+        entries: usize,
+        bytes: usize,
+    ) -> Result<(), Self::Error> {
+        self.cost.own(self.at, entries as u128, bytes as u128)
+    }
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    fn clear(
+        &mut self,
+        _: super::CheckedUseLocationLocus,
+        entries: usize,
+    ) -> Result<(), Self::Error> {
+        self.cost.work(self.at, entries as u128)
+    }
+}
+
+// Only the historical work-limit policy reaches this adapter. Funded calls
+// use the original comparison owner and its separate ownership/reservation events.
+struct Comparison<'a> {
+    cost: &'a mut Allowance,
+    at: At,
+}
+impl super::use_location_walk::Charge for Comparison<'_> {
+    type Error = CheckedBodyLocationReadError;
     fn work(&mut self, _: super::CheckedUseLocationLocus, amount: u64) -> Result<(), Self::Error> {
         // Preflight and the ensuing comparison both inspect the paid identity.
         self.cost
@@ -335,18 +450,15 @@ impl<C: Cost> super::use_location_walk::Charge for Comparison<'_, C> {
         _: super::CheckedUseLocationLocus,
         bytes: usize,
     ) -> Result<(), Self::Error> {
-        self.cost.inspection(self.at, bytes as u128)?;
-        self.cost
-            .storage(self.at, (bytes as u128).saturating_add(1))
+        self.cost.inspection(self.at, bytes as u128)
     }
 }
-#[implements("FR-038-AC-665")]
-fn compare<C: Cost>(
+fn legacy_compare(
     a: &CheckedNodeId,
     b: &CheckedNodeId,
     at: At,
-    cost: &mut C,
-) -> Result<Ordering, C::Error> {
+    cost: &mut Allowance,
+) -> Result<Ordering, CheckedBodyLocationReadError> {
     super::use_location_walk::cmp_ids(
         a,
         b,
@@ -354,20 +466,13 @@ fn compare<C: Cost>(
         &mut Comparison { cost, at },
     )
 }
-#[implements("FR-038-AC-665")]
+#[implements("FR-038-AC-665", "FR-038-AC-669")]
 fn find<C: Cost>(
     package: &CheckedPackageV2,
     id: &CheckedNodeId,
     cost: &mut C,
 ) -> Result<Option<usize>, C::Error> {
-    package.node_index.find_using(|position| {
-        compare(
-            &package.wire.semantic_graph.nodes[position].node_id,
-            id,
-            node_at(position),
-            cost,
-        )
-    })
+    cost.position(package, id)
 }
 
 impl CheckedPackageV2 {
@@ -389,8 +494,8 @@ impl CheckedPackageV2 {
     }
     /// Rebuild captured paths using the original caller's cumulative budget.
     /// No allowance is reset; failures retain paid counters and original cause.
-    #[implements("FR-038-AC-665")]
-    pub fn body_locations_with_budget<B: CheckedBodyLocationBudget>(
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    pub fn body_locations_with_budget<B: CheckedTraversalBudget>(
         &self,
         function: &CheckedNodeId,
         budget: B,
@@ -401,20 +506,17 @@ impl CheckedPackageV2 {
         Ok(CheckedBodyLocationsWithBudget { state, cost })
     }
     /// Convenience read borrowing the original native ledger and Cancel.
-    #[implements("FR-038-AC-665")]
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
     pub fn body_locations_with_native_budget<'p, 'b>(
         &'p self,
         function: &CheckedNodeId,
         budget: &'b mut NativeJoinBudget,
         cancel: &'b Cancel,
     ) -> Result<
-        CheckedBodyLocationsWithBudget<'p, CheckedBodyLocationNativeBudget<'b>>,
-        CheckedBodyLocationCursorError<CheckedBodyLocationBudgetError>,
+        CheckedBodyLocationsWithBudget<'p, CheckedNativeTraversalBudget<'b>>,
+        CheckedBodyLocationCursorError<CheckedTraversalBudgetError>,
     > {
-        self.body_locations_with_budget(
-            function,
-            CheckedBodyLocationNativeBudget::new(budget, cancel),
-        )
+        self.body_locations_with_budget(function, CheckedNativeTraversalBudget::new(budget, cancel))
     }
 }
 impl CheckedBodyLocations<'_> {
@@ -429,9 +531,9 @@ impl CheckedBodyLocations<'_> {
         self.state.next(&mut self.cost)
     }
 }
-impl<B: CheckedBodyLocationBudget> CheckedBodyLocationsWithBudget<'_, B> {
+impl<B: CheckedTraversalBudget> CheckedBodyLocationsWithBudget<'_, B> {
     /// Lend the next exact row/path; a caller denial/cancellation fuses it.
-    #[implements("FR-038-AC-665")]
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
     pub fn next_location(
         &mut self,
     ) -> Result<Option<CheckedBodyLocationRead<'_>>, CheckedBodyLocationCursorError<B::Error>> {
@@ -439,7 +541,7 @@ impl<B: CheckedBodyLocationBudget> CheckedBodyLocationsWithBudget<'_, B> {
     }
 }
 impl<'a> State<'a> {
-    #[implements("FR-038-AC-665")]
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
     fn new<C: Cost>(
         package: &'a CheckedPackageV2,
         function: &CheckedNodeId,
@@ -471,7 +573,8 @@ impl<'a> State<'a> {
             return Err(cost.read(CheckedBodyLocationReadError::MissingFunction));
         }
         let mut start = None;
-        let CheckedTerm::Aggregate { members, .. } = &package.wire.semantic_graph.nodes[position].body
+        let CheckedTerm::Aggregate { members, .. } =
+            &package.wire.semantic_graph.nodes[position].body
         else {
             return Err(cost.read(CheckedBodyLocationReadError::MissingFunction));
         };
@@ -489,7 +592,7 @@ impl<'a> State<'a> {
         }
         let start =
             start.ok_or_else(|| cost.read(CheckedBodyLocationReadError::MissingFunction))?;
-        cost.storage(at, 4)?;
+        cost.own(at, 4, std::mem::size_of::<Self>() as u128)?;
         let mut state = Self {
             package,
             rows,
@@ -517,45 +620,51 @@ impl<'a> State<'a> {
             return Ok(state);
         }
         cost.work(at, package.wire.semantic_graph.nodes.len() as u128)?;
-        cost.storage(at, package.wire.semantic_graph.nodes.len() as u128)?;
-        state.visits = vec![0; package.wire.semantic_graph.nodes.len()];
+        let nodes = package.wire.semantic_graph.nodes.len();
+        cost.own(
+            at,
+            nodes as u128,
+            (nodes * std::mem::size_of::<usize>()) as u128,
+        )?;
+        cost.allocate(&mut state.visits, nodes, at)?;
+        state.visits.resize(nodes, 0);
         cost.work(at, rows.len() as u128)?;
-        cost.storage(at, rows.len() as u128)?;
-        state.slots = Vec::with_capacity(rows.len());
+        cost.allocate(&mut state.slots, rows.len(), at)?;
         for (row_index, row) in rows.iter().enumerate() {
             let at = row_at(row_index);
             cost.work(at, 1)?;
             let CheckedBodyLocationOrigin::FunctionBody {
                 function: owner, ..
             } = &row.location.origin;
-            if compare(owner, function, at, cost)?.is_eq() {
+            if cost.compare(owner, function, at)?.is_eq() {
                 cost.work(at, 1)?;
                 let application = find(package, &row.application, cost)?
                     .ok_or_else(|| cost.read(CheckedBodyLocationReadError::MissingRow))?;
+                cost.inspection(at, 1)?;
+                cost.own(at, 1, std::mem::size_of::<(usize, usize)>() as u128)?;
                 state.slots.push((application, row_index));
             }
         }
         // Fallible insertion sorting would be quadratic on shared rows. Use
         // the existing paid index-sort owner, then move scalar slot entries.
-        let order = super::use_location_walk::sort_indices(
-            state.slots.len(),
-            &mut Comparison { cost, at },
-            |left, right, paid| {
-                super::use_location_walk::Charge::work(
-                    paid,
-                    super::CheckedUseLocationLocus::Root,
-                    2,
-                )?;
-                Ok(state.slots[left].cmp(&state.slots[right]))
-            },
-        )?;
+        let order = cost.sort(&state.slots, at)?;
         cost.inspection(at, order.len() as u128)?;
-        cost.storage(at, (order.len() as u128).saturating_add(1))?;
-        state.slots = order.into_iter().map(|index| state.slots[index]).collect();
+        cost.own(
+            at,
+            order.len() as u128 + 1,
+            (std::mem::size_of::<Vec<(usize, usize)>>() as u128)
+                + (order.len() * std::mem::size_of::<(usize, usize)>()) as u128,
+        )?;
+        let mut sorted = Vec::new();
+        cost.allocate(&mut sorted, order.len(), at)?;
+        for index in order {
+            sorted.push(state.slots[index]);
+        }
+        state.slots = sorted;
         state.push(Task::Node(start), node_at(start), cost)?;
         Ok(state)
     }
-    #[implements("FR-038-AC-665")]
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
     fn reserve<T, C: Cost>(
         values: &mut Vec<T>,
         additional: usize,
@@ -566,20 +675,20 @@ impl<'a> State<'a> {
         if required > values.capacity() {
             let capacity = values.capacity().saturating_mul(2).max(4).max(required);
             cost.inspection(at, values.len() as u128)?;
-            cost.work(at, capacity.saturating_sub(values.capacity()) as u128)?;
-            cost.storage(at, capacity.saturating_sub(values.capacity()) as u128)?;
-            values.reserve_exact(capacity - values.len());
+            cost.growth(at, capacity.saturating_sub(values.capacity()))?;
+            cost.allocate(values, capacity, at)?;
         }
         Ok(())
     }
-    #[implements("FR-038-AC-665")]
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
     fn push<C: Cost>(&mut self, task: Task<'a>, at: At, cost: &mut C) -> Result<(), C::Error> {
         cost.work(at, 1)?;
+        cost.own(at, 1, std::mem::size_of::<Task<'_>>() as u128)?;
         Self::reserve(&mut self.pending, 1, at, cost)?;
         self.pending.push(task);
         Ok(())
     }
-    #[implements("FR-038-AC-665")]
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
     fn next<C: Cost>(
         &mut self,
         cost: &mut C,
@@ -602,7 +711,7 @@ impl<'a> State<'a> {
             }
         }
     }
-    #[implements("FR-038-AC-665")]
+    #[implements("FR-038-AC-665", "FR-038-AC-669")]
     fn advance<C: Cost>(&mut self, cost: &mut C) -> Result<Option<usize>, C::Error> {
         while !self.pending.is_empty() {
             cost.work(package_at(), 1)?;
@@ -670,12 +779,22 @@ impl<'a> State<'a> {
                         for entry in &row.location.down {
                             if let CheckedKeyOrdinal::BeyondSafe(text) = entry {
                                 cost.work(at, text.len() as u128)?;
-                                cost.storage(at, (text.len() as u128).saturating_add(1))?;
+                                cost.text(text, at)?;
                             }
                         }
+                        cost.inspection(at, (self.path.len() - keep) as u128)?;
                         self.path.truncate(keep);
+                        cost.own(
+                            at,
+                            row.location.down.len() as u128,
+                            (row.location.down.len() * std::mem::size_of::<CheckedKeyOrdinal>())
+                                as u128,
+                        )?;
                         Self::reserve(&mut self.path, row.location.down.len(), at, cost)?;
-                        self.path.extend(row.location.down.iter().cloned());
+                        for entry in &row.location.down {
+                            let copied = cost.ordinal(entry, at)?;
+                            self.path.push(copied);
+                        }
                         return Ok(Some(row_index));
                     }
                 }
@@ -705,11 +824,21 @@ impl<'a> State<'a> {
                     }
                     CheckedTerm::Application { arguments, .. } => {
                         cost.work(package_at(), arguments.len() as u128)?;
+                        cost.own(
+                            package_at(),
+                            arguments.len() as u128,
+                            (arguments.len() * std::mem::size_of::<Task<'_>>()) as u128,
+                        )?;
                         Self::reserve(&mut self.pending, arguments.len(), package_at(), cost)?;
                         self.pending.extend(arguments.iter().rev().map(Task::Term));
                     }
                     CheckedTerm::Aggregate { members, .. } => {
                         cost.work(package_at(), members.len() as u128)?;
+                        cost.own(
+                            package_at(),
+                            members.len() as u128,
+                            (members.len() * std::mem::size_of::<Task<'_>>()) as u128,
+                        )?;
                         Self::reserve(&mut self.pending, members.len(), package_at(), cost)?;
                         self.pending.extend(members.iter().rev().map(Task::Term));
                     }

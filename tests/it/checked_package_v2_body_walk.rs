@@ -660,7 +660,7 @@ fn funded_native_run(
 ) -> Result<
     usize,
     filament_contract_model::CheckedBodyLocationCursorError<
-        filament_contract_model::CheckedBodyLocationBudgetError,
+        filament_contract_model::CheckedTraversalBudgetError,
     >,
 > {
     let mut cursor = package.body_locations_with_native_budget(function, budget, cancel)?;
@@ -680,11 +680,17 @@ fn funded_native_run(
     }
 }
 
-#[trace("FR-038-AC-665", "FR-358-AC-2", "FR-358-AC-3", "TC-491")]
+#[trace(
+    "FR-038-AC-665",
+    "FR-038-AC-669",
+    "FR-358-AC-2",
+    "FR-358-AC-3",
+    "TC-491"
+)]
 #[test]
 fn funded_body_cursor_keeps_original_prefix_exact_limits_and_repeated_deep_visits() {
     use filament_contract_model::{
-        CheckedBodyLocationBudgetError as Error, CheckedBodyLocationCursorError as CursorError,
+        CheckedBodyLocationCursorError as CursorError, CheckedTraversalBudgetError as Error,
         NativeJoinBudget, NativeJoinChargeKind as Kind, NativeJoinLocus, NativeJoinLocusSource,
     };
     let (package, function) = funded_fixture(32, true, false);
@@ -785,8 +791,8 @@ fn funded_body_cursor_keeps_original_prefix_exact_limits_and_repeated_deep_visit
 #[test]
 fn funded_body_cursor_pays_wide_owned_text_and_preserves_original_caller_error_and_cancel() {
     use filament_contract_model::{
-        CheckedBodyLocationBudget, CheckedBodyLocationBudgetError as Error,
-        CheckedBodyLocationCursorError as CursorError, NativeJoinBudget,
+        CheckedBodyLocationCursorError as CursorError, CheckedTraversalBudget,
+        CheckedTraversalBudgetError as Error, NativeJoinBudget,
     };
     let cancel = filament_exact::Cancel::new();
     let (plain, id) = funded_fixture(0, false, false);
@@ -795,11 +801,11 @@ fn funded_body_cursor_pays_wide_owned_text_and_preserves_original_caller_error_a
     let mut wide_budget = NativeJoinBudget::new(10_000_000, 10_000_000);
     funded_native_run(&plain, &id, &mut plain_budget, &cancel).unwrap();
     funded_native_run(&wide, &wide_id, &mut wide_budget, &cancel).unwrap();
-    // Four reserved ordinal elements plus one owned text container and its16
-    // copied bytes. This independent footprint oracle detects unpaid Strings.
+    // One initialized ordinal, one text owner and its16 copied bytes.
+    // The other three reserved ordinal slots are not retained ownership.
     assert_eq!(
         wide_budget.consumed().storage - plain_budget.consumed().storage,
-        4 + 1 + 16
+        1 + 1 + 16
     );
     let mut original = NativeJoinBudget::new(10_000_000, wide_budget.consumed().storage - 1);
     assert!(
@@ -809,13 +815,11 @@ fn funded_body_cursor_pays_wide_owned_text_and_preserves_original_caller_error_a
     #[error("original caller diagnostic {0}")]
     struct Original(u64);
     struct Borrowed<'a>(&'a Original);
-    impl<'a> CheckedBodyLocationBudget for Borrowed<'a> {
+    impl<'a> CheckedTraversalBudget for Borrowed<'a> {
         type Error = &'a Original;
         fn charge(
             &mut self,
-            _: filament_contract_model::NativeJoinChargeKind,
-            _: u128,
-            _: filament_contract_model::NativeJoinLocus,
+            _: filament_contract_model::CheckedTraversalCharge,
         ) -> Result<(), Self::Error> {
             Err(self.0)
         }
@@ -870,5 +874,73 @@ fn funded_body_cursor_pays_wide_owned_text_and_preserves_original_caller_error_a
         original.first_unpaid(),
         None,
         "cancellation is not a fabricated native denial"
+    );
+}
+
+/// Actual initialized path LEN is independent of its growth capacity. The
+/// external caller selects owned bytes while the native caller selects units.
+#[trace("FR-038-AC-665", "FR-038-AC-669")]
+#[test]
+fn funded_body_cursor_external_ownership_uses_stored_len_not_spare_capacity() {
+    use filament_contract_model::{
+        CheckedKeyOrdinal, CheckedTraversalBudget, CheckedTraversalCharge,
+    };
+    #[derive(Default)]
+    struct Original {
+        owned_bytes: u128,
+        logical_units: u128,
+        reservations: u128,
+    }
+    impl CheckedTraversalBudget for Original {
+        type Error = std::convert::Infallible;
+        fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), Self::Error> {
+            match event {
+                CheckedTraversalCharge::Storage { footprint, .. } => {
+                    self.owned_bytes += footprint.owned_bytes;
+                    self.logical_units += footprint.logical_units;
+                }
+                CheckedTraversalCharge::AllocationReservation { bytes, .. } => {
+                    self.reservations += bytes as u128;
+                }
+                CheckedTraversalCharge::Work { .. } => {}
+            }
+            Ok(())
+        }
+    }
+    let run = |wide| {
+        let (package, function) = funded_fixture(0, false, wide);
+        let mut original = Original::default();
+        let mut cursor = package
+            .body_locations_with_budget(&function, &mut original)
+            .unwrap();
+        let row = cursor
+            .next_location()
+            .unwrap()
+            .expect("one original application");
+        if wide {
+            assert!(
+                matches!(row.path, [CheckedKeyOrdinal::BeyondSafe(text)] if text.as_ref() == "9007199254740992")
+            );
+        } else {
+            assert!(row.path.is_empty());
+        }
+        assert!(cursor.next_location().unwrap().is_none());
+        drop(cursor);
+        original
+    };
+    let plain = run(false);
+    let wide = run(true);
+    let entry = std::mem::size_of::<CheckedKeyOrdinal>() as u128;
+    let text = std::mem::size_of::<String>() as u128;
+    assert_eq!(
+        wide.owned_bytes - plain.owned_bytes,
+        entry + text + 16,
+        "one initialized ordinal, the actual temporary String header, and copied text LEN"
+    );
+    assert_eq!(wide.logical_units - plain.logical_units, 1 + 1 + 16);
+    assert_eq!(
+        wide.reservations - plain.reservations,
+        4 * entry + 16,
+        "growth reserves four ordinal slots, but retains only one"
     );
 }
