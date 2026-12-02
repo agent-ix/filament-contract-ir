@@ -4552,9 +4552,11 @@ fn check_selected_meaning<'v>(
                 defects.context(step);
                 let name = step.get("name").and_then(View::as_str);
                 if let Some(name) = name.filter(|name| is_member_name(name)) {
+                    // Two steps with one name are FR-154's "Two nodes share
+                    // one identity" row, which follows the reference rows.
                     if !names.insert(budget, name, SET_FORM)? {
                         defects.push(
-                            Row::Meaning,
+                            Row::MemberDuplicate,
                             &base,
                             ModelRefusal::new(
                                 CheckedPackageRefusalCode::InvalidModelBinding,
@@ -4592,22 +4594,13 @@ fn check_selected_meaning<'v>(
             for (index, state) in listed.iter().enumerate() {
                 let path = [Segment::Name("states"), Segment::Index(index)];
                 defects.context(state);
-                let identity = state.get("identity").and_then(View::as_str);
-                let repeated = match identity {
-                    Some(identity) => !states.insert(budget, identity, SET_FORM)?,
-                    None => false,
-                };
-                if repeated {
-                    defects.push(
-                        Row::Meaning,
-                        &path,
-                        ModelRefusal::new(
-                            CheckedPackageRefusalCode::InvalidModelBinding,
-                            CheckedPackageRefusalCause::ConflictingBinding,
-                        ),
-                    );
-                } else if identity.is_none() {
-                    defects.push(Row::Meaning, &path, ModelRefusal::malformed());
+                // A repeated state identity is refused by the owner's
+                // repeated-identity row in `semantic_ir_object_type`.
+                match state.get("identity").and_then(View::as_str) {
+                    Some(identity) => {
+                        states.insert(budget, identity, SET_FORM)?;
+                    }
+                    None => defects.push(Row::Meaning, &path, ModelRefusal::malformed()),
                 }
             }
             let operations = identity_set(

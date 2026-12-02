@@ -453,6 +453,82 @@ fn selected_clause_state_transition_or_step_reusing_a_field_or_operation_name_re
     );
 }
 
+/// A repeated state or step keeps FR-154's "Two nodes share one identity"
+/// row, after the missing-name row: a transition naming no state reports
+/// first, and the repeat reports only once nothing earlier fails.
+#[trace("TC-235", "FR-154-AC-12")]
+#[test]
+fn selected_repeated_state_or_step_reports_after_missing_names() {
+    const MACHINE: &str = "ix://acme/orders/Lifecycle";
+    const PROCESS: &str = "ix://acme/orders/Fulfilment";
+    let open = format!("{MACHINE}/open");
+    let machine = |from: &str| {
+        let mut declared = specializing("Lifecycle", "machine", &[]);
+        declared["states"] = json!([
+            {"identity": open, "name": "open"},
+            {"identity": open, "name": "open"},
+        ]);
+        declared["transitions"][0]["from"] = json!(from);
+        declared
+    };
+
+    let refused = refusal(specializing_document(vec![machine(&format!(
+        "{MACHINE}/missing"
+    ))]));
+    assert_eq!(
+        refused.refusal,
+        ModelRefusal::new(Code::MissingDeclaration, Cause::MissingName)
+    );
+    assert_eq!(
+        refused.declaration_path,
+        Some(SegPath::from_slice(&[
+            Segment::Name("transitions"),
+            Segment::Index(0),
+            Segment::Name("from"),
+        ]))
+    );
+
+    assert_repeated_member_refusal(
+        specializing_document(vec![machine(&open)]),
+        &open,
+        &[Segment::Name("states"), Segment::Index(1)],
+    );
+
+    let mut process = specializing("Fulfilment", "process", &[]);
+    let step = process["steps"][0].clone();
+    let mut repeated = step.clone();
+    repeated["identity"] = json!(format!("{PROCESS}/advance_again"));
+    repeated["emits"] = json!(["ix://acme/orders/Missing"]);
+    process["steps"] = json!([step, repeated]);
+    let refused = refusal(specializing_document(vec![process.clone()]));
+    assert_eq!(
+        refused.refusal,
+        ModelRefusal::new(Code::MissingDeclaration, Cause::MissingName)
+    );
+    assert_eq!(
+        refused.declaration_path,
+        Some(SegPath::from_slice(&[
+            Segment::Name("steps"),
+            Segment::Index(1),
+            Segment::Name("emits"),
+            Segment::Index(0),
+        ]))
+    );
+    process["steps"][1]["emits"] = json!([]);
+    let refused = refusal(specializing_document(vec![process]));
+    assert_eq!(
+        refused.refusal,
+        ModelRefusal::new(Code::InvalidModelBinding, Cause::ConflictingBinding)
+    );
+    assert_eq!(
+        refused.declaration_path,
+        Some(SegPath::from_slice(&[
+            Segment::Name("steps"),
+            Segment::Index(1)
+        ]))
+    );
+}
+
 #[trace("TC-048", "FR-038-AC-174", "FR-038-AC-175", "FR-038-AC-186")]
 #[test]
 fn tc_048_intake_retains_source_values_after_authentic_document_release() {
