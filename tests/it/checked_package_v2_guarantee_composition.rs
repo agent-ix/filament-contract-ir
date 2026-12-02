@@ -567,8 +567,14 @@ fn a_composition_profile_is_joined_to_exactly_one_lock_selection() {
     };
     assert_eq!(retained.authority.as_ref(), "agent-ix");
     assert_eq!(retained.identity.as_ref(), PROFILE);
+    let typed_term = selected_admitted
+        .term(&node.node_id)
+        .expect("typed component composition");
+    let encoded_term = quire_canonical::to_vec(typed_term, quire_canonical::Limits::new(u64::MAX))
+        .expect("typed term encoding");
     assert_eq!(
-        serde_json::to_value(&node.body).expect("typed composition body")["composition_profile"],
+        serde_json::from_slice::<Value>(&encoded_term).expect("encoded term")
+            ["composition_profile"],
         profile
     );
 
@@ -580,8 +586,14 @@ fn a_composition_profile_is_joined_to_exactly_one_lock_selection() {
         .node(position)
         .expect("composition node")
         .to_owned_wire();
+    let typed_term = unused_admitted
+        .term(&node.node_id)
+        .expect("typed component composition");
+    let encoded_term = quire_canonical::to_vec(typed_term, quire_canonical::Limits::new(u64::MAX))
+        .expect("typed term encoding");
     assert_eq!(
-        serde_json::to_value(&node.body).expect("typed composition body")["composition_profile"],
+        serde_json::from_slice::<Value>(&encoded_term).expect("encoded term")
+            ["composition_profile"],
         Value::Null
     );
     assert!(matches!(
