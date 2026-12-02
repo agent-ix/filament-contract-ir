@@ -1256,6 +1256,7 @@ fn build_fixture(document: &Value, declared: &[(&str, DeclarationForm)]) -> Fixt
         path_condition_frames: None,
         operation_effects: None,
         operation_bodies: None,
+        type_invariant_forms: None,
         contract_version: raw.contract_version,
         name: raw.name,
         lock: raw.lock,
