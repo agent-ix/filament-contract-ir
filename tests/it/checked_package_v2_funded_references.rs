@@ -27,15 +27,10 @@ fn reference(label: &str) -> CheckedTerm {
 }
 fn map_reference_pair() -> CheckedTerm {
     // MapValue carries ordered key/value pairs in the existing aggregate grammar.
-    CheckedTerm::decode_admitted(&json!({
-        "term":"aggregate","members":[{
-            "term":"aggregate","members":[
-                {"term":"reference","target":id("map-key")},
-                {"term":"reference","target":id("map-value")}
-            ]
-        }]
-    }))
-    .expect("typed map pair carrier")
+    CheckedTerm::aggregate(vec![CheckedTerm::aggregate(vec![
+        reference("map-key"),
+        reference("map-value"),
+    ])])
 }
 fn locus() -> NativeJoinLocus {
     NativeJoinLocus {
