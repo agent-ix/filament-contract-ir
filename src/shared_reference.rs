@@ -71,6 +71,7 @@ struct Envelope {
     "FR-493-AC-1",
     "FR-494-AC-1"
 )]
+#[ix_trace_rs::string_edge]
 pub fn read_shared_reference(
     input: &[u8],
     supported_features: &BTreeSet<String>,
@@ -157,6 +158,7 @@ pub fn write_shared_reference(
     .map_err(|e| error(SharedReferenceErrorCode::InvalidWire, e.to_string()))
 }
 
+#[ix_trace_rs::string_edge]
 fn validate(reference: &SharedReference) -> Result<(), SharedReferenceError> {
     let invalid = |message| error(SharedReferenceErrorCode::InvalidWire, message);
     let artifact = match reference {
