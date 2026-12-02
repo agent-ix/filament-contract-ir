@@ -1160,10 +1160,10 @@ impl RetainedModels {
 
     /// Search the same retained original-owner rows through a fallible comparison.
     #[implements("FR-038-AC-670")]
-    fn original_row_using<'r, E>(
-        rows: &'r [OriginalRow],
+    fn original_row_using<E>(
+        rows: &[OriginalRow],
         mut compare: impl FnMut(&OriginalRow) -> Result<Ordering, E>,
-    ) -> Result<Option<&'r OriginalRow>, E> {
+    ) -> Result<Option<&OriginalRow>, E> {
         let (mut low, mut high) = (0, rows.len());
         while low < high {
             let mid = low + (high - low) / 2;

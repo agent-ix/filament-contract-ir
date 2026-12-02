@@ -179,6 +179,8 @@ fn source_occurrences<'w, Body>(
 }
 
 /// Checks the producer-captured sidecar after graph and source-map admission.
+// These already-admitted facts share the original stage meter; none is rebuilt here.
+#[allow(clippy::too_many_arguments)]
 #[implements("FR-038-AC-657")]
 pub(super) fn validate_checked_term_data<Body>(
     data: &CheckedTermDataV2,
