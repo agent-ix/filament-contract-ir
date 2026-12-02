@@ -430,7 +430,7 @@ pub(super) fn validate<Body>(
                 Some(Cause::OperatorIneligible),
             ));
         }
-        let mut expected = stage_storage::vec(
+        let mut expected: Vec<&CheckedNodeId> = stage_storage::vec(
             meter,
             &site(index, row_at.key("applies_to")),
             wire.semantic_graph.nodes.len(),
