@@ -731,7 +731,7 @@ pub(super) fn validate<Body>(
         for id in &row.applies_to {
             id_work(id, &mut |n| work(meter, index, row_at.key("applies_to"), n))?;
         }
-        if row.applies_to.is_empty() || row.applies_to.iter().ne(expected.into_iter()) {
+        if row.applies_to.is_empty() || row.applies_to.iter().ne(expected) {
             return Err(malformed(meter, index, row_at.key("applies_to")));
         }
     }
