@@ -6076,7 +6076,9 @@ the original owner's requested bytes separately; they SHALL NOT be relabeled
 as either ownership measure. Every event SHALL carry a non-owning input locus.
 The caller adapter SHALL fund its applicable measure from its original meter,
 retain its original first denial/cancellation, and return its original typed
-error unchanged. A native convenience adapter SHALL use the original native
+error unchanged. The native adapter also preserves a previously recorded
+read-storage denial on the same invocation ledger before any later cancellation
+or work/logical-storage charge; it SHALL NOT clear that failed phase. A native convenience adapter SHALL use the original native
 logical counters and Cancel without resetting or constructing an allowance.
 No SDK read SHALL estimate or retrocharge a completed traversal.
 
