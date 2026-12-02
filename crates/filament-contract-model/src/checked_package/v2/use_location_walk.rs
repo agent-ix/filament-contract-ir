@@ -52,12 +52,7 @@ pub(super) fn push<T, C: Charge>(
     cost.work(at, 1)?;
     if values.len() == values.capacity() {
         let capacity = values.capacity().saturating_mul(2).max(4);
-        cost.storage(
-            at,
-            capacity
-                .saturating_sub(values.capacity())
-                .saturating_mul(std::mem::size_of::<T>()),
-        )?;
+        cost.storage(at, capacity.saturating_mul(std::mem::size_of::<T>()))?;
         values.reserve_exact(capacity - values.len());
     }
     values.push(value);

@@ -443,7 +443,10 @@ fn claim_row_coverage_and_exact_work_boundary() {
     let full = with_native_budget_observer(observe, || {
         CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence)
     });
-    assert!(matches!(full, CheckedPackageV2ReadResult::Admitted(_)));
+    assert!(
+        matches!(&full, CheckedPackageV2ReadResult::Admitted(_)),
+        "original positive admission: {full:?}"
+    );
     let (prefix, amount) = LAST.with(std::cell::Cell::get);
     let exact = u64::try_from(u128::from(prefix) + amount).expect("measured finite work");
     let direct = |work| {
