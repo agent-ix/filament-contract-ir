@@ -1,0 +1,65 @@
+---
+id: FR-379
+title: "Admit and lend checked type-invariant facts"
+type: FR
+relationships:
+  - target: ix://agent-ix/filament-contract-ir/StR-001
+    type: traces_to
+  - target: ix://agent-ix/filament-contract-ir/FR-038
+    type: depends_on
+  - target: ix://agent-ix/filament-contract-ir/FR-358
+    type: depends_on
+  - target: ix://agent-ix/filament-specification/FR-832
+    type: references
+  - target: ix://agent-ix/filament-specification/FR-208
+    type: references
+---
+
+# FR-379: Admit and lend checked type-invariant facts
+
+## Description
+
+The V2 checked-package reader and canonical writer SHALL implement the optional
+`type_invariant_forms` carrier defined by FSpec FR-832, without changing the
+package version, reconstructing compiler typestate or parsing clause text.
+
+## Behavior
+
+The shared public row type owns exactly `owner`, `clause`, `body`,
+`self_parameter` and `applies_to`. The canonical writer preserves absence,
+present emptiness and row order. Strict closed-shape decoding precedes semantic
+joins. A present table is admitted wholly or not at all.
+
+After ordinary package and checked-term-data validation, and before the final
+FR-378 correlation admission, the reader SHALL check owner, declared clause
+role and row order, receiver, Boolean body, exact effective applicability and
+complete selected-model coverage in FR-832 order. It SHALL preserve FR-832's
+refusal codes, causes and member pointers. Guard, operation pre/postcondition
+and non-quire clauses are not invariant rows. Inherited invariants retain
+their declaring owner, clause and receiver.
+
+The reader SHALL fund every row, selected declaration, inheritance edge,
+identity comparison and retained reference before its work or retention through the
+strict read's existing cumulative FR-358 budget. No table creates a new
+allowance. The public funded read SHALL borrow original admitted row and body
+data, return `None` for unavailable facts and `Some` for a complete table,
+including an empty one, and preserve original cancellation and first denial.
+It SHALL NOT require a source graph, copy a second expression graph or grant
+new observation or object-read permissions.
+
+This provider step does not implement producer emission or invariant execution
+at runtime value paths; those remain the consumers' separate obligations.
+
+## Acceptance Criteria
+
+| ID | Criteria | Verification |
+| --- | --- | --- |
+| FR-379-AC-1 | Closed typed encoding/reading distinguishes absent from complete empty and nonempty tables; rejects null, non-array, missing/extra members, empty clause/applicability and malformed references; encoding preserves supplied rows and ordinary node identities. | Test |
+| FR-379-AC-2 | Producer-compatible selected Money/NonNegative and TaxedMoney data admits with the original owner, clause, Boolean body and receiver, and exact inherited applicability; guard, operation-contract and other-language clauses are excluded. No source graph or source files are required. | Test |
+| FR-379-AC-3 | Dangling owner/body/clause, wrong owner/role/receiver, non-Boolean body, missing/extra applicability, duplicate/reversed rows and incomplete coverage refuse in FR-832 order with the prescribed code, cause and pointer. An earlier ordinary defect wins; no partial table is exposed. | Test |
+| FR-379-AC-4 | The original cumulative strict-read budget admits at its measured exact allowances and denies the first unpaid charge one unit below with its paid prefix. Repeated funded accesses advance that same allowance, lend original row/body addresses and preserve cancellation without a new grant. | Test |
+
+## Dependencies
+
+- FR-038 owns the package read, writer, selected owners and ordinary body rules.
+- FR-358 owns the one native allowance; FR-832 owns the carrier and joins.

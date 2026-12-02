@@ -115,6 +115,8 @@ pub use use_location_walk::CheckedUseLocationLocus;
 mod claim_names;
 mod composition_coordinates;
 mod declaration_region;
+mod type_invariants;
+pub use type_invariants::{BorrowedTypeInvariantForm, TypeInvariantFormRow};
 mod operation_bodies;
 mod operation_effects;
 mod operation_witness;
@@ -1258,7 +1260,7 @@ macro_rules! checked_package_envelope {
     ($($name:ident: $parameter:ident => $encoding:ident),+ $(,)?) => {
         #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct CheckedPackageEnvelope<C, N, L, G, S, R, T, B, M, K, H, Q, F, E, O, A, D, P> {
+        struct CheckedPackageEnvelope<C, N, L, G, S, R, T, B, M, K, H, Q, F, E, O, I, A, D, P> {
             $($name: $parameter,)+
             #[serde(default, skip_serializing_if = "Option::is_none")]
             refinement_step_rows: Option<R>,
@@ -1282,6 +1284,8 @@ macro_rules! checked_package_envelope {
             operation_effects: Option<E>,
             #[serde(default, deserialize_with = "operation_effects::present_rows", bound(deserialize = "O: Deserialize<'de>"), skip_serializing_if = "Option::is_none")]
             operation_bodies: Option<O>,
+            #[serde(default, deserialize_with = "operation_effects::present_rows", bound(deserialize = "I: Deserialize<'de>"), skip_serializing_if = "Option::is_none")]
+            type_invariant_forms: Option<I>,
         }
 
         impl<Body: quire_canonical::Encode> quire_canonical::Encode for CheckedPackageEnvelope<
@@ -1300,6 +1304,7 @@ macro_rules! checked_package_envelope {
             &[PathConditionFrame],
             &[CheckedOperationEffectRow],
             &[OperationBodyRow],
+            &[TypeInvariantFormRow],
             &[CheckedCapability],
             &CheckedDiagnosticsV2,
             &[ProtocolCorrelationRow],
@@ -1341,6 +1346,9 @@ macro_rules! checked_package_envelope {
                 if let Some(rows) = &self.operation_bodies {
                     encode::elements(writer, "operation_bodies", rows)?;
                 }
+                if let Some(rows) = &self.type_invariant_forms {
+                    encode::elements(writer, "type_invariant_forms", rows)?;
+                }
                 writer.end_object()
             }
         }
@@ -1373,6 +1381,7 @@ type CheckedPackageWireV2<Body = CheckedTerm> = CheckedPackageEnvelope<
     Vec<requirement_records::PathConditionFrameWire>,
     Vec<CheckedOperationEffectRow>,
     Vec<OperationBodyRow>,
+    Vec<TypeInvariantFormRow>,
     Vec<CheckedCapability>,
     CheckedDiagnosticsV2,
     Vec<ProtocolCorrelationRow>,
@@ -1457,6 +1466,40 @@ pub fn encode_checked_package_v2_with_path_condition_frames<Body: quire_canonica
     diagnostics: &CheckedDiagnosticsV2,
     limits: quire_canonical::Limits,
 ) -> Result<Vec<u8>, quire_canonical::Error> {
+    encode_checked_package_v2_with_type_invariant_forms(
+        name,
+        lock,
+        semantic_graph,
+        sources,
+        sidecars,
+        requirement_items,
+        protocol_correlation_occurrences,
+        path_condition_frames,
+        None,
+        capability_report,
+        diagnostics,
+        limits,
+    )
+}
+
+/// Canonically encode the optional checked type-invariant table alongside all
+/// existing carriers. Absence and complete emptiness remain distinct.
+#[allow(clippy::too_many_arguments)]
+#[implements("FR-379-AC-1")]
+pub fn encode_checked_package_v2_with_type_invariant_forms<Body: quire_canonical::Encode>(
+    name: &str,
+    lock: &CheckedPackageLockV2,
+    semantic_graph: &CheckedSemanticGraphV2<Body>,
+    sources: CheckedPackageSourceCorrespondenceRef<'_>,
+    sidecars: CheckedPackageSidecarsRef<'_>,
+    requirement_items: Option<&[RequirementItemRow]>,
+    protocol_correlation_occurrences: Option<&[ProtocolCorrelationRow]>,
+    path_condition_frames: Option<&[PathConditionFrame]>,
+    type_invariant_forms: Option<&[TypeInvariantFormRow]>,
+    capability_report: &[CheckedCapability],
+    diagnostics: &CheckedDiagnosticsV2,
+    limits: quire_canonical::Limits,
+) -> Result<Vec<u8>, quire_canonical::Error> {
     if semantic_graph.nodes.iter().any(|node| {
         [&node.node_id, &node.semantic_type]
             .into_iter()
@@ -1488,6 +1531,7 @@ pub fn encode_checked_package_v2_with_path_condition_frames<Body: quire_canonica
         path_condition_frames,
         operation_effects: sidecars.operation_effects,
         operation_bodies: sidecars.operation_bodies,
+        type_invariant_forms,
         capability_report,
         diagnostics,
     };
@@ -2269,6 +2313,7 @@ impl CheckedPackageV2 {
             path_condition_frames,
             operation_effects,
             operation_bodies,
+            type_invariant_forms,
             capability_report,
             diagnostics,
         } = wire;
@@ -2309,6 +2354,7 @@ impl CheckedPackageV2 {
             path_condition_frames,
             operation_effects,
             operation_bodies,
+            type_invariant_forms,
             capability_report,
             diagnostics,
         };
@@ -2851,6 +2897,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         allow_unselected_law_definitions,
     } = args;
     check_package_header(wire, &mut WorkMeter::over(budget))?;
+    type_invariants::check_shape(wire, &mut WorkMeter::over(budget))?;
     // The body grammar is strict wire validation: a body outside it refuses
     // here, before any identity is recomputed (FR-038-AC-116).
     let flat_kinds = flat_wire::check(wire, bodies, budget)?;
@@ -2963,6 +3010,16 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &mut meter,
         )?
     };
+    type_invariants::validate(
+        wire,
+        &graph_index,
+        catalog,
+        &kinds,
+        &terms,
+        &models,
+        &documents,
+        &mut meter,
+    )?;
     models.charge_selected_owner_visits(&mut meter)?;
     Ok(ValidatedPackage {
         kinds,

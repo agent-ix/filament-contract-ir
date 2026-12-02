@@ -9,19 +9,19 @@
 //!
 //! Implements: FR-038 "Budget-charged strict read", stage `WireDecode`.
 
-use super::PackageReadStage;
-use super::checked_json::{CHECKED_JSON_TOKEN, CheckedJson, ROOT_BODY_TOKEN};
+use super::checked_json::{CheckedJson, CHECKED_JSON_TOKEN, ROOT_BODY_TOKEN};
 use super::native_join_budget::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource};
+use super::PackageReadStage;
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
-use crate::checked_package::shared::{JsonPointer, push_index, push_key};
+use crate::checked_package::shared::{push_index, push_key, JsonPointer};
 use ix_trace_rs::implements;
 use quire_canonical::{Document, Items, Members, Node, NodeRef};
-use serde::Deserialize;
 use serde::de::{
     self, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, SeqAccess, VariantAccess,
     Visitor,
 };
+use serde::Deserialize;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
@@ -290,6 +290,7 @@ const FORMS: &[(&[&str], &str)] = &[
     (&["schedulability_claims"], "schedulability_claims"),
     (&["operation_effects"], "operation_effects"),
     (&["operation_bodies"], "operation_bodies"),
+    (&["type_invariant_forms"], "type_invariant_forms"),
 ];
 
 /// What a decode shares: the retained document, the budget and the position.
@@ -1723,11 +1724,11 @@ mod nested_box_storage_tests {
     #[test]
     fn a_frame_grants_node_id_shares_the_table_and_row_blocks() {
         use super::DecodeContext;
-        use crate::checked_package::PackageReadStage;
         use crate::checked_package::shared::{
             CheckedDependencyOperand, CheckedNodePathSegment, CheckedOperandEntry,
         };
         use crate::checked_package::v2::CheckedFrameModification;
+        use crate::checked_package::PackageReadStage;
         use serde::Deserialize;
 
         let bytes = br#"{"declaration":{"ordinal":0,"package":"own","path":["a",{"operand":0}]},"kind":"relationship"}"#;
@@ -1772,10 +1773,10 @@ mod nested_box_storage_tests {
     #[test]
     fn a_resolved_slot_hands_over_the_rows_package_block() {
         use super::DecodeContext;
-        use crate::checked_package::PackageReadStage;
         use crate::checked_package::shared::{
             CheckedDependencyOperand, CheckedNodePathSegment, CheckedOperandEntry,
         };
+        use crate::checked_package::PackageReadStage;
         use serde::Deserialize;
 
         #[derive(Debug, Deserialize)]
@@ -1814,14 +1815,14 @@ mod nested_box_storage_tests {
     #[trace("TC-472", "FR-038-AC-651")]
     #[test]
     fn a_refinement_bodys_node_ids_share_the_rows_package_block() {
-        use crate::checked_package::PackageReadStage;
         use crate::checked_package::shared::{
             CheckedDependencyOperand, CheckedNodeId, CheckedNodePathSegment, CheckedOperandEntry,
         };
-        use crate::checked_package::v2::CheckedTerm;
         use crate::checked_package::v2::checked_json::CheckedJson;
         use crate::checked_package::v2::refinement::{RefinementConcreteClass, RefinementKey};
         use crate::checked_package::v2::term_view::TermNode;
+        use crate::checked_package::v2::CheckedTerm;
+        use crate::checked_package::PackageReadStage;
         use serde_json::json;
 
         let id = json!({"ordinal": 0, "package": "own", "path": [{"operand": 0}]});

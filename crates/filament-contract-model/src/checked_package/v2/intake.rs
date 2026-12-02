@@ -11,9 +11,9 @@
 //! document nodes against their typed serialization one at a time, including
 //! structural node identities.
 
+use super::checked_json::RootBodyHandle;
 use super::NativeJoinBudget;
 use super::TermNode;
-use super::checked_json::RootBodyHandle;
 use super::{
     CheckedDeclaration, CheckedDiagnosticCause, CheckedDiagnosticCode, CheckedDiagnosticStage,
     CheckedDiagnosticV2, CheckedDiagnosticsV2, CheckedJson, CheckedNodeOwner,
@@ -21,7 +21,7 @@ use super::{
     RawSemanticNodeV2, ValidationFailure,
 };
 use crate::checked_package::common::{
-    Step, Trail, decode_closed_document_with_classifier, node_pointer,
+    decode_closed_document_with_classifier, node_pointer, Step, Trail,
 };
 use crate::checked_package::shared::CheckedPackageRefusalCode;
 use crate::checked_package::shared::{
@@ -118,6 +118,11 @@ struct BorrowedWire {
         deserialize_with = "super::document_de::exact_nonnull_optional_vec"
     )]
     operation_bodies: Option<Vec<super::OperationBodyRow>>,
+    #[serde(
+        default,
+        deserialize_with = "super::document_de::exact_nonnull_optional_vec"
+    )]
+    type_invariant_forms: Option<Vec<super::TypeInvariantFormRow>>,
     #[serde(deserialize_with = "super::document_de::exact_vec")]
     capability_report: Vec<CheckedCapability>,
     diagnostics: BorrowedDiagnostics,
@@ -352,6 +357,7 @@ pub(super) fn decode_borrowed_wire(
         path_condition_frames: wire.path_condition_frames,
         operation_effects: wire.operation_effects,
         operation_bodies: wire.operation_bodies,
+        type_invariant_forms: wire.type_invariant_forms,
         capability_report: wire.capability_report,
         diagnostics: CheckedDiagnosticsV2 {
             catalog: diagnostics.catalog,
@@ -416,16 +422,12 @@ fn classify_wire_fault(
     }
     if code == UnknownMember {
         match original {
-            [
-                Step::Key(
-                    "temporal_clause_names"
-                    | "claim_names"
-                    | "protocol_correlation_occurrences"
-                    | "schedulability_claims",
-                ),
-                Step::Index(_),
-                ..,
-            ] => {
+            [Step::Key(
+                "temporal_clause_names"
+                | "claim_names"
+                | "protocol_correlation_occurrences"
+                | "schedulability_claims",
+            ), Step::Index(_), ..] => {
                 code = MalformedWire;
                 length = 2;
             }
@@ -443,7 +445,9 @@ fn classify_wire_fault(
                 }
                 code = MalformedWire;
             }
-            [Step::Key("operation_effects" | "operation_bodies"), ..] => code = MalformedWire,
+            [Step::Key("operation_effects" | "operation_bodies" | "type_invariant_forms"), ..] => {
+                code = MalformedWire
+            }
             _ => {}
         }
     }
@@ -517,45 +521,28 @@ fn classify_wire_fault(
 
 fn operation_effect_schema_parent_length(at: &[Step<'_>]) -> Option<usize> {
     match at {
-        [
-            Step::Key("operation_bodies"),
-            Step::Index(_),
-            Step::Key(member),
-        ] if !matches!(*member, "document" | "declaring" | "operation" | "body") => Some(2),
-        [
-            Step::Key("operation_bodies"),
-            Step::Index(_),
-            Step::Key("body"),
-            ..,
-        ] => Some(3),
-        [
-            Step::Key("operation_effects"),
-            Step::Index(_),
-            Step::Key(member),
-        ] if !matches!(
-            *member,
-            "document" | "declaring" | "operation" | "effect" | "provenance"
-        ) =>
+        [Step::Key("operation_bodies"), Step::Index(_), Step::Key(member)]
+            if !matches!(*member, "document" | "declaring" | "operation" | "body") =>
         {
             Some(2)
         }
-        [
-            Step::Key("operation_effects"),
-            Step::Index(_),
-            Step::Key("effect"),
-            Step::Key("modifies"),
-            Step::Index(_),
-            Step::Key("kind"),
-        ] => Some(5),
-        [
-            Step::Key("operation_effects"),
-            Step::Index(_),
-            Step::Key("effect"),
-            Step::Key(member),
-        ] if !matches!(
-            *member,
-            "modifies" | "creates" | "deletes" | "deletes_scoped"
-        ) =>
+        [Step::Key("operation_bodies"), Step::Index(_), Step::Key("body"), ..] => Some(3),
+        [Step::Key("operation_effects"), Step::Index(_), Step::Key(member)]
+            if !matches!(
+                *member,
+                "document" | "declaring" | "operation" | "effect" | "provenance"
+            ) =>
+        {
+            Some(2)
+        }
+        [Step::Key("operation_effects"), Step::Index(_), Step::Key("effect"), Step::Key("modifies"), Step::Index(_), Step::Key("kind")] => {
+            Some(5)
+        }
+        [Step::Key("operation_effects"), Step::Index(_), Step::Key("effect"), Step::Key(member)]
+            if !matches!(
+                *member,
+                "modifies" | "creates" | "deletes" | "deletes_scoped"
+            ) =>
         {
             Some(3)
         }
