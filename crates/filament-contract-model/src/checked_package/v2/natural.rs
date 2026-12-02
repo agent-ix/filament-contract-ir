@@ -2,8 +2,8 @@
 //! Parse and GCD work use conservative bounds in the former 32-bit-limb units;
 //! multiplication keeps its original operand-limb product charge.
 
-use super::WorkMeter;
 use super::stage_storage::{Position, Site};
+use super::WorkMeter;
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::JsonPointer;
 use filament_exact::Integer;

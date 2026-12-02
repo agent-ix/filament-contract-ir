@@ -19,10 +19,10 @@
 //! it, a member of a cycle being among its own ancestors.
 
 use super::model_members::{
-    Budget, CollectionKind, DeclarationForm, DomainModel, FieldBearingTypeDecl, FieldDecl,
-    MemberType, ModelOperationClass, NativeTypeRef, Owner, RelationshipDecl, SelectedTypeRef,
-    SelectedVariantCase, SortedMap, SortedSet, arc_bytes, arc_str_bytes, check_declaration_node,
-    checked_member_type_bytes, field_decl_bytes, member_name, relationship_decl_bytes, units,
+    arc_bytes, arc_str_bytes, check_declaration_node, checked_member_type_bytes, field_decl_bytes,
+    member_name, relationship_decl_bytes, units, Budget, CollectionKind, DeclarationForm,
+    DomainModel, FieldBearingTypeDecl, FieldDecl, MemberType, ModelOperationClass, NativeTypeRef,
+    Owner, RelationshipDecl, SelectedTypeRef, SelectedVariantCase, SortedMap, SortedSet,
 };
 use super::traversal_budget::{self, CheckedTraversalBudget};
 use super::NativeJoinLocus;

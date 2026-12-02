@@ -18,7 +18,7 @@ use super::read_charge::{Denied, ReadStorage, Site};
 use super::stage_storage::Path;
 use super::term_view::{NodeIdRead, TermNode};
 use super::{WorkMeter, WorkSource};
-use crate::checked_package::common::{ValidationFailure, node_pointer};
+use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
 use ix_trace_rs::implements;
@@ -1321,8 +1321,8 @@ mod chain_walk_tests {
 mod rank_tests {
     use crate::checked_package::shared::node_order_tests::corpus;
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment as Segment};
-    use crate::checked_package::v2::WorkMeter;
     use crate::checked_package::v2::native_join_budget::NativeJoinBudget;
+    use crate::checked_package::v2::WorkMeter;
     use ix_trace_rs::trace;
     use std::sync::Arc;
 

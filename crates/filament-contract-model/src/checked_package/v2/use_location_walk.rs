@@ -1001,15 +1001,13 @@ mod tests {
         };
         let mut path = Vec::new();
         for visit in 0..100_000 {
-            assert!(
-                super::super::use_locations::delta(
-                    &mut path,
-                    if visit == 0 { &empty } else { &append },
-                    visit,
-                    &mut cost
-                )
-                .unwrap()
-            );
+            assert!(super::super::use_locations::delta(
+                &mut path,
+                if visit == 0 { &empty } else { &append },
+                visit,
+                &mut cost
+            )
+            .unwrap());
             assert_eq!(path.len(), visit);
         }
     }
