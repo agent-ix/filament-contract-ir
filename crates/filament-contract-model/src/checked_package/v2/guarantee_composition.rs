@@ -1507,10 +1507,10 @@ mod document_storage_tests {
                         &[None],
                         &index,
                         &owners,
-                        &[],
                         &dependencies,
                         &CompositionSources {
                             entries: &entries,
+                            profile_selections: &[],
                             generic: &generic,
                         },
                         &mut meter,
@@ -1603,10 +1603,10 @@ mod document_storage_tests {
                 &vec![None; count],
                 &index,
                 &owners,
-                &[],
                 &dependencies,
                 &CompositionSources {
                     entries: &entries,
+                    profile_selections: &[],
                     generic: &generic,
                 },
                 &mut meter,
