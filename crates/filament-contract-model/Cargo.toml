@@ -73,8 +73,8 @@ stacker = "=0.1.15"
 # The shared iterative walk (`Walk` and `walk`): every walk of the V2 reader
 # over a term runs on its explicit heap stack, never on the call stack.
 filament-walk = { version = "0.1", git = "https://github.com/agent-ix/filament-walk", tag = "v0.1.1" }
-filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", rev = "36ac251c28d5f67e2efce4e594fd331b974a6fc1" }
-filament-semantic-value = { version = "0.1", git = "https://github.com/agent-ix/filament-semantic-value", rev = "9002b84ce8e551a04b7aef01c5a2d268ade7e25c" }
+filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", rev = "beecf0359b2d6c0d3abf2e3f9a50d711b5ab3f19" }
+filament-semantic-value = { version = "0.1", git = "https://github.com/agent-ix/filament-semantic-value", rev = "e625fe1cfe71a2a2046dcc067cbdb9d7eed1ab6a" }
 # The Rust identifier syntax of an abstraction relation body (FR-346): the
 # Unicode identifier tables and the NFC check FR-450's "Rust spellings" name.
 unicode-ident = "=1.0.24"
