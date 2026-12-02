@@ -1832,7 +1832,7 @@ mod tests {
     /// The ranks' tables are charged exactly: the measured requirement admits
     /// and one byte below is denied at the calling locus.
     #[test]
-    #[trace("TC-472", "FR-038-AC-673")]
+    #[trace("TC-472", "FR-038-AC-673", "FR-358-AC-13")]
     fn structural_ranks_are_charged_to_the_byte_at_the_calling_locus() {
         let keys = chain(200, 0);
         let mut measure = NativeJoinBudget::unlimited();
@@ -2007,6 +2007,20 @@ mod tests {
             Ok(None)
         ));
         assert!(unmetered_structural_ranks(&[&keys]).is_some());
+        // The listed check is by value: an unlisted operand equal to a listed
+        // key is ranked with it, where the old order, which found operands by
+        // address, gave no order. The ranks are still `CheckedNodeId` order.
+        let unlisted = key("a", None, 0);
+        let holder = key("k", Some(&unlisted), 0);
+        let equal = key("a", None, 0);
+        let listed = [Arc::clone(&holder), Arc::clone(&holder), Arc::clone(&equal)];
+        assert!(StructuralOrder::build_unmetered(&[&listed]).is_none());
+        let ranks = unmetered_structural_ranks(&[&listed]).expect("every operand equals a key");
+        assert_eq!(ranks.rank_index(&unlisted), ranks.rank_index(&equal));
+        assert_eq!(
+            ranks.rank_index(&equal).cmp(&ranks.rank_index(&holder)),
+            equal.cmp(&holder)
+        );
     }
 
     fn pointer_document() -> quire_canonical::Document {

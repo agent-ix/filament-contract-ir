@@ -3218,6 +3218,72 @@ mod tests {
         assert!(short.is_err());
     }
 
+    /// An expected dependency outside the graph matches the listed one equal
+    /// to it even when its operand is built apart from the graph's keys: the
+    /// probe ranks it by value. The earlier order found operands by address
+    /// and reported no match here.
+    #[trace("TC-472", "FR-038-AC-673")]
+    #[test]
+    fn an_absent_dependency_with_an_independently_built_operand_matches_by_value() {
+        let base = CheckedNodeId {
+            package: "structural-test".into(),
+            path: vec![CheckedNodePathSegment::Name("base".into())],
+            ordinal: 0,
+        };
+        let structural = vec![std::sync::Arc::new(base.clone())];
+        let wire = [base.clone()];
+        let index = wire
+            .iter()
+            .enumerate()
+            .map(|(position, id)| (id, position))
+            .collect();
+        let over = |operand: std::sync::Arc<CheckedNodeId>| CheckedNodeId {
+            package: "structural-test".into(),
+            path: vec![
+                CheckedNodePathSegment::Name("over".into()),
+                CheckedNodePathSegment::Node(operand),
+            ],
+            ordinal: 0,
+        };
+        // Listed with the graph's own operand, expected with a copy of it.
+        let listed = over(std::sync::Arc::clone(&structural[0]));
+        let expected = over(std::sync::Arc::new(base.clone()));
+        let actual = [listed];
+        let mut meter = WorkMeter::new(u64::MAX);
+        let keys = DependencyKeys::new(
+            std::iter::once(actual.as_slice()),
+            &index,
+            &structural,
+            &mut meter,
+        )
+        .expect("keys build");
+        let order = DependencyKeyOrder::new(&keys, &mut meter).expect("order builds");
+        assert_eq!(
+            order
+                .matches(&actual, &[&expected], &index, &structural, &mut meter)
+                .ok(),
+            Some(true)
+        );
+        let other = CheckedNodeId {
+            package: "structural-test".into(),
+            path: vec![
+                CheckedNodePathSegment::Name("over".into()),
+                CheckedNodePathSegment::Node(std::sync::Arc::new(CheckedNodeId {
+                    package: "structural-test".into(),
+                    path: vec![CheckedNodePathSegment::Name("elsewhere".into())],
+                    ordinal: 0,
+                })),
+            ],
+            ordinal: 0,
+        };
+        assert_eq!(
+            order
+                .matches(&actual, &[&other], &index, &structural, &mut meter)
+                .ok(),
+            Some(false)
+        );
+    }
+
     #[trace("TC-048", "FR-038-AC-380")]
     #[test]
     fn absent_dependency_uses_shallow_order_on_a_deep_index_chain() {

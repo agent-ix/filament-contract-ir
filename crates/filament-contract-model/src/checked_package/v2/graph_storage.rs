@@ -1449,6 +1449,82 @@ mod rank_tests {
         assert!(run(spent - 1).1, "one byte fewer is refused");
     }
 
+    /// A probe of the graph ranks is charged at the Graph site before each
+    /// request: its measured requirement admits, one byte less is refused at
+    /// that site with no rank, and an ID whose operand is built apart from
+    /// the table's still gets the rank of the key equal to it.
+    #[trace("TC-472", "FR-038-AC-673")]
+    #[test]
+    fn a_charged_probe_admits_exactly_and_is_refused_one_byte_short_at_the_graph_site() {
+        use crate::checked_package::v2::native_join_budget::{
+            NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
+        };
+        let leaf = Arc::new(CheckedNodeId {
+            package: "p".into(),
+            path: vec![Segment::Name("leaf".into())],
+            ordinal: 0,
+        });
+        let holder = Arc::new(CheckedNodeId {
+            package: "p".into(),
+            path: vec![Segment::Name("holder".into()), Segment::Node(Arc::clone(&leaf))],
+            ordinal: 0,
+        });
+        let keys = vec![leaf, Arc::clone(&holder)];
+        let table = filament_exact::NodeRankTable::build(
+            keys.iter().map(|key| &**key),
+            keys.len(),
+            &mut |_| Ok::<(), ()>(()),
+        )
+        .expect("the table builds");
+        // Equal to `holder`, sharing none of its storage.
+        let probe = CheckedNodeId {
+            package: "p".into(),
+            path: vec![
+                Segment::Name("holder".into()),
+                Segment::Node(Arc::new(CheckedNodeId {
+                    package: "p".into(),
+                    path: vec![Segment::Name("leaf".into())],
+                    ordinal: 0,
+                })),
+            ],
+            ordinal: 0,
+        };
+        let run = |limit: u64| {
+            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut meter = WorkMeter::over(&mut budget);
+            meter.at_node(3, "dependency_order");
+            let rank = meter.probe_rank(&table, &probe);
+            drop(meter);
+            (rank, budget)
+        };
+        let (rank, measured) = run(u64::MAX);
+        assert_eq!(rank.ok(), Some(table.rank_index(&holder)));
+        let required = measured.read_storage_consumed();
+        assert!(required > 0, "a probe outside the table requests storage");
+        let (rank, exact) = run(required);
+        assert_eq!(rank.ok(), Some(table.rank_index(&holder)));
+        assert_eq!(exact.read_storage_consumed(), required);
+        let (rank, short) = run(required - 1);
+        assert!(rank.is_err(), "one byte short is refused");
+        assert_eq!(
+            short.first_unpaid_locus(),
+            Some(NativeJoinLocus {
+                source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 3),
+                form: "dependency_order",
+            })
+        );
+        // A member is ranked by its storage and requests nothing.
+        let (rank, member) = {
+            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(0);
+            let mut meter = WorkMeter::over(&mut budget);
+            let rank = meter.probe_rank(&table, &holder);
+            drop(meter);
+            (rank, budget)
+        };
+        assert_eq!(rank.ok(), Some(table.rank_index(&holder)));
+        assert_eq!(member.read_storage_consumed(), 0);
+    }
+
     /// A 16,000-level shared chain ranks with every child before its parent
     /// and no comparison deeper than one segment.
     #[trace("TC-472", "FR-038-AC-504")]
