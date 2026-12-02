@@ -752,31 +752,47 @@ pub enum HeldIn<'a> {
         /// The resolved key of each node of the holding document's graph.
         keys: &'a [Arc<CheckedNodeId>],
     },
+    /// A node-held id read to its index form, the form a document view shows:
+    /// operands are slots of `row` or index segments, both naming a node of
+    /// the holding document's graph, and each is written as the index segment
+    /// of that graph position; a dependency position is kept as its
+    /// dependency segment.
+    NodeIndex {
+        /// The holding node's operand row.
+        row: &'a [CheckedOperandEntry],
+        /// The number of nodes in the holding document's graph.
+        nodes: usize,
+    },
 }
 
 impl<'a> HeldIn<'a> {
     fn keys(self) -> &'a [Arc<CheckedNodeId>] {
         match self {
-            Self::Structural => &[],
+            Self::Structural | Self::NodeIndex { .. } => &[],
             Self::Document { keys } | Self::Node { keys, .. } | Self::NodeKey { keys, .. } => keys,
         }
     }
 
     fn row(self) -> Option<&'a [CheckedOperandEntry]> {
         match self {
-            Self::Node { row, .. } | Self::NodeKey { row, .. } => Some(row),
+            Self::Node { row, .. } | Self::NodeKey { row, .. } | Self::NodeIndex { row, .. } => {
+                Some(row)
+            }
             Self::Structural | Self::Document { .. } => None,
         }
     }
 
     /// Whether an index segment is held here.
     fn holds_index(self) -> bool {
-        matches!(self, Self::Document { .. } | Self::NodeKey { .. })
+        matches!(
+            self,
+            Self::Document { .. } | Self::NodeKey { .. } | Self::NodeIndex { .. }
+        )
     }
 
     /// Whether a dependency position is kept rather than refused.
     fn keeps_foreign(self) -> bool {
-        matches!(self, Self::NodeKey { .. })
+        matches!(self, Self::NodeKey { .. } | Self::NodeIndex { .. })
     }
 }
 
@@ -2617,5 +2633,91 @@ mod held_id_tests {
             panic!("an operand resolves to a node segment");
         };
         assert!(Arc::ptr_eq(held, &keys[1]));
+    }
+
+    #[test]
+    #[trace("FR-038-AC-671")]
+    fn the_node_index_holder_writes_index_segments_and_agrees_with_node_key() {
+        let keys = keys();
+        let row = row();
+        let dependency = CheckedNodePathSegment::Dependency {
+            package: "lib".into(),
+            node: 7,
+        };
+        let node = CheckedNodePathSegment::Node(Arc::clone(&keys[0]));
+        let index = CheckedNodePathSegment::Index;
+        let operand = CheckedNodePathSegment::Operand;
+        type Row = (
+            Vec<CheckedNodePathSegment>,
+            Result<Vec<CheckedNodePathSegment>, HeldIdRefusal>,
+        );
+        let rows: Vec<Row> = vec![
+            // Kept as written.
+            (vec![name()], Ok(vec![name()])),
+            (vec![name(), node.clone()], Ok(vec![name(), node.clone()])),
+            (vec![name(), index(1)], Ok(vec![name(), index(1)])),
+            // A local slot in range becomes the index segment of its entry.
+            (vec![name(), operand(0)], Ok(vec![name(), index(1)])),
+            // A dependency position, written or named by the row, is kept.
+            (
+                vec![name(), dependency.clone()],
+                Ok(vec![name(), dependency.clone()]),
+            ),
+            (
+                vec![name(), operand(1)],
+                Ok(vec![name(), dependency.clone()]),
+            ),
+            (
+                vec![
+                    name(),
+                    index(0),
+                    operand(1),
+                    dependency.clone(),
+                    node.clone(),
+                ],
+                Ok(vec![name(), index(0), dependency.clone(), dependency, node]),
+            ),
+            // Past the row, a row entry past the graph, an index past the graph.
+            (
+                vec![name(), operand(3)],
+                Err(HeldIdRefusal::OutOfRange { slot: 1 }),
+            ),
+            (
+                vec![name(), operand(2)],
+                Err(HeldIdRefusal::OutOfRange { slot: 1 }),
+            ),
+            (
+                vec![name(), index(2)],
+                Err(HeldIdRefusal::OutOfRange { slot: 1 }),
+            ),
+            (
+                vec![name(), name(), operand(u64::MAX)],
+                Err(HeldIdRefusal::OutOfRange { slot: 2 }),
+            ),
+            (
+                vec![name(), index(u64::MAX)],
+                Err(HeldIdRefusal::OutOfRange { slot: 1 }),
+            ),
+        ];
+        let node_index = HeldIn::NodeIndex {
+            row: &row,
+            nodes: keys.len(),
+        };
+        let node_key = HeldIn::NodeKey {
+            row: &row,
+            keys: &keys,
+        };
+        for (path, expected) in rows {
+            let held = id(path);
+            let out = resolve_held_id(&held, node_index);
+            assert_eq!(out, expected.map(id), "{held:?}");
+            let by_key = resolve_held_id(&held, node_key);
+            match out {
+                Ok(index_form) => {
+                    assert_eq!(resolve_held_id(&index_form, node_key), by_key, "{held:?}");
+                }
+                Err(refusal) => assert_eq!(by_key, Err(refusal), "{held:?}"),
+            }
+        }
     }
 }
