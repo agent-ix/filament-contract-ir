@@ -45,6 +45,36 @@ fn refusal(document: Value) -> SelectionRefusal {
     }
 }
 
+#[trace("FR-379-AC-5")]
+#[test]
+fn selected_old_clause_language_refuses_at_its_original_member() {
+    for mixed in [false, true] {
+        let mut owner = object_type(WIDGET, &[], vec![]);
+        owner["clauses"] = json!([
+            {"clauseId":"Old", "language":"quire", "text":"original body"}
+        ]);
+        if mixed {
+            owner["clauses"].as_array_mut().unwrap().push(json!({
+                "clauseId":"New", "language":"filament", "text":"new body"
+            }));
+        }
+        let refused = refusal(document(vec![owner]));
+        assert_eq!(refused.refusal, ModelRefusal::malformed());
+        assert_eq!(
+            refused.document_pointer.as_ref().map(|path| path.as_str()),
+            Some("/types/0/clauses/0/language")
+        );
+        assert_eq!(
+            refused.declaration_path,
+            Some(SegPath::from_slice(&[
+                Segment::Name("clauses"),
+                Segment::Index(0),
+                Segment::Name("language")
+            ]))
+        );
+    }
+}
+
 fn bad_type(origin: Value) -> Value {
     let mut node = object_type("ix://acme/orders/bad.id", &[], vec![]);
     node["origin"] = origin;
@@ -75,13 +105,11 @@ fn selected_artifact_ids_admit_hyphens_and_reject_other_punctuation() {
         .expect("hyphenated artifact ids admit");
     assert!(model.object_types.get(OBJECT).is_some());
     assert!(model.populations.contains(POPULATION));
-    assert!(
-        model
-            .population_members
-            .get(POPULATION)
-            .expect("population members")
-            .contains(OBJECT)
-    );
+    assert!(model
+        .population_members
+        .get(POPULATION)
+        .expect("population members")
+        .contains(OBJECT));
 
     input["populations"][0]["identity"] = json!("ix://acme/orders/widgets.second");
     assert_eq!(refusal(input).refusal, ModelRefusal::malformed());
@@ -385,7 +413,7 @@ fn selected_clause_state_transition_or_step_reusing_a_field_or_operation_name_re
         ]);
         declared["transitions"][0]["identity"] = json!(member(MACHINE, transition));
         declared["clauses"] = json!([{"identity": member(MACHINE, clause), "clauseId": clause,
-            "language": "quire", "text": "true"}]);
+            "language": "filament", "text": "true"}]);
         declared
     };
     let process = |step: &str| {
@@ -790,13 +818,11 @@ fn tc_048_intake_group_origin_requires_every_valid_equal_candidate() {
             .retain(|construct| construct["kind"]["name"] == json!("entity"));
         doc
     };
-    assert!(
-        selected(missing_origins(1), u64::MAX)
-            .0
-            .expect("genuine control admits")
-            .object_types
-            .contains_key(WIDGET)
-    );
+    assert!(selected(missing_origins(1), u64::MAX)
+        .0
+        .expect("genuine control admits")
+        .object_types
+        .contains_key(WIDGET));
     let two = missing_origins(2);
     let three = missing_origins(3);
     for doc in [&two, &three] {
@@ -1017,11 +1043,10 @@ fn tc_048_intake_metadata_work_and_original_first_refusal_are_exact() {
     admitted_node["origin"] = source("valid.md");
     let admitted_document = document(vec![admitted_node]);
     let (read, used) = selected(admitted_document.clone(), u64::MAX);
-    assert!(
-        read.expect("actual success")
-            .object_types
-            .contains_key(WIDGET)
-    );
+    assert!(read
+        .expect("actual success")
+        .object_types
+        .contains_key(WIDGET));
     assert!(selected(admitted_document.clone(), used).0.is_ok());
     assert_work_limit(selected(admitted_document, used - 1).0, used - 1, used);
     let mut good = field(WIDGET, "good", "ix://filament/native/Integer");

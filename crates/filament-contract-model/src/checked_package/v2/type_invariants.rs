@@ -200,7 +200,7 @@ fn invariant<E>(
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<bool, E> {
     charge(1)?;
-    if text(clause, "language") != Some("quire") {
+    if text(clause, "language") != Some("filament") {
         return Ok(false);
     }
     let identity = text(clause, "clauseId").unwrap_or("");
