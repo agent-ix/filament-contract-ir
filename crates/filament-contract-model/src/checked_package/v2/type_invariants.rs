@@ -388,6 +388,24 @@ pub(super) fn check_shape<Body>(
             id_work(id, &mut |n| {
                 work(meter, row, path.key("applies_to").index(position), n)
             })?;
+            let valid = super::node_id_is_valid(
+                id,
+                meter.budget_mut().expect("strict read owns its budget"),
+                super::read_charge::Site::new(
+                    PackageReadStage::WireChecks,
+                    row,
+                    "type_invariant_forms",
+                ),
+            )?;
+            if !valid {
+                return Err(refuse(
+                    meter,
+                    row,
+                    path.key("applies_to").index(position),
+                    Code::MalformedWire,
+                    None,
+                ));
+            }
             for earlier in &value.applies_to[..position] {
                 id_work(earlier, &mut |n| {
                     work(meter, row, path.key("applies_to"), n)

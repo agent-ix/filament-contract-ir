@@ -411,6 +411,18 @@ fn closed_carrier_shapes_refuse_before_model_joins() {
         None,
         "/type_invariant_forms/0/unexpected",
     );
+    wire["type_invariant_forms"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("unexpected");
+    wire["type_invariant_forms"][0]["applies_to"][0]["ordinal"] = json!(9_007_199_254_740_992_u64);
+    refusal(
+        &wire,
+        &evidence,
+        Code::MalformedWire,
+        None,
+        "/type_invariant_forms/0/applies_to/0",
+    );
 }
 
 #[trace("FR-379-AC-1", "FR-379-AC-2")]
