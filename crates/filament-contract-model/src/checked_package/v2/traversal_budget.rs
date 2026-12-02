@@ -406,3 +406,31 @@ pub(super) fn node_position<B: CheckedTraversalBudget + ?Sized>(
         compare_ids(&graph.nodes[position].node_id, id, budget, locus)
     })
 }
+
+impl super::CheckedPackageV2 {
+    /// Inspect the original retained node kind under the caller's meter.
+    /// Canonical, dependency and wire-slot probes preserve `node_kind` rules.
+    #[implements("FR-038-AC-666", "FR-038-AC-669")]
+    pub fn node_kind_with_budget<B: CheckedTraversalBudget + ?Sized>(
+        &self,
+        id: &super::CheckedNodeId,
+        budget: &mut B,
+        locus: NativeJoinLocus,
+    ) -> Result<Option<super::CheckedNodeKind>, CheckedNodeComparisonError<B::Error>> {
+        let position = node_position(self, id, budget, locus)?;
+        work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
+        Ok(position.and_then(|position| self.kinds.get(position).copied()))
+    }
+    /// Borrow the original retained structural key without rebuilding its ID.
+    #[implements("FR-038-AC-666", "FR-038-AC-669")]
+    pub fn structural_key_with_budget<B: CheckedTraversalBudget + ?Sized>(
+        &self,
+        id: &super::CheckedNodeId,
+        budget: &mut B,
+        locus: NativeJoinLocus,
+    ) -> Result<Option<&super::CheckedNodeId>, CheckedNodeComparisonError<B::Error>> {
+        let position = node_position(self, id, budget, locus)?;
+        work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
+        Ok(position.and_then(|position| self.structural_key_at(position)))
+    }
+}

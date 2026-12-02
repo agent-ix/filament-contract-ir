@@ -114,6 +114,34 @@ fn vector<B: CheckedTraversalBudget + ?Sized>(
 /// Fund one native-order index from the original caller and lend its sealed
 /// ranks to one preparation closure. No ranks or index can escape that scope.
 /// All input identities remain borrowed; duplicates have equal scalar ranks.
+///
+/// A rank cannot escape the factory's fresh scope:
+/// ```compile_fail
+/// use filament_contract_model::*;
+/// fn escape<'a, B: CheckedTraversalBudget>(
+///     ids: &'a [&'a CheckedNodeId], budget: &mut B, locus: NativeJoinLocus,
+/// ) -> Result<CheckedNodeOrderRank<'static>, CheckedNodeComparisonError<B::Error>> {
+///     with_checked_node_order(ids, budget, locus, |index, budget| {
+///         Ok(index.rank_at(0, budget, locus)?.unwrap())
+///     })
+/// }
+/// ```
+/// Nor can ranks from nested independent indexes be compared:
+/// ```compile_fail
+/// use filament_contract_model::*;
+/// fn mix<'a, B: CheckedTraversalBudget>(
+///     ids: &'a [&'a CheckedNodeId], budget: &mut B, locus: NativeJoinLocus,
+/// ) -> Result<(), CheckedNodeComparisonError<B::Error>> {
+///     with_checked_node_order(ids, budget, locus, |outer, budget| {
+///         let x = outer.rank_at(0, budget, locus)?.unwrap();
+///         with_checked_node_order(ids, budget, locus, |inner, budget| {
+///             let y = inner.rank_at(0, budget, locus)?.unwrap();
+///             let _ = x.cmp(&y);
+///             Ok(())
+///         })
+///     })
+/// }
+/// ```
 #[implements("FR-038-AC-666", "FR-038-AC-669")]
 pub fn with_checked_node_order<'ids, B: CheckedTraversalBudget + ?Sized, R>(
     ids: &'ids [&'ids CheckedNodeId],

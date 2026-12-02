@@ -1,11 +1,18 @@
 # Inherited-dispatch fixtures
 
-`d10-package.json` is the package FSL emitted for the D10 case (agent-ix/filament-contract-ir#950),
-converted to the FR-322 operand-slot wire form by `wire_operands`
-(`tests/it/support/checked_package.rs`): every `{"node": i}` index segment became an
-`{"operand": k}` slot, numbered by first occurrence, with the node's `operand_rows` entry. The
-conversion is deterministic and makes no semantic edit; resolving the slots with `resolve_operands`
-reproduces the emitted index-form package exactly (checked when it was converted, and the slot form
-is re-derived by `converted_d10_fixture_resolves_to_the_admitted_index_form_graph`).
+`d10-package.json` is a current native FSL emission of the multi-source D10
+case. It contains its original operand rows, declaration names, captured
+use locations and source regions. No admission rows or regions are backfilled
+by the IR tests.
 
-Replace the file with a fresh FSL emission once FSL emits `operand_rows` (QSL-1675).
+The FSL producer is `tests/it/replay_multi_source.rs::d10_units(false)`: the
+original `test:d10:u1` and `test:d10:u2` units pass through parsing, unit
+admission/selection, checking and `fsl_package::emit_checked`. Their authored
+text is retained in `d10-u1.native` and `d10-u2.native`; `d10-model.json` is the
+exact selected model supplied to that producer. The reader test independently
+constructs its expected model and checks equality with that input.
+
+The dispatch controls retain the original Sub static context, ConfigVersion
+selected family and complete candidate order. The conversion control resolves
+and rewires the original operand slots, requiring the complete wire value to
+remain equal and the admitted index-form graph to match node for node.

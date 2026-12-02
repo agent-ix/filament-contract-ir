@@ -7,20 +7,6 @@ use super::*;
 const PACKAGE: &str = "example/config-version";
 const HISTORY: &str = "ix://example/config-version/config_history";
 
-fn add_linked_check_modes(package: &mut Value) {
-    for node in package["semantic_graph"]["nodes"]
-        .as_array_mut()
-        .expect("semantic nodes")
-    {
-        if node["node_tag"] == "function" {
-            node.as_object_mut()
-                .expect("function node object")
-                .entry("check_mode")
-                .or_insert_with(|| json!("linked"));
-        }
-    }
-}
-
 fn d10_model_document() -> Value {
     fn query(name: &str) -> Value {
         let identity = format!("ix://{PACKAGE}/ConfigVersion/{name}");
@@ -79,17 +65,26 @@ fn d10_model_document() -> Value {
 #[trace("TC-472", "FR-354-AC-13")]
 #[test]
 fn genuine_fsl_d10_retains_static_context_and_complete_selected_family() {
-    let mut package: Value = serde_json::from_str(include_str!(
+    let package: Value = serde_json::from_str(include_str!(
         "../../fixtures/inherited-dispatch/d10-package.json"
     ))
     .expect("actual emitted package");
-    add_linked_check_modes(&mut package);
-    // The emitted fixture predates the claim-name rows, which no node identity reads.
-    crate::support::checked_package::refresh_claim_names(&mut package);
-    // The emitted fixture predates FR-322 "Model declaration occurrences".
-    crate::support::checked_package::align_model_declarations(&mut package);
-    crate::support::checked_package::rebuild_body_locations(&mut package);
     let document = d10_model_document();
+    assert_eq!(
+        document,
+        serde_json::from_str::<Value>(include_str!(
+            "../../fixtures/inherited-dispatch/d10-model.json"
+        ))
+        .unwrap(),
+        "the genuine producer used this exact selected model"
+    );
+    assert_eq!(
+        package["checked_term_data"]["use_locations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
     let evidence = evidence_with_document(&package, PACKAGE, &document);
     let bytes = canonical(&package);
     let result = CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence);
@@ -458,19 +453,17 @@ fn an_owner_chain_refuses_at_its_selection_key_and_a_scalar_owner_at_the_value()
     );
 }
 
-/// The D10 fixture is the FSL #950 emission converted to the FR-322 operand
-/// slot form (see the fixture README). Resolving its slots must give back the
-/// index-form graph the admitted package holds, node for node.
+/// The current genuine FSL D10 emission already carries operand rows and
+/// exact source associations. Resolving and rewiring its slots preserves every
+/// supplied row, and admission retains the same resolved graph node for node.
 #[trace("TC-472", "FR-354-AC-13")]
 #[test]
 fn converted_d10_fixture_resolves_to_the_admitted_index_form_graph() {
     use crate::support::checked_package::{resolve_operands, wire_operands};
-    let mut wire: Value = serde_json::from_str(include_str!(
+    let wire: Value = serde_json::from_str(include_str!(
         "../../fixtures/inherited-dispatch/d10-package.json"
     ))
-    .expect("converted package");
-    add_linked_check_modes(&mut wire);
-    crate::support::checked_package::refresh_claim_names(&mut wire);
+    .expect("native slot package");
     let mut resolved = wire.clone();
     resolve_operands(&mut resolved);
     let mut rewired = resolved.clone();
@@ -480,8 +473,6 @@ fn converted_d10_fixture_resolves_to_the_admitted_index_form_graph() {
         "the slot form is the deterministic conversion"
     );
     let document = d10_model_document();
-    crate::support::checked_package::align_model_declarations(&mut wire);
-    crate::support::checked_package::rebuild_body_locations(&mut wire);
     let evidence = evidence_with_document(&wire, PACKAGE, &document);
     let bytes = canonical(&wire);
     let result = CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence);

@@ -49,6 +49,7 @@ mod checked_package_v2_frame_bodies;
 mod checked_package_v2_frame_entries;
 mod checked_package_v2_funded_literals;
 mod checked_package_v2_funded_order;
+mod checked_package_v2_funded_references;
 mod checked_package_v2_graph_read_storage;
 mod checked_package_v2_guarantee_composition;
 mod checked_package_v2_identity_digests;
