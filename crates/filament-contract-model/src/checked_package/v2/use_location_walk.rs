@@ -807,7 +807,7 @@ pub(super) fn sort_prepared_values<T: Copy, C: Charge>(
     let at = CheckedUseLocationLocus::Root;
     let len = order.len();
     while len > 1 {
-        let mut mid = ordered_run_end(&order, 0, cost, &mut compare)?;
+        let mut mid = ordered_run_end(&mut order, 0, cost, &mut compare)?;
         if mid == len {
             return Ok(order);
         }
@@ -816,7 +816,7 @@ pub(super) fn sort_prepared_values<T: Copy, C: Charge>(
         let mut base = 0;
         let mut merged_runs = 0;
         while base < len {
-            let end = ordered_run_end(&order, mid, cost, &mut compare)?;
+            let end = ordered_run_end(&mut order, mid, cost, &mut compare)?;
             let mut left = base;
             let mut right = mid;
             while left < mid || right < end {
@@ -837,7 +837,7 @@ pub(super) fn sort_prepared_values<T: Copy, C: Charge>(
             merged_runs += 1;
             base = end;
             if base < len {
-                mid = ordered_run_end(&order, base, cost, &mut compare)?;
+                mid = ordered_run_end(&mut order, base, cost, &mut compare)?;
             }
         }
         std::mem::swap(&mut order, &mut buffer);
@@ -848,20 +848,41 @@ pub(super) fn sort_prepared_values<T: Copy, C: Charge>(
     Ok(order)
 }
 
+/// Prepare an ascending run, reversing only a fully funded strict descent.
 #[implements("FR-038-AC-597", "FR-038-AC-663", "FR-038-AC-669")]
 fn ordered_run_end<T: Copy, C: Charge>(
-    order: &[T],
+    order: &mut [T],
     start: usize,
     cost: &mut C,
     compare: &mut impl FnMut(T, T, &mut C) -> Result<Ordering, C::Error>,
 ) -> Result<usize, C::Error> {
     let mut end = start.saturating_add(1).min(order.len());
+    if end == order.len() {
+        return Ok(end);
+    }
+    let at = CheckedUseLocationLocus::Root;
+    cost.work(at, 1)?;
+    let descending = compare(order[start], order[end], cost)?.is_gt();
+    end += 1;
     while end < order.len() {
-        cost.work(CheckedUseLocationLocus::Root, 1)?;
-        if compare(order[end - 1], order[end], cost)?.is_gt() {
+        cost.work(at, 1)?;
+        let next = compare(order[end - 1], order[end], cost)?;
+        if (descending && !next.is_gt()) || (!descending && next.is_gt()) {
             break;
         }
         end += 1;
+    }
+    if descending {
+        // Only strict descents can reverse: equal keys must keep their
+        // original order. Fund both scalar writes before each swap.
+        let (mut left, mut right) = (start, end - 1);
+        while left < right {
+            cost.work(at, 2)?;
+            cost.store(at, 2, std::mem::size_of::<T>().saturating_mul(2))?;
+            order.swap(left, right);
+            left += 1;
+            right -= 1;
+        }
     }
     Ok(end)
 }
@@ -911,6 +932,7 @@ mod tests {
             vec![0, 1, 2, 3, 4, 5],
             vec![3, 4, 5, 0, 1, 2],
             vec![5, 4, 3, 2, 1, 0],
+            vec![3, 3, 2, 2, 1, 1],
             vec![3, 1, 3, 0, 1, 3, 2, 0],
         ] {
             let input: Vec<_> = keys
