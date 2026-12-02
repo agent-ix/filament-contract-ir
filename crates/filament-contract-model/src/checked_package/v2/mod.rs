@@ -2632,6 +2632,14 @@ impl CheckedPackageV2 {
         self.structural_keys.get(index).map(std::sync::Arc::as_ref)
     }
 
+    /// The retained structural keys in graph order, borrowed without copying
+    /// keys or shared handles. A node-held resolver can use this slice with
+    /// [`HeldIn::NodeKey`] and the holding node's operand row.
+    #[implements("FR-038-AC-674")]
+    pub fn structural_keys(&self) -> &[Arc<CheckedNodeId>] {
+        &self.structural_keys
+    }
+
     /// The ID of the graph node at `position` as a document-held ID, the form
     /// a request, report or sidecar row names a node by: each operand is the
     /// index segment of the node it names rather than a slot of the node's row.
@@ -6129,6 +6137,74 @@ mod tests {
     };
     use ix_trace_rs::trace;
     use serde_json::json;
+
+    #[trace("FR-038-AC-674")]
+    #[test]
+    fn structural_keys_borrow_retained_arcs_in_graph_order_without_allocation() {
+        use std::sync::Arc;
+
+        let package = super::composite_operands::tests::package();
+        let retained = &package.structural_keys;
+        assert!(
+            !retained.is_empty(),
+            "the admitted fixture has structural keys"
+        );
+        let counts = retained.iter().map(Arc::strong_count).collect::<Vec<_>>();
+        let allocated = allocation_counter::measure(|| {
+            let keys = package.structural_keys();
+            assert!(std::ptr::eq(keys, retained.as_slice()));
+            assert!(std::ptr::eq(keys, package.structural_keys()));
+            assert_eq!(keys.len(), package.resolved_graph().nodes.len());
+            for (position, key) in keys.iter().enumerate() {
+                assert!(Arc::ptr_eq(key, &retained[position]));
+                assert!(std::ptr::eq(
+                    key.as_ref(),
+                    package
+                        .structural_key_at(position)
+                        .expect("a retained graph key")
+                ));
+            }
+        });
+        assert_eq!(allocated.bytes_total, 0);
+        assert_eq!(allocated.count_total, 0);
+        assert_eq!(
+            retained.iter().map(Arc::strong_count).collect::<Vec<_>>(),
+            counts
+        );
+
+        let graph = package.resolved_graph();
+        let (holder, row) = graph
+            .operand_rows
+            .iter()
+            .enumerate()
+            .next()
+            .expect("the admitted fixture has a holding node");
+        let index = retained.len().checked_sub(1).expect("a retained graph key");
+        let id = super::CheckedNodeId {
+            package: package.name().into(),
+            path: vec![
+                super::CheckedNodePathSegment::Name("reference".into()),
+                super::CheckedNodePathSegment::Index(u64::try_from(index).expect("fixture index")),
+            ],
+            ordinal: 3,
+        };
+        let resolved = super::resolve_held_id(
+            &id,
+            super::HeldIn::NodeKey {
+                row,
+                keys: package.structural_keys(),
+            },
+        )
+        .expect("the shared holder resolves the retained operand");
+        assert_eq!(
+            package.resolve_node_held(holder, &id).as_ref(),
+            Some(&resolved)
+        );
+        let super::CheckedNodePathSegment::Node(operand) = &resolved.path[1] else {
+            panic!("the local operand resolves to its structural key")
+        };
+        assert!(Arc::ptr_eq(operand, &package.structural_keys()[index]));
+    }
 
     fn refinement_internals(
         rows: Option<&[super::CheckedRefinementInternal]>,
