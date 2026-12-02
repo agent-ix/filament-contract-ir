@@ -348,8 +348,7 @@ fn funded_field_ownership_is_only_vector_header_and_initialized_borrowed_rows() 
     assert_eq!(
         ledger.paid[2],
         (size_of::<Vec<CheckedBorrowedModelRecordField<'_>>>()
-            + view.fields().len() * size_of::<CheckedBorrowedModelRecordField<'_>>())
-            as u128
+            + std::mem::size_of_val(view.fields())) as u128
     );
 }
 
@@ -720,17 +719,16 @@ fn getter_fixture() -> CheckedPackageV2 {
     )
 }
 
+type GetterValue<'a> = (
+    Option<filament_contract_model::CheckedNodeKind>,
+    Option<&'a CheckedNodeId>,
+);
+
 fn getter_values<'a>(
     package: &'a CheckedPackageV2,
     queries: &[CheckedNodeId],
     ledger: &mut Ledger,
-) -> Result<
-    Vec<(
-        Option<filament_contract_model::CheckedNodeKind>,
-        Option<&'a CheckedNodeId>,
-    )>,
-    CheckedNodeComparisonError<&'static Original>,
-> {
+) -> Result<Vec<GetterValue<'a>>, CheckedNodeComparisonError<&'static Original>> {
     queries
         .iter()
         .map(|query| {
