@@ -35,8 +35,18 @@ FR-378 correlation admission, the reader SHALL check owner, declared clause
 role and row order, receiver, Boolean body, exact effective applicability and
 complete selected-model coverage in FR-832 order. It SHALL preserve FR-832's
 refusal codes, causes and member pointers. Guard, operation pre/postcondition
-and non-quire clauses are not invariant rows. Inherited invariants retain
+and clauses in valid carried languages other than `filament` are not invariant rows. Inherited invariants retain
 their declaring owner, clause and receiver.
+
+`filament` is the exact checked clause-language wire value. The reader SHALL
+refuse a selected type's clause with the old bare `quire` language as
+`invalid_model_binding`/`malformed-declaration` at its `language` member,
+including an old-only or mixed-language clause list, whether the invariant
+table is absent, empty or populated. The reader SHALL NOT translate that
+language or treat it as a carried language. State-machine guard references
+and their referenced clauses SHALL both name `filament`. Other spellings are
+not aliases for the checked language. Existing declaration-refusal order
+and cumulative read charging still apply.
 
 The reader SHALL fund every row, selected declaration, inheritance edge,
 identity comparison and retained reference before its work or retention through the
@@ -58,6 +68,11 @@ at runtime value paths; those remain the consumers' separate obligations.
 | FR-379-AC-2 | Producer-compatible selected Money/NonNegative and TaxedMoney data admits with the original owner, clause, Boolean body and receiver, and exact inherited applicability; guard, operation-contract and other-language clauses are excluded. No source graph or source files are required. | Test |
 | FR-379-AC-3 | Dangling owner/body/clause, wrong owner/role/receiver, non-Boolean body, missing/extra applicability, duplicate/reversed rows and incomplete coverage refuse in FR-832 order with the prescribed code, cause and pointer. An earlier ordinary defect wins; no partial table is exposed. | Test |
 | FR-379-AC-4 | The original cumulative strict-read budget admits at its measured exact allowances and denies the first unpaid charge one unit below with its paid prefix. Repeated funded accesses advance that same allowance, lend original row/body addresses and preserve cancellation without a new grant. | Test |
+| FR-379-AC-5 | The exact `filament` language admits for a checked invariant and both sides of a state-machine guard reference. Old-only and mixed `quire` clause lists refuse `invalid_model_binding`/`malformed-declaration` at the old clause's `language` member even with an absent or empty invariant table; either side of a guard reference using `quire` refuses. `ocl`, `sysml`, `fretish` and valid namespaced languages remain excluded from invariant rows, while `fsl`, `Filament` and `QUIRE` never select a checked invariant. An earlier ordinary package defect retains precedence. | Test |
+
+## Change record
+
+QSL-4081 adopts the approved `filament` wire language with no old-name alias.
 
 ## Dependencies
 
