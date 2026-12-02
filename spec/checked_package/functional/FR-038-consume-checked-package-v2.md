@@ -6046,7 +6046,7 @@ SHALL use the same body-walk and path-delta implementation, without creating
 or resetting an allowance. Every graph/index inspection, body/member or owner comparison,
 ordering and slot lookup, traversal/pending step, copied path entry and byte of
 wide ordinal text SHALL be paid before it occurs. Every owned container,
-reserved element and copied dynamic payload SHALL be admitted under FR-358's
+initialized entry and copied dynamic payload SHALL be admitted under FR-358's
 logical-storage rule before allocation or copying; this is not strict-reader
 read storage. The original caller interface SHALL check its cancellation at each charge and
 preserve its exact cause without inventing an exhausted resource. The native

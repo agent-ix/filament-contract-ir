@@ -9,8 +9,8 @@ The FSL producer is `tests/it/replay_multi_source.rs::d10_units(false)`: the
 original `test:d10:u1` and `test:d10:u2` units pass through parsing, unit
 admission/selection, checking and `fsl_package::emit_checked`. Their authored
 text is retained in `d10-u1.native` and `d10-u2.native`; `d10-model.json` is the
-exact selected model supplied to that producer. The reader test independently
-constructs its expected model and checks equality with that input.
+exact selected model supplied to that producer. The reader test uses that exact input and independently checks its original
+query family, inheritance/redefinition and population membership.
 
 The dispatch controls retain the original Sub static context, ConfigVersion
 selected family and complete candidate order. The conversion control resolves

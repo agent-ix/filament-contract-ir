@@ -793,11 +793,22 @@ pub(super) fn sort_indices<C: Charge>(
 /// admission and funded SDK preparation share every ordering step.
 #[implements("FR-038-AC-666", "FR-038-AC-669")]
 pub(super) fn sort_prepared_indices<C: Charge>(
-    mut order: Vec<usize>,
-    mut buffer: Vec<usize>,
+    order: Vec<usize>,
+    buffer: Vec<usize>,
     cost: &mut C,
-    mut compare: impl FnMut(usize, usize, &mut C) -> Result<Ordering, C::Error>,
+    compare: impl FnMut(usize, usize, &mut C) -> Result<Ordering, C::Error>,
 ) -> Result<Vec<usize>, C::Error> {
+    sort_prepared_values(order, buffer, cost, compare)
+}
+
+/// The single fallible merge machine, also used by the original graph index.
+#[implements("FR-038-AC-663", "FR-038-AC-666", "FR-038-AC-669")]
+pub(super) fn sort_prepared_values<T: Copy, C: Charge>(
+    mut order: Vec<T>,
+    mut buffer: Vec<T>,
+    cost: &mut C,
+    mut compare: impl FnMut(T, T, &mut C) -> Result<Ordering, C::Error>,
+) -> Result<Vec<T>, C::Error> {
     let at = CheckedUseLocationLocus::Root;
     let len = order.len();
     let mut width = 1;
@@ -815,11 +826,11 @@ pub(super) fn sort_prepared_indices<C: Charge>(
                     || (left < mid
                         && compare(order[left], order[right], cost)? != Ordering::Greater)
                 {
-                    cost.store(at, 1, std::mem::size_of::<usize>())?;
+                    cost.store(at, 1, std::mem::size_of::<T>())?;
                     buffer.push(order[left]);
                     left += 1;
                 } else {
-                    cost.store(at, 1, std::mem::size_of::<usize>())?;
+                    cost.store(at, 1, std::mem::size_of::<T>())?;
                     buffer.push(order[right]);
                     right += 1;
                 }

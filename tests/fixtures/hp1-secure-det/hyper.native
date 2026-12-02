@@ -1,0 +1,9 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+profile inf = "filament.temporal.infinite-trace/v1";
+profile ep = "filament.temporal.event-position.false-extension/v1";
+profile p = "filament.protocol.finite-global/v1";
+model V = "test/vault";
+function Noop using v(): Boolean pure { true }
+post Step using v on V::Vault::step { self.l = i }
+relation Det using v over (x: V::Vault::step, y: V::Vault::step) { x.i = y.i and pre(x.self.h) = pre(y.self.h) implies x.self.l = y.self.l }

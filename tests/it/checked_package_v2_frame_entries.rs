@@ -6500,6 +6500,40 @@ fn read_secure_det(package: &Value) -> CheckedPackageV2ReadResult {
     )
 }
 
+fn read_current_secure_det(package: &Value) -> CheckedPackageV2ReadResult {
+    let document: Value =
+        serde_json::from_str(include_str!("../fixtures/hp1-secure-det/model.json")).unwrap();
+    let bit = document["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ty| ty["identity"] == "ix://test/vault/Bit")
+        .unwrap();
+    assert_eq!(bit["scalar"], "integer");
+    assert!(
+        bit["constraints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|constraint| constraint["keyword"] == "min"
+                && constraint["operands"]["value"] == "0")
+    );
+    assert!(
+        bit["constraints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|constraint| constraint["keyword"] == "max"
+                && constraint["operands"]["value"] == "1")
+    );
+    let evidence = evidence_with_document(package, "test/vault", &document);
+    crate::read_and_account(
+        &canonical(package),
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+    )
+}
+
 fn secure_det() -> Value {
     serde_json::from_slice(SECURE_DET).expect("genuine FSL package")
 }
@@ -6521,10 +6555,13 @@ fn refusal_path(refusal: &CheckedPackageRefusal) -> String {
         .expect("refusal pointer")
 }
 
-/// The genuine package with each execution's `postconditions` listing the
-/// operation's one postcondition clause, as FR-351 requires.
+/// Current genuine emission already lists each execution's actual operation
+/// postcondition. The older malformed emission remains the negative control.
 fn secure_det_with_postconditions() -> Value {
-    let mut package = secure_det();
+    let mut package: Value = serde_json::from_slice(include_bytes!(
+        "../fixtures/hp1-secure-det/current-package.json"
+    ))
+    .unwrap();
     resolve_operands(&mut package);
     let clause = nodes(&package)
         .iter()
@@ -6532,19 +6569,19 @@ fn secure_det_with_postconditions() -> Value {
         .expect("postcondition clause")["node_id"]
         .clone();
     let at = position(&package, "claim", "step_relation");
-    let relation = &mut package["semantic_graph"]["nodes"][at];
+    let relation = &package["semantic_graph"]["nodes"][at];
     for execution in relation["body"]["members"][1]["value"]["members"]
-        .as_array_mut()
+        .as_array()
         .expect("executions")
     {
-        execution["value"]["members"][4]["value"]["members"] =
-            json!([{"term": "reference", "target": clause}]);
+        assert_eq!(
+            execution["value"]["members"][4]["value"]["members"],
+            json!([{"term": "reference", "target": clause}]),
+            "the actual producer retains the operation's original postcondition link"
+        );
     }
-    let dependencies = relation["dependencies"]
-        .as_array_mut()
-        .expect("dependencies");
-    dependencies.push(clause);
-    dependencies.sort_by(id_order);
+    let dependencies = relation["dependencies"].as_array().expect("dependencies");
+    assert!(dependencies.contains(&clause));
     package
 }
 
@@ -6571,7 +6608,7 @@ fn step_relation_parameter_type_joins_by_resolved_structural_key() {
         format!("/semantic_graph/nodes/{at}/{PARAMETERS_AT}/0/value/members/4/value"),
         "{refusal:?}"
     );
-    match read_secure_det(&secure_det_with_postconditions()) {
+    match read_current_secure_det(&secure_det_with_postconditions()) {
         CheckedPackageV2ReadResult::Admitted(_) => {}
         other => panic!("the relation with its postconditions admits, read {other:?}"),
     }
@@ -6604,7 +6641,9 @@ fn step_relation_parameter_of_another_resolved_type_refuses() {
             .map(|node| node["semantic_type"] = wrong.clone())
             .count();
         assert_eq!(retyped, 1, "{form}");
-        let refusal = refusal_of(form, &package);
+        let CheckedPackageV2ReadResult::Refused(refusal) = read_current_secure_det(&package) else {
+            panic!("{form}: the malformed parameter must refuse")
+        };
         assert_eq!(
             refusal.code,
             Code::InvalidModelBinding,

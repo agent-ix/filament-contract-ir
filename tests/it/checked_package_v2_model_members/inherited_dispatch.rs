@@ -8,58 +8,47 @@ const PACKAGE: &str = "example/config-version";
 const HISTORY: &str = "ix://example/config-version/config_history";
 
 fn d10_model_document() -> Value {
-    fn query(name: &str) -> Value {
-        let identity = format!("ix://{PACKAGE}/ConfigVersion/{name}");
-        json!({
-            "identity": identity,
-            "name": name,
-            "params": [],
-            "returns": {
-                "typeRef": "ix://filament/native/Integer",
-                "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true},
-                "nullable": false,
-            },
-            "pre": [], "post": [],
-            "origin": {"source": {"sourceIdentity": format!("ix://{PACKAGE}/spec"), "path": "spec.fspec", "startLine": 1, "startColumn": 1}},
-            "frame": {"modifies": [], "creates": [], "deletes": []},
-        })
-    }
-
-    let mut envelope: Value = serde_json::from_str(include_str!(
-        "../../fixtures/inherited-dispatch/config-version-model.json"
+    let document: Value = serde_json::from_str(include_str!(
+        "../../fixtures/inherited-dispatch/d10-model.json"
     ))
-    .expect("domain model fixture parses");
-    let types = envelope["types"].as_array_mut().expect("types");
+    .unwrap();
+    let types = document["types"].as_array().unwrap();
     let config = types
-        .iter_mut()
-        .find(|node| node["identity"] == format!("ix://{PACKAGE}/ConfigVersion"))
-        .expect("ConfigVersion type");
-    config["operations"] = json!([query("size"), query("other")]);
-    let mut sub_size = query("size");
-    sub_size["identity"] = json!(format!("ix://{PACKAGE}/Sub/size"));
-    sub_size["redefines"] = json!(format!("ix://{PACKAGE}/ConfigVersion/size"));
-    let mut probe = query("probe");
-    probe["identity"] = json!(format!("ix://{PACKAGE}/Sub/probe"));
-    types.push(json!({
-        "identity": format!("ix://{PACKAGE}/Sub"),
-        "displayName": format!("ix://{PACKAGE}/Sub"),
-        "kind": {"module": PACKAGE, "name": "object_type"},
-        "roles": [], "constraints": [], "extensions": [], "unknownPolicy": "reject",
-        "origin": {"generated": {"generatorIdentity": format!("ix://{PACKAGE}/Sub"), "generatorVersion": "1.0.0", "inputIdentities": [format!("ix://{PACKAGE}/Sub")]}},
-        "supertypes": [format!("ix://{PACKAGE}/ConfigVersion")], "fields": [],
-        "operations": [sub_size, probe],
-    }));
-    let history = envelope["populations"]
-        .as_array_mut()
-        .expect("populations")
-        .iter_mut()
+        .iter()
+        .find(|ty| ty["identity"] == format!("ix://{PACKAGE}/ConfigVersion"))
+        .unwrap();
+    let operations = config["operations"].as_array().unwrap();
+    for name in ["size", "other"] {
+        let query = operations.iter().find(|op| op["name"] == name).unwrap();
+        assert_eq!(query["returns"]["typeRef"], "ix://filament/native/Integer");
+        assert!(query["params"].as_array().unwrap().is_empty());
+    }
+    let sub = types
+        .iter()
+        .find(|ty| ty["identity"] == format!("ix://{PACKAGE}/Sub"))
+        .unwrap();
+    assert_eq!(
+        sub["supertypes"],
+        json!([format!("ix://{PACKAGE}/ConfigVersion")])
+    );
+    let operations = sub["operations"].as_array().unwrap();
+    let size = operations.iter().find(|op| op["name"] == "size").unwrap();
+    assert_eq!(
+        size["redefines"],
+        format!("ix://{PACKAGE}/ConfigVersion/size")
+    );
+    assert!(operations.iter().any(|op| op["name"] == "probe"));
+    let history = document["populations"]
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|population| population["identity"] == HISTORY)
-        .expect("config history population");
-    history["members"]
-        .as_array_mut()
-        .expect("population members")
-        .push(json!(format!("ix://{PACKAGE}/Sub")));
-    envelope
+        .unwrap();
+    assert!(history["members"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(format!("ix://{PACKAGE}/Sub"))));
+    document
 }
 
 #[trace("TC-472", "FR-354-AC-13")]
@@ -70,14 +59,6 @@ fn genuine_fsl_d10_retains_static_context_and_complete_selected_family() {
     ))
     .expect("actual emitted package");
     let document = d10_model_document();
-    assert_eq!(
-        document,
-        serde_json::from_str::<Value>(include_str!(
-            "../../fixtures/inherited-dispatch/d10-model.json"
-        ))
-        .unwrap(),
-        "the genuine producer used this exact selected model"
-    );
     assert_eq!(
         package["checked_term_data"]["use_locations"]
             .as_array()

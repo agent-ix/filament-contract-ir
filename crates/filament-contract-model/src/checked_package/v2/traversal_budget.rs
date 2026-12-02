@@ -89,6 +89,20 @@ pub enum CheckedTraversalBudgetError {
         /// Original non-owning input coordinate.
         locus: NativeJoinLocus,
     },
+    /// Original strict-read storage denial on the same still-failed phase.
+    #[error("typed traversal retains the original read-storage denial of {requested} bytes")]
+    ReadStorageExhausted {
+        /// Original whole denied request.
+        requested: u128,
+        /// Original configured read-storage bound.
+        bound: u64,
+        /// Original paid work and logical storage.
+        paid: NativeJoinCharge,
+        /// Original paid allocator bytes.
+        read_storage_paid: u64,
+        /// Original recorded input coordinate, if available.
+        locus: Option<NativeJoinLocus>,
+    },
     /// Original handle cancellation, never relabeled as a kernel denial.
     #[error("typed traversal cancelled: {cause:?}")]
     Cancelled {
@@ -104,7 +118,9 @@ impl CheckedTraversalBudgetError {
     /// Stable category independent of diagnostic wording.
     pub const fn code(&self) -> CheckedTraversalBudgetErrorCode {
         match self {
-            Self::Exhausted { .. } => CheckedTraversalBudgetErrorCode::Exhausted,
+            Self::Exhausted { .. } | Self::ReadStorageExhausted { .. } => {
+                CheckedTraversalBudgetErrorCode::Exhausted
+            }
             Self::Cancelled { .. } => CheckedTraversalBudgetErrorCode::Cancelled,
         }
     }
@@ -161,6 +177,15 @@ impl CheckedTraversalBudget for CheckedNativeTraversalBudget<'_> {
                 (NativeJoinChargeKind::Work, 0, locus)
             }
         };
+        if let Some(requested) = self.budget.first_unpaid_read_storage() {
+            return Err(CheckedTraversalBudgetError::ReadStorageExhausted {
+                requested,
+                bound: self.budget.read_storage_limit(),
+                paid: self.budget.consumed(),
+                read_storage_paid: self.budget.read_storage_consumed(),
+                locus: self.budget.first_unpaid_locus(),
+            });
+        }
         if let Some(denied) = self.budget.first_unpaid() {
             return Err(self.exhausted(denied, locus));
         }
@@ -432,5 +457,58 @@ impl super::CheckedPackageV2 {
         let position = node_position(self, id, budget, locus)?;
         work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
         Ok(position.and_then(|position| self.structural_key_at(position)))
+    }
+}
+
+#[cfg(test)]
+mod native_first_denial_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-038-AC-669", "FR-358-AC-14")]
+    fn original_read_storage_denial_precedes_later_cancel_and_sdk_work() {
+        let mut budget = NativeJoinBudget::new(100, 100).with_read_storage_limit(8);
+        let original = NativeJoinLocus {
+            source: super::super::NativeJoinLocusSource::PackageRead(
+                super::super::PackageReadStage::Graph,
+                3,
+            ),
+            form: "original_read",
+        };
+        budget.set_active_locus(Some(original));
+        assert!(!budget.charge_read_storage(9));
+        let paid = budget.consumed();
+        let cancel = Cancel::new();
+        cancel.cancel(CancelCause::Requested);
+        let later = NativeJoinLocus {
+            source: super::super::NativeJoinLocusSource::Package,
+            form: "later_sdk",
+        };
+        let mut caller = CheckedNativeTraversalBudget::new(&mut budget, &cancel);
+        for event in [
+            CheckedTraversalCharge::Work {
+                units: 1,
+                locus: later,
+            },
+            CheckedTraversalCharge::AllocationReservation {
+                bytes: 64,
+                locus: later,
+            },
+        ] {
+            assert_eq!(
+                caller.charge(event),
+                Err(CheckedTraversalBudgetError::ReadStorageExhausted {
+                    requested: 9,
+                    bound: 8,
+                    paid,
+                    read_storage_paid: 0,
+                    locus: Some(original)
+                })
+            );
+        }
+        assert_eq!(caller.consumed(), paid);
+        assert_eq!(budget.first_unpaid(), None);
+        assert_eq!(budget.first_unpaid_read_storage(), Some(9));
     }
 }
