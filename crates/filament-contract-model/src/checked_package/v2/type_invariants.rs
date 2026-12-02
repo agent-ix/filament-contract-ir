@@ -4,8 +4,11 @@
 //! Strict admission and original-owner lending of FSpec FR-832 invariant facts.
 
 use super::graph_storage::GraphIndex;
+mod scope;
+
 use super::model_fields::RetainedModels;
 use super::model_members::DomainModel;
+use super::operation_catalog::OperationCatalog;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::structural::{reference_type_target_ref, typed_aggregate, typed_binding};
 use super::traversal_budget::{self, CheckedTraversalBudget};
@@ -486,64 +489,12 @@ fn position<E>(
     })
 }
 
-/// Ordinary lexical validation owns local binders. The free level-zero
-/// receiver of this body must be the one this carrier declares.
-#[implements("FR-379-AC-3", "FR-379-AC-4")]
-#[allow(clippy::too_many_arguments)] // Original graph views and the same caller meter.
-fn receiver_binding<Body>(
-    wire: &CheckedPackageWireV2<Body>,
-    index: &GraphIndex<'_>,
-    kinds: &[CheckedNodeKind],
-    terms: &[CheckedTerm],
-    form: &TypeInvariantFormRow,
-    root: usize,
-    meter: &mut WorkMeter,
-    row: usize,
-) -> Result<(), ValidationFailure> {
-    let path = at().index(row).key("self_parameter");
-    let count = wire.semantic_graph.nodes.len();
-    let mut pending = stage_storage::vec(meter, &site(row, path), count)?;
-    let mut seen: Vec<u8> = stage_storage::vec(meter, &site(row, path), count)?;
-    seen.resize(count, 0);
-    pending.push(root);
-    seen[root] = 1;
-    while let Some(current) = pending.pop() {
-        work(meter, row, path, 1)?;
-        let node = &wire.semantic_graph.nodes[current];
-        if kinds[current] == CheckedNodeKind::Value(ValueForm::Parameter) {
-            if let Some((_, "0")) = parameter_binding(&terms[current]) {
-                id_work(&node.node_id, &mut |n| work(meter, row, path, n))?;
-                id_work(&form.self_parameter, &mut |n| work(meter, row, path, n))?;
-                if node.node_id != form.self_parameter {
-                    return Err(malformed(meter, row, path));
-                }
-            }
-        }
-        for dependency in &node.dependencies {
-            let Some(next) = position(index, dependency, &mut |n| work(meter, row, path, n))?
-            else {
-                continue;
-            };
-            work(meter, row, path, 1)?;
-            if seen[next] == 0
-                && matches!(
-                    kinds[next],
-                    CheckedNodeKind::Value(_) | CheckedNodeKind::Expression(_)
-                )
-            {
-                work(meter, row, path, 1)?;
-                seen[next] = 1;
-                pending.push(next);
-            }
-        }
-    }
-    Ok(())
-}
-
 #[implements("FR-379-AC-1", "FR-379-AC-2", "FR-379-AC-3", "FR-379-AC-4")]
+#[allow(clippy::too_many_arguments)] // Borrow original admission views and catalog together.
 pub(super) fn validate<Body>(
     wire: &CheckedPackageWireV2<Body>,
     graph_index: &GraphIndex<'_>,
+    catalog: &OperationCatalog,
     kinds: &[CheckedNodeKind],
     terms: &[CheckedTerm],
     models: &RetainedModels,
@@ -659,7 +610,19 @@ pub(super) fn validate<Body>(
             work(meter, index, row_at.key("body"), n)
         })?
         .ok_or_else(|| missing(meter, index, row_at.key("body")))?;
-        receiver_binding(wire, graph_index, kinds, terms, row, body_pos, meter, index)?;
+        scope::validate(
+            scope::Graph {
+                wire,
+                index: graph_index,
+                kinds,
+                terms,
+                catalog,
+            },
+            row,
+            body_pos,
+            meter,
+            index,
+        )?;
         let body_type = position(
             graph_index,
             &wire.semantic_graph.nodes[body_pos].semantic_type,

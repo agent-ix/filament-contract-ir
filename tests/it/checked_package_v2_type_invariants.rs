@@ -609,6 +609,387 @@ fn changed_receiver_body_binding_and_applicability_cannot_be_admitted() {
 
 #[trace("FR-379-AC-3")]
 #[test]
+fn free_parameters_above_the_receiver_level_are_not_local_binders() {
+    for level in ["1", "2", "999999999999999999999999999999999999999"] {
+        let (mut wire, evidence) = fixture();
+        let nodes = wire["semantic_graph"]["nodes"].as_array_mut().unwrap();
+        let mut other = nodes
+            .iter()
+            .find(|n| n["semantic_form"] == "parameter")
+            .unwrap()
+            .clone();
+        other["node_id"] = node_id("invariant/free");
+        other["body"]["members"][0]["value"]["value"] = json!("other");
+        other["body"]["members"][1]["value"]["value"] = json!(level);
+        nodes.push(other);
+        nodes
+            .iter_mut()
+            .find(|n| n["semantic_form"] == "query")
+            .unwrap()["body"]["arguments"][0]["target"] = node_id("invariant/free");
+        settle(&mut wire);
+        index_fixture_node_ids(&mut wire);
+        refusal(
+            &wire,
+            &evidence,
+            CheckedPackageRefusalCode::InvalidModelBinding,
+            Some(CheckedPackageRefusalCause::MalformedDeclaration),
+            "/type_invariant_forms/0/self_parameter",
+        );
+    }
+}
+
+/// Reuse the real receiver, projection and comparison under a lexical let.
+fn locally_bound_fixture(nested: bool) -> (Value, CheckedPackageEvidence) {
+    let (mut wire, _) = fixture();
+    let mut model = selected();
+    model["types"][0]["clauses"][0]["text"] = json!(if nested {
+        "let local = self in let local = local in local.amount >= 0"
+    } else {
+        "let local = self in local.amount >= 0"
+    });
+    let boolean = "scalar_type/boolean";
+    let nodes = wire["semantic_graph"]["nodes"].as_array_mut().unwrap();
+    let parameter = nodes
+        .iter()
+        .find(|n| n["semantic_form"] == "parameter")
+        .unwrap()
+        .clone();
+    for (key, level) in [("invariant/local", "1"), ("invariant/shadow", "2")]
+        .into_iter()
+        .take(if nested { 2 } else { 1 })
+    {
+        let mut local = parameter.clone();
+        local["node_id"] = node_id(key);
+        local["body"]["members"][0]["value"]["value"] = json!("local");
+        local["body"]["members"][1]["value"]["value"] = json!(level);
+        nodes.push(local);
+    }
+    nodes
+        .iter_mut()
+        .find(|n| n["semantic_form"] == "query")
+        .unwrap()["body"]["arguments"][0]["target"] = node_id(if nested {
+        "invariant/shadow"
+    } else {
+        "invariant/local"
+    });
+    let mut add_let = |key: &str, binder: &str, value: &str, body: &str| {
+        let mut node = wire_node(
+            key,
+            "expression",
+            "let",
+            boolean,
+            &[],
+            json!({
+                "term":"application", "operator":"let", "result_type":node_id(boolean),
+                "operation":{"identity":"filament.op.control.let","laws":[],"mode":null,"member":null,"leaves":[]},
+                "arguments":[{"term":"binding","name":"local","binder":node_id(binder),"value":reference(value)},reference(body)]
+            }),
+        );
+        node["occurrences"][0]["role"] = json!("expression");
+        nodes.push(node);
+    };
+    if nested {
+        add_let(
+            "invariant/inner-let",
+            "invariant/shadow",
+            "invariant/local",
+            "invariant/body",
+        );
+    }
+    add_let(
+        "invariant/let",
+        "invariant/local",
+        "invariant/self",
+        if nested {
+            "invariant/inner-let"
+        } else {
+            "invariant/body"
+        },
+    );
+    wire["type_invariant_forms"][0]["body"] = node_id("invariant/let");
+    settle(&mut wire);
+    index_fixture_node_ids(&mut wire);
+    let evidence = evidence_with_document(&wire, IDENTITY, &model);
+    (wire, evidence)
+}
+
+#[trace("FR-379-AC-2", "FR-379-AC-3")]
+#[test]
+fn nested_locals_shadow_without_granting_the_let_initializer_a_scope() {
+    for nested in [false, true] {
+        let (mut wire, evidence) = locally_bound_fixture(nested);
+        admit(&wire, &evidence);
+        let outer = wire["type_invariant_forms"][0]["body"].clone();
+        let local = wire["semantic_graph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|n| n["node_id"] == outer)
+            .unwrap();
+        // The same local is valid inside the body, but free in the initializer.
+        local["body"]["arguments"][0]["value"] = reference("invariant/local");
+        settle(&mut wire);
+        index_fixture_node_ids(&mut wire);
+        refusal(
+            &wire,
+            &evidence,
+            CheckedPackageRefusalCode::InvalidModelBinding,
+            Some(CheckedPackageRefusalCause::MalformedDeclaration),
+            "/type_invariant_forms/0/self_parameter",
+        );
+    }
+}
+
+#[trace("FR-379-AC-2", "FR-379-AC-3")]
+#[test]
+fn a_catalogued_quantifier_binds_its_item_without_opening_its_domain_scope() {
+    let (mut wire, _) = fixture();
+    let mut model = selected();
+    model["types"][0]["clauses"][0]["text"] = json!("forall item in [self] : item.amount >= 0");
+    let money = declaration_key("Money", "record_value_type");
+    let mut types = BTreeMap::new();
+    let sequence = type_nodes(
+        &Ty::Collection(Kind::Set, Box::new(Ty::Record(money)), None),
+        &mut types,
+    );
+    let nodes = wire["semantic_graph"]["nodes"].as_array_mut().unwrap();
+    let mut item = nodes
+        .iter()
+        .find(|n| n["semantic_form"] == "parameter")
+        .unwrap()
+        .clone();
+    item["node_id"] = node_id("invariant/item");
+    item["body"]["members"][0]["value"]["value"] = json!("item");
+    item["body"]["members"][1]["value"]["value"] = json!("1");
+    nodes
+        .iter_mut()
+        .find(|n| n["semantic_form"] == "query")
+        .unwrap()["body"]["arguments"][0]["target"] = node_id("invariant/item");
+    let mut domain = wire_node(
+        "invariant/domain",
+        "value",
+        "collection_value",
+        &sequence,
+        &[],
+        json!({"term":"aggregate","members":[reference("invariant/self")]}),
+    );
+    domain["occurrences"][0]["role"] = json!("expression");
+    let boolean = "scalar_type/boolean";
+    let mut quantify = wire_node(
+        "invariant/forall",
+        "expression",
+        "quantify",
+        boolean,
+        &[],
+        json!({
+            "term":"application","operator":"quantify","result_type":node_id(boolean),
+            "operation":{"identity":"filament.op.collection.forall","laws":[],"mode":null,"member":null,"leaves":[]},
+            "arguments":[reference("invariant/domain"),{"term":"binding","name":"item","value":reference("invariant/body")}]
+        }),
+    );
+    quantify["occurrences"][0]["role"] = json!("expression");
+    nodes.extend(types.into_values());
+    nodes.extend([item, domain, quantify]);
+    wire["type_invariant_forms"][0]["body"] = node_id("invariant/forall");
+    settle(&mut wire);
+    index_fixture_node_ids(&mut wire);
+    let evidence = evidence_with_document(&wire, IDENTITY, &model);
+    admit(&wire, &evidence);
+    let domain_id = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["semantic_form"] == "collection_value")
+        .unwrap()["node_id"]
+        .clone();
+    wire["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|n| n["node_id"] == domain_id)
+        .unwrap()["body"]["members"][0] = reference("invariant/item");
+    settle(&mut wire);
+    index_fixture_node_ids(&mut wire);
+    refusal(
+        &wire,
+        &evidence,
+        CheckedPackageRefusalCode::InvalidModelBinding,
+        Some(CheckedPackageRefusalCause::MalformedDeclaration),
+        "/type_invariant_forms/0/self_parameter",
+    );
+}
+
+#[trace("FR-379-AC-3")]
+#[test]
+fn an_existing_owner_without_the_clause_and_an_extra_unrelated_model_refuse() {
+    let (mut wire, evidence) = fixture();
+    wire["type_invariant_forms"][0]["owner"] =
+        wire["type_invariant_forms"][0]["applies_to"][1].clone();
+    refusal(
+        &wire,
+        &evidence,
+        CheckedPackageRefusalCode::MissingDeclaration,
+        Some(CheckedPackageRefusalCause::MissingName),
+        "/type_invariant_forms/0/clause",
+    );
+
+    let (mut wire, _) = fixture();
+    let mut model = selected();
+    model["types"]
+        .as_array_mut()
+        .unwrap()
+        .push(object("Account", &[], &[]));
+    let account = declaration_key("Account", "object_type");
+    let mut owner = wire_node(&account, "model", "object_type", &account, &[], empty());
+    owner["owner"] = json!({"kind":"model","identity":IDENTITY,"node":orders("Account")});
+    wire["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(owner);
+    settle(&mut wire);
+    index_fixture_node_ids(&mut wire);
+    let evidence = evidence_with_document(&wire, IDENTITY, &model);
+    admit(&wire, &evidence);
+    let account_id = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["semantic_form"] == "object_type")
+        .unwrap()["node_id"]
+        .clone();
+    let mut applicability: Vec<filament_contract_model::CheckedNodeId> =
+        serde_json::from_value(wire["type_invariant_forms"][0]["applies_to"].clone()).unwrap();
+    applicability.push(serde_json::from_value(account_id).unwrap());
+    applicability.sort();
+    wire["type_invariant_forms"][0]["applies_to"] = serde_json::to_value(applicability).unwrap();
+    refusal(
+        &wire,
+        &evidence,
+        CheckedPackageRefusalCode::InvalidModelBinding,
+        Some(CheckedPackageRefusalCause::MalformedDeclaration),
+        "/type_invariant_forms/0/applies_to",
+    );
+}
+
+#[trace("FR-379-AC-2", "FR-379-AC-3")]
+#[test]
+fn fold_and_case_locals_are_scoped_to_their_own_bodies() {
+    for is_fold in [true, false] {
+        let (mut wire, _) = fixture();
+        let mut model = selected();
+        model["types"][0]["clauses"][0]["text"] = json!(if is_fold {
+            "fold [self] from self with acc, item => item end.amount >= 0"
+        } else {
+            "case Present(self) of Present(item) => item end.amount >= 0"
+        });
+        let money = declaration_key("Money", "record_value_type");
+        let mut types = BTreeMap::new();
+        let collection = type_nodes(
+            &Ty::Collection(Kind::Set, Box::new(Ty::Record(money.clone())), None),
+            &mut types,
+        );
+        let nodes = wire["semantic_graph"]["nodes"].as_array_mut().unwrap();
+        let parameter = nodes
+            .iter()
+            .find(|n| n["semantic_form"] == "parameter")
+            .unwrap()
+            .clone();
+        let mut item = parameter.clone();
+        item["node_id"] = node_id("invariant/item");
+        item["body"]["members"][0]["value"]["value"] = json!("item");
+        item["body"]["members"][1]["value"]["value"] = json!(if is_fold { "2" } else { "1" });
+        nodes.push(item);
+        let operation;
+        let arguments;
+        if is_fold {
+            let mut accumulator = parameter;
+            accumulator["node_id"] = node_id("invariant/acc");
+            accumulator["body"]["members"][0]["value"]["value"] = json!("acc");
+            accumulator["body"]["members"][1]["value"]["value"] = json!("1");
+            let mut domain = wire_node(
+                "invariant/domain",
+                "value",
+                "collection_value",
+                &collection,
+                &[],
+                json!({"term":"aggregate","members":[reference("invariant/self")]}),
+            );
+            domain["occurrences"][0]["role"] = json!("expression");
+            nodes.extend(types.into_values());
+            nodes.extend([accumulator, domain]);
+            operation = "filament.op.collection.fold";
+            arguments = json!([reference("invariant/domain"), {"term":"binding","name":"acc","value":{"term":"aggregate","members":[{"term":"binding","name":"item","value":reference("invariant/item")}]}},reference("invariant/self")]);
+        } else {
+            let union_id = "invariant/union";
+            let mut union = wire_node(
+                union_id,
+                "composite_type",
+                "union",
+                union_id,
+                &[],
+                json!({"term":"aggregate","members":[{"term":"binding","name":"Present","value":{"term":"aggregate","members":[reference(&money)]}}]}),
+            );
+            union["occurrences"][0]["role"] = json!("declaration");
+            union["declaration"] = json!({"qualified_name":["StoredMoney"]});
+            let union = owned_structural_node(union, source_owner(&fixture_source()));
+            let mut value = wire_node(
+                "invariant/present",
+                "value",
+                "union_value",
+                union_id,
+                &[],
+                json!({"term":"aggregate","members":[{"term":"binding","name":"Present","value":{"term":"aggregate","members":[reference("invariant/self")]}}]}),
+            );
+            value["occurrences"][0]["role"] = json!("expression");
+            nodes.extend([union, value]);
+            operation = "filament.op.control.case";
+            arguments = json!([reference("invariant/present"), {"term":"binding","name":"Present","value":{"term":"aggregate","members":[{"term":"aggregate","members":[reference("invariant/item")]},reference("invariant/item")]}}]);
+        }
+        let form = if is_fold { "collection" } else { "case" };
+        let mut expression = wire_node(
+            "invariant/local-result",
+            "expression",
+            form,
+            &money,
+            &[],
+            json!({
+                "term":"application","operator":form,"result_type":node_id(&money),
+                "operation":{"identity":operation,"laws":[],"mode":null,"member":null,"leaves":[]},
+                "arguments":arguments
+            }),
+        );
+        expression["occurrences"][0]["role"] = json!("expression");
+        nodes.push(expression);
+        nodes
+            .iter_mut()
+            .find(|n| n["semantic_form"] == "query")
+            .unwrap()["body"]["arguments"][0]["target"] = node_id("invariant/local-result");
+        settle(&mut wire);
+        index_fixture_node_ids(&mut wire);
+        let evidence = evidence_with_document(&wire, IDENTITY, &model);
+        admit(&wire, &evidence);
+        // A direct use outside the fold step/case arm has no local binder.
+        wire["semantic_graph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|n| n["semantic_form"] == "query")
+            .unwrap()["body"]["arguments"][0]["target"] =
+            reference("invariant/item")["target"].clone();
+        settle(&mut wire);
+        index_fixture_node_ids(&mut wire);
+        refusal(
+            &wire,
+            &evidence,
+            CheckedPackageRefusalCode::InvalidModelBinding,
+            Some(CheckedPackageRefusalCause::MalformedDeclaration),
+            "/type_invariant_forms/0/self_parameter",
+        );
+    }
+}
+
+#[trace("FR-379-AC-3")]
+#[test]
 fn row_order_coverage_and_an_earlier_ordinary_defect_keep_their_precedence() {
     use CheckedPackageRefusalCode as Code;
     let (base, _) = fixture();

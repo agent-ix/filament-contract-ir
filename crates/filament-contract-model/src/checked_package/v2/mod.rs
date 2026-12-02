@@ -3013,6 +3013,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
     type_invariants::validate(
         wire,
         &graph_index,
+        catalog,
         &kinds,
         &terms,
         &models,
