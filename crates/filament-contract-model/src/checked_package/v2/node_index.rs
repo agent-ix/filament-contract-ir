@@ -766,10 +766,19 @@ pub enum HeldIn<'a> {
 }
 
 impl<'a> HeldIn<'a> {
-    fn keys(self) -> &'a [Arc<CheckedNodeId>] {
+    /// The segment naming position `index` of the holder's graph: the index
+    /// segment in the index form, otherwise the node segment of its key.
+    /// `None` when the graph has no such position.
+    fn graph_segment(self, index: u64) -> Option<CheckedNodePathSegment> {
+        let at = usize::try_from(index).ok()?;
         match self {
-            Self::Structural | Self::NodeIndex { .. } => &[],
-            Self::Document { keys } | Self::Node { keys, .. } | Self::NodeKey { keys, .. } => keys,
+            Self::NodeIndex { nodes, .. } => {
+                (at < nodes).then_some(CheckedNodePathSegment::Index(index))
+            }
+            Self::Structural => None,
+            Self::Document { keys } | Self::Node { keys, .. } | Self::NodeKey { keys, .. } => keys
+                .get(at)
+                .map(|key| CheckedNodePathSegment::Node(Arc::clone(key))),
         }
     }
 
@@ -866,7 +875,7 @@ enum SegmentRefusal {
 }
 
 /// Rebuilds `id` with every operand resolved to the node segment naming its
-/// key. With `keep_foreign` a dependency position, written or named by a row
+/// key, or in [`HeldIn::NodeIndex`] to the index segment of its position. With `keep_foreign` a dependency position, written or named by a row
 /// entry, becomes its dependency segment, the resolved form of a foreign
 /// operand; without it the position is refused.
 fn rebuild_held_id(
@@ -874,20 +883,14 @@ fn rebuild_held_id(
     held: HeldIn<'_>,
     keep_foreign: bool,
 ) -> Result<CheckedNodeId, HeldIdRefusal> {
-    let keys = held.keys();
     let mut path = Vec::with_capacity(id.path.len());
     for (slot, segment) in id.path.iter().enumerate() {
         let resolved = match held_segment(segment, held.row(), held.holds_index()) {
             Ok(Held::Name(name)) => CheckedNodePathSegment::Name(Arc::clone(name)),
             Ok(Held::Node(node)) => CheckedNodePathSegment::Node(Arc::clone(node)),
-            Ok(Held::Graph(index)) => {
-                let key = usize::try_from(index)
-                    .ok()
-                    .and_then(|index| keys.get(index));
-                CheckedNodePathSegment::Node(Arc::clone(
-                    key.ok_or(HeldIdRefusal::OutOfRange { slot })?,
-                ))
-            }
+            Ok(Held::Graph(index)) => held
+                .graph_segment(index)
+                .ok_or(HeldIdRefusal::OutOfRange { slot })?,
             Ok(Held::Foreign(package, node)) if keep_foreign => {
                 CheckedNodePathSegment::Dependency {
                     package: Arc::clone(package),
@@ -915,10 +918,11 @@ fn rebuild_held_id(
 /// Resolves the operand segments of `id`, held as `held` says, against the
 /// holder's graph keys; the resolved operands share `keys`. A dependency
 /// position, written or named by a row entry, is a [`HeldIdRefusal::Foreign`]
-/// (it needs the dependency's graph) except in [`HeldIn::NodeKey`], which keeps
-/// it as its dependency segment. Otherwise the result holds only name and node
-/// segments.
-#[implements("FR-038-AC-654", "FR-038-AC-661")]
+/// (it needs the dependency's graph) except in [`HeldIn::NodeKey`] and
+/// [`HeldIn::NodeIndex`], which keep it as its dependency segment.
+/// [`HeldIn::NodeIndex`] writes each local operand as the index segment of its
+/// graph position; the other holders write the node segment of its key.
+#[implements("FR-038-AC-654", "FR-038-AC-661", "FR-038-AC-671")]
 pub fn resolve_held_id(
     id: &CheckedNodeId,
     held: HeldIn<'_>,
