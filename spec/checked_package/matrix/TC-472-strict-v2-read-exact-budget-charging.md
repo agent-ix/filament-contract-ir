@@ -138,6 +138,14 @@ and that every sufficient budget returns the unlimited budget's outcome.
    replace this with whole-file scanning of mixed V1/postread code or a name
    allowlist. Executed-corpus entry counts are separate evidence and do not
    establish the static AC-513 property.
+11. Structural ranks (FR-038-AC-673). Over a deep chain, a chain built twice
+   independently, keys sharing operands and flat keys, build the graph's
+   structural ranks and a test-only copy of the per-graph structural order the
+   reader used before, each charged at one `Graph` site. Record each one's
+   requests by kind and size. Compare ranks with `CheckedNodeId` order, assert
+   the ranks' kind sequence is a subsequence of the old order's and its total
+   is at most the old order's, then sweep the read-storage limit from zero to
+   the larger total. Also build ranks over keys with an unlisted operand.
 
 ## Expected Results
 
@@ -190,3 +198,8 @@ and that every sufficient budget returns the unlimited budget's outcome.
   that requirement.
 - Inspection finds one budgeted read implementation with no `serde_json`
   parse, `Value`, map or set construction, and no private work meter.
+- The structural ranks order keys as `CheckedNodeId` does; at every limit of
+  the sweep the build succeeds exactly when the limit covers its total, and
+  otherwise stops at the first request whose cumulative charge exceeds the
+  limit, with `first_unpaid_locus` the calling site and the admitted prefix
+  charged. An unlisted operand gives no ranks.

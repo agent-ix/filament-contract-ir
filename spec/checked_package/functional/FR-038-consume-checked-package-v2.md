@@ -9,6 +9,8 @@ relationships:
     type: references
   - target: ix://agent-ix/filament-spec-language/FR-358
     type: references
+  - target: ix://agent-ix/filament-exact/FR-389
+    type: references
   - target: ix://agent-ix/filament-contract-ir/StR-001
     type: traces_to
   - target: ix://agent-ix/filament-contract-ir/FR-358
@@ -6872,6 +6874,23 @@ charge inside the walker uses the calling check's stage and index with `form`
 a charge for an owned refusal or `incomplete` diagnostic uses them with `form`
 `"diagnostic"`.
 
+**Structural ranks.** A check that compares a graph's structural keys by rank
+(the graph ranks, the dependency order, the import index and the duplicate
+source-key and node-key checks) builds the ranks with filament-exact's shared
+structural rank table (filament-exact FR-389-AC-16 and FR-389-AC-17), over
+the listed keys and every operand reachable from them. The table's
+reservations are charged at the calling check's stage, index and form, not
+with the form `"exact_number"`, each with the full size of the block it grows
+to and before it is made: the address index and the entry list, each sized
+for every listed key, first; then each growth of its worklist; then one flag
+per distinct identity for the listed-operand check. A key that shares a listed
+key's storage is ranked without a request; any other key is ranked as a probe,
+whose worklist and address index are charged the same way at the check's
+site. When an operand equals no listed key, or the reachable nodes outnumber
+the listed keys, the table gives no ranks and the check compares those keys in
+`CheckedNodeId` order; the reservations already admitted stay charged, and the
+table makes no further request.
+
 | Stage (`PackageReadStage`) | `index` | `form` | Charged requests |
 | --- | --- | --- | --- |
 | `Envelope` | 0 | `"operation_catalog"`, then `"package_bytes"` | Every catalog reader, typed catalog decode, exact table and owned catalog reservation, followed by every reservation the shared reader asks while reading the package bytes: arena nodes, child ids and object members, decoded text, the open-container stack and its children, the duplicate-name sort buffer, and the pointer and lexeme of a duplicate-name or number-out-of-range refusal. |
@@ -7679,6 +7698,7 @@ the minimum the read uses.
 | FR-038-AC-670 | Funded/borrowed object and record field projection preserves exact effective field order, names/member types and actual declaring-node evidence on inherited/redefined fields, including unrelated same-named owners. Unknown/wrong-kind/ambiguous/missing-owner outcomes remain exact; original work/storage/cancellation stops before corresponding lookup/copy/store without publishing a partial field view or guessing owner metadata. | Test (FR-358-AC-2, AC-3) |
 | FR-038-AC-671 | `resolve_held_id` with the `NodeIndex` holder resolves a node-held id to its index form, the form a document view shows: each local operand is written as the index segment of its graph position. A name and a node segment are accepted and kept; an operand slot resolves through the holding node's row, and an index segment is accepted, each to the index segment of that graph index; a dependency position, written as a segment or named by a row entry, is kept as the dependency segment of that package and node. A row slot past the row, or a graph index past the graph, is refused as out of range at the segment's position in the path. The holder carries the row and the number of nodes in the holding document's graph, not its keys. Over the same row, and a graph of as many nodes as the `NodeKey` keys, the `NodeIndex` and `NodeKey` holders accept and refuse the same ids with the same refusal, and the `NodeIndex` result read with the `NodeKey` holder equals the `NodeKey` result. | Test (TC-048; FSpec FR-322 "Operand index segments") |
 | FR-038-AC-672 | Consumes FSpec FR-322-AC-660. An admitted `component_composition` has a `composition_profile` member: `null` does not authorize any profile selection, and a closed `{authority, identity}` reference is admitted only with exactly one equal `lock.profile_selections` row of role `composition_profile`. A missing member or malformed reference refuses `malformed_wire`; a non-null reference with no equal row, a row of another role, or multiple equal rows refuses `invalid_package`/`operation-law-unselected` at `/semantic_graph/nodes/{n}/body/composition_profile`. | Test (TC-474; FSpec FR-322-AC-660) |
+| FR-038-AC-673 | The structural ranks of "Structural ranks" give equal keys one rank and order keys as `CheckedNodeId` order, on flat, deep, shared, independently built equal and mixed-segment key lists. Each of their reservations is charged at the calling check's site, with the full size of its block, before it is made. Their request kinds occur in an order that is a subsequence of the per-graph structural order the reader used before (pointer table, entries, worklist, positions, in-order stack), and their cumulative read storage is at most that order's. For every read-storage limit from zero to the larger of the two totals, the first denial is the first request whose cumulative charge exceeds the limit, at the calling site, and no ranks are returned. An operand that equals no listed key gives no ranks. | Test (TC-472) |
 | FR-038-AC-674 | `CheckedPackageV2::structural_keys` borrows the already retained `Arc<CheckedNodeId>` slice in graph order. Repeated calls return the same slice; each entry is the same shared handle the package retains and borrows the same key as `structural_key_at` at that position. Accessing the slice allocates nothing and changes no handle's strong count. A caller can pass the slice to `HeldIn::NodeKey`, obtaining the same resolved ID and retained operand handles as `resolve_node_held`; that method retains AC-661's behavior. | Test |
 
 FR-038-AC-66 is retired and its ID is not reused (ADR-0056). It required that every
