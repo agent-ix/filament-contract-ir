@@ -791,7 +791,7 @@ pub(super) struct GraphIndex<'g> {
 impl<'g> GraphIndex<'g> {
     /// Builds the table of `ids` (in position order), charging its exact
     /// block first.
-    #[implements("FR-038-AC-663")]
+    #[implements("FR-038-AC-597", "FR-038-AC-663")]
     pub(super) fn build(
         ids: impl ExactSizeIterator<Item = &'g CheckedNodeId>,
         meter: &mut WorkMeter,
@@ -1527,6 +1527,41 @@ mod comparison_funding_tests {
             path: vec![super::super::CheckedNodePathSegment::Name(name.into())],
             ordinal: 0,
         }
+    }
+
+    #[test]
+    #[trace("FR-038-AC-597", "FR-038-AC-663", "FR-038-AC-669", "FR-358-AC-12")]
+    fn graph_index_merges_long_native_ordered_runs_with_linear_funded_work() {
+        fn build(len: usize, work: u64) -> Result<(u64, u64), ValidationFailure> {
+            let ids: Vec<_> = (0..len)
+                .map(|ordinal| {
+                    let mut key = id("one-shared-name");
+                    key.ordinal = ordinal as u64;
+                    key
+                })
+                .collect();
+            let input: Vec<_> = ids[len / 2..].iter().chain(&ids[..len / 2]).collect();
+            let mut budget = NativeJoinBudget::new(work, 0).with_read_storage_limit(1_000_000);
+            let mut meter = WorkMeter::over(&mut budget);
+            let index = GraphIndex::build(input.iter().copied(), &mut meter)?;
+            assert_eq!(
+                index.entries.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+                ids.iter().collect::<Vec<_>>()
+            );
+            Ok((budget.consumed().work, budget.read_storage_consumed()))
+        }
+        let (small, small_storage) = build(100, 100_000).unwrap();
+        let (large, large_storage) = build(200, 100_000).unwrap();
+        assert!(
+            large <= 2 * small + 100,
+            "native comparator work: {small} -> {large}"
+        );
+        assert!(large_storage <= 2 * small_storage + 100);
+        assert_eq!(build(200, large).unwrap().0, large);
+        assert!(matches!(
+            build(200, large - 1),
+            Err(ValidationFailure::Budget(_))
+        ));
     }
 
     #[test]
