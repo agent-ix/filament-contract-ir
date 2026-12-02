@@ -6593,6 +6593,7 @@ fn operation_frame(
 }
 
 #[string_edge]
+#[implements("FR-379-AC-5")]
 fn valid_clause_language(language: &str) -> bool {
     if matches!(language, "filament" | "ocl" | "sysml" | "fretish") {
         return true;
