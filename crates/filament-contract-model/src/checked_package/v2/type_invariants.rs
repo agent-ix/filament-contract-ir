@@ -192,7 +192,7 @@ fn clause<'a, E>(
 }
 
 /// Role is determined by the original declaring type, never by a subtype.
-#[implements("FR-379-AC-2", "FR-379-AC-3", "FR-379-AC-4")]
+#[implements("FR-379-AC-2", "FR-379-AC-3", "FR-379-AC-4", "FR-379-AC-5")]
 fn invariant<E>(
     owner: NodeRef<'_>,
     clause: NodeRef<'_>,
