@@ -103,6 +103,8 @@ pub enum PackageReadStage {
     OperationBodies,
     /// The checked-term-data checks.
     CheckedTermData,
+    /// Checked type-invariant row joins and coverage.
+    TypeInvariantForms,
     /// The retained structures of the admitted package.
     Retained,
 }

@@ -290,6 +290,7 @@ const FORMS: &[(&[&str], &str)] = &[
     (&["schedulability_claims"], "schedulability_claims"),
     (&["operation_effects"], "operation_effects"),
     (&["operation_bodies"], "operation_bodies"),
+    (&["type_invariant_forms"], "type_invariant_forms"),
 ];
 
 /// What a decode shares: the retained document, the budget and the position.

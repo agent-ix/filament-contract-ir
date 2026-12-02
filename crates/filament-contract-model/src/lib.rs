@@ -284,8 +284,8 @@ pub use checked_package::{
     SelectedTypeObject, SelectedTypeObjectField, SelectedTypeObjectOperation,
     SelectedTypeOperationParameter, SelectedTypeRecord, SelectedTypeTuple, SelectedTypeUnit,
     SelectedUnionClockPayloadRow, SelectedUnionMemberRow, StateForm, TemporalBinding,
-    TemporalClauseName, TemporalForm, TerminalDeclaration, TerminalRow, TimedModelForm, ValueForm,
-    CHECKED_PACKAGE_V2, CONTRACT_PACKAGE_VERSION,
+    TemporalClauseName, TemporalForm, TerminalDeclaration, TerminalRow, TimedModelForm,
+    TypeInvariantFormRow, ValueForm, CHECKED_PACKAGE_V2, CONTRACT_PACKAGE_VERSION,
 };
 pub use checked_package::{
     read_checked_package_structural, read_checked_package_with_catalog,

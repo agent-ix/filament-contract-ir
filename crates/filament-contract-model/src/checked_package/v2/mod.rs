@@ -115,6 +115,8 @@ pub use use_location_walk::CheckedUseLocationLocus;
 mod claim_names;
 mod composition_coordinates;
 mod declaration_region;
+mod type_invariants;
+pub use type_invariants::{BorrowedTypeInvariantForm, TypeInvariantFormRow};
 mod operation_bodies;
 mod operation_effects;
 mod operation_witness;
@@ -1258,7 +1260,7 @@ macro_rules! checked_package_envelope {
     ($($name:ident: $parameter:ident => $encoding:ident),+ $(,)?) => {
         #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct CheckedPackageEnvelope<C, N, L, G, S, R, T, B, M, K, H, Q, F, E, O, A, D, P> {
+        struct CheckedPackageEnvelope<C, N, L, G, S, R, T, B, M, K, H, Q, F, E, O, I, A, D, P> {
             $($name: $parameter,)+
             #[serde(default, skip_serializing_if = "Option::is_none")]
             refinement_step_rows: Option<R>,
@@ -1282,6 +1284,8 @@ macro_rules! checked_package_envelope {
             operation_effects: Option<E>,
             #[serde(default, deserialize_with = "operation_effects::present_rows", bound(deserialize = "O: Deserialize<'de>"), skip_serializing_if = "Option::is_none")]
             operation_bodies: Option<O>,
+            #[serde(default, deserialize_with = "operation_effects::present_rows", bound(deserialize = "I: Deserialize<'de>"), skip_serializing_if = "Option::is_none")]
+            type_invariant_forms: Option<I>,
         }
 
         impl<Body: quire_canonical::Encode> quire_canonical::Encode for CheckedPackageEnvelope<
@@ -1300,6 +1304,7 @@ macro_rules! checked_package_envelope {
             &[PathConditionFrame],
             &[CheckedOperationEffectRow],
             &[OperationBodyRow],
+            &[TypeInvariantFormRow],
             &[CheckedCapability],
             &CheckedDiagnosticsV2,
             &[ProtocolCorrelationRow],
@@ -1341,6 +1346,9 @@ macro_rules! checked_package_envelope {
                 if let Some(rows) = &self.operation_bodies {
                     encode::elements(writer, "operation_bodies", rows)?;
                 }
+                if let Some(rows) = &self.type_invariant_forms {
+                    encode::elements(writer, "type_invariant_forms", rows)?;
+                }
                 writer.end_object()
             }
         }
@@ -1373,6 +1381,7 @@ type CheckedPackageWireV2<Body = CheckedTerm> = CheckedPackageEnvelope<
     Vec<requirement_records::PathConditionFrameWire>,
     Vec<CheckedOperationEffectRow>,
     Vec<OperationBodyRow>,
+    Vec<TypeInvariantFormRow>,
     Vec<CheckedCapability>,
     CheckedDiagnosticsV2,
     Vec<ProtocolCorrelationRow>,
@@ -1413,6 +1422,8 @@ pub struct CheckedPackageSidecarsRef<'a> {
     pub operation_effects: Option<&'a [CheckedOperationEffectRow]>,
     /// Selected model operation body rows, absent when bodies are unavailable.
     pub operation_bodies: Option<&'a [OperationBodyRow]>,
+    /// Checked type-invariant facts, absent when unavailable.
+    pub type_invariant_forms: Option<&'a [TypeInvariantFormRow]>,
 }
 
 /// Canonically encodes a complete checked-package V2 envelope under the
@@ -1488,6 +1499,7 @@ pub fn encode_checked_package_v2_with_path_condition_frames<Body: quire_canonica
         path_condition_frames,
         operation_effects: sidecars.operation_effects,
         operation_bodies: sidecars.operation_bodies,
+        type_invariant_forms: sidecars.type_invariant_forms,
         capability_report,
         diagnostics,
     };
@@ -2269,6 +2281,7 @@ impl CheckedPackageV2 {
             path_condition_frames,
             operation_effects,
             operation_bodies,
+            type_invariant_forms,
             capability_report,
             diagnostics,
         } = wire;
@@ -2309,6 +2322,7 @@ impl CheckedPackageV2 {
             path_condition_frames,
             operation_effects,
             operation_bodies,
+            type_invariant_forms,
             capability_report,
             diagnostics,
         };
@@ -2963,6 +2977,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &mut meter,
         )?
     };
+    type_invariants::validate(wire, &kinds, &terms, &models, &documents, &mut meter)?;
     models.charge_selected_owner_visits(&mut meter)?;
     Ok(ValidatedPackage {
         kinds,
@@ -6826,6 +6841,7 @@ mod tests {
                     claim_names: None,
                     operation_effects: None,
                     operation_bodies: None,
+                    type_invariant_forms: None,
                     checked_term_data: None,
                     temporal_bindings: None,
                     schedulability_claims: None,
@@ -6985,6 +7001,7 @@ mod tests {
                     claim_names: wire.claim_names.as_deref(),
                     operation_effects: wire.operation_effects.as_deref(),
                     operation_bodies: wire.operation_bodies.as_deref(),
+                    type_invariant_forms: wire.type_invariant_forms.as_deref(),
                     checked_term_data: wire.checked_term_data.as_ref(),
                     temporal_bindings: wire.temporal_bindings.as_deref(),
                     schedulability_claims: wire.schedulability_claims.as_deref(),
@@ -7057,6 +7074,7 @@ mod tests {
                     claim_names: wire.claim_names.as_deref(),
                     operation_effects: wire.operation_effects.as_deref(),
                     operation_bodies: wire.operation_bodies.as_deref(),
+                    type_invariant_forms: wire.type_invariant_forms.as_deref(),
                     checked_term_data: wire.checked_term_data.as_ref(),
                     temporal_bindings: wire.temporal_bindings.as_deref(),
                     schedulability_claims: wire.schedulability_claims.as_deref(),
@@ -7159,6 +7177,7 @@ mod tests {
                             claim_names: wire.claim_names.as_deref(),
                             operation_effects: wire.operation_effects.as_deref(),
                             operation_bodies: wire.operation_bodies.as_deref(),
+                            type_invariant_forms: wire.type_invariant_forms.as_deref(),
                             checked_term_data: wire.checked_term_data.as_ref(),
                             temporal_bindings: wire.temporal_bindings.as_deref(),
                             schedulability_claims: wire.schedulability_claims.as_deref(),
