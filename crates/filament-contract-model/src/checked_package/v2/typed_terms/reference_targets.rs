@@ -133,6 +133,50 @@ impl<'a, V: FnMut(&'a CheckedNodeId)> Cost<'a> for Legacy<'_, V> {
     }
 }
 
+/// The strict reader funds physical worklist blocks without SDK traversal fees.
+struct ReadOwned<'m, 'b, V> {
+    meter: &'m mut super::super::WorkMeter<'b>,
+    visitor: V,
+}
+impl<'a, 'b, V> Cost<'a> for ReadOwned<'_, 'b, V>
+where
+    V: FnMut(
+        &'a CheckedNodeId,
+        &mut super::super::WorkMeter<'b>,
+    ) -> Result<(), crate::checked_package::common::ValidationFailure>,
+{
+    type Error = crate::checked_package::common::ValidationFailure;
+
+    #[implements("FR-038-AC-508", "FR-038-AC-667")]
+    fn event(&mut self, event: SelectedTermTraversal<'a>) -> Result<(), Self::Error> {
+        if let SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
+            SelectedTermEdge::Reference,
+            target,
+        )) = event
+        {
+            (self.visitor)(target, self.meter)?;
+        }
+        Ok(())
+    }
+
+    #[implements("FR-038-AC-511", "FR-358-AC-12", "FR-358-AC-13")]
+    fn push(&mut self, stack: &mut Vec<Pending<'a>>, next: Pending<'a>) -> Result<(), Self::Error> {
+        self.meter.push(stack, next)
+    }
+}
+
+#[implements("FR-038-AC-511", "FR-038-AC-667", "FR-358-AC-13")]
+pub(super) fn read_owned<'a, 'b>(
+    term: &'a CheckedTerm,
+    meter: &mut super::super::WorkMeter<'b>,
+    visitor: impl FnMut(
+        &'a CheckedNodeId,
+        &mut super::super::WorkMeter<'b>,
+    ) -> Result<(), crate::checked_package::common::ValidationFailure>,
+) -> Result<(), crate::checked_package::common::ValidationFailure> {
+    walk(term, Mode::References, &mut ReadOwned { meter, visitor })
+}
+
 struct Funded<'b, B: CheckedTraversalBudget + ?Sized, V> {
     budget: &'b mut B,
     locus: NativeJoinLocus,
@@ -507,6 +551,108 @@ mod tests {
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
+
+    #[trace(
+        "FR-038-AC-508",
+        "FR-038-AC-511",
+        "FR-038-AC-667",
+        "FR-358-AC-12",
+        "FR-358-AC-13"
+    )]
+    #[test]
+    fn strict_reference_worklist_reserves_actual_growth_and_stops_before_unpaid_callbacks() {
+        use super::super::super::{NativeJoinBudget, WorkMeter};
+        let id = CheckedNodeId {
+            package: "read".into(),
+            path: vec![],
+            ordinal: 0,
+        };
+        let mut nested = CheckedTerm::reference(id.clone());
+        for _ in 0..12 {
+            nested = CheckedTerm::aggregate(vec![nested]);
+        }
+        let term = CheckedTerm::aggregate(vec![CheckedTerm::reference(id), nested]);
+        let run = |limit| {
+            let mut budget = NativeJoinBudget::new(0, 0).with_read_storage_limit(limit);
+            let mut calls = 0;
+            let mut result = Ok(());
+            let allocations = allocation_counter::measure(|| {
+                let mut meter = WorkMeter::over(&mut budget);
+                meter.at_node(17, "refinement");
+                result = term.visit_reference_targets_in(&mut meter, |_, _| {
+                    calls += 1;
+                    Ok(())
+                });
+            })
+            .bytes_total;
+            assert_eq!(budget.consumed().work, 0);
+            assert_eq!(budget.consumed().storage, 0);
+            assert!(allocations <= budget.read_storage_consumed());
+            (result, budget, calls, allocations)
+        };
+        let (result, full, calls, allocations) = run(u64::MAX);
+        result.unwrap();
+        assert_eq!(calls, 2);
+        let total = full.read_storage_consumed();
+        assert_eq!(
+            allocations, total,
+            "every scratch allocation is paid exactly"
+        );
+        run(total).0.unwrap();
+        let mut bound = 0;
+        let mut saw_paid_callback = false;
+        while bound < total {
+            let (result, budget, calls, _) = run(bound);
+            assert!(result.is_err());
+            let request = budget.first_unpaid_read_storage().unwrap();
+            assert!(request > 0);
+            assert_eq!(budget.first_unpaid_locus().unwrap().form, "refinement");
+            assert_eq!(budget.read_storage_consumed(), bound);
+            assert!(calls < 2, "unpaid growth cannot expose the final reference");
+            saw_paid_callback |= calls == 1;
+            let next = bound + u64::try_from(request).unwrap();
+            let (short, budget, short_calls, _) = run(next - 1);
+            assert!(short.is_err());
+            assert_eq!(budget.first_unpaid_read_storage(), Some(request));
+            assert_eq!(short_calls, calls);
+            bound = next;
+        }
+        assert_eq!(bound, total);
+        assert!(saw_paid_callback);
+    }
+
+    #[trace("FR-038-AC-511", "FR-038-AC-667", "FR-358-AC-13")]
+    #[test]
+    fn strict_reference_callback_denial_preserves_original_failure_and_paid_prefix() {
+        use super::super::super::{NativeJoinBudget, WorkMeter};
+        let id = CheckedNodeId {
+            package: "read".into(),
+            path: vec![],
+            ordinal: 0,
+        };
+        let term = CheckedTerm::aggregate(vec![
+            CheckedTerm::reference(id.clone()),
+            CheckedTerm::reference(id),
+        ]);
+        let mut budget = NativeJoinBudget::new(0, 0).with_read_storage_limit(u64::MAX);
+        let mut meter = WorkMeter::over(&mut budget);
+        meter.at_node(19, "protocol");
+        let mut calls = 0;
+        let result = term.visit_reference_targets_in(&mut meter, |_, meter| {
+            calls += 1;
+            meter.charge(1, || {
+                crate::checked_package::shared::JsonPointer::root().key("callback")
+            })
+        });
+        assert_eq!(calls, 1);
+        assert!(
+            matches!(result, Err(crate::checked_package::common::ValidationFailure::Budget(
+            super::super::super::BudgetStop { path: Some(ref path), amount: 1, .. }
+        )) if path.as_str() == "/callback")
+        );
+        assert_eq!(budget.first_unpaid().unwrap().amount, 1);
+        assert_eq!(budget.consumed().storage, 0);
+    }
 
     #[trace("FR-038-AC-667", "FR-360-AC-2", "FR-360-AC-3")]
     #[test]

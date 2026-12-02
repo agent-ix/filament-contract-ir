@@ -15,6 +15,7 @@ use crate::checked_package::shared::{
 };
 use crate::checked_package::shared::{CheckedPackageRefusalCause, CheckedPackageRefusalCode};
 use crate::checked_package::terms::TermSource;
+use ix_trace_rs::implements;
 use quire_canonical::{Encode, Error, FixedShape, Sink, Writer};
 #[cfg(test)]
 use serde::de::DeserializeOwned;
@@ -4575,25 +4576,14 @@ fn add_key(
     Ok(())
 }
 
+#[implements("FR-038-AC-511", "FR-358-AC-13")]
 fn add_term(
     targets: &mut Vec<CheckedNodeId>,
     term: &CheckedTerm,
     meter: &mut super::WorkMeter,
 ) -> Result<(), ValidationFailure> {
-    let mut failure = None;
     let mut found: Vec<&CheckedNodeId> = Vec::new();
-    // The targets are borrowed from the term; the walk allocates nothing
-    // itself, so the borrowed list is charged as it grows.
-    term.visit_reference_targets(&mut |target| {
-        if failure.is_none() {
-            if let Err(refusal) = meter.push(&mut found, target) {
-                failure = Some(refusal);
-            }
-        }
-    });
-    if let Some(refusal) = failure {
-        return Err(refusal);
-    }
+    term.visit_reference_targets_in(meter, |target, meter| meter.push(&mut found, target))?;
     for target in found {
         meter.insert_id(targets, target)?;
     }
@@ -4890,7 +4880,7 @@ mod tests {
     /// (FR-038-AC-504). Reference targets and member IDs are flat wire IDs.
     /// An application's member IDs are read out of Value members and charged
     /// only after they are parsed until the body migration lands.
-    #[trace("TC-472", "FR-038-AC-504")]
+    #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-511", "FR-358-AC-13")]
     #[test]
     fn local_dependencies_allocate_exactly_what_they_charge() {
         let id = |fill: char| json!({"package": "refinement-test", "path": [fill.to_string()], "ordinal": 0});

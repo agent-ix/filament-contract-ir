@@ -96,10 +96,10 @@ impl ReadStorage for MeterSink<'_, '_> {
     fn charge_work(
         &mut self,
         work: u64,
-        _site: Site,
+        site: Site,
         at: &mut dyn FnMut() -> crate::checked_package::shared::JsonPointer,
     ) -> Result<(), ValidationFailure> {
-        self.meter.charge(work, at)
+        self.meter.charge_work(work, site, at)
     }
 
     fn denial(&self) -> ValidationFailure {
@@ -385,25 +385,9 @@ impl<'b> WorkMeter<'b> {
         }
     }
 
-    #[implements("FR-038-AC-663", "FR-038-AC-669")]
-    fn inspect(&mut self, units: u128) -> Result<(), ValidationFailure> {
-        let at = self.site.unwrap_or(ReadSite {
-            index: 0,
-            form: "graph",
-            value: SiteValue::Package,
-        });
-        let site = super::stage_storage::Site::new(
-            PackageReadStage::Graph,
-            at.index,
-            at.form,
-            at.path().unwrap_or_else(Path::root),
-        );
-        super::stage_storage::work(self, &site, u64::try_from(units).unwrap_or(u64::MAX))
-    }
-
-    /// The original node order, admitting every actual comparison step and
-    /// continuation reservation through this same read meter before use.
-    #[implements("FR-038-AC-663", "FR-038-AC-669")]
+    /// Native order under the strict reader's validation-visit work rules.
+    /// Comparison scratch retains the original allocator reservation owner.
+    #[implements("FR-038-AC-508", "FR-358-AC-12", "FR-358-AC-13")]
     pub(super) fn compare_ids(
         &mut self,
         left: &CheckedNodeId,
@@ -411,17 +395,16 @@ impl<'b> WorkMeter<'b> {
     ) -> Result<Ordering, ValidationFailure> {
         use crate::checked_package::shared::NodeComparisonEvent;
         left.cmp_metered(right, &mut |event| match event {
-            NodeComparisonEvent::Work(units) => self.inspect(units),
             NodeComparisonEvent::Reserve(bytes) => self.reserve(bytes),
-            // Strict read owns its separate allocator-byte counter. It never
-            // converts frame ownership into native logical storage.
-            NodeComparisonEvent::Store(_) => Ok(()),
+            // SDK inspections and logical ownership are admitted by SDK owners;
+            // strict reading keeps its validation visits and allocator account.
+            NodeComparisonEvent::Work(_) | NodeComparisonEvent::Store(_) => Ok(()),
         })
     }
 
     /// Where `id` belongs in `items`, sorted by `CheckedNodeId::cmp`: `Ok`
     /// the place of an equal entry, `Err` the insertion slot. Each
-    /// comparison is charged, so a nested key's frame list is asked for first.
+    /// comparison reserves a nested key's frame list before growing it.
     pub(super) fn search_ids(
         &mut self,
         items: &[CheckedNodeId],
@@ -759,8 +742,10 @@ struct IndexSort<'m, 'b> {
 }
 impl super::use_location_walk::Charge for IndexSort<'_, '_> {
     type Error = ValidationFailure;
-    fn work(&mut self, _: super::CheckedUseLocationLocus, amount: u64) -> Result<(), Self::Error> {
-        self.meter.inspect(u128::from(amount))
+    #[implements("FR-038-AC-508")]
+    fn work(&mut self, _: super::CheckedUseLocationLocus, _: u64) -> Result<(), Self::Error> {
+        // Sorting prepares validation; only the validation visits charge work.
+        Ok(())
     }
     fn storage(
         &mut self,
@@ -791,16 +776,15 @@ pub(super) struct GraphIndex<'g> {
 impl<'g> GraphIndex<'g> {
     /// Builds the table of `ids` (in position order), charging its exact
     /// block first.
-    #[implements("FR-038-AC-597", "FR-038-AC-663")]
+    #[implements("FR-038-AC-508", "FR-038-AC-597", "FR-038-AC-663", "FR-358-AC-13")]
     pub(super) fn build(
         ids: impl ExactSizeIterator<Item = &'g CheckedNodeId>,
         meter: &mut WorkMeter,
     ) -> Result<Self, ValidationFailure> {
-        meter.inspect(ids.len() as u128)?;
         let mut entries = meter.vec::<(&CheckedNodeId, usize)>(ids.len())?;
         entries.extend(ids.enumerate().map(|(position, id)| (id, position)));
         // Native-ordered input needs no second ordering pass. Prove that
-        // once, paying each adjacent inspection through the same comparator.
+        // once, retaining the same native comparator and scratch owner.
         let mut sorted = true;
         for pair in entries.windows(2) {
             if meter.compare_ids(pair[0].0, pair[1].0)?.is_gt() {
@@ -821,7 +805,6 @@ impl<'g> GraphIndex<'g> {
                 },
             )?;
         }
-        meter.inspect(entries.len() as u128)?;
         let walked = meter.filled(entries.len(), 0_u32)?;
         Ok(Self {
             entries: entries.into_boxed_slice(),
@@ -1530,8 +1513,8 @@ mod comparison_funding_tests {
     }
 
     #[test]
-    #[trace("FR-038-AC-597", "FR-038-AC-663", "FR-038-AC-669")]
-    fn graph_index_merges_long_native_ordered_runs_with_linear_funded_work() {
+    #[trace("FR-038-AC-597", "FR-038-AC-663", "FR-038-AC-508")]
+    fn strict_graph_index_keeps_native_runs_and_only_reserves_allocator_blocks() {
         fn build(len: usize, reversed: bool, work: u64) -> Result<(u64, u64), ValidationFailure> {
             let ids: Vec<_> = (0..len)
                 .map(|ordinal| {
@@ -1564,52 +1547,68 @@ mod comparison_funding_tests {
                 "native comparator work: {small} -> {large}"
             );
             assert!(large_storage <= 2 * small_storage + 100);
-            assert_eq!(build(200, reversed, large).unwrap().0, large);
-            assert!(matches!(
-                build(200, reversed, large - 1),
-                Err(ValidationFailure::Budget(_))
-            ));
+            assert_eq!((small, large), (0, 0));
+            assert_eq!(build(200, reversed, 0).unwrap().0, 0);
         }
     }
 
     #[test]
-    #[trace("FR-038-AC-663", "FR-038-AC-669", "FR-358-AC-2")]
-    fn flat_original_graph_comparison_pays_work_without_allocating_or_charging_logical_storage() {
+    #[trace("FR-038-AC-508", "FR-358-AC-12", "FR-358-AC-13")]
+    fn strict_graph_comparison_preserves_validation_work_and_allocator_ownership() {
         let (left, right) = (id("first"), id("second"));
-        let mut budget = NativeJoinBudget::new(100, 0).with_read_storage_limit(0);
+        let mut budget = NativeJoinBudget::new(0, 0).with_read_storage_limit(0);
         let mut meter = WorkMeter::over(&mut budget);
         meter.at_node(7, "expression");
         assert!(meter.compare_ids(&left, &right).unwrap().is_lt());
-        assert!(budget.consumed().work > 0);
+        assert_eq!(budget.consumed().work, 0);
         assert_eq!(budget.consumed().storage, 0);
         assert_eq!(budget.read_storage_consumed(), 0);
+        assert_eq!(budget.first_unpaid(), None);
 
-        let mut budget = NativeJoinBudget::new(0, 0).with_read_storage_limit(1000);
-        let mut meter = WorkMeter::over(&mut budget);
-        meter.at_node(7, "expression");
-        assert!(matches!(
-            meter.compare_ids(&left, &right),
-            Err(ValidationFailure::Budget(BudgetStop {
-                resource: PackageReadResource::Work,
-                ..
-            }))
-        ));
-        let denied = budget
-            .first_unpaid()
-            .expect("the first real comparison inspection is unpaid");
-        assert_eq!(denied.kind, super::super::NativeJoinChargeKind::Work);
-        assert_eq!(budget.consumed().work, 0);
-        assert_eq!(
-            budget.first_unpaid_locus().unwrap(),
-            NativeJoinLocus {
-                source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 7),
-                form: "expression"
-            }
-        );
+        let mut own = WorkMeter::new(0);
+        assert!(own.compare_ids(&left, &right).unwrap().is_lt());
+        assert_eq!(own.consumed(), 0);
     }
 
     #[test]
-    #[trace("FR-038-AC-663", "FR-038-AC-664")]
+    #[trace("FR-038-AC-508", "FR-358-AC-11")]
+    fn strict_work_adapter_keeps_actual_site_and_restores_prior_locus() {
+        let previous = NativeJoinLocus {
+            source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 9),
+            form: "previous",
+        };
+        let site = Site::new(PackageReadStage::CheckedTermData, 3, "actual-row");
+        for earlier in [false, true] {
+            let mut budget = NativeJoinBudget::new(1, 0);
+            budget.set_active_locus(Some(previous));
+            if earlier {
+                assert!(!budget.charge(super::super::NativeJoinChargeKind::Work, 2));
+            }
+            let mut meter = WorkMeter::over(&mut budget);
+            ReadStorage::charge_work(&mut meter, 1, site, &mut || Path::root().build()).unwrap();
+            let failure = ReadStorage::charge_work(&mut meter, 1, site, &mut || {
+                Path::root().key("actual").index(3).build()
+            })
+            .unwrap_err();
+            assert!(
+                matches!(failure, ValidationFailure::Budget(BudgetStop { path: Some(ref path), .. })
+                if path.as_str() == "/actual/3")
+            );
+            assert_eq!(budget.consumed().work, 1);
+            assert_eq!(budget.active_locus(), Some(previous));
+            assert_eq!(
+                budget.first_unpaid_locus(),
+                Some(if earlier { previous } else { site.locus() })
+            );
+            assert_eq!(
+                budget.first_unpaid().unwrap().amount,
+                if earlier { 2 } else { 1 }
+            );
+        }
+    }
+
+    #[test]
+    #[trace("FR-038-AC-508", "FR-038-AC-663", "FR-038-AC-664")]
     fn graph_index_reuses_an_admitted_native_order_and_keeps_fallback_order_exact() {
         let ids: Vec<_> = (0..64)
             .map(|position| id(&format!("key-{position:03}")))
@@ -1627,9 +1626,10 @@ mod comparison_funding_tests {
         let (second, fallback) = read(&reversed);
         assert_eq!(first, ascending);
         assert_eq!(second, ascending);
-        assert!(
-            fast > 0 && fast < fallback,
-            "the native-order proof avoids a repeated sort, without omitting comparison work"
+        assert_eq!(
+            (fast, fallback),
+            (0, 0),
+            "graph preparation precedes validation visits"
         );
     }
 }

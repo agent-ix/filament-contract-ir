@@ -1860,14 +1860,17 @@ impl read_charge::ReadStorage for WorkMeter<'_> {
         }
     }
 
-    #[implements("FR-038-AC-508")]
+    #[implements("FR-038-AC-508", "FR-358-AC-11")]
     fn charge_work(
         &mut self,
         work: u64,
-        _site: read_charge::Site,
+        site: read_charge::Site,
         at: &mut dyn FnMut() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
-        self.charge(work, at)
+        match &mut self.source {
+            WorkSource::Own { .. } => self.charge(work, at),
+            WorkSource::Budget(budget) => budget.charge_work(work, site, at),
+        }
     }
 
     fn reserve_diagnostic(
