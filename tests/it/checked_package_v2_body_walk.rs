@@ -590,31 +590,36 @@ fn funded_fixture(
     let mut package = v2_all_families();
     let one =
         || json!({"term":"literal","type":node_id(&integer),"value_kind":"integer","value":"1"});
-    let mut body = expression_application(
-        &mut package,
-        "binary",
-        "binary",
-        "filament.op.integer.add",
-        &integer,
-        vec![one(), one()],
-    );
+    // Keep graph references compact while the original fixture owner settles
+    // their real structural IDs. Stringifying the preceding key at each level
+    // would grow escaped test labels instead of exercising the body walker.
+    let add = |package: &mut Value, arguments| {
+        let label = format!(
+            "funded-expression-{}",
+            package["semantic_graph"]["nodes"].as_array().unwrap().len()
+        );
+        let body = json!({"term":"application","operator":"binary","operation":{"identity":"filament.op.integer.add","laws":[],"mode":null,"member":null,"leaves":[]},"result_type":node_id(&integer),"arguments":arguments});
+        let mut node =
+            crate::checked_package_v2_temporal::node_with_key(&label, "expression", "binary", body);
+        node["semantic_type"] = node_id(&integer);
+        node["occurrences"] = json!([{"role":"expression","ordinal":0}]);
+        let id = node["node_id"].clone();
+        package["semantic_graph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(node);
+        id
+    };
+    let mut body = add(&mut package, vec![one(), one()]);
     for _ in 0..depth {
-        body = expression_application(
+        body = add(
             &mut package,
-            "binary",
-            "binary",
-            "filament.op.integer.add",
-            &integer,
             vec![json!({"term":"reference","target":body}), one()],
         );
     }
     if shared {
-        body = expression_application(
+        body = add(
             &mut package,
-            "binary",
-            "binary",
-            "filament.op.integer.add",
-            &integer,
             vec![
                 json!({"term":"reference","target":body}),
                 json!({"term":"reference","target":body}),
