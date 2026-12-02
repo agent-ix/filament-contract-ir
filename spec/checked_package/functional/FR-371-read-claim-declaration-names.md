@@ -192,6 +192,13 @@ never a row on a conjunction node that also names the declaration. The
 canonical writer SHALL accept optional borrowed rows, emit them in the supplied order and omit the member for
 `None`. A package read, written and read again SHALL preserve every row.
 
+The own-node tariff is measured at its actual resolver charges: two extraction
+visits per row and one visit per compared declaration-set element. Retaining
+per-row consuming-root eligibility is separately paid under FR-038-AC-662;
+subsequent consuming validation and other reader stages are not part of this
+tariff. Passive owner-class observations may verify these charges without
+subtracting whole-reader totals or changing the caller's budget.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
