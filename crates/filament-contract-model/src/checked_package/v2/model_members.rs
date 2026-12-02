@@ -4321,8 +4321,8 @@ enum Row {
     ParameterName,
     /// A reference names no node or member of the package.
     Reference,
-    /// A field or operation repeats the identity of an earlier field or
-    /// operation of its owner.
+    /// A field, operation, clause, state, transition or step repeats the
+    /// identity of an earlier member of its owner.
     MemberDuplicate,
     /// A relationship identity names a declaration already read in this document.
     Duplicate,
@@ -4557,9 +4557,11 @@ fn check_selected_meaning<'v>(
                 defects.context(step);
                 let name = step.get("name").and_then(View::as_str);
                 if let Some(name) = name.filter(|name| is_member_name(name)) {
+                    // Two steps with one name are FR-154's "Two nodes share
+                    // one identity" row, which follows the reference rows.
                     if !names.insert(budget, name, SET_FORM)? {
                         defects.push(
-                            Row::Meaning,
+                            Row::MemberDuplicate,
                             &base,
                             ModelRefusal::new(
                                 CheckedPackageRefusalCode::InvalidModelBinding,
@@ -4597,22 +4599,13 @@ fn check_selected_meaning<'v>(
             for (index, state) in listed.iter().enumerate() {
                 let path = [Segment::Name("states"), Segment::Index(index)];
                 defects.context(state);
-                let identity = state.get("identity").and_then(View::as_str);
-                let repeated = match identity {
-                    Some(identity) => !states.insert(budget, identity, SET_FORM)?,
-                    None => false,
-                };
-                if repeated {
-                    defects.push(
-                        Row::Meaning,
-                        &path,
-                        ModelRefusal::new(
-                            CheckedPackageRefusalCode::InvalidModelBinding,
-                            CheckedPackageRefusalCause::ConflictingBinding,
-                        ),
-                    );
-                } else if identity.is_none() {
-                    defects.push(Row::Meaning, &path, ModelRefusal::malformed());
+                // A repeated state identity is refused by the owner's
+                // repeated-identity row in `semantic_ir_object_type`.
+                match state.get("identity").and_then(View::as_str) {
+                    Some(identity) => {
+                        states.insert(budget, identity, SET_FORM)?;
+                    }
+                    None => defects.push(Row::Meaning, &path, ModelRefusal::malformed()),
                 }
             }
             let operations = identity_set(
@@ -6607,7 +6600,7 @@ fn operation_frame(
 /// when there is none.
 // Reads a selected domain package document's supertype references.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-#[implements("FR-038-AC-643")]
+#[implements("FR-038-AC-643", "FR-154-AC-12", "FR-154-AC-20")]
 fn semantic_ir_object_type<'v>(
     value: View<'v>,
     node: &str,
@@ -6632,10 +6625,32 @@ fn semantic_ir_object_type<'v>(
     };
     let fields_path = [Segment::Name("fields")];
     let operations_path = [Segment::Name("operations")];
+    // A clause, state, transition or step nests under its owner like a field
+    // or an operation, so reusing a field or operation name repeats its
+    // identity; these lists follow the operations in the one sequence.
+    let nested = |member: &'static str| {
+        if event {
+            List::empty()
+        } else {
+            list(value, member).unwrap_or_default()
+        }
+    };
+    let clause_rows = nested("clauses");
+    let state_rows = nested("states");
+    let transition_rows = nested("transitions");
+    let step_rows = nested("steps");
+    let clauses_path = [Segment::Name("clauses")];
+    let states_path = [Segment::Name("states")];
+    let transitions_path = [Segment::Name("transitions")];
+    let steps_path = [Segment::Name("steps")];
     let repeated_members = repeated_identities(
         &[
             (&fields_path, &field_rows),
             (&operations_path, &operation_rows),
+            (&clauses_path, &clause_rows),
+            (&states_path, &state_rows),
+            (&transitions_path, &transition_rows),
+            (&steps_path, &step_rows),
         ],
         Row::MemberDuplicate,
         false,
