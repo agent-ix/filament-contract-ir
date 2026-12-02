@@ -8,7 +8,7 @@ use filament_contract_model::CertificateMember;
 use jsonschema::{Draft, JSONSchema};
 use std::collections::BTreeSet;
 
-const CERTIFICATE_DEFINITIONS: [&str; 17] = [
+const CERTIFICATE_DEFINITIONS: [&str; 18] = [
     "ProbabilityCertificate",
     "ZoneCertificate",
     "CertificateIdentity",
@@ -17,6 +17,7 @@ const CERTIFICATE_DEFINITIONS: [&str; 17] = [
     "RefinementPart",
     "ProbabilityProductKey",
     "LegacyProbabilityCertificate",
+    "ProbabilityConditional",
     "DelayLongRunCertificate",
     "DelayLongRunObjective",
     "DelayLongRunRealization",

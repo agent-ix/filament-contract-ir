@@ -314,6 +314,12 @@ pub fn rebuild_use_locations(package: &mut Value) {
         }
     }
     for (at, occurrence, region, table, name_index) in reached {
+        // An owner with no source entry yet has the empty placeholder region
+        // of `occurrence_region`; no source map may carry it, and a later
+        // rebuild, once the owner has its source, gives the row a real one.
+        if region["start"].as_u64() >= region["end"].as_u64() {
+            continue;
+        }
         let node = &mut package["semantic_graph"]["nodes"][at];
         if !node["occurrences"]
             .as_array()

@@ -4,7 +4,7 @@
 
 use crate::fixture_support::{
     canonical, evidence_for, minimal_probabilistic_claim_body, refresh_identity, settle,
-    v2_all_families,
+    v2_all_families, v2_nominal,
 };
 use filament_contract_model::{
     encode_checked_package_v2, CheckedCapability, CheckedDiagnosticsV2, CheckedNodeId,
@@ -236,11 +236,15 @@ fn typed_pc_rows_encode_then_strictly_read() {
                 .expect("typed occurrence"),
         })
         .collect();
+    let wire = fixture(rows, &all);
+    // The fixture's covered claims carry their consuming-use rows, which the
+    // producer passes through unchanged.
     let sidecar = CheckedTermDataV2 {
         probabilistic_claims: typed_rows.clone(),
+        use_locations: serde_json::from_value(wire["checked_term_data"]["use_locations"].clone())
+            .expect("typed use locations"),
         ..Default::default()
     };
-    let wire = fixture(rows, &all);
     let bytes = encode_producer(&wire, Some(&sidecar));
     assert_eq!(bytes, canonical(&wire));
     let CheckedPackageV2ReadResult::Admitted(admitted) = crate::read_and_account(
@@ -262,7 +266,9 @@ fn typed_pc_rows_encode_then_strictly_read() {
 #[test]
 #[trace("TC-451", "FR-051-AC-6", "FR-038-AC-390")]
 fn absent_and_four_empty_arrays_remain_distinct_after_write_and_read() {
-    let base = v2_all_families();
+    // A package with no covered claim occurrence, which an absent sidecar
+    // admits (FSpec FR-322 "Consuming-use locations").
+    let base = v2_nominal();
     let absent = encode_producer(&base, None);
     let empty = CheckedTermDataV2::default();
     let present = encode_producer(&base, Some(&empty));

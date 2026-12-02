@@ -41,6 +41,14 @@ fn owner_failure(
     stage_storage::refuse(meter, &site, refusal)
 }
 
+/// Whether a node is a standalone `relation`/`membership` node. Checked-package
+/// V2 has no such node form: the closed schema refuses it as `malformed_wire`
+/// at the node, before any owner check (FSpec FR-322-AC-563).
+#[ix_trace_rs::string_edge]
+fn is_membership_relation(node_tag: &str, semantic_form: &str) -> bool {
+    node_tag == "relation" && semantic_form == "membership"
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum OwnerRequirement {
     Source,
@@ -386,6 +394,12 @@ pub(super) fn validate_owner_schema(
         budget,
     )?;
     for (position, node) in wire.semantic_graph.nodes.iter().enumerate() {
+        if is_membership_relation(&node.node_tag, &node.semantic_form) {
+            return Err(ValidationFailure::refused(
+                CheckedPackageRefusalCode::MalformedWire,
+                node_pointer(position),
+            ));
+        }
         let site = owner_site(position);
         let kind = CheckedNodeTag::from_wire(&node.node_tag)
             .and_then(|tag| CheckedNodeKind::decode(tag, &node.semantic_form));
