@@ -65,6 +65,7 @@ fn local_package() -> Value {
         .cloned()
         .collect::<Vec<_>>());
     crate::support::checked_package::refresh_temporal_bindings(&mut package);
+    crate::support::checked_package::rebuild_use_locations(&mut package);
     package
 }
 
@@ -250,6 +251,7 @@ fn package_with_independent_requests() -> Value {
     reference_map["node_id"] = package["semantic_graph"]["nodes"][2]["node_id"].clone();
     package["source_map"] = json!([original, integer_map, reference_map]);
     crate::support::checked_package::refresh_temporal_bindings(&mut package);
+    crate::support::checked_package::rebuild_use_locations(&mut package);
     package
 }
 
@@ -473,7 +475,7 @@ fn multi_request_lowering_preserves_independent_sibling_on_local_byte_failure() 
             authority: "filament".into(),
             // Output-only text separates the two local V1 closure sizes while
             // the source package remains admissible at its exact byte limit.
-            identity: format!("complete-v1-{}", "x".repeat(128)).into(),
+            identity: format!("complete-v1-{}", "x".repeat(384)).into(),
         },
         required_source_selections: Vec::new(),
         supported_tags: package.node_kinds().iter().map(|kind| kind.tag()).collect(),

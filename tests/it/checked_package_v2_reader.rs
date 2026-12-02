@@ -2008,6 +2008,7 @@ fn tc_048_self_typed_literal_root_admits_and_nonliteral_self_bodies_refuse_stric
     package["semantic_graph"]["nodes"] = json!([scalar.clone()]);
     package["source_map"] = json!([scalar_map.clone()]);
     checked_package::refresh_temporal_bindings(&mut package);
+    checked_package::rebuild_use_locations(&mut package);
     admitted(&package);
 
     let mut value = scalar;
