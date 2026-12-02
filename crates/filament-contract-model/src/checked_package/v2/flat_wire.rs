@@ -27,18 +27,18 @@
 //! (FR-038 "The timed interval form" stage 1); the term's own closed shape is
 //! [`crate::checked_package::common::validate_term`]'s, later.
 
+use super::TermNode;
 use super::budgeted_read::denial;
 use super::checked_json::CheckedJson;
 use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
 use super::read_charge::{self, Meter, Site, WalkReservation};
 use super::stage_storage::{self, Refusal};
 use super::temporal::{interval_bound_outside_pattern_node, timed_upper_is_null_node};
-use super::TermNode;
-use super::{
-    body_grammar, BodyGrammar, CheckedNodeId, CheckedNodeKind, CheckedNodeTag, HybridForm,
-    TemporalForm, ValueForm,
-};
 use super::{ApplicationOperator, BodyTerm, RawCheckedPackageWireV2 as CheckedPackageWireV2};
+use super::{
+    BodyGrammar, CheckedNodeId, CheckedNodeKind, CheckedNodeTag, HybridForm, TemporalForm,
+    ValueForm, body_grammar,
+};
 use crate::checked_package::common::TermField;
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::CheckedOperandEntry;
@@ -1250,16 +1250,16 @@ pub(super) fn nested_application_refusal<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{check, check_term, scan_members, Place};
+    use super::{Place, check, check_term, scan_members};
     use crate::checked_package::common::Trail;
     use crate::checked_package::shared::{CheckedPackageRefusalCode, JsonPointer};
-    use crate::checked_package::v2::read_charge::with_unmetered_walk as unmetered;
     use crate::checked_package::v2::NativeJoinBudget;
+    use crate::checked_package::v2::read_charge::with_unmetered_walk as unmetered;
     use crate::checked_package::v2::{
         CheckedNodeTag, ExtensionForm, HybridForm, RawCheckedPackageWireV2, TimedModelForm,
     };
     use ix_trace_rs::trace;
-    use serde_json::{json, Map, Value};
+    use serde_json::{Map, Value, json};
 
     /// `value` nested in `levels` arrays, each moved into the next: `json!`
     /// would copy the value below it, recursively.

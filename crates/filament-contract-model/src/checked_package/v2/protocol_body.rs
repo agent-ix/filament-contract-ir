@@ -5,7 +5,7 @@
 use super::graph_storage::GraphIndex;
 use super::model_members::{Budget, ModelOwners};
 use super::stage_storage::{
-    node_id_clone_bytes, node_path, refuse_at, refuse_unlocated, Path, Position, Refusal,
+    Path, Position, Refusal, node_id_clone_bytes, node_path, refuse_at, refuse_unlocated,
 };
 use super::{
     ApplicationOperator, BoundedDomainForm, CheckedFairnessTarget, CheckedNodeKind,
@@ -4898,9 +4898,12 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                                             valid = false;
                                             break;
                                         };
-                                        let [CheckedTerm::Aggregate {
-                                            members: binders, ..
-                                        }, body] = members.as_slice()
+                                        let [
+                                            CheckedTerm::Aggregate {
+                                                members: binders, ..
+                                            },
+                                            body,
+                                        ] = members.as_slice()
                                         else {
                                             valid = false;
                                             break;
@@ -7503,7 +7506,10 @@ mod tests {
             let mut ample =
                 super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
             let ample_result = run(&mut ample);
-            assert!(ample_result.is_ok(), "healthy clause must validate (slots={slot_checks}, listed={listed}, captures={captures}): {ample_result:?}");
+            assert!(
+                ample_result.is_ok(),
+                "healthy clause must validate (slots={slot_checks}, listed={listed}, captures={captures}): {ample_result:?}"
+            );
             let required = ample.read_storage_consumed();
             assert!(required > 0, "real clause scratch blocks are exercised");
             let work = ample.consumed().work;

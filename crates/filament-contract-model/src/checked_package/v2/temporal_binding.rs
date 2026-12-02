@@ -1605,9 +1605,11 @@ mod timed_clock_tests {
         };
         let with: TemporalBinding = serde_json::from_str(&row(r#","trace":"s""#)).unwrap();
         assert_eq!(with.trace.as_deref(), Some("s"));
-        assert!(serde_json::to_string(&with)
-            .unwrap()
-            .ends_with(r#","trace":"s"}"#));
+        assert!(
+            serde_json::to_string(&with)
+                .unwrap()
+                .ends_with(r#","trace":"s"}"#)
+        );
         let without: TemporalBinding = serde_json::from_str(&row("")).unwrap();
         assert_eq!(without.trace, None);
         assert!(!serde_json::to_string(&without).unwrap().contains("trace"));

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Synthetic source facts for shared strict-reader fixture builders.
 
-use super::{structural_fixture_id_in_graph, CheckedNodeId};
-use serde_json::{json, Value};
+use super::{CheckedNodeId, structural_fixture_id_in_graph};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
 fn binding<'a>(term: &'a Value, name: &str) -> Option<&'a Value> {

@@ -8,8 +8,8 @@
 //! into one document holding only their subtrees, so the package document is
 //! dropped. Implements: FR-038 "The `CheckedJson` payload type".
 
-use super::read_charge;
 use super::NativeJoinBudget;
+use super::read_charge;
 use crate::checked_package::common::ValidationFailure;
 use ix_trace_rs::implements;
 use quire_canonical::{

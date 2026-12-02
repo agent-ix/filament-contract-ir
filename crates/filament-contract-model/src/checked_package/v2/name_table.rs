@@ -4,8 +4,8 @@
 //! The identity texts one package read shares: each distinct package name and
 //! path name the package document holds, once.
 
-use super::read_charge::{self, Site};
 use super::NativeJoinBudget;
+use super::read_charge::{self, Site};
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::arc_str_bytes;
 use ix_trace_rs::implements;

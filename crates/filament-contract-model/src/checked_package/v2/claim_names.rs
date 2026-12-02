@@ -9,9 +9,9 @@ use super::graph_storage::GraphIndex;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::temporal_clause_names::TemporalClauseName;
 use super::{
-    identity::is_identifier, structural::typed_admitted_reference, CheckedNodeId, CheckedNodeKind,
-    CheckedOccurrence, CheckedOccurrenceRole, CheckedTerm, ClaimForm, CorrespondenceForm,
-    RawSemanticNodeV2, RelationForm, StateForm, TemporalForm, WorkMeter,
+    CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedTerm,
+    ClaimForm, CorrespondenceForm, RawSemanticNodeV2, RelationForm, StateForm, TemporalForm,
+    WorkMeter, identity::is_identifier, structural::typed_admitted_reference,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -321,7 +321,7 @@ pub(super) fn validate(
                     &row.declaration,
                     row_index,
                     meter,
-                ))
+                ));
             }
         }
         if hyper {
@@ -356,7 +356,7 @@ pub(super) fn validate(
                     &row.declaration,
                     row_index,
                     meter,
-                ))
+                ));
             }
             Err(position) => {
                 if seen.is_empty() {

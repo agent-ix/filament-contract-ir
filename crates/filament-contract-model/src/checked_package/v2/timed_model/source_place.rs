@@ -7,8 +7,8 @@
 //! position and a union member are left to the identity-row join.
 
 use super::super::source_rendering::{self as rendering, TypeGraph};
-use super::{decimal_is, text_member, typed_members, work, Graph, PathStepKind, Word};
 use super::{CheckedNodeKind, CheckedNodeOwner, CheckedTerm};
+use super::{Graph, PathStepKind, Word, decimal_is, text_member, typed_members, work};
 use super::{ValidationFailure, WorkMeter};
 
 impl TypeGraph for Graph<'_> {

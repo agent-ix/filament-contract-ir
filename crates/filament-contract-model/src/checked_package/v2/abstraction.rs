@@ -44,7 +44,7 @@
 //! this package's source and is joined by kind alone.
 
 use super::flat_wire::scan_members;
-use super::frame::{join, StepGraph};
+use super::frame::{StepGraph, join};
 use super::graph_storage::GraphIndex;
 use super::identity::is_identifier;
 use super::model_members::{MemberKind, ModelOwners, ModelRefusal};
@@ -58,7 +58,7 @@ use super::{
     WorkMeter,
 };
 use crate::checked_package::common::{
-    validate_term, Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure,
+    Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure, validate_term,
 };
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
@@ -904,7 +904,7 @@ fn check_keys(
 
 #[cfg(test)]
 mod document_storage_tests {
-    use super::super::{test_support::node_id, CheckedJson, CheckedNodeOwner, NativeJoinBudget};
+    use super::super::{CheckedJson, CheckedNodeOwner, NativeJoinBudget, test_support::node_id};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -980,7 +980,7 @@ mod document_storage_tests {
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn abstraction_model_resolution_drift_keeps_diagnostic_holder_and_one_short_locus() {
-        use super::super::model_members::tests::{document, object_type, read, WIDGET};
+        use super::super::model_members::tests::{WIDGET, document, object_type, read};
         use super::super::native_join_budget::NativeJoinLocusSource;
         let models = [read(&document(vec![object_type(WIDGET, &[], vec![])])).unwrap()];
         let mut declaring = node(json!({"term":"aggregate","members":[]}));
@@ -1029,10 +1029,12 @@ mod document_storage_tests {
         {
             let mut meter = WorkMeter::over(&mut probe);
             meter.at_node(7, "correspondence");
-            assert!(owners
-                .resolve_member(&nodes[0], MemberKind::Field, "absent", &mut meter)
-                .unwrap()
-                .is_err());
+            assert!(
+                owners
+                    .resolve_member(&nodes[0], MemberKind::Field, "absent", &mut meter)
+                    .unwrap()
+                    .is_err()
+            );
         }
         assert_eq!(
             probe.active_locus().unwrap().source,

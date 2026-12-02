@@ -1,12 +1,12 @@
+use super::super::CheckedSemanticNodeV2;
 use super::super::model_members::tests::{
-    differential_document, differential_documents, document, field, multiplicity, object_type,
-    read, BYTES, ORDERS, RECORDED,
+    BYTES, ORDERS, RECORDED, differential_document, differential_documents, document, field,
+    multiplicity, object_type, read,
 };
 use super::super::model_members::{
-    declaration_id, probe, read_semantic_ir, view_of, Budget, DeclarationForm, MemberKind,
-    ModelFailure, ModelOwners,
+    Budget, DeclarationForm, MemberKind, ModelFailure, ModelOwners, declaration_id, probe,
+    read_semantic_ir, view_of,
 };
-use super::super::CheckedSemanticNodeV2;
 use super::*;
 use crate::checked_package::shared::CheckedPackageLimit;
 use crate::checked_package::v2::{CheckedNodeKind, ScalarTypeForm};
@@ -14,7 +14,7 @@ use filament_exact::{
     EffectiveId, MemberId, MemberOwner, NodeKey, OriginalDeclarationKey, PathSegment,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 /// Trace: FR-038-AC-475.
@@ -1358,13 +1358,15 @@ fn repeated_model_field_reads_do_not_walk_the_whole_graph() {
         if models == 64 {
             crate::checked_package::shared::checked_node_comparisons::reset();
             for _ in 0..8 {
-                assert!(fixture
-                    .package
-                    .wire
-                    .semantic_graph
-                    .nodes
-                    .iter()
-                    .any(|candidate| candidate.node_id == selected));
+                assert!(
+                    fixture
+                        .package
+                        .wire
+                        .semantic_graph
+                        .nodes
+                        .iter()
+                        .any(|candidate| candidate.node_id == selected)
+                );
             }
             assert!(
                 crate::checked_package::shared::checked_node_comparisons::count() >= 8 * 64,
@@ -1775,8 +1777,8 @@ fn denial_pointer_bytes() -> u64 {
 #[trace("TC-472", "FR-038-AC-502")]
 #[test]
 fn tc_472_field_tables_allocate_exactly_what_they_request() {
-    use crate::checked_package::v2::PackageReadStage;
     use crate::NativeJoinLocusSource;
+    use crate::checked_package::v2::PackageReadStage;
     let diamond = {
         let (top, left, right, bottom) = (
             format!("{ORDERS}Top"),
@@ -1923,8 +1925,8 @@ fn assert_graph_exact<T>(
     prepare: impl Fn() -> T,
     body: impl Fn(T, &mut WorkMeter) -> Result<(), ValidationFailure>,
 ) {
-    use crate::checked_package::v2::PackageReadStage;
     use crate::NativeJoinLocusSource;
+    use crate::checked_package::v2::PackageReadStage;
     let unlimited = run_under(u64::MAX, prepare(), &body);
     assert!(unlimited.ok, "the run succeeds without a limit");
     assert!(unlimited.consumed > 0, "the run requests storage");
@@ -2040,7 +2042,7 @@ fn tc_472_declaration_tables_allocate_exactly_what_they_request() {
 #[trace("TC-472", "FR-038-AC-502")]
 #[test]
 fn tc_472_retained_operations_and_relationships_allocate_exactly_what_they_request() {
-    use crate::checked_package::v2::model_members::tests::{relationship, GADGET, WIDGET};
+    use crate::checked_package::v2::model_members::tests::{GADGET, WIDGET, relationship};
     let parameter = |name: &str, type_ref: &str, lower: u64, upper: Option<u64>| {
         json!({"identity": format!("{WIDGET}/act/{name}"), "name": name,
             "typeRef": type_ref, "multiplicity": multiplicity(lower, upper)})
@@ -2198,10 +2200,12 @@ fn retained_operation_classes_allocate_exactly_what_they_request() {
             assert_eq!(classes.len(), 1);
             assert_eq!(classes[0].object.as_ref(), "Widget");
             assert_eq!(classes[0].operation.as_ref(), "act");
-            assert!(classes[0]
-                .binder_types
-                .as_ref()
-                .is_some_and(|types| types.len() == 2));
+            assert!(
+                classes[0]
+                    .binder_types
+                    .as_ref()
+                    .is_some_and(|types| types.len() == 2)
+            );
             Ok(())
         },
     );

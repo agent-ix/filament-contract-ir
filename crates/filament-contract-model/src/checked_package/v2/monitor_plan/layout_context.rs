@@ -8,15 +8,15 @@
 //! written. The canonical writer's own scratch growth is paid through the
 //! same budget by its reservation hook.
 
-use super::authority::{refusal, SelectedMonitorAuthorityErrorCode};
+use super::authority::{SelectedMonitorAuthorityErrorCode, refusal};
 use super::selected_type_closure::{
-    native_error, SelectedMonitorClosureRows, SelectedMonitorTypeClosureError,
+    SelectedMonitorClosureRows, SelectedMonitorTypeClosureError, native_error,
 };
 use super::{CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorPlanRef};
 use crate::checked_package::shared::CheckedSelection;
 use crate::checked_package::v2::native_join_budget::read_charge;
 use crate::checked_package::v2::timed_model::{
-    admitted_time_source, anchor_operation_text, tick_source_references, AdmittedTimeSource,
+    AdmittedTimeSource, admitted_time_source, anchor_operation_text, tick_source_references,
 };
 use crate::checked_package::v2::{
     CheckedNodeId, CheckedNodeOwner, CheckedSelectionRole, NativeJoinBudget, NativeJoinChargeKind,

@@ -7,11 +7,11 @@ use super::stage_storage::{self, Path as BasePath, Refusal, Site};
 use super::{TermNode, ValidationFailure, WorkMeter};
 use crate::checked_package::common::{Step, Trail};
 use crate::checked_package::shared::CheckedPackageRefusalCode;
+use serde::Serialize;
 use serde::ser::{
     Error as _, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant,
     SerializeTuple, SerializeTupleStruct, SerializeTupleVariant, Serializer,
 };
-use serde::Serialize;
 use std::{cell::RefCell, cmp::Ordering, fmt, sync::Arc};
 
 /// Stack slots that remember the leading steps of a position. A position
@@ -1239,7 +1239,7 @@ impl SerializeStructVariant for Children<'_, '_, '_, '_> {
 #[cfg(test)]
 mod tests {
     use super::BasePath;
-    use super::{compare, TermNode};
+    use super::{TermNode, compare};
     use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::CheckedCapability;
     use crate::checked_package::v2::CheckedCapabilityDisposition;

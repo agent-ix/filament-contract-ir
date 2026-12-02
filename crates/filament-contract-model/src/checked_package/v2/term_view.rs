@@ -1029,10 +1029,10 @@ impl<'d> RefinementDocument<'_, 'd> {
 /// the refusal it returns. A member the object lacks is located at the object.
 mod refinement_fault {
     use super::super::refinement::{
-        class_kind, invalid, RefinementClassKind, RefinementFairnessKind, RefinementGranularity,
-        RefinementMemoryModel,
+        RefinementClassKind, RefinementFairnessKind, RefinementGranularity, RefinementMemoryModel,
+        class_kind, invalid,
     };
-    use super::{flat_shape, FlatShape, RefinementAtom, TermNode};
+    use super::{FlatShape, RefinementAtom, TermNode, flat_shape};
     use crate::checked_package::common::{Trail, ValidationFailure};
     use crate::checked_package::shared::CheckedPackageRefusalCode;
     use crate::checked_package::v2::read_charge::WalkReservation;
@@ -1719,7 +1719,7 @@ mod tests {
     use crate::checked_package::v2::CheckedTermView as ValueView;
     use crate::checked_package::v2::{CheckedJson, CheckedTerm};
     use crate::identity::ExecutionPoint;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     /// The `Value` parse of a node ID the node read is checked against.
     fn node_id_from_value(
@@ -1895,14 +1895,18 @@ mod tests {
             if decoded.is_ok() && required > 0 {
                 let mut exact =
                     NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
-                assert!(TermNode::of(&json)
-                    .decode(json.document(), &mut exact, site)
-                    .is_ok_and(|decoded| decoded.is_ok()));
+                assert!(
+                    TermNode::of(&json)
+                        .decode(json.document(), &mut exact, site)
+                        .is_ok_and(|decoded| decoded.is_ok())
+                );
                 let mut short =
                     NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required - 1);
-                assert!(TermNode::of(&json)
-                    .decode(json.document(), &mut short, site)
-                    .is_err());
+                assert!(
+                    TermNode::of(&json)
+                        .decode(json.document(), &mut short, site)
+                        .is_err()
+                );
             }
         }
     }
@@ -1964,14 +1968,18 @@ mod tests {
 
         let required = budget.read_storage_consumed();
         let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
-        assert!(TermNode::of(&handle)
-            .decode_anchor_in(handle.document(), &mut exact, site, &[])
-            .is_ok_and(|result| result.is_ok()));
+        assert!(
+            TermNode::of(&handle)
+                .decode_anchor_in(handle.document(), &mut exact, site, &[])
+                .is_ok_and(|result| result.is_ok())
+        );
         let mut short =
             NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required.saturating_sub(1));
-        assert!(TermNode::of(&handle)
-            .decode_anchor_in(handle.document(), &mut short, site, &[])
-            .is_err());
+        assert!(
+            TermNode::of(&handle)
+                .decode_anchor_in(handle.document(), &mut short, site, &[])
+                .is_err()
+        );
     }
 
     /// Operand slots read through the holder's row at read time agree with the
@@ -2268,11 +2276,13 @@ mod flat_document_allocation_tests {
         protocol_step["steps"] = json!([{"source_class":"act","source_node":id,"target":{"kind":"protocol_step","class":"step","node":null,"arguments":[]}}]);
         cases.push(protocol_step);
         for wire in cases {
-            assert!(super::super::refinement::decode_body(
-                &wire,
-                &crate::checked_package::common::Trail::Base(&[])
-            )
-            .is_err());
+            assert!(
+                super::super::refinement::decode_body(
+                    &wire,
+                    &crate::checked_package::common::Trail::Base(&[])
+                )
+                .is_err()
+            );
             let body = CheckedJson::from_value(&wire).expect("document");
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
             let measured = allocation_counter::measure(|| {

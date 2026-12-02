@@ -188,6 +188,7 @@ closed_vocabulary! {
         Literal => "literal",
         EnumValue => "enum_value",
         CollectionValue => "collection_value",
+        MapValue => "map_value",
         RecordValue => "record_value",
         TupleValue => "tuple_value",
         UnionValue => "union_value",

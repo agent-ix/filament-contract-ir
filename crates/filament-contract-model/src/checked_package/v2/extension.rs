@@ -578,7 +578,7 @@ mod tests {
     use crate::checked_package::v2::budgeted_read::CheckedPackagePendingOutcome;
     use crate::checked_package::v2::native_join_budget::{NativeJoinBudget, NativeJoinLocusSource};
     use crate::checked_package::v2::{
-        test_support::node_id, BoundedDomainForm, ExtensionForm, ModelForm, ValueForm,
+        BoundedDomainForm, ExtensionForm, ModelForm, ValueForm, test_support::node_id,
     };
     use ix_trace_rs::trace;
     use serde_json::json;
