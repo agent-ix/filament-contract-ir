@@ -422,15 +422,11 @@ fn claim_row_coverage_and_exact_work_boundary() {
             other => panic!("expected admission or work exhaustion: {other:?}"),
         }
     }
-    let denied_at = |limit: u64| {
+    let exhausted = |limit: u64| {
         let CheckedPackageV2ReadResult::Incomplete(incomplete) = read_at(&wire, limit) else {
             panic!("below the exact work limit must be incomplete")
         };
         assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-        incomplete
-    };
-    let exhausted = |limit: u64| {
-        let incomplete = denied_at(limit);
         assert_eq!(incomplete.consumed, limit + 1);
         incomplete.path.expect("charged site").as_str().to_owned()
     };
@@ -439,18 +435,7 @@ fn claim_row_coverage_and_exact_work_boundary() {
     let owner_visits = "/semantic_graph/nodes/24/owner";
     assert_eq!(exhausted(low - 1), owner_visits);
     let mut below_visits = low - 1;
-    // The consuming-use rows of the fixture's covered claims are read after
-    // the probabilistic-claim rows; their reader charges multi-unit steps.
-    loop {
-        let path = denied_at(below_visits).path.expect("charged site");
-        if path.as_str() == owner_visits {
-            assert_eq!(exhausted(below_visits), owner_visits);
-        } else if !path
-            .as_str()
-            .starts_with("/checked_term_data/use_locations")
-        {
-            break;
-        }
+    while exhausted(below_visits) == owner_visits {
         below_visits -= 1;
     }
     // The limit below those visits refuses at the final probabilistic-claim
