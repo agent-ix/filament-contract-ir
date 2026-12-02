@@ -875,7 +875,8 @@ enum SegmentRefusal {
 }
 
 /// Rebuilds `id` with every operand resolved to the node segment naming its
-/// key, or in [`HeldIn::NodeIndex`] to the index segment of its position. With `keep_foreign` a dependency position, written or named by a row
+/// key, or in [`HeldIn::NodeIndex`] to the index segment of its position.
+/// With `keep_foreign` a dependency position, written or named by a row
 /// entry, becomes its dependency segment, the resolved form of a foreign
 /// operand; without it the position is refused.
 fn rebuild_held_id(
@@ -916,12 +917,13 @@ fn rebuild_held_id(
 }
 
 /// Resolves the operand segments of `id`, held as `held` says, against the
-/// holder's graph keys; the resolved operands share `keys`. A dependency
-/// position, written or named by a row entry, is a [`HeldIdRefusal::Foreign`]
-/// (it needs the dependency's graph) except in [`HeldIn::NodeKey`] and
-/// [`HeldIn::NodeIndex`], which keep it as its dependency segment.
+/// holder's graph: its keys, or in [`HeldIn::NodeIndex`] its node count.
 /// [`HeldIn::NodeIndex`] writes each local operand as the index segment of its
-/// graph position; the other holders write the node segment of its key.
+/// graph position; the other holders write the node segment of its key, which
+/// shares the holder's key. A dependency position, written or named by a row
+/// entry, is a [`HeldIdRefusal::Foreign`] (it needs the dependency's graph)
+/// except in [`HeldIn::NodeKey`] and [`HeldIn::NodeIndex`], which keep it as
+/// its dependency segment.
 #[implements("FR-038-AC-654", "FR-038-AC-661", "FR-038-AC-671")]
 pub fn resolve_held_id(
     id: &CheckedNodeId,
