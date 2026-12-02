@@ -899,9 +899,7 @@ fn fold_and_case_locals_are_scoped_to_their_own_bodies() {
         item["body"]["members"][0]["value"]["value"] = json!("item");
         item["body"]["members"][1]["value"]["value"] = json!(if is_fold { "2" } else { "1" });
         nodes.push(item);
-        let operation;
-        let arguments;
-        if is_fold {
+        let (operation, arguments) = if is_fold {
             let mut accumulator = parameter;
             accumulator["node_id"] = node_id("invariant/acc");
             accumulator["body"]["members"][0]["value"]["value"] = json!("acc");
@@ -917,8 +915,10 @@ fn fold_and_case_locals_are_scoped_to_their_own_bodies() {
             domain["occurrences"][0]["role"] = json!("expression");
             nodes.extend(types.into_values());
             nodes.extend([accumulator, domain]);
-            operation = "filament.op.collection.fold";
-            arguments = json!([reference("invariant/domain"), {"term":"binding","name":"acc","value":{"term":"aggregate","members":[{"term":"binding","name":"item","value":reference("invariant/item")}]}},reference("invariant/self")]);
+            (
+                "filament.op.collection.fold",
+                json!([reference("invariant/domain"), {"term":"binding","name":"acc","value":{"term":"aggregate","members":[{"term":"binding","name":"item","value":reference("invariant/item")}]}},reference("invariant/self")]),
+            )
         } else {
             let union_id = "invariant/union";
             let mut union = wire_node(
@@ -942,9 +942,11 @@ fn fold_and_case_locals_are_scoped_to_their_own_bodies() {
             );
             value["occurrences"][0]["role"] = json!("expression");
             nodes.extend([union, value]);
-            operation = "filament.op.control.case";
-            arguments = json!([reference("invariant/present"), {"term":"binding","name":"Present","value":{"term":"aggregate","members":[{"term":"aggregate","members":[reference("invariant/item")]},reference("invariant/item")]}}]);
-        }
+            (
+                "filament.op.control.case",
+                json!([reference("invariant/present"), {"term":"binding","name":"Present","value":{"term":"aggregate","members":[{"term":"aggregate","members":[reference("invariant/item")]},reference("invariant/item")]}}]),
+            )
+        };
         let form = if is_fold { "collection" } else { "case" };
         let mut expression = wire_node(
             "invariant/local-result",
