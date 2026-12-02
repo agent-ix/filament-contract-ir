@@ -63,7 +63,7 @@ fn fixture() -> (Value, CheckedPackageEvidence) {
             "value":{"term":"literal","type":node_id(ty),"value_kind":kind,"value":value}
         })
     };
-    let parameter = wire_node(
+    let mut parameter = wire_node(
         "invariant/self",
         "value",
         "parameter",
@@ -73,7 +73,7 @@ fn fixture() -> (Value, CheckedPackageEvidence) {
             "term":"aggregate", "members":[binding("name",&text,"text","self"),binding("level",&integer,"integer","0")]
         }),
     );
-    let projection = wire_node(
+    let mut projection = wire_node(
         "invariant/amount",
         "expression",
         "query",
@@ -85,7 +85,7 @@ fn fixture() -> (Value, CheckedPackageEvidence) {
             "arguments":[reference("invariant/self")]
         }),
     );
-    let body = wire_node(
+    let mut body = wire_node(
         "invariant/body",
         "expression",
         "binary",
@@ -97,6 +97,9 @@ fn fixture() -> (Value, CheckedPackageEvidence) {
             "arguments":[reference("invariant/amount"), {"term":"literal","type":node_id(&integer),"value_kind":"integer","value":"0"}]
         }),
     );
+    for node in [&mut parameter, &mut projection, &mut body] {
+        node["occurrences"][0]["role"] = json!("expression");
+    }
     let nodes = wire["semantic_graph"]["nodes"].as_array_mut().unwrap();
     nodes.extend(scalars.into_values());
     nodes.push(parameter);

@@ -3,6 +3,7 @@
 
 //! Strict admission and original-owner lending of FSpec FR-832 invariant facts.
 
+use super::graph_storage::GraphIndex;
 use super::model_fields::RetainedModels;
 use super::model_members::DomainModel;
 use super::stage_storage::{self, Path, Refusal, Site};
@@ -448,26 +449,25 @@ fn id_work<E>(
 
 /// A graph lookup that never creates another index or compares unpaid key bytes.
 #[implements("FR-379-AC-4")]
-fn position<Body, E>(
-    wire: &CheckedPackageWireV2<Body>,
+fn position<E>(
+    index: &GraphIndex<'_>,
     id: &CheckedNodeId,
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Option<usize>, E> {
-    for (position, node) in wire.semantic_graph.nodes.iter().enumerate() {
-        id_work(&node.node_id, charge)?;
-        id_work(id, charge)?;
-        if node.node_id == *id {
-            return Ok(Some(position));
-        }
-    }
-    Ok(None)
+    index.find_using(id, |_, left, right| {
+        id_work(left, charge)?;
+        id_work(right, charge)?;
+        Ok(left.cmp(right))
+    })
 }
 
 /// Ordinary lexical validation owns local binders. The free level-zero
 /// receiver of this body must be the one this carrier declares.
 #[implements("FR-379-AC-3", "FR-379-AC-4")]
+#[allow(clippy::too_many_arguments)] // Original graph views and the same caller meter.
 fn receiver_binding<Body>(
     wire: &CheckedPackageWireV2<Body>,
+    index: &GraphIndex<'_>,
     kinds: &[CheckedNodeKind],
     terms: &[CheckedTerm],
     form: &TypeInvariantFormRow,
@@ -495,7 +495,8 @@ fn receiver_binding<Body>(
             }
         }
         for dependency in &node.dependencies {
-            let Some(next) = position(wire, dependency, &mut |n| work(meter, row, path, n))? else {
+            let Some(next) = position(index, dependency, &mut |n| work(meter, row, path, n))?
+            else {
                 continue;
             };
             work(meter, row, path, 1)?;
@@ -517,6 +518,7 @@ fn receiver_binding<Body>(
 #[implements("FR-379-AC-1", "FR-379-AC-2", "FR-379-AC-3", "FR-379-AC-4")]
 pub(super) fn validate<Body>(
     wire: &CheckedPackageWireV2<Body>,
+    graph_index: &GraphIndex<'_>,
     kinds: &[CheckedNodeKind],
     terms: &[CheckedTerm],
     models: &RetainedModels,
@@ -530,7 +532,7 @@ pub(super) fn validate<Body>(
     for (index, row) in rows.iter().enumerate() {
         let row_at = at().index(index);
         work(meter, index, row_at, 1)?;
-        let owner_pos = position(wire, &row.owner, &mut |n| {
+        let owner_pos = position(graph_index, &row.owner, &mut |n| {
             work(meter, index, row_at.key("owner"), n)
         })?
         .ok_or_else(|| missing(meter, index, row_at.key("owner")))?;
@@ -584,12 +586,12 @@ pub(super) fn validate<Body>(
             }
         }
         previous = Some(key);
-        let parameter_pos = position(wire, &row.self_parameter, &mut |n| {
+        let parameter_pos = position(graph_index, &row.self_parameter, &mut |n| {
             work(meter, index, row_at.key("self_parameter"), n)
         })?
         .ok_or_else(|| missing(meter, index, row_at.key("self_parameter")))?;
         let parameter = &wire.semantic_graph.nodes[parameter_pos];
-        let receiver_pos = position(wire, &parameter.semantic_type, &mut |n| {
+        let receiver_pos = position(graph_index, &parameter.semantic_type, &mut |n| {
             work(meter, index, row_at.key("self_parameter"), n)
         })?;
         // The ordinary graph pass has already checked the literal types and shape.
@@ -625,13 +627,13 @@ pub(super) fn validate<Body>(
         {
             return Err(malformed(meter, index, row_at.key("self_parameter")));
         }
-        let body_pos = position(wire, &row.body, &mut |n| {
+        let body_pos = position(graph_index, &row.body, &mut |n| {
             work(meter, index, row_at.key("body"), n)
         })?
         .ok_or_else(|| missing(meter, index, row_at.key("body")))?;
-        receiver_binding(wire, kinds, terms, row, body_pos, meter, index)?;
+        receiver_binding(wire, graph_index, kinds, terms, row, body_pos, meter, index)?;
         let body_type = position(
-            wire,
+            graph_index,
             &wire.semantic_graph.nodes[body_pos].semantic_type,
             &mut |n| work(meter, index, row_at.key("body"), n),
         )?;
@@ -650,7 +652,7 @@ pub(super) fn validate<Body>(
             ));
         }
         for applicable in &row.applies_to {
-            if position(wire, applicable, &mut |n| {
+            if position(graph_index, applicable, &mut |n| {
                 work(meter, index, row_at.key("applies_to"), n)
             })?
             .is_none()
@@ -765,8 +767,9 @@ pub(super) fn validate<Body>(
                     if row.clause.as_ref() != identity {
                         continue;
                     }
-                    let position = position(wire, &row.owner, &mut |n| work(meter, 0, at(), n))?
-                        .expect("validated row owner");
+                    let position =
+                        position(graph_index, &row.owner, &mut |n| work(meter, 0, at(), n))?
+                            .expect("validated row owner");
                     if let Some((selection, _, node)) =
                         model_owner(wire, position, models, &mut |n| work(meter, 0, at(), n))?
                     {
@@ -838,8 +841,14 @@ impl CheckedPackageV2 {
                     .map_err(CheckedReferenceTraversalError::Budget)
             };
             charge(1)?;
-            let owner_pos =
-                position(&self.wire, &row.owner, &mut charge)?.expect("admitted invariant owner");
+            let owner_pos = self
+                .node_index
+                .find_using(|p| {
+                    id_work(&self.wire.semantic_graph.nodes[p].node_id, &mut charge)?;
+                    id_work(&row.owner, &mut charge)?;
+                    Ok(self.wire.semantic_graph.nodes[p].node_id.cmp(&row.owner))
+                })?
+                .expect("admitted invariant owner");
             let (selection, _, original) =
                 model_owner(&self.wire, owner_pos, &self.models, &mut charge)?
                     .expect("admitted model owner");
@@ -847,7 +856,13 @@ impl CheckedPackageV2 {
                 .expect("admitted model declaration");
             let clause =
                 clause(declared, &row.clause, &mut charge)?.expect("admitted invariant clause");
-            let body = position(&self.wire, &row.body, &mut charge)?
+            let body = self
+                .node_index
+                .find_using(|p| {
+                    id_work(&self.wire.semantic_graph.nodes[p].node_id, &mut charge)?;
+                    id_work(&row.body, &mut charge)?;
+                    Ok(self.wire.semantic_graph.nodes[p].node_id.cmp(&row.body))
+                })?
                 .and_then(|p| self.term_at(p))
                 .expect("admitted invariant body");
             for id in [&row.owner, &row.body, &row.self_parameter]

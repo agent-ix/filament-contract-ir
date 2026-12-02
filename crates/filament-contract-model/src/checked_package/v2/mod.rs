@@ -3010,7 +3010,15 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &mut meter,
         )?
     };
-    type_invariants::validate(wire, &kinds, &terms, &models, &documents, &mut meter)?;
+    type_invariants::validate(
+        wire,
+        &graph_index,
+        &kinds,
+        &terms,
+        &models,
+        &documents,
+        &mut meter,
+    )?;
     models.charge_selected_owner_visits(&mut meter)?;
     Ok(ValidatedPackage {
         kinds,
