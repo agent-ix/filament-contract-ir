@@ -2,11 +2,12 @@
 //! Parse and GCD work use conservative bounds in the former 32-bit-limb units;
 //! multiplication keeps its original operand-limb product charge.
 
-use super::WorkMeter;
 use super::stage_storage::{Position, Site};
+use super::WorkMeter;
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::JsonPointer;
 use filament_exact::Integer;
+use ix_trace_rs::implements;
 use std::cmp::Ordering;
 
 /// A borrowed arithmetic position at the caller's current graph site.
@@ -44,7 +45,8 @@ pub(super) fn work_at(
 
 /// The decimal parse cannot touch more than this many 32-bit limbs per digit:
 /// n digits need at most ceil(10n/3) bits. Saturation becomes a work denial.
-fn parse_work(digits: usize) -> u64 {
+#[implements("FR-038-AC-668")]
+pub(super) fn parse_work(digits: usize) -> u64 {
     let digits = u64::try_from(digits).unwrap_or(u64::MAX);
     digits.saturating_mul(digits.saturating_mul(10).div_ceil(3).div_ceil(32).max(1))
 }

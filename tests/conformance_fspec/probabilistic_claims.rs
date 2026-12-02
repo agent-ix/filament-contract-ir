@@ -399,6 +399,7 @@ fn published_probabilistic_claim_vectors_join_and_refuse() {
 }
 
 #[test]
+#[cfg(feature = "test-support")]
 #[trace("TC-233", "FR-038-AC-391", "FR-038-AC-617")]
 fn claim_row_coverage_and_exact_work_boundary() {
     let all = vectors();
@@ -409,45 +410,74 @@ fn claim_row_coverage_and_exact_work_boundary() {
         .map(|value| row(value, "test/families"))
         .collect();
     let wire = fixture(rows, &all);
-    let (mut low, mut high) = (0, CheckedPackageReadLimits::bounded().work);
-    assert!(matches!(
-        read_at(&wire, high),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
-    while low < high {
-        let middle = low + (high - low) / 2;
-        match read_at(&wire, middle) {
-            CheckedPackageV2ReadResult::Admitted(_) => high = middle,
-            CheckedPackageV2ReadResult::Incomplete(_) => low = middle + 1,
-            other => panic!("expected admission or work exhaustion: {other:?}"),
+    use filament_contract_model::{
+        with_native_budget_observer, CheckedPackageV2, NativeBudgetEvent, NativeBudgetResource,
+    };
+    // Observe actual original charges, without allocating in the callback or
+    // inferring the last claim join from unrelated later reader tariffs.
+    thread_local! {
+        static LAST: std::cell::Cell<(u64,u128)> = const { std::cell::Cell::new((0,0)) };
+        static CLAIMS: std::cell::Cell<[Option<(u64,u128)>;2]> = const { std::cell::Cell::new([None;2]) };
+    }
+    fn observe(event: NativeBudgetEvent) {
+        if event.resource != NativeBudgetResource::Work || !event.admitted || event.amount == 0 {
+            return;
+        }
+        LAST.with(|last| last.set((event.consumed_before, event.amount)));
+        if event.allocation_class == Some("probabilistic_claim_row") {
+            CLAIMS.with(|claims| {
+                let mut rows = claims.get();
+                let next = rows
+                    .iter()
+                    .position(Option::is_none)
+                    .expect("fixture has exactly two original row charges");
+                rows[next] = Some((event.consumed_before, event.amount));
+                claims.set(rows);
+            });
         }
     }
-    let exhausted = |limit: u64| {
-        let CheckedPackageV2ReadResult::Incomplete(incomplete) = read_at(&wire, limit) else {
-            panic!("below the exact work limit must be incomplete")
-        };
-        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-        assert_eq!(incomplete.consumed, limit + 1);
-        incomplete.path.expect("charged site").as_str().to_owned()
+    LAST.with(|last| last.set((0, 0)));
+    CLAIMS.with(|claims| claims.set([None; 2]));
+    let bytes = canonical(&wire);
+    let evidence = evidence_for(&wire);
+    let full = with_native_budget_observer(observe, || {
+        CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence)
+    });
+    assert!(
+        matches!(&full, CheckedPackageV2ReadResult::Admitted(_)),
+        "original positive admission: {full:?}"
+    );
+    let (prefix, amount) = LAST.with(std::cell::Cell::get);
+    let exact = u64::try_from(u128::from(prefix) + amount).expect("measured finite work");
+    let direct = |work| {
+        let mut limits = CheckedPackageReadLimits::bounded();
+        limits.work = work;
+        CheckedPackageV2::read(&bytes, limits, &evidence)
     };
-    // The selected model's owner visits are charged after the sidecar, so the
-    // last charges of the exact read sit at the selected model root.
-    let owner_visits = "/semantic_graph/nodes/24/owner";
-    assert_eq!(exhausted(low - 1), owner_visits);
-    let mut below_visits = low - 1;
-    while exhausted(below_visits) == owner_visits {
-        below_visits -= 1;
+    assert!(matches!(
+        direct(exact),
+        CheckedPackageV2ReadResult::Admitted(_)
+    ));
+    let CheckedPackageV2ReadResult::Incomplete(short) = direct(exact - 1) else {
+        panic!("one short publishes no package")
+    };
+    assert_eq!(short.limit_kind, CheckedPackageLimit::Work);
+    assert_eq!(
+        short.consumed, exact,
+        "the actual denied last amount, not an assumed one-unit fee"
+    );
+    for (row, charge) in CLAIMS.with(std::cell::Cell::get).into_iter().enumerate() {
+        let (prefix, amount) = charge.expect("each original claim row is paid");
+        let CheckedPackageV2ReadResult::Incomplete(stopped) = direct(prefix) else {
+            panic!("unpaid claim row publishes no package")
+        };
+        assert_eq!(stopped.limit_kind, CheckedPackageLimit::Work);
+        assert_eq!(u128::from(stopped.consumed), u128::from(prefix) + amount);
+        assert_eq!(
+            stopped.path.unwrap().as_str(),
+            format!("/checked_term_data/probabilistic_claims/{row}")
+        );
     }
-    // The limit below those visits refuses at the final probabilistic-claim
-    // row, then at the row before it.
-    assert_eq!(
-        exhausted(below_visits),
-        "/checked_term_data/probabilistic_claims/1"
-    );
-    assert_eq!(
-        exhausted(below_visits - 1),
-        "/checked_term_data/probabilistic_claims/0"
-    );
     let mut missing = wire.clone();
     missing["checked_term_data"]["probabilistic_claims"]
         .as_array_mut()

@@ -18,7 +18,7 @@ use super::read_charge::{Denied, ReadStorage, Site};
 use super::stage_storage::Path;
 use super::term_view::{NodeIdRead, TermNode};
 use super::{WorkMeter, WorkSource};
-use crate::checked_package::common::{ValidationFailure, node_pointer};
+use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
 use ix_trace_rs::implements;
@@ -385,14 +385,38 @@ impl<'b> WorkMeter<'b> {
         }
     }
 
-    /// The order of two node ids. A comparison nested past the inline stack
-    /// asks for its spill here, so the block is charged before it is made.
+    #[implements("FR-038-AC-663", "FR-038-AC-669")]
+    fn inspect(&mut self, units: u128) -> Result<(), ValidationFailure> {
+        let at = self.site.unwrap_or(ReadSite {
+            index: 0,
+            form: "graph",
+            value: SiteValue::Package,
+        });
+        let site = super::stage_storage::Site::new(
+            PackageReadStage::Graph,
+            at.index,
+            at.form,
+            at.path().unwrap_or_else(Path::root),
+        );
+        super::stage_storage::work(self, &site, u64::try_from(units).unwrap_or(u64::MAX))
+    }
+
+    /// The original node order, admitting every actual comparison step and
+    /// continuation reservation through this same read meter before use.
+    #[implements("FR-038-AC-663", "FR-038-AC-669")]
     pub(super) fn compare_ids(
         &mut self,
         left: &CheckedNodeId,
         right: &CheckedNodeId,
     ) -> Result<Ordering, ValidationFailure> {
-        left.cmp_growing(right, &mut |bytes| self.reserve(bytes))
+        use crate::checked_package::shared::NodeComparisonEvent;
+        left.cmp_metered(right, &mut |event| match event {
+            NodeComparisonEvent::Work(units) => self.inspect(units),
+            NodeComparisonEvent::Reserve(bytes) => self.reserve(bytes),
+            // Strict read owns its separate allocator-byte counter. It never
+            // converts frame ownership into native logical storage.
+            NodeComparisonEvent::Store(_) => Ok(()),
+        })
     }
 
     /// Where `id` belongs in `items`, sorted by `CheckedNodeId::cmp`: `Ok`
@@ -730,6 +754,23 @@ impl filament_exact::Reservation for MeterReservation<'_, '_> {
     }
 }
 
+struct IndexSort<'m, 'b> {
+    meter: &'m mut WorkMeter<'b>,
+}
+impl super::use_location_walk::Charge for IndexSort<'_, '_> {
+    type Error = ValidationFailure;
+    fn work(&mut self, _: super::CheckedUseLocationLocus, amount: u64) -> Result<(), Self::Error> {
+        self.meter.inspect(u128::from(amount))
+    }
+    fn storage(
+        &mut self,
+        _: super::CheckedUseLocationLocus,
+        bytes: usize,
+    ) -> Result<(), Self::Error> {
+        self.meter.reserve(bytes)
+    }
+}
+
 /// The ordered table of the graph: every node's id and position, sorted by id
 /// then position, searched by binary search.
 ///
@@ -750,31 +791,37 @@ pub(super) struct GraphIndex<'g> {
 impl<'g> GraphIndex<'g> {
     /// Builds the table of `ids` (in position order), charging its exact
     /// block first.
+    #[implements("FR-038-AC-663")]
     pub(super) fn build(
         ids: impl ExactSizeIterator<Item = &'g CheckedNodeId>,
         meter: &mut WorkMeter,
     ) -> Result<Self, ValidationFailure> {
+        meter.inspect(ids.len() as u128)?;
         let mut entries = meter.vec::<(&CheckedNodeId, usize)>(ids.len())?;
         entries.extend(ids.enumerate().map(|(position, id)| (id, position)));
-        // A sort cannot return an error: the first refusal is kept and the
-        // remaining comparisons answer without work.
-        let mut refused = None;
-        entries.sort_unstable_by(|left, right| {
-            if refused.is_some() {
-                return Ordering::Equal;
+        // Native-ordered input needs no second ordering pass. Prove that
+        // once, paying each adjacent inspection through the same comparator.
+        let mut sorted = true;
+        for pair in entries.windows(2) {
+            if meter.compare_ids(pair[0].0, pair[1].0)?.is_gt() {
+                sorted = false;
+                break;
             }
-            match meter.compare_ids(left.0, right.0) {
-                Ok(Ordering::Equal) => left.1.cmp(&right.1),
-                Ok(order) => order,
-                Err(failure) => {
-                    refused = Some(failure);
-                    Ordering::Equal
-                }
-            }
-        });
-        if let Some(failure) = refused {
-            return Err(failure);
         }
+        if !sorted {
+            let buffer = meter.vec::<(&CheckedNodeId, usize)>(entries.len())?;
+            entries = super::use_location_walk::sort_prepared_values(
+                entries,
+                buffer,
+                &mut IndexSort { meter },
+                |left, right, cost| {
+                    cost.meter
+                        .compare_ids(left.0, right.0)
+                        .map(|order| order.then_with(|| left.1.cmp(&right.1)))
+                },
+            )?;
+        }
+        meter.inspect(entries.len() as u128)?;
         let walked = meter.filled(entries.len(), 0_u32)?;
         Ok(Self {
             entries: entries.into_boxed_slice(),
@@ -895,11 +942,22 @@ impl<'g> GraphIndex<'g> {
         id: &CheckedNodeId,
         meter: &mut WorkMeter,
     ) -> Result<Option<usize>, ValidationFailure> {
+        self.find_using(id, |_, left, right| meter.compare_ids(left, right))
+    }
+
+    /// Reuse the graph's paid ordered entries with the caller's comparison
+    /// accounting, without constructing another graph index.
+    #[implements("FR-038-AC-663")]
+    pub(super) fn find_using<E>(
+        &self,
+        id: &CheckedNodeId,
+        mut compare: impl FnMut(usize, &CheckedNodeId, &CheckedNodeId) -> Result<Ordering, E>,
+    ) -> Result<Option<usize>, E> {
         let mut lower = 0;
         let mut upper = self.entries.len();
         while lower < upper {
             let middle = lower + (upper - lower) / 2;
-            match meter.compare_ids(self.entries[middle].0, id)? {
+            match compare(self.entries[middle].1, self.entries[middle].0, id)? {
                 Ordering::Less => lower = middle + 1,
                 Ordering::Greater => upper = middle,
                 Ordering::Equal => return Ok(Some(self.entries[middle].1)),
@@ -1263,8 +1321,8 @@ mod chain_walk_tests {
 mod rank_tests {
     use crate::checked_package::shared::node_order_tests::corpus;
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment as Segment};
-    use crate::checked_package::v2::WorkMeter;
     use crate::checked_package::v2::native_join_budget::NativeJoinBudget;
+    use crate::checked_package::v2::WorkMeter;
     use ix_trace_rs::trace;
     use std::sync::Arc;
 
@@ -1454,6 +1512,81 @@ mod denial_pointer_tests {
         assert_eq!(
             budget.first_unpaid_locus().expect("library locus").form,
             "exact_number"
+        );
+    }
+}
+
+#[cfg(test)]
+mod comparison_funding_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    fn id(name: &str) -> CheckedNodeId {
+        CheckedNodeId {
+            package: "p".into(),
+            path: vec![super::super::CheckedNodePathSegment::Name(name.into())],
+            ordinal: 0,
+        }
+    }
+
+    #[test]
+    #[trace("FR-038-AC-663", "FR-038-AC-669", "FR-358-AC-2")]
+    fn flat_original_graph_comparison_pays_work_without_allocating_or_charging_logical_storage() {
+        let (left, right) = (id("first"), id("second"));
+        let mut budget = NativeJoinBudget::new(100, 0).with_read_storage_limit(0);
+        let mut meter = WorkMeter::over(&mut budget);
+        meter.at_node(7, "expression");
+        assert!(meter.compare_ids(&left, &right).unwrap().is_lt());
+        assert!(budget.consumed().work > 0);
+        assert_eq!(budget.consumed().storage, 0);
+        assert_eq!(budget.read_storage_consumed(), 0);
+
+        let mut budget = NativeJoinBudget::new(0, 0).with_read_storage_limit(1000);
+        let mut meter = WorkMeter::over(&mut budget);
+        meter.at_node(7, "expression");
+        assert!(matches!(
+            meter.compare_ids(&left, &right),
+            Err(ValidationFailure::Budget(BudgetStop {
+                resource: PackageReadResource::Work,
+                ..
+            }))
+        ));
+        let denied = budget
+            .first_unpaid()
+            .expect("the first real comparison inspection is unpaid");
+        assert_eq!(denied.kind, super::super::NativeJoinChargeKind::Work);
+        assert_eq!(budget.consumed().work, 0);
+        assert_eq!(
+            budget.first_unpaid_locus().unwrap(),
+            NativeJoinLocus {
+                source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 7),
+                form: "expression"
+            }
+        );
+    }
+
+    #[test]
+    #[trace("FR-038-AC-663", "FR-038-AC-664")]
+    fn graph_index_reuses_an_admitted_native_order_and_keeps_fallback_order_exact() {
+        let ids: Vec<_> = (0..64)
+            .map(|position| id(&format!("key-{position:03}")))
+            .collect();
+        let ascending: Vec<_> = ids.iter().collect();
+        let reversed: Vec<_> = ids.iter().rev().collect();
+        fn read<'a>(input: &[&'a CheckedNodeId]) -> (Vec<&'a CheckedNodeId>, u64) {
+            let mut budget = NativeJoinBudget::new(1_000_000, 0).with_read_storage_limit(1_000_000);
+            let mut meter = WorkMeter::over(&mut budget);
+            let index = GraphIndex::build(input.iter().copied(), &mut meter).unwrap();
+            let ordered: Vec<_> = index.entries.iter().map(|(id, _)| *id).collect();
+            (ordered, budget.consumed().work)
+        }
+        let (first, fast) = read(&ascending);
+        let (second, fallback) = read(&reversed);
+        assert_eq!(first, ascending);
+        assert_eq!(second, ascending);
+        assert!(
+            fast > 0 && fast < fallback,
+            "the native-order proof avoids a repeated sort, without omitting comparison work"
         );
     }
 }

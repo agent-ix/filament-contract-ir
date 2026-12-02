@@ -76,7 +76,7 @@ use super::{
     RawSemanticNodeV2 as CheckedSemanticNodeV2, RelationForm, ScalarTypeForm, StateForm,
     TemporalForm, ValueForm,
 };
-use crate::checked_package::common::{ValidationFailure, node_pointer};
+use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedNodePathSegment, CheckedOccurrenceRole, CheckedPackageRefusalCode,
@@ -871,15 +871,15 @@ pub(super) fn validate_structural_nodes_with_keys(
                             }
                         }
                     }
-                    if !well_typed {
-                        Some(Defect::Body)
-                    } else if !map_value_path_matches(
-                        &node.node_id,
-                        &path_targets,
-                        index,
-                        structural_keys,
-                        meter,
-                    )? {
+                    if !well_typed
+                        || !map_value_path_matches(
+                            &node.node_id,
+                            &path_targets,
+                            index,
+                            structural_keys,
+                            meter,
+                        )?
+                    {
                         Some(Defect::Body)
                     } else if !dependency_order.matches(
                         &node.dependencies,
@@ -2538,7 +2538,7 @@ mod tests {
     use super::*;
     use crate::checked_package::shared::checked_node_comparisons;
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use std::collections::BTreeSet;
 
     #[trace("TC-472", "FR-038-AC-511", "FR-038-AC-512")]

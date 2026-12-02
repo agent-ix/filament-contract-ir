@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Bounded lending reads of admitted consuming-use locations.
 
-use super::use_location_walk::{
-    self as walk, Charge, CheckedUseLocationLocus as Locus, Graph, Node, RootsError, Step, Walk,
-};
+use super::use_location_walk::{self as walk, Charge, CheckedUseLocationLocus as Locus};
 use super::{
     CheckedKeyOrdinal, CheckedPackageV2, CheckedUseLocationRoot, CheckedUseSemanticLocation,
 };
@@ -82,8 +80,6 @@ impl Charge for Allowance {
 
 /// A cancellable lending cursor retaining only the current full semantic path.
 pub struct CheckedUseLocations<'a> {
-    graph: Graph<'a>,
-    walk: Walk<'a>,
     rows: &'a [CheckedUseSemanticLocation],
     next: usize,
     end: usize,
@@ -135,74 +131,40 @@ impl CheckedPackageV2 {
                 .as_ref()
                 .and_then(|data| data.use_locations.as_deref())
                 .ok_or(CheckedUseLocationReadError::Unavailable)?;
-            let graph = Graph::new(
-                &self.wire.name,
-                self.wire
-                    .semantic_graph
-                    .nodes
-                    .iter()
-                    .zip(self.kinds.iter())
-                    .enumerate()
-                    .map(|(position, (node, kind))| Node {
-                        id: &node.node_id,
-                        key: self
-                            .structural_keys
-                            .get(position)
-                            .map_or(&node.node_id, AsRef::as_ref),
-                        kind: *kind,
-                        term: &node.body,
-                    }),
-                &mut allowance,
-            )?;
-            allowance.work(
-                Locus::Root,
-                walk::count(
-                    self.wire
-                        .temporal_clause_names
-                        .as_deref()
-                        .unwrap_or_default()
-                        .len(),
-                )
-                .saturating_add(walk::count(
-                    self.wire.claim_names.as_deref().unwrap_or_default().len(),
-                )),
-            )?;
-            let roots = match walk::roots(
-                &graph,
-                super::use_locations::names(&self.wire),
-                &mut allowance,
-                Some(root),
-            ) {
-                Ok(roots) => roots,
-                Err(RootsError::Budget(error)) => return Err(error),
-                Err(RootsError::Cycle(_)) => return Err(CheckedUseLocationReadError::MissingRow),
-            };
-            let mut selected = None;
-            for candidate in &roots {
-                allowance.work(Locus::Root, 1)?;
-                if candidate.matches(root, &mut allowance)? {
-                    selected = Some(candidate);
-                    break;
+            let position = self
+                .node_index
+                .find_using(|position| {
+                    walk::cmp_ids(
+                        &self.wire.semantic_graph.nodes[position].node_id,
+                        &root.declaration,
+                        Locus::Node(position),
+                        &mut allowance,
+                    )
+                })?
+                .ok_or(CheckedUseLocationReadError::MissingRoot)?;
+            let roots = self
+                .use_location_roots
+                .as_ref()
+                .ok_or(CheckedUseLocationReadError::MissingRoot)?;
+            let key = (position, root.occurrence, root.slot);
+            let (mut low, mut high) = (0, roots.roots.len());
+            while low < high {
+                allowance.work(Locus::Root, 3)?;
+                let mid = low + (high - low) / 2;
+                match roots.roots[mid].key().cmp(&key) {
+                    std::cmp::Ordering::Less => low = mid + 1,
+                    std::cmp::Ordering::Greater => high = mid,
+                    std::cmp::Ordering::Equal => {
+                        allowance.work(Locus::Root, 3)?;
+                        let selected = &roots.roots[mid];
+                        return Ok((rows, selected.first, selected.end));
+                    }
                 }
             }
-            let selected = selected.ok_or(CheckedUseLocationReadError::MissingRoot)?;
-            let walk = Walk::new(&graph, selected.start, selected.mode, &mut allowance)?;
-            let mut first = None;
-            let mut end = 0;
-            for (index, row) in rows.iter().enumerate() {
-                allowance.work(Locus::Row(index), 1)?;
-                if selected.matches(&row.root, &mut allowance)? {
-                    first.get_or_insert(index);
-                    end = index + 1;
-                }
-            }
-            let next = first.unwrap_or(0);
-            Ok((graph, walk, rows, next, end))
+            Err(CheckedUseLocationReadError::MissingRoot)
         })();
         match setup {
-            Ok((graph, walk, rows, next, end)) => Ok(CheckedUseLocations {
-                graph,
-                walk,
+            Ok((rows, next, end)) => Ok(CheckedUseLocations {
                 rows,
                 next,
                 end,
@@ -254,43 +216,21 @@ impl CheckedUseLocations<'_> {
     #[implements("FR-038-AC-657")]
     #[implements("FR-038-AC-659")]
     fn advance(&mut self) -> Result<Option<usize>, CheckedUseLocationReadError> {
-        match self.walk.next(&self.graph, &mut self.allowance)? {
-            Step::End => {
-                if self.next == self.end {
-                    Ok(None)
-                } else {
-                    Err(CheckedUseLocationReadError::MissingRow)
-                }
-            }
-            Step::Cycle(_) => Err(CheckedUseLocationReadError::MissingRow),
-            Step::Node(position) => {
-                let index = self.next;
-                self.allowance.work(Locus::Row(index), 1)?;
-                let row = self
-                    .rows
-                    .get(index)
-                    .filter(|_| index < self.end)
-                    .ok_or(CheckedUseLocationReadError::MissingRow)?;
-                if walk::cmp_ids(
-                    &row.application,
-                    self.graph.nodes[position].id,
-                    Locus::Row(index),
-                    &mut self.allowance,
-                )? != std::cmp::Ordering::Equal
-                {
-                    return Err(CheckedUseLocationReadError::MissingRow);
-                }
-                if !super::use_locations::delta(
-                    &mut self.path,
-                    &row.location,
-                    index,
-                    &mut self.allowance,
-                )? {
-                    return Err(CheckedUseLocationReadError::MissingRow);
-                }
-                self.next += 1;
-                Ok(Some(index))
-            }
+        if self.next == self.end {
+            self.allowance.work(Locus::Root, 1)?;
+            return Ok(None);
         }
+        let index = self.next;
+        self.allowance.work(Locus::Row(index), 1)?;
+        let row = self
+            .rows
+            .get(index)
+            .ok_or(CheckedUseLocationReadError::MissingRow)?;
+        if !super::use_locations::delta(&mut self.path, &row.location, index, &mut self.allowance)?
+        {
+            return Err(CheckedUseLocationReadError::MissingRow);
+        }
+        self.next += 1;
+        Ok(Some(index))
     }
 }

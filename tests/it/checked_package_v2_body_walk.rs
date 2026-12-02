@@ -580,3 +580,367 @@ fn a_function_node_at_the_body_root_is_rejected_before_body_walk() {
         "/semantic_graph/nodes/28"
     );
 }
+
+fn funded_fixture(
+    depth: usize,
+    shared: bool,
+    wide: bool,
+) -> (Box<CheckedPackageV2>, CheckedNodeId) {
+    let integer = family_key("a3a3");
+    let mut package = v2_all_families();
+    let one =
+        || json!({"term":"literal","type":node_id(&integer),"value_kind":"integer","value":"1"});
+    // Keep graph references compact while the original fixture owner settles
+    // their real structural IDs. Stringifying the preceding key at each level
+    // would grow escaped test labels instead of exercising the body walker.
+    let add = |package: &mut Value, arguments| {
+        let label = format!(
+            "funded-expression-{}",
+            package["semantic_graph"]["nodes"].as_array().unwrap().len()
+        );
+        let body = json!({"term":"application","operator":"binary","operation":{"identity":"filament.op.integer.add","laws":[],"mode":null,"member":null,"leaves":[]},"result_type":node_id(&integer),"arguments":arguments});
+        let mut node =
+            crate::checked_package_v2_temporal::node_with_key(&label, "expression", "binary", body);
+        node["semantic_type"] = node_id(&integer);
+        node["occurrences"] = json!([{"role":"expression","ordinal":0}]);
+        let id = node["node_id"].clone();
+        package["semantic_graph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(node);
+        id
+    };
+    let mut body = add(&mut package, vec![one(), one()]);
+    for _ in 0..depth {
+        body = add(
+            &mut package,
+            vec![json!({"term":"reference","target":body}), one()],
+        );
+    }
+    if shared {
+        body = add(
+            &mut package,
+            vec![
+                json!({"term":"reference","target":body}),
+                json!({"term":"reference","target":body}),
+            ],
+        );
+    }
+    function(
+        &mut package,
+        "funded",
+        &integer,
+        json!({"term":"reference","target":body}),
+        vec![],
+        "pure_function",
+        None,
+    );
+    let mut package = package_with_rows(package);
+    let id = function_id(&package, "funded");
+    if wide {
+        assert_eq!(depth, 0);
+        assert!(!shared);
+        let rows = package["checked_term_data"]["body_locations"]
+            .as_array_mut()
+            .unwrap();
+        let row = rows
+            .iter_mut()
+            .find(|row| row["location"]["origin"]["function"] == json!(id))
+            .unwrap();
+        row["location"]["down"] = json!(["9007199254740992"]);
+    }
+    (admitted(&package), id)
+}
+
+fn funded_native_run(
+    package: &CheckedPackageV2,
+    function: &CheckedNodeId,
+    budget: &mut filament_contract_model::NativeJoinBudget,
+    cancel: &filament_exact::Cancel,
+) -> Result<
+    usize,
+    filament_contract_model::CheckedBodyLocationCursorError<
+        filament_contract_model::CheckedTraversalBudgetError,
+    >,
+> {
+    let mut cursor = package.body_locations_with_native_budget(function, budget, cancel)?;
+    let mut count = 0;
+    loop {
+        match cursor.next_location() {
+            Ok(Some(_)) => count += 1,
+            Ok(None) => return Ok(count),
+            Err(original) => {
+                assert!(
+                    cursor.next_location().unwrap().is_none(),
+                    "failed native cursor is fused"
+                );
+                return Err(original);
+            }
+        }
+    }
+}
+
+#[trace(
+    "FR-038-AC-665",
+    "FR-038-AC-669",
+    "FR-358-AC-2",
+    "FR-358-AC-3",
+    "TC-491"
+)]
+#[test]
+fn funded_body_cursor_keeps_original_prefix_exact_limits_and_repeated_deep_visits() {
+    use filament_contract_model::{
+        CheckedBodyLocationCursorError as CursorError, CheckedTraversalBudgetError as Error,
+        NativeJoinBudget, NativeJoinChargeKind as Kind, NativeJoinLocus, NativeJoinLocusSource,
+    };
+    let (package, function) = funded_fixture(32, true, false);
+    let original = NativeJoinLocus {
+        source: NativeJoinLocusSource::Package,
+        form: "caller_before_body",
+    };
+    let prepay = |budget: &mut NativeJoinBudget| {
+        budget.accounted_charge(Kind::Work, 7, original).unwrap();
+        budget.accounted_charge(Kind::Storage, 3, original).unwrap();
+    };
+    let cancel = filament_exact::Cancel::new();
+    let mut measured = NativeJoinBudget::new(10_000_000, 10_000_000);
+    prepay(&mut measured);
+    let count = funded_native_run(&package, &function, &mut measured, &cancel).unwrap();
+    assert_eq!(
+        count, 67,
+        "both incoming edges revisit all33 shared applications"
+    );
+    let paid = measured.consumed();
+    let mut exact = NativeJoinBudget::new(paid.work, paid.storage);
+    prepay(&mut exact);
+    assert_eq!(
+        funded_native_run(&package, &function, &mut exact, &cancel).unwrap(),
+        count
+    );
+    assert_eq!(exact.consumed(), paid);
+    assert_eq!(
+        exact.read_storage_consumed(),
+        0,
+        "native logical storage is a separate owner"
+    );
+    for kind in [Kind::Work, Kind::Storage] {
+        let mut short = NativeJoinBudget::new(
+            paid.work - u64::from(kind == Kind::Work),
+            paid.storage - u64::from(kind == Kind::Storage),
+        );
+        prepay(&mut short);
+        let CursorError::Budget(Error::Exhausted {
+            denied,
+            bound,
+            paid: prefix,
+            locus,
+        }) = funded_native_run(&package, &function, &mut short, &cancel).unwrap_err()
+        else {
+            panic!("original native denial required");
+        };
+        assert_eq!(denied.kind, kind);
+        assert_eq!(short.first_unpaid(), Some(denied));
+        assert_eq!(short.first_unpaid_locus(), Some(locus));
+        assert_eq!(short.consumed(), prefix);
+        assert_eq!(
+            bound,
+            if kind == Kind::Work {
+                paid.work - 1
+            } else {
+                paid.storage - 1
+            }
+        );
+        assert!(denied.amount > 0);
+    }
+    let mut zero = NativeJoinBudget::new(0, 0);
+    assert!(
+        matches!(package.body_locations_with_native_budget(&function, &mut zero, &cancel), Err(CursorError::Budget(Error::Exhausted { denied, paid, .. })) if denied.kind == Kind::Work && denied.amount == 1 && paid.work == 0 && paid.storage == 0)
+    );
+    let mut storage_zero = NativeJoinBudget::new(10_000_000, 0);
+    assert!(
+        matches!(package.body_locations_with_native_budget(&function, &mut storage_zero, &cancel), Err(CursorError::Budget(Error::Exhausted { denied, paid, .. })) if denied.kind == Kind::Storage && paid.work > 0 && paid.storage == 0)
+    );
+    let before = measured.consumed();
+    drop(
+        package
+            .body_locations_with_native_budget(&function, &mut measured, &cancel)
+            .unwrap(),
+    );
+    assert!(measured.consumed().work > before.work);
+    assert!(measured.consumed().storage > before.storage);
+    assert_eq!(
+        funded_native_run(&package, &function, &mut measured, &cancel).unwrap(),
+        count
+    );
+    let mut legacy = package.body_locations(&function, 100_000).unwrap();
+    let mut original = NativeJoinBudget::new(10_000_000, 10_000_000);
+    let mut funded = package
+        .body_locations_with_native_budget(&function, &mut original, &cancel)
+        .unwrap();
+    for _ in 0..count {
+        let left = legacy.next_location().unwrap().unwrap();
+        let right = funded.next_location().unwrap().unwrap();
+        assert_eq!(left.row, right.row);
+        assert_eq!(left.path, right.path);
+    }
+    assert!(legacy.next_location().unwrap().is_none());
+    assert!(funded.next_location().unwrap().is_none());
+}
+
+#[trace("FR-038-AC-665", "FR-358-AC-3", "TC-491")]
+#[test]
+fn funded_body_cursor_pays_wide_owned_text_and_preserves_original_caller_error_and_cancel() {
+    use filament_contract_model::{
+        CheckedBodyLocationCursorError as CursorError, CheckedTraversalBudget,
+        CheckedTraversalBudgetError as Error, NativeJoinBudget,
+    };
+    let cancel = filament_exact::Cancel::new();
+    let (plain, id) = funded_fixture(0, false, false);
+    let (wide, wide_id) = funded_fixture(0, false, true);
+    let mut plain_budget = NativeJoinBudget::new(10_000_000, 10_000_000);
+    let mut wide_budget = NativeJoinBudget::new(10_000_000, 10_000_000);
+    funded_native_run(&plain, &id, &mut plain_budget, &cancel).unwrap();
+    funded_native_run(&wide, &wide_id, &mut wide_budget, &cancel).unwrap();
+    // One initialized ordinal, one text owner and its16 copied bytes.
+    // The other three reserved ordinal slots are not retained ownership.
+    assert_eq!(
+        wide_budget.consumed().storage - plain_budget.consumed().storage,
+        1 + 1 + 16
+    );
+    let mut original = NativeJoinBudget::new(10_000_000, wide_budget.consumed().storage - 1);
+    assert!(
+        matches!(funded_native_run(&wide, &wide_id, &mut original, &cancel), Err(CursorError::Budget(Error::Exhausted { denied, .. })) if denied.kind == filament_contract_model::NativeJoinChargeKind::Storage)
+    );
+    #[derive(Debug, thiserror::Error)]
+    #[error("original caller diagnostic {0}")]
+    struct Original(u64);
+    struct Borrowed<'a>(&'a Original);
+    impl<'a> CheckedTraversalBudget for Borrowed<'a> {
+        type Error = &'a Original;
+        fn charge(
+            &mut self,
+            _: filament_contract_model::CheckedTraversalCharge,
+        ) -> Result<(), Self::Error> {
+            Err(self.0)
+        }
+    }
+    static ORIGINAL: Original = Original(2790);
+    let mut adapter = Borrowed(&ORIGINAL);
+    assert!(
+        matches!(plain.body_locations_with_budget(&id, &mut adapter), Err(CursorError::Budget(error)) if std::ptr::eq(error, &ORIGINAL))
+    );
+    let during = filament_exact::Cancel::new();
+    let mut original = NativeJoinBudget::new(10_000_000, 10_000_000);
+    let mut cursor = wide
+        .body_locations_with_native_budget(&wide_id, &mut original, &during)
+        .unwrap();
+    assert!(cursor.next_location().unwrap().is_some());
+    during.cancel(filament_exact::CancelCause::Requested);
+    let CursorError::Budget(Error::Cancelled { cause, paid, .. }) =
+        cursor.next_location().err().unwrap()
+    else {
+        panic!("advance preserves original cancellation");
+    };
+    assert_eq!(cause, filament_exact::CancelCause::Requested);
+    assert!(cursor.next_location().unwrap().is_none());
+    drop(cursor);
+    assert_eq!(paid, original.consumed());
+    assert_eq!(original.first_unpaid(), None);
+
+    let handle = std::sync::Arc::new(std::sync::OnceLock::<filament_exact::Cancel>::new());
+    let observed = std::sync::Arc::downgrade(&handle);
+    let polls = std::sync::atomic::AtomicUsize::new(0);
+    let cancel = filament_exact::Cancel::observing(move || {
+        if polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 4 {
+            observed
+                .upgrade()
+                .unwrap()
+                .get()
+                .unwrap()
+                .cancel(filament_exact::CancelCause::Deadline);
+        }
+    });
+    assert!(handle.set(cancel.clone()).is_ok());
+    let mut original = NativeJoinBudget::new(10_000_000, 10_000_000);
+    let CursorError::Budget(Error::Cancelled { cause, paid, .. }) =
+        funded_native_run(&wide, &wide_id, &mut original, &cancel).unwrap_err()
+    else {
+        panic!("original cancellation required");
+    };
+    assert_eq!(cause, filament_exact::CancelCause::Deadline);
+    assert_eq!(paid, original.consumed());
+    assert!(paid.work > 0);
+    assert_eq!(
+        original.first_unpaid(),
+        None,
+        "cancellation is not a fabricated native denial"
+    );
+}
+
+/// Actual initialized path LEN is independent of its growth capacity. The
+/// external caller selects owned bytes while the native caller selects units.
+#[trace("FR-038-AC-665", "FR-038-AC-669")]
+#[test]
+fn funded_body_cursor_external_ownership_uses_stored_len_not_spare_capacity() {
+    use filament_contract_model::{
+        CheckedKeyOrdinal, CheckedTraversalBudget, CheckedTraversalCharge,
+    };
+    #[derive(Default)]
+    struct Original {
+        owned_bytes: u128,
+        logical_units: u128,
+        reservations: u128,
+    }
+    impl CheckedTraversalBudget for Original {
+        type Error = std::convert::Infallible;
+        fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), Self::Error> {
+            match event {
+                CheckedTraversalCharge::Storage { footprint, .. } => {
+                    self.owned_bytes += footprint.owned_bytes;
+                    self.logical_units += footprint.logical_units;
+                }
+                CheckedTraversalCharge::AllocationReservation { bytes, .. } => {
+                    self.reservations += bytes as u128;
+                }
+                CheckedTraversalCharge::Work { .. } => {}
+            }
+            Ok(())
+        }
+    }
+    let run = |wide| {
+        let (package, function) = funded_fixture(0, false, wide);
+        let mut original = Original::default();
+        let mut cursor = package
+            .body_locations_with_budget(&function, &mut original)
+            .unwrap();
+        let row = cursor
+            .next_location()
+            .unwrap()
+            .expect("one original application");
+        if wide {
+            assert!(
+                matches!(row.path, [CheckedKeyOrdinal::BeyondSafe(text)] if text.as_ref() == "9007199254740992")
+            );
+        } else {
+            assert!(row.path.is_empty());
+        }
+        assert!(cursor.next_location().unwrap().is_none());
+        drop(cursor);
+        original
+    };
+    let plain = run(false);
+    let wide = run(true);
+    let entry = std::mem::size_of::<CheckedKeyOrdinal>() as u128;
+    let text = std::mem::size_of::<String>() as u128;
+    assert_eq!(
+        wide.owned_bytes - plain.owned_bytes,
+        entry + text + 16,
+        "one initialized ordinal, the actual temporary String header, and copied text LEN"
+    );
+    assert_eq!(wide.logical_units - plain.logical_units, 1 + 1 + 16);
+    assert_eq!(
+        wide.reservations - plain.reservations,
+        4 * entry + 16,
+        "growth reserves four ordinal slots, but retains only one"
+    );
+}

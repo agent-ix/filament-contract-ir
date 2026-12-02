@@ -1,0 +1,9 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+profile m = "filament.model.complete/v1";
+model M = "example/config-version";
+body sizeA using m on M::ConfigVersion::size() { 1 }
+body sizeB using m on M::Sub::size() { 2 }
+pre PA using m on M::ConfigVersion::size { false }
+pre PB1 using m on M::Sub::size { (lookup<M::ConfigVersion>(M::config_history, self) absent undefined) = self }
+pre I using m on M::Sub::probe { self.size() = 2 }

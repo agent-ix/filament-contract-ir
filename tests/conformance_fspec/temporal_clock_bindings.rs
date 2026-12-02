@@ -4,7 +4,7 @@
 //! Published STD-621 clock selections, read from the selected FSpec checkout.
 
 use super::*;
-use filament_contract_model::ClockConfiguration;
+use filament_contract_model::{CheckedUseLocationSlot, ClockConfiguration};
 
 fn vectors() -> Value {
     read_json(&proposal_dir_of(&fixtures_dir()).join("temporal-clock-binding-vectors.json"))
@@ -474,7 +474,7 @@ fn add_second_clause(package: &mut Value) {
         .find(|entry| entry["node_id"] == first_id)
         .expect("first clause source")
         .clone();
-    source_entry["node_id"] = second_id;
+    source_entry["node_id"] = second_id.clone();
     source_map.push(source_entry);
     let mut name = package["temporal_clause_names"][0].clone();
     name["declaration"] = package["semantic_graph"]["nodes"]
@@ -493,6 +493,91 @@ fn add_second_clause(package: &mut Value) {
             serde_json::from_value(right["declaration"].clone()).expect("id");
         left.cmp(&right)
     });
+
+    // The second clause consumes the existing Holds use directly. Its source
+    // path is the captured path of that expression, independent of its new
+    // formula visit number; the copied declaration source contains that region.
+    let graph = package["semantic_graph"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .clone();
+    let rows = package["checked_term_data"]["use_locations"]
+        .as_array_mut()
+        .expect("captured consuming uses");
+    let mut captured = rows
+        .iter()
+        .find(|row| {
+            row["root"]["declaration"] == first_id
+                && row["root"]["slot"] == json!({"kind": "formula"})
+                && row["application"] == formula
+        })
+        .expect("original captured Holds formula use")
+        .clone();
+    assert_eq!(captured["location"]["up"], 0);
+    assert_eq!(captured["term_ordinal"], 0);
+    captured["root"]["declaration"] = second_id;
+    captured["visit"] = json!(0);
+    rows.push(captured);
+    rows.sort_by_cached_key(|row| {
+        (
+            fixture_support::resolved_fixture_id(&row["root"]["declaration"], &graph),
+            row["root"]["occurrence"]
+                .as_u64()
+                .expect("claim occurrence"),
+            serde_json::from_value::<CheckedUseLocationSlot>(row["root"]["slot"].clone())
+                .expect("closed consuming slot"),
+            row["visit"].as_u64().expect("visit"),
+        )
+    });
+}
+
+#[trace("FR-038-AC-657", "FR-038-AC-658", "FR-038-AC-664")]
+#[test]
+fn second_clause_retains_the_captured_holds_fact_at_its_own_formula_visit() {
+    let published = vectors();
+    let mut package = selected_package(&published["positive"][0]);
+    let first = package["semantic_graph"]["nodes"][clause_index(&package)]["node_id"].clone();
+    let holds = package["semantic_graph"]["nodes"][28]["node_id"].clone();
+    let original = package["checked_term_data"]["use_locations"]
+        .as_array()
+        .expect("captured rows")
+        .iter()
+        .find(|row| row["root"]["declaration"] == first && row["application"] == holds)
+        .expect("captured Holds")
+        .clone();
+    add_second_clause(&mut package);
+    let second = package["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["node_id"]
+        .clone();
+    let copied = package["checked_term_data"]["use_locations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["root"]["declaration"] == second)
+        .expect("new own root");
+    assert_eq!(copied["visit"], 0);
+    for member in [
+        "application",
+        "occurrence",
+        "region",
+        "location",
+        "term_ordinal",
+    ] {
+        assert_eq!(copied[member], original[member], "captured {member}");
+    }
+    let admitted = admitted(&package, &published["multi_clause_positive"], 2);
+    let root = serde_json::from_value(copied["root"].clone()).expect("own root");
+    let mut cursor = admitted.use_locations(&root, 100_000).expect("own factory");
+    let selected = cursor.next_location().unwrap().expect("single Holds visit");
+    assert_eq!(serde_json::to_value(selected.row).unwrap(), *copied);
+    assert_eq!(
+        serde_json::to_value(selected.path).unwrap(),
+        original["location"]["down"]
+    );
+    assert!(cursor.next_location().unwrap().is_none());
 }
 
 /// FR-322 "Clause source unit": a clause names one unit across its rows even
@@ -741,7 +826,9 @@ fn refused(package: &Value, case: &Value) {
     "TC-1890",
     "FR-322-AC-294",
     "FR-322-AC-359",
-    "FR-778-AC-7"
+    "FR-778-AC-7",
+    "FR-038-AC-657",
+    "FR-038-AC-658"
 )]
 #[test]
 fn temporal_clock_binding_vectors_read_at_their_exact_loci() {

@@ -16,7 +16,7 @@ use super::{
     ScalarTypeForm, StateForm, TemporalForm, ValueForm, WorkMeter,
 };
 use super::{CheckedPackageLockV2, RawCheckedPackageWireV2};
-use crate::checked_package::common::{ValidationFailure, node_pointer};
+use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedNodePathSegment, CheckedPackageRefusal, CheckedPackageRefusalCause,
@@ -1196,15 +1196,31 @@ impl NominalBody {
     }
 
     /// Visit each flat nominal reference and stop immediately on visitor refusal.
+    #[implements("FR-038-AC-667")]
     pub(super) fn try_visit_reference_targets<'a, E>(
         &'a self,
         visitor: &mut impl FnMut(&'a CheckedNodeId) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.try_visit_reference_targets_charged(&mut |target| match target {
+            Some(target) => visitor(target),
+            None => Ok(()),
+        })
+    }
+
+    /// Inspect each original operand, including foreign operands skipped by
+    /// the local-reference view. `None` admits inspection before reading an
+    /// operand; `Some` visits a local target after that inspection.
+    #[implements("FR-038-AC-667", "FR-038-AC-669")]
+    pub(super) fn try_visit_reference_targets_charged<'a, E>(
+        &'a self,
+        visitor: &mut impl FnMut(Option<&'a CheckedNodeId>) -> Result<(), E>,
     ) -> Result<(), E> {
         match &self.kind {
             NominalBodyKind::Enum { .. } => {}
             NominalBodyKind::Dimension { terms, .. } => {
                 for term in terms {
-                    visitor(&term.dimension_node_id)?;
+                    visitor(None)?;
+                    visitor(Some(&term.dimension_node_id))?;
                 }
             }
             NominalBodyKind::Unit {
@@ -1212,17 +1228,20 @@ impl NominalBody {
                 target_unit_node_id,
                 ..
             } => {
-                visitor(dimension_node_id)?;
+                visitor(None)?;
+                visitor(Some(dimension_node_id))?;
+                visitor(None)?;
                 if let Some(id) = target_unit_node_id {
-                    visitor(id)?;
+                    visitor(Some(id))?;
                 }
             }
             NominalBodyKind::DimensionEquivalence {
                 dimension_node_ids, ..
             } => {
                 for operand in dimension_node_ids {
+                    visitor(None)?;
                     if let CheckedDimensionOperand::Local(id) = operand {
-                        visitor(id)?;
+                        visitor(Some(id))?;
                     }
                 }
             }
@@ -3558,8 +3577,8 @@ fn validate_unit_path(
 
 #[cfg(test)]
 mod tests {
-    use super::super::RawSemanticNodeV2 as CheckedSemanticNodeV2;
     use super::super::checked_json::CheckedJson;
+    use super::super::RawSemanticNodeV2 as CheckedSemanticNodeV2;
     use super::*;
     use crate::NativeJoinBudget;
     use ix_trace_rs::trace;
@@ -3943,11 +3962,9 @@ mod tests {
         let term = super::super::CheckedTerm::NominalBody(Box::new(parsed));
         let encoded = quire_canonical::to_vec(&term, quire_canonical::Limits::new(1 << 22))
             .expect("indexed encoding");
-        assert!(
-            encoded
-                .windows(b"\"node\":0".len())
-                .any(|part| part == b"\"node\":0")
-        );
+        assert!(encoded
+            .windows(b"\"node\":0".len())
+            .any(|part| part == b"\"node\":0"));
 
         // The old inline operand spelling is not a V2 node ID. The NI-13
         // conformance control covers 100,001 valid graph-local indexed keys

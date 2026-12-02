@@ -1,13 +1,13 @@
 //! Closed FR-375 refinement body vocabulary and reader checks.
 
-use super::CheckedTerm;
 use super::graph_storage::{GraphIndex, ResolvedKey, SortedTable};
 use super::protocol_body::ChannelDelivery;
 use super::stage_storage::{
-    Path, charge_amount_at, charge_at, node_path, refuse_at, refuse_unlocated,
+    charge_amount_at, charge_at, node_path, refuse_at, refuse_unlocated, Path,
 };
+use super::CheckedTerm;
 use crate::checked_package::common::{
-    Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure, validate_term,
+    validate_term, Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure,
 };
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedSourceMapEntry, CheckedSourceRef,
@@ -4765,50 +4765,6 @@ pub(super) fn validate_dependencies(
         }
     }
     Ok(())
-}
-
-/// Reference terms in the three row collections that can hold expressions.
-pub(super) fn visit_reference_targets<'a>(
-    objects: &'a [RefinementObject],
-    steps: &'a [RefinementStep],
-    histories: &'a [RefinementHistory],
-    visitor: &mut impl FnMut(&'a CheckedNodeId),
-) {
-    for object in objects {
-        for field in &object.fields {
-            field.expression.visit_reference_targets(visitor);
-        }
-    }
-    for step in steps {
-        match &step.target {
-            RefinementStepTarget::Operation {
-                receiver,
-                arguments,
-                ..
-            } => {
-                receiver.visit_reference_targets(visitor);
-                for argument in arguments {
-                    if let RefinementStepArgument::Term(term) = argument {
-                        term.visit_reference_targets(visitor);
-                    }
-                }
-            }
-            RefinementStepTarget::ProtocolStep { arguments, .. } => {
-                for argument in arguments {
-                    if let RefinementStepArgument::Term(term) = argument {
-                        term.visit_reference_targets(visitor);
-                    }
-                }
-            }
-            RefinementStepTarget::Stutter | RefinementStepTarget::Any => {}
-        }
-    }
-    for history in histories {
-        history.initial.visit_reference_targets(visitor);
-        for update in &history.updates {
-            update.expression.visit_reference_targets(visitor);
-        }
-    }
 }
 
 #[cfg(test)]

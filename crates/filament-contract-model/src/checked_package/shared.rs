@@ -1375,6 +1375,81 @@ struct NodeIdComparisonFrame<'a> {
     ordinals: (u64, u64),
 }
 
+/// Borrowed top-level interpretation already used by wire/foreign lookups.
+#[derive(Clone, Copy)]
+pub(crate) enum NodeComparisonProjection<'a> {
+    Direct,
+    Slots(&'a [CheckedOperandEntry]),
+    Foreign(&'a str),
+}
+
+/// Original inverse slot resolver, shared by wire restoration and paid probes.
+#[implements("FR-038-AC-666", "FR-038-AC-669")]
+pub(crate) fn restored_segment_slot<E>(
+    segment: &CheckedNodePathSegment,
+    row: &[CheckedOperandEntry],
+    mut work: impl FnMut(u128) -> Result<(), E>,
+) -> Result<Option<u64>, E> {
+    for (slot, entry) in row.iter().enumerate() {
+        work(1)?;
+        let matches = match (segment, entry) {
+            (CheckedNodePathSegment::Index(index), CheckedOperandEntry::Node(held)) => {
+                index == held
+            }
+            (
+                CheckedNodePathSegment::Dependency { package, node },
+                CheckedOperandEntry::Dependency(held),
+            ) => {
+                work(package.len() as u128 + held.package.len() as u128 + 1)?;
+                package == &held.package && node == &held.node
+            }
+            _ => false,
+        };
+        if matches {
+            return Ok(u64::try_from(slot).ok());
+        }
+    }
+    Ok(None)
+}
+
+#[implements("FR-038-AC-666", "FR-038-AC-669")]
+fn projected_segment<E>(
+    segment: &CheckedNodePathSegment,
+    projection: NodeComparisonProjection<'_>,
+    paid: &mut impl FnMut(NodeComparisonEvent) -> Result<(), E>,
+) -> Result<Option<CheckedNodePathSegment>, E> {
+    Ok(match projection {
+        NodeComparisonProjection::Direct => None,
+        NodeComparisonProjection::Slots(row) => {
+            restored_segment_slot(segment, row, |units| paid(NodeComparisonEvent::Work(units)))?
+                .map(CheckedNodePathSegment::Operand)
+        }
+        NodeComparisonProjection::Foreign(foreign) => match segment {
+            CheckedNodePathSegment::Dependency { package, node } => {
+                paid(NodeComparisonEvent::Work(
+                    package.len() as u128 + foreign.len() as u128,
+                ))?;
+                (package.as_ref() == foreign).then_some(CheckedNodePathSegment::Index(*node))
+            }
+            _ => None,
+        },
+    })
+}
+
+/// Events emitted by the original structural comparison owner.
+pub(crate) enum NodeComparisonEvent {
+    Work(u128),
+    Store(usize),
+    Reserve(usize),
+}
+pub(crate) enum NodeComparisonFailure<E> {
+    Caller(E),
+    Allocation {
+        requested: usize,
+        source: std::collections::TryReserveError,
+    },
+}
+
 /// Caller-prepaid comparison scratch for authenticated structural-ID DAGs.
 /// The caller establishes a maximum continuation depth before sorting. Other
 /// callers keep the fallible growing comparison below.
@@ -1410,18 +1485,60 @@ impl<'a> CheckedNodeIdOrder<'a> {
     }
     fn compare_growing<E>(
         &mut self,
-        left_key: &'a CheckedNodeId,
-        right_key: &'a CheckedNodeId,
+        left: &'a CheckedNodeId,
+        right: &'a CheckedNodeId,
         grow: &mut dyn FnMut(usize) -> Result<(), E>,
     ) -> Result<std::cmp::Ordering, E> {
+        match self.compare_using(
+            left,
+            right,
+            &mut |event| match event {
+                NodeComparisonEvent::Reserve(bytes) => grow(bytes),
+                NodeComparisonEvent::Work(_) | NodeComparisonEvent::Store(_) => Ok(()),
+            },
+            false,
+            (
+                NodeComparisonProjection::Direct,
+                NodeComparisonProjection::Direct,
+            ),
+        ) {
+            Ok(order) => Ok(order),
+            Err(NodeComparisonFailure::Caller(error)) => Err(error),
+            Err(NodeComparisonFailure::Allocation { .. }) => {
+                unreachable!("legacy reserve is infallible")
+            }
+        }
+    }
+    #[implements("FR-038-AC-666", "FR-038-AC-669")]
+    fn compare_using<E>(
+        &mut self,
+        left_key: &'a CheckedNodeId,
+        right_key: &'a CheckedNodeId,
+        charge: &mut dyn FnMut(NodeComparisonEvent) -> Result<(), E>,
+        fallible: bool,
+        projections: (NodeComparisonProjection<'a>, NodeComparisonProjection<'a>),
+    ) -> Result<std::cmp::Ordering, NodeComparisonFailure<E>> {
         use std::cmp::Ordering;
+        let mut paid = |event| charge(event).map_err(NodeComparisonFailure::Caller);
+        paid(NodeComparisonEvent::Work(1 + self.frames.len() as u128))?;
         self.frames.clear();
         let frames = &mut self.frames;
         let (mut left, mut right) = (left_key.path.as_slice(), right_key.path.as_slice());
         let mut ordinals = (left_key.ordinal, right_key.ordinal);
         #[cfg(test)]
         checked_node_comparisons::visited();
-        if !std::ptr::eq(left_key, right_key) {
+        if !std::ptr::eq(left_key, right_key)
+            || !matches!(
+                projections,
+                (
+                    NodeComparisonProjection::Direct,
+                    NodeComparisonProjection::Direct
+                )
+            )
+        {
+            paid(NodeComparisonEvent::Work(
+                left_key.package.len() as u128 + right_key.package.len() as u128,
+            ))?;
             match left_key.package.cmp(&right_key.package) {
                 Ordering::Equal => {}
                 order => return Ok(order),
@@ -1431,6 +1548,7 @@ impl<'a> CheckedNodeIdOrder<'a> {
             right = &[];
         }
         loop {
+            paid(NodeComparisonEvent::Work(1))?;
             match (left.split_first(), right.split_first()) {
                 (None, None) => {
                     match ordinals.0.cmp(&ordinals.1) {
@@ -1446,8 +1564,23 @@ impl<'a> CheckedNodeIdOrder<'a> {
                 (Some(_), None) => return Ok(Ordering::Greater),
                 (Some((head_left, rest_left)), Some((head_right, rest_right))) => {
                     (left, right) = (rest_left, rest_right);
+                    let active = if frames.is_empty() {
+                        projections
+                    } else {
+                        (
+                            NodeComparisonProjection::Direct,
+                            NodeComparisonProjection::Direct,
+                        )
+                    };
+                    let projected_left = projected_segment(head_left, active.0, &mut paid)?;
+                    let projected_right = projected_segment(head_right, active.1, &mut paid)?;
+                    let original_left = head_left;
+                    let original_right = head_right;
+                    let head_left = projected_left.as_ref().unwrap_or(original_left);
+                    let head_right = projected_right.as_ref().unwrap_or(original_right);
                     match (head_left, head_right) {
                         (CheckedNodePathSegment::Name(a), CheckedNodePathSegment::Name(b)) => {
+                            paid(NodeComparisonEvent::Work(a.len() as u128 + b.len() as u128))?;
                             match a.cmp(b) {
                                 Ordering::Equal => {}
                                 order => return Ok(order),
@@ -1483,10 +1616,15 @@ impl<'a> CheckedNodeIdOrder<'a> {
                                 package: b,
                                 node: y,
                             },
-                        ) => match a.cmp(b).then(x.cmp(y)) {
-                            Ordering::Equal => {}
-                            order => return Ok(order),
-                        },
+                        ) => {
+                            paid(NodeComparisonEvent::Work(
+                                a.len() as u128 + b.len() as u128 + 1,
+                            ))?;
+                            match a.cmp(b).then(x.cmp(y)) {
+                                Ordering::Equal => {}
+                                order => return Ok(order),
+                            }
+                        }
                         (
                             CheckedNodePathSegment::Dependency { .. },
                             CheckedNodePathSegment::Node(_),
@@ -1498,22 +1636,49 @@ impl<'a> CheckedNodeIdOrder<'a> {
                             if let (
                                 CheckedNodePathSegment::Node(a),
                                 CheckedNodePathSegment::Node(b),
-                            ) = (head_left, head_right)
+                            ) = (original_left, original_right)
                             {
                                 if !std::sync::Arc::ptr_eq(a, b) {
                                     #[cfg(test)]
                                     checked_node_comparisons::visited();
+                                    paid(NodeComparisonEvent::Work(
+                                        a.package.len() as u128 + b.package.len() as u128,
+                                    ))?;
                                     match a.package.cmp(&b.package) {
                                         Ordering::Equal => {}
                                         order => return Ok(order),
                                     }
-                                    if frames.len() == frames.capacity() {
-                                        let target = frames.capacity().saturating_mul(2).max(4);
-                                        grow(target.saturating_mul(std::mem::size_of::<
-                                            NodeIdComparisonFrame<'_>,
+                                    paid(NodeComparisonEvent::Work(1))?;
+                                    if frames.capacity() == 0 {
+                                        paid(NodeComparisonEvent::Store(std::mem::size_of::<
+                                            Vec<NodeIdComparisonFrame<'_>>,
                                         >(
                                         )))?;
-                                        frames.reserve_exact(target - frames.len());
+                                    }
+                                    paid(NodeComparisonEvent::Store(std::mem::size_of::<
+                                        NodeIdComparisonFrame<'_>,
+                                    >(
+                                    )))?;
+                                    if frames.len() == frames.capacity() {
+                                        paid(NodeComparisonEvent::Work(frames.len() as u128))?;
+                                        let target = frames.capacity().saturating_mul(2).max(4);
+                                        let bytes = target.saturating_mul(std::mem::size_of::<
+                                            NodeIdComparisonFrame<'_>,
+                                        >(
+                                        ));
+                                        paid(NodeComparisonEvent::Reserve(bytes))?;
+                                        if fallible {
+                                            frames
+                                                .try_reserve_exact(target - frames.len())
+                                                .map_err(|source| {
+                                                    NodeComparisonFailure::Allocation {
+                                                        requested: bytes,
+                                                        source,
+                                                    }
+                                                })?;
+                                        } else {
+                                            frames.reserve_exact(target - frames.len());
+                                        }
                                     }
                                     frames.push(NodeIdComparisonFrame {
                                         left,
@@ -1543,6 +1708,66 @@ impl CheckedNodeId {
         grow: &mut dyn FnMut(usize) -> Result<(), E>,
     ) -> Result<std::cmp::Ordering, E> {
         CheckedNodeIdOrder::with_capacity(0).compare_growing(self, other, grow)
+    }
+}
+
+impl CheckedNodeId {
+    /// Run the same native order with original-owner admission before every
+    /// inspection, stored continuation and allocator reservation.
+    #[implements("FR-038-AC-666", "FR-038-AC-669")]
+    pub(crate) fn cmp_charged<E>(
+        &self,
+        other: &Self,
+        charge: &mut dyn FnMut(NodeComparisonEvent) -> Result<(), E>,
+    ) -> Result<std::cmp::Ordering, NodeComparisonFailure<E>> {
+        self.cmp_projected_charged(
+            other,
+            (
+                NodeComparisonProjection::Direct,
+                NodeComparisonProjection::Direct,
+            ),
+            charge,
+        )
+    }
+}
+
+impl CheckedNodeId {
+    #[implements("FR-038-AC-666", "FR-038-AC-669")]
+    pub(crate) fn cmp_projected_charged<'a, E>(
+        &'a self,
+        other: &'a Self,
+        projections: (NodeComparisonProjection<'a>, NodeComparisonProjection<'a>),
+        charge: &mut dyn FnMut(NodeComparisonEvent) -> Result<(), E>,
+    ) -> Result<std::cmp::Ordering, NodeComparisonFailure<E>> {
+        CheckedNodeIdOrder::with_capacity(0).compare_using(self, other, charge, true, projections)
+    }
+}
+
+impl CheckedNodeId {
+    /// Existing strict-reader allocation policy with complete comparison work
+    /// events. Native caller-funded APIs use the fallible allocation entry.
+    #[implements("FR-038-AC-663", "FR-038-AC-669")]
+    pub(crate) fn cmp_metered<E>(
+        &self,
+        other: &Self,
+        charge: &mut dyn FnMut(NodeComparisonEvent) -> Result<(), E>,
+    ) -> Result<std::cmp::Ordering, E> {
+        match CheckedNodeIdOrder::with_capacity(0).compare_using(
+            self,
+            other,
+            charge,
+            false,
+            (
+                NodeComparisonProjection::Direct,
+                NodeComparisonProjection::Direct,
+            ),
+        ) {
+            Ok(order) => Ok(order),
+            Err(NodeComparisonFailure::Caller(error)) => Err(error),
+            Err(NodeComparisonFailure::Allocation { .. }) => {
+                unreachable!("the existing reader reserve policy is infallible")
+            }
+        }
     }
 }
 

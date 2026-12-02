@@ -505,6 +505,7 @@ mod tests {
             direct_dependencies: Vec::new(),
             closure_index: Default::default(),
             catalog: crate::checked_package::v2::operation_catalog::owned_operation_catalog(),
+            use_location_roots: None,
             admission_binding: Default::default(),
         }
         .retain_original_admission()
@@ -581,14 +582,12 @@ mod tests {
             if graph_nodes == 64 {
                 crate::checked_package::shared::checked_node_comparisons::reset();
                 for _ in 0..8 {
-                    assert!(
-                        package
-                            .wire
-                            .semantic_graph
-                            .nodes
-                            .iter()
-                            .any(|candidate| candidate.node_id == application)
-                    );
+                    assert!(package
+                        .wire
+                        .semantic_graph
+                        .nodes
+                        .iter()
+                        .any(|candidate| candidate.node_id == application));
                 }
                 assert!(
                     crate::checked_package::shared::checked_node_comparisons::count() >= 8 * 64,

@@ -102,3 +102,5 @@ member with the stated code and cause; a valid package is admitted.
 ## Status
 
 Partial (IR-1550): ACs 1-24 tested; the computed type of a reward expression without a `body` binding is Planned in FR-369, open on QSL-2310.
+
+The owner-charge observation controls run with `--features test-support`; their passive callbacks are preallocated and inspect the actual original ledger without changing its state. Other default-feature declaration and probabilistic behavior controls remain available.

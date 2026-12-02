@@ -1073,8 +1073,43 @@ fn conjoined_package() -> (Value, Value, Value, usize) {
     (package, own, other, conjoined)
 }
 
+// Passive observations of the actual original caller ledger. No callback
+// allocates, constructs another budget or reconstructs an operation tariff.
+#[cfg(feature = "test-support")]
+fn own_node_work(package: &Value) -> [u128; 3] {
+    use filament_contract_model::{
+        with_native_budget_observer, NativeBudgetEvent, NativeBudgetResource,
+    };
+    thread_local! { static PAID: std::cell::Cell<[u128; 3]> = const { std::cell::Cell::new([0;3]) }; }
+    fn observe(event: NativeBudgetEvent) {
+        if event.resource != NativeBudgetResource::Work || !event.admitted {
+            return;
+        }
+        let index = match event.allocation_class {
+            Some("claim_own_extract") => 0,
+            Some("claim_own_subset") => 1,
+            Some("claim_use_eligibility") => 2,
+            _ => return,
+        };
+        PAID.with(|paid| {
+            let mut values = paid.get();
+            values[index] += event.amount;
+            paid.set(values);
+        });
+    }
+    PAID.with(|paid| paid.set([0; 3]));
+    let bytes = canonical(package);
+    let evidence = evidence_for(package);
+    let read = with_native_budget_observer(observe, || {
+        CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence)
+    });
+    admitted(read);
+    PAID.with(std::cell::Cell::get)
+}
+
 #[trace("TC-477", "FR-371-AC-6")]
 #[test]
+#[cfg(feature = "test-support")]
 fn the_own_node_check_costs_the_declaration_set_elements_it_compares() {
     let (package, own, other, conjoined) = conjoined_package();
     // `own`'s set is its one declaration; `other`'s set holds its own
@@ -1091,8 +1126,9 @@ fn the_own_node_check_costs_the_declaration_set_elements_it_compares() {
     };
     let (inner, outer) = (set(&own), set(&other));
     assert!(inner < outer);
-    let evidence = evidence_for(&package);
-    let shared = smallest_deciding_work_with(&package, &evidence);
+    let shared = own_node_work(&package);
+    assert_eq!(shared[0], 2 * rows(&package).len() as u128);
+    assert_eq!(shared[2], 2 * rows(&package).len() as u128);
     // The same package with the conjoined row a declaration and name of its
     // own has no name on two nodes and compares no sets.
     let mut apart = package.clone();
@@ -1101,19 +1137,18 @@ fn the_own_node_check_costs_the_declaration_set_elements_it_compares() {
     rename_row(&mut apart, conjoined, "Alone", json!(["Alone"]));
     admitted(read_all(&apart));
     assert_eq!(
-        shared - smallest_deciding_work_with(&apart, &evidence),
-        (inner + outer) as u64
+        shared[1] - own_node_work(&apart)[1],
+        (inner + outer) as u128
     );
 }
 
 #[trace("TC-477", "FR-371-AC-6")]
 #[test]
+#[cfg(feature = "test-support")]
 fn the_own_node_check_costs_two_work_visits_for_each_row() {
-    // One node with `extra` further claim occurrences of one declaration (0 or
-    // 1 here): the rows repeat one name. The marginal cost of one more row, beyond what a
-    // package refused at its first join pays, is the new row's join scan, its
-    // region compares, one coverage visit, one one-namespace visit and the
-    // own-node check's two.
+    // Add a genuine occurrence of the same authored declaration. Observe the
+    // resolver's two extraction visits separately from the subsequent
+    // eligibility retention; unrelated reader phases cannot hide either fee.
     let build = |extra: usize| {
         let mut package = StatePackage::new().value;
         let invariant = nodes(&package)
@@ -1152,33 +1187,22 @@ fn the_own_node_check_costs_two_work_visits_for_each_row() {
         let regions = regions_of(&package, &node, "claim", 0);
         (package, node, regions)
     };
-    let (two, node, regions) = build(1);
+    let (two, _, _) = build(1);
     let (one, _, _) = build(0);
-    let first = |package: &Value| {
-        let mut damaged = package.clone();
-        damaged["claim_names"][0]["declaration"] =
-            json!({"package": "absent", "path": ["nothing"], "ordinal": 0});
-        damaged
-    };
-    for package in [&one, &two] {
-        admitted(read_all(package));
-        assert!(package["temporal_clause_names"].as_array().is_some());
-    }
-    let measure = |package: &Value| smallest_deciding_work_with(package, &evidence_for(package));
-    let decided = measure(&two) - measure(&one);
-    let refused_at_first_join = measure(&first(&two)) - measure(&first(&one));
-    let occurrences = nodes(&two)
-        .iter()
-        .find(|candidate| candidate["node_id"] == node)
-        .expect("node")["occurrences"]
-        .as_array()
-        .expect("occurrences")
-        .len();
-    let region_count = regions.as_array().expect("regions").len();
+    let one_work = own_node_work(&one);
+    let two_work = own_node_work(&two);
     assert_eq!(
-        decided - refused_at_first_join,
-        (occurrences + region_count + 1 + 1 + 2) as u64
+        two_work[0] - one_work[0],
+        2,
+        "two real extraction visits, independent from later read stages"
     );
+    assert_eq!(
+        two_work[2] - one_work[2],
+        2,
+        "the new eligibility retention is separately paid and observed"
+    );
+    assert_eq!(one_work[0], 2 * rows(&one).len() as u128);
+    assert_eq!(two_work[0], 2 * rows(&two).len() as u128);
 }
 
 #[trace("TC-477", "FR-371-AC-10")]

@@ -19,7 +19,7 @@ mod checked_json;
 pub(super) mod document_de;
 pub(in crate::checked_package) use budgeted_read::denial as decode_denial;
 pub use checked_json::{CheckedJson, CheckedJsonError};
-pub(in crate::checked_package) use document_de::{DecodeContext, exact_vec};
+pub(in crate::checked_package) use document_de::{exact_vec, DecodeContext};
 mod model_operations;
 pub use model_operations::{
     CheckedModelOperation, CheckedModelOperations, CheckedOperationParameter,
@@ -66,6 +66,8 @@ mod native_join_storage;
 mod natural;
 mod node_index;
 mod node_lookup;
+mod node_order;
+pub use node_order::{with_checked_node_order, CheckedNodeOrderIndex, CheckedNodeOrderRank};
 mod probabilistic;
 mod probabilistic_claim_read;
 mod probabilistic_join;
@@ -89,12 +91,18 @@ pub use requirement_records::{
 };
 mod retained_index;
 pub(in crate::checked_package) use node_index::StructuralOrder;
-pub use node_index::{HeldIdRefusal, HeldIn, resolve_held_id};
+pub use node_index::{resolve_held_id, HeldIdRefusal, HeldIn};
 mod operation_catalog;
 mod operation_catalog_index;
 pub(in crate::checked_package) mod read_charge;
-pub use operation_catalog::{CatalogReadError, initialize_operation_catalog};
+pub use operation_catalog::{initialize_operation_catalog, CatalogReadError};
 mod body_location_read;
+mod traversal_budget;
+pub use traversal_budget::{
+    CheckedNativeTraversalBudget, CheckedNodeComparisonError, CheckedNodeComparisonErrorCode,
+    CheckedTraversalBudget, CheckedTraversalBudgetError, CheckedTraversalBudgetErrorCode,
+    CheckedTraversalCharge, CheckedTraversalFootprint,
+};
 mod body_locations;
 mod use_location_read;
 mod use_location_walk;
@@ -203,10 +211,12 @@ pub use model_enum_witness::{
     SelectedModelEnumShapeRow, SelectedModelEnums,
 };
 pub use model_fields::{
-    CheckedCollectionKind, CheckedMemberType, CheckedModelField, CheckedModelFieldsError,
-    CheckedModelObjectFields, CheckedModelRecordField, CheckedModelRecordFields,
-    CheckedModelRecordFieldsError, CheckedModelVariantBody, CheckedModelVariantCase,
-    CheckedVariantPayloadType,
+    CheckedBorrowedModelField, CheckedBorrowedModelObjectFields, CheckedBorrowedModelRecordField,
+    CheckedBorrowedModelRecordFields, CheckedCollectionKind, CheckedMemberType,
+    CheckedMemberTypeReader, CheckedMemberTypeView, CheckedModelField, CheckedModelFieldReadError,
+    CheckedModelFieldReadErrorCode, CheckedModelFieldsError, CheckedModelObjectFields,
+    CheckedModelRecordField, CheckedModelRecordFields, CheckedModelRecordFieldsError,
+    CheckedModelVariantBody, CheckedModelVariantCase, CheckedVariantPayloadType,
 };
 pub use model_population_catalog::{
     CheckedModelPopulation, CheckedModelPopulationCatalog, CheckedModelPopulationCatalogError,
@@ -227,8 +237,8 @@ pub use monitor_plan::{
 mod native_budget_observer;
 #[cfg(feature = "test-support")]
 pub use native_budget_observer::{
-    NativeBudgetEvent, NativeBudgetResource, with_native_allocation_class,
-    with_native_budget_observer,
+    with_native_allocation_class, with_native_budget_observer, NativeBudgetEvent,
+    NativeBudgetResource,
 };
 /// Classifies an actual reservation callback without changing its budget.
 pub(in crate::checked_package) fn observe_allocation_class<R>(
@@ -247,7 +257,8 @@ pub(in crate::checked_package) fn observe_allocation_class<R>(
 }
 
 pub use body_location_read::{
-    CheckedBodyLocationRead, CheckedBodyLocationReadError, CheckedBodyLocations,
+    CheckedBodyLocationCursorError, CheckedBodyLocationCursorErrorCode, CheckedBodyLocationRead,
+    CheckedBodyLocationReadError, CheckedBodyLocations, CheckedBodyLocationsWithBudget,
 };
 pub use native_join_budget::{
     NativeJoinBudget, NativeJoinCharge, NativeJoinChargeKind, NativeJoinDeniedCharge,
@@ -259,8 +270,8 @@ pub use selected_facts::{
     SelectedFactIds, SelectedFactRows, SelectedFacts, SelectedFactsError, SelectedFactsErrorCode,
 };
 pub use timed_model::{
-    CheckedModelTimeRead, CheckedModelTimeReadError, CheckedModelTimeReadErrorCode,
-    clock_predicate_part_order,
+    clock_predicate_part_order, CheckedModelTimeRead, CheckedModelTimeReadError,
+    CheckedModelTimeReadErrorCode,
 };
 mod exact_projection;
 pub use claim_names::ClaimNameRow;
@@ -331,25 +342,25 @@ pub use vocabulary::*;
 
 use crate::identity::ExecutionPoint;
 use closure_index::ClosureIndex;
-use dependency_references::{SuppliedDependencies, admit_dependencies, check_derived_closure};
+use dependency_references::{admit_dependencies, check_derived_closure, SuppliedDependencies};
 use graph_storage::GraphIndex;
 use ix_trace_rs::implements;
 use ix_trace_rs::string_edge;
-use operations::{OperationNodeOrder, validate_operations};
+use operations::{validate_operations, OperationNodeOrder};
 use owner::{validate_owner_joins, validate_owner_schema};
 pub(in crate::checked_package) use retained_index::{
-    PositionIndex, source_index as retained_source_positions,
+    source_index as retained_source_positions, PositionIndex,
 };
 use source_map::validate_source_map_entries;
 use structural::{validate_derived_type_shapes, validate_selected_type_bounds};
 use temporal::{
-    TemporalContext, validate_hyperproperties, validate_temporal, validate_timed_bounds_reduced,
+    validate_hyperproperties, validate_temporal, validate_timed_bounds_reduced, TemporalContext,
 };
 
 use super::common::{
-    Ids, ReferenceMember, ReferenceSite, ReferenceVisitor, Step, TermGrammar, Trail,
-    ValidationFailure, count, exceeds, is_nonempty, node_pointer, validate_definition_ref,
-    validate_locked_source, validate_term,
+    count, exceeds, is_nonempty, node_pointer, validate_definition_ref, validate_locked_source,
+    validate_term, Ids, ReferenceMember, ReferenceSite, ReferenceVisitor, Step, TermGrammar, Trail,
+    ValidationFailure,
 };
 use super::evidence::CheckedPackageEvidence;
 use super::shared::{
@@ -365,9 +376,9 @@ use lock_tables::{
     validate_dependency_clock_selections, validate_dependency_selections,
     validate_refinement_internals, validate_required_features,
 };
-use model_fields::{DeclarationIndex, RetainedModels, build_field_tables};
+use model_fields::{build_field_tables, DeclarationIndex, RetainedModels};
 use model_members::{
-    Budget, DomainModel, ModelOwners, SelectionFailure, UnitRefs, admit_selection,
+    admit_selection, Budget, DomainModel, ModelOwners, SelectionFailure, UnitRefs,
 };
 use quire_canonical::FixedShape;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -1602,6 +1613,8 @@ pub struct CheckedPackageV2 {
     node_index: Arc<PositionIndex>,
     /// Graph-local wire IDs rebuilt as shared, document-independent keys.
     structural_keys: Vec<std::sync::Arc<CheckedNodeId>>,
+    /// Exact consuming roots and row ranges proved by complete admission.
+    use_location_roots: Option<Arc<use_locations::Retained>>,
     /// Model terminal declarations retained in structural node-key order.
     terminal_rows: Arc<Vec<TerminalRow>>,
     /// The admitted probabilistic claim nodes in structural node-key order.
@@ -2219,6 +2232,7 @@ impl CheckedPackageV2 {
             selected_documents,
             lowering_facts,
             structural_keys,
+            use_locations,
         } = validated;
         let site = |form| read_charge::Site::new(PackageReadStage::Retained, 0, form);
         let selections = &wire.lock.dependency_selections;
@@ -2339,6 +2353,11 @@ impl CheckedPackageV2 {
         let source_index = read_charge::new_arc(budget, package, source_index)?;
         let selected_documents = read_charge::new_arc(budget, package, selected_documents)?;
         let slot_view = read_charge::new_arc(budget, package, std::sync::OnceLock::new())?;
+        let use_location_roots = if use_locations.roots.is_empty() {
+            None
+        } else {
+            Some(read_charge::new_arc(budget, package, use_locations)?)
+        };
         let package = Self {
             admission_binding: None,
             wire,
@@ -2351,6 +2370,7 @@ impl CheckedPackageV2 {
             terminal_rows,
             probabilistic_claims,
             slot_view,
+            use_location_roots,
             source_index,
             lowering_facts,
             bytes: limits.bytes,
@@ -2785,6 +2805,7 @@ struct ValidatedPackage {
     selected_documents: Vec<Arc<quire_canonical::Document>>,
     lowering_facts: Vec<lower::LoweringNodeFacts>,
     structural_keys: Vec<std::sync::Arc<CheckedNodeId>>,
+    use_locations: use_locations::Retained,
 }
 
 struct ValidatedGraph<'w> {
@@ -2800,6 +2821,8 @@ struct ValidatedGraph<'w> {
     /// Whether the graph stage already ran the package-wide source-map check
     /// to success, so the package stage does not pay for it again.
     source_map_checked: bool,
+    /// Result of the one admitted declaration-set/own-node resolver, by row.
+    own_claim_rows: Vec<bool>,
 }
 
 struct ValidationArgs<'a> {
@@ -2849,6 +2872,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         declarations,
         lowering_facts,
         source_map_checked,
+        own_claim_rows,
     } = validate_graph(
         catalog,
         wire,
@@ -2913,7 +2937,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         evidence,
         &mut meter,
     )?;
-    if let Some(data) = wire.checked_term_data.as_ref() {
+    let use_locations = if let Some(data) = wire.checked_term_data.as_ref() {
         dispatch_projection::validate_checked_term_data(
             data,
             wire,
@@ -2921,13 +2945,24 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &terms,
             &models,
             &structural_keys,
+            &graph_index,
+            &own_claim_rows,
             &mut meter,
-        )?;
+        )?
     } else {
         require_probabilistic_sidecar(&kinds, &mut meter)?;
         body_locations::validate(wire, &kinds, &terms, &[], &mut meter)?;
-        use_locations::validate(wire, &kinds, &terms, &[], &structural_keys, &mut meter)?;
-    }
+        use_locations::validate(
+            wire,
+            &kinds,
+            &terms,
+            &[],
+            &structural_keys,
+            &graph_index,
+            &own_claim_rows,
+            &mut meter,
+        )?
+    };
     models.charge_selected_owner_visits(&mut meter)?;
     Ok(ValidatedPackage {
         kinds,
@@ -2938,6 +2973,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         selected_documents: documents,
         lowering_facts,
         structural_keys,
+        use_locations,
     })
 }
 
@@ -4006,18 +4042,16 @@ impl<'a> DeclarationName<'a> {
     fn bytes(self) -> impl Iterator<Item = u8> + 'a {
         let mut part = 0;
         let mut offset = 0;
-        std::iter::from_fn(move || {
-            loop {
-                let text = self.part(part)?;
-                if let Some(&byte) = text.as_bytes().get(offset) {
-                    offset += 1;
-                    return Some(byte);
-                }
-                part += 1;
-                offset = 0;
-                if self.part(part).is_some() {
-                    return Some(b'/');
-                }
+        std::iter::from_fn(move || loop {
+            let text = self.part(part)?;
+            if let Some(&byte) = text.as_bytes().get(offset) {
+                offset += 1;
+                return Some(byte);
+            }
+            part += 1;
+            offset = 0;
+            if self.part(part).is_some() {
+                return Some(b'/');
             }
         })
     }
@@ -4875,7 +4909,7 @@ fn validate_graph<'w>(
         meter,
     )?;
     claim_names::validate_refinement_names(&kinds, &terms, &graph.nodes, meter)?;
-    claim_names::validate(
+    let own_claim_rows = claim_names::validate(
         wire.claim_names.as_deref(),
         wire.temporal_clause_names.as_deref(),
         &graph.nodes,
@@ -5457,6 +5491,7 @@ fn validate_graph<'w>(
         declarations,
         lowering_facts,
         source_map_checked: source_map_checked.get(),
+        own_claim_rows,
     })
 }
 
@@ -5904,7 +5939,7 @@ fn validate_diagnostics(
 #[cfg(test)]
 mod test_support {
     use super::{CheckedNodeId, CheckedPackageWireV2, CheckedTerm};
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     /// Whether `FILAMENT_SPECIFICATION_DIR` names a specification checkout.
     /// A test that reads published FSpec vectors returns early, with this
@@ -6024,11 +6059,12 @@ mod test_support {
 #[cfg(test)]
 mod tests {
     use super::{
-        BodyGrammar, CheckedDependencySelection, CheckedNodeKind, CheckedPackageRefusalCode,
-        CheckedSemanticNodeV2, CorrespondenceForm, DEPENDENCY_SELECTION_MEMBERS, EdgeSite,
-        ExpressionForm, ReferenceMember, ReferenceSite, StateForm, Step, Trail, ValidationFailure,
-        WorkMeter, body_grammar, node_pointer, reference_requires_cycle_edge, validate_recursion,
-        validate_recursion_group_paths, validate_value_body,
+        body_grammar, node_pointer, reference_requires_cycle_edge, validate_recursion,
+        validate_recursion_group_paths, validate_value_body, BodyGrammar,
+        CheckedDependencySelection, CheckedNodeKind, CheckedPackageRefusalCode,
+        CheckedSemanticNodeV2, CorrespondenceForm, EdgeSite, ExpressionForm, ReferenceMember,
+        ReferenceSite, StateForm, Step, Trail, ValidationFailure, WorkMeter,
+        DEPENDENCY_SELECTION_MEMBERS,
     };
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -6054,13 +6090,11 @@ mod tests {
             internal: internal.iter().map(|name| (*name).into()).collect(),
         };
         assert!(refinement_internals(None).is_ok());
-        assert!(
-            refinement_internals(Some(&[
-                row("A", &["memory drain", "memory flush"]),
-                row("B", &["protocol call"]),
-            ]))
-            .is_ok()
-        );
+        assert!(refinement_internals(Some(&[
+            row("A", &["memory drain", "memory flush"]),
+            row("B", &["protocol call"]),
+        ]))
+        .is_ok());
         let invalid = [
             (vec![], CheckedPackageRefusalCode::MalformedWire),
             (
@@ -6101,12 +6135,10 @@ mod tests {
             let ValidationFailure::Refused(refusal) = failure else {
                 panic!("expected a typed refusal");
             };
-            assert!(
-                refusal
-                    .loci
-                    .iter()
-                    .all(|location| location.source_region.is_none())
-            );
+            assert!(refusal
+                .loci
+                .iter()
+                .all(|location| location.source_region.is_none()));
             refusal
                 .loci
                 .iter()
@@ -6202,13 +6234,11 @@ mod tests {
 
         let declared = member('a', "A", true);
         let anonymous = member('b', "A", false);
-        assert!(
-            validate_recursion_group_paths(
-                &[declared.clone(), anonymous.clone()],
-                &mut super::WorkMeter::new(u64::MAX)
-            )
-            .is_ok()
-        );
+        assert!(validate_recursion_group_paths(
+            &[declared.clone(), anonymous.clone()],
+            &mut super::WorkMeter::new(u64::MAX)
+        )
+        .is_ok());
         assert_recursion_refusal(
             validate_recursion_group_paths(
                 &[declared.clone(), member('b', "other", false)],
@@ -6234,26 +6264,22 @@ mod tests {
         );
 
         // With no declared member the reader has no path anchor to invent.
-        assert!(
-            validate_recursion_group_paths(
-                &[member('a', "first", false), member('b', "second", false),],
-                &mut super::WorkMeter::new(u64::MAX)
-            )
-            .is_ok()
-        );
+        assert!(validate_recursion_group_paths(
+            &[member('a', "first", false), member('b', "second", false),],
+            &mut super::WorkMeter::new(u64::MAX)
+        )
+        .is_ok());
         // Several declared nodes each retain their own path, and an anonymous
         // member has no unique declared path to inherit.
-        assert!(
-            validate_recursion_group_paths(
-                &[
-                    declared,
-                    member('c', "C", true),
-                    member('b', "chosen", false),
-                ],
-                &mut super::WorkMeter::new(u64::MAX)
-            )
-            .is_ok()
-        );
+        assert!(validate_recursion_group_paths(
+            &[
+                declared,
+                member('c', "C", true),
+                member('b', "chosen", false),
+            ],
+            &mut super::WorkMeter::new(u64::MAX)
+        )
+        .is_ok());
     }
 
     #[trace("TC-472", "FR-038-AC-511")]
@@ -6872,6 +6898,7 @@ mod tests {
                     closure_index: Default::default(),
                     catalog: crate::checked_package::v2::operation_catalog::owned_operation_catalog(
                     ),
+                    use_location_roots: None,
                     admission_binding: Default::default(),
                 }
                 .retain_original_admission();
@@ -7838,7 +7865,7 @@ mod imported_body_document_tests {
     use super::*;
     use crate::checked_package::shared::CheckedDependencyOperand;
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use std::sync::Arc;
 
     /// An imported body is compared as its retained typed term, written back

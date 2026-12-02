@@ -5,11 +5,11 @@
 //! has bounded term depth, so serde's recursion here is independent of input
 //! byte length.
 
-#[cfg(test)]
-use super::BodyTerm;
 use super::checked_json::{CheckedJson, PayloadVisit};
 use super::native_join_budget::NativeJoinBudget;
 use super::read_charge;
+#[cfg(test)]
+use super::BodyTerm;
 use super::{
     ApplicationOperator, LawRole, LiteralKind, OperationConstraintKind, OperationMemberKind,
     OperationModeKind, StateClauseKind,
@@ -32,9 +32,9 @@ use quire_canonical::{Encode, Error, FixedShape, Sink, Writer};
 use serde::de::DeserializeOwned;
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::error::Category;
 #[cfg(test)]
 use serde_json::Value;
-use serde_json::error::Category;
 
 /// An application operation whose state-clause point has a typed carrier.
 /// Equality compares the represented record and point; admission views are
@@ -1339,12 +1339,10 @@ impl CheckedOperationMember {
                 upper_end: need!(end(value.get("upper_end"))),
             }))
         }
-        let kind = need!(
-            value
-                .get("kind")
-                .and_then(TermNode::as_str)
-                .and_then(OperationMemberKind::from_wire)
-        );
+        let kind = need!(value
+            .get("kind")
+            .and_then(TermNode::as_str)
+            .and_then(OperationMemberKind::from_wire));
         let declaration = ids.declaration.as_ref();
         let name = value.get("name").and_then(TermNode::as_str);
         Ok(Some(match kind {
@@ -1352,9 +1350,9 @@ impl CheckedOperationMember {
                 declaration: meter.clone_id(need!(declaration))?,
                 name: meter.boxed_str(need!(name))?,
                 read_form: match value.get("read_form") {
-                    Some(value) => Some(need!(
-                        value.as_str().and_then(CheckedFieldReadForm::from_wire)
-                    )),
+                    Some(value) => Some(need!(value
+                        .as_str()
+                        .and_then(CheckedFieldReadForm::from_wire))),
                     None => None,
                 },
                 population: if value.get("population").is_some() {
@@ -1408,12 +1406,10 @@ impl CheckedOperationMember {
                     .transpose()?,
             },
             OperationMemberKind::StateClause => Self::StateClause {
-                clause: need!(
-                    value
-                        .get("clause")
-                        .and_then(TermNode::as_str)
-                        .and_then(StateClauseKind::from_wire)
-                ),
+                clause: need!(value
+                    .get("clause")
+                    .and_then(TermNode::as_str)
+                    .and_then(StateClauseKind::from_wire)),
             },
             OperationMemberKind::TemporalInterval => Self::TemporalInterval {
                 interval: {
@@ -2239,63 +2235,18 @@ impl Encode for CheckedModelCorrespondenceMember {
     }
 }
 
-fn rational_parts(value: &CheckedJson) -> Option<(Integer, Integer)> {
-    let text = value.as_str()?;
-    let (numerator, denominator) = text.split_once('/').unwrap_or((text, "1"));
-    Some((numerator.parse().ok()?, denominator.parse().ok()?))
-}
+mod reference_targets;
+pub use reference_targets::{CheckedReferenceTraversalError, CheckedReferenceTraversalErrorCode};
 
+mod literal_read;
+pub use literal_read::{CheckedLiteralReadError, CheckedLiteralReadErrorCode};
+
+#[implements("FR-038-AC-668")]
 pub(super) fn literal_value(
     kind: LiteralKind,
     value: &CheckedJson,
 ) -> Option<CheckedLiteralValue<'_>> {
-    Some(match kind {
-        LiteralKind::Boolean => CheckedLiteralValue::Boolean(value.as_bool()?),
-        LiteralKind::Integer => {
-            let text = value.as_str().or_else(|| value.number_text())?;
-            CheckedLiteralValue::Integer(text.parse().ok()?)
-        }
-        LiteralKind::Rational | LiteralKind::Quantity => {
-            let (numerator, denominator) = rational_parts(value)?;
-            CheckedLiteralValue::Rational {
-                numerator,
-                denominator,
-            }
-        }
-        LiteralKind::Decimal => {
-            let text = value.as_str()?;
-            let (whole, fractional) = text.split_once('.').unwrap_or((text, ""));
-            let scale = fractional.len();
-            let digits = format!("{whole}{fractional}");
-            let negative = digits.starts_with('-');
-            let magnitude = digits.trim_start_matches('-').trim_start_matches('0');
-            let canonical = if magnitude.is_empty() {
-                "0".to_owned()
-            } else if negative {
-                format!("-{magnitude}")
-            } else {
-                magnitude.to_owned()
-            };
-            CheckedLiteralValue::Decimal {
-                coefficient: canonical.parse().ok()?,
-                scale,
-            }
-        }
-        LiteralKind::Float32Bits => {
-            CheckedLiteralValue::Float32Bits(u32::from_str_radix(value.as_str()?, 16).ok()?)
-        }
-        LiteralKind::Float64Bits => {
-            CheckedLiteralValue::Float64Bits(u64::from_str_radix(value.as_str()?, 16).ok()?)
-        }
-        LiteralKind::Text => CheckedLiteralValue::Text(value.as_str()?),
-        LiteralKind::String => CheckedLiteralValue::String(value.as_str()?),
-        LiteralKind::Uuid => CheckedLiteralValue::Uuid(value.as_str()?),
-        LiteralKind::Timestamp => CheckedLiteralValue::Timestamp(value.as_str()?.parse().ok()?),
-        LiteralKind::Enum => CheckedLiteralValue::Enum(value.as_str()?),
-        LiteralKind::None if value.is_null() => CheckedLiteralValue::None,
-        LiteralKind::None => return None,
-        LiteralKind::Reference => CheckedLiteralValue::Reference(value.as_str()?),
-    })
+    literal_read::unmetered_value(kind, value)
 }
 
 /// A body term in an admitted checked-package V2 node.
@@ -2907,7 +2858,7 @@ impl CheckedTerm {
     pub(in crate::checked_package) fn view_from_wire(
         wire: crate::checked_package::common::WireTerm<'_>,
     ) -> Option<CheckedTermView<'_>> {
-        use crate::checked_package::common::{TermField, TermTag, exact_members};
+        use crate::checked_package::common::{exact_members, TermField, TermTag};
         let object = wire.object()?;
         match wire.tag() {
             TermTag::Known(BodyTerm::Application)
@@ -2981,157 +2932,13 @@ impl CheckedTerm {
         })
     }
 
+    #[implements("FR-038-AC-667")]
     pub(super) fn visit_selected_edges_charged<'a, E>(
         &'a self,
         at: &'a CheckedNodeId,
-        mut traversal: impl FnMut(SelectedTermTraversal<'a>) -> Result<(), E>,
+        traversal: impl FnMut(SelectedTermTraversal<'a>) -> Result<(), E>,
     ) -> Result<(), E> {
-        enum Pending<'a> {
-            Term(&'a CheckedTerm),
-            Children(std::slice::Iter<'a, CheckedTerm>),
-        }
-
-        traversal(SelectedTermTraversal::StackStorage(2))?;
-        let mut pending = vec![Pending::Term(self)];
-        while !pending.is_empty() {
-            traversal(SelectedTermTraversal::Step)?;
-            let next = pending.pop().expect("nonempty term worklist");
-            let current = match next {
-                Pending::Term(term) => term,
-                Pending::Children(mut children) => {
-                    if let Some(child) = children.next() {
-                        traversal(SelectedTermTraversal::StackStorage(2))?;
-                        pending.push(Pending::Children(children));
-                        pending.push(Pending::Term(child));
-                    }
-                    continue;
-                }
-            };
-            traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Term))?;
-            match current {
-                Self::Literal { type_id, .. } => traversal(SelectedTermTraversal::Visit(
-                    SelectedTermVisit::Edge(SelectedTermEdge::Type, type_id),
-                ))?,
-                Self::Reference { target } => traversal(SelectedTermTraversal::Visit(
-                    SelectedTermVisit::Edge(SelectedTermEdge::Reference, target),
-                ))?,
-                Self::Application {
-                    operation,
-                    result_type,
-                    arguments,
-                    ..
-                } => {
-                    traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                        SelectedTermEdge::Type,
-                        result_type,
-                    )))?;
-                    let Ok(read) = operation.read() else {
-                        traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                            SelectedTermEdge::Unsupported,
-                            at,
-                        )))?;
-                        continue;
-                    };
-                    if let Some(member) = read.member {
-                        let mut member_id = |id| {
-                            traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                                SelectedTermEdge::OperationMember,
-                                id,
-                            )))
-                        };
-                        match member {
-                            CheckedOperationMember::Field { declaration, .. }
-                            | CheckedOperationMember::Position { declaration, .. }
-                            | CheckedOperationMember::Element { declaration }
-                            | CheckedOperationMember::Operation { declaration, .. }
-                            | CheckedOperationMember::TypeArgument { declaration, .. }
-                            | CheckedOperationMember::History { declaration, .. } => {
-                                member_id(declaration)?;
-                            }
-                            CheckedOperationMember::RelationshipEnd {
-                                declaration,
-                                destination_type,
-                                population,
-                                ..
-                            } => {
-                                member_id(declaration)?;
-                                member_id(destination_type)?;
-                                if let Some(population) = population {
-                                    member_id(population)?;
-                                }
-                            }
-                            CheckedOperationMember::Fairness { target, .. } => {
-                                let id = match target {
-                                    CheckedFairnessTarget::Operation { declaration, .. }
-                                    | CheckedFairnessTarget::HybridTransition {
-                                        declaration, ..
-                                    } => declaration,
-                                    CheckedFairnessTarget::ProtocolRoot { node }
-                                    | CheckedFairnessTarget::AttemptNode { node }
-                                    | CheckedFairnessTarget::CompensationTemplate { node } => node,
-                                    CheckedFairnessTarget::ParallelBranch { parallel, .. } => {
-                                        parallel
-                                    }
-                                };
-                                member_id(id)?;
-                            }
-                            CheckedOperationMember::ProfileOperator { .. }
-                            | CheckedOperationMember::StateClause { .. }
-                            | CheckedOperationMember::TemporalInterval { .. } => {}
-                        }
-                    }
-                    traversal(SelectedTermTraversal::StackStorage(1))?;
-                    pending.push(Pending::Children(arguments.iter()));
-                }
-                Self::Aggregate { members, .. } => {
-                    traversal(SelectedTermTraversal::StackStorage(1))?;
-                    pending.push(Pending::Children(members.iter()));
-                }
-                Self::Binding { binder, value, .. } => {
-                    if let Some(binder) = binder {
-                        traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                            SelectedTermEdge::Reference,
-                            binder,
-                        )))?;
-                    }
-                    traversal(SelectedTermTraversal::StackStorage(1))?;
-                    pending.push(Pending::Term(value));
-                }
-                Self::DependencyReference { package, node } => {
-                    traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                        SelectedTermEdge::Dependency(package),
-                        node,
-                    )))?;
-                }
-                Self::ModelCorrespondence { literal_types, .. } => {
-                    for type_id in literal_types {
-                        traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                            SelectedTermEdge::Type,
-                            type_id,
-                        )))?;
-                    }
-                }
-                Self::Frame { .. }
-                | Self::AbstractionRelation { .. }
-                | Self::ImplementationGuarantee { .. }
-                | Self::ComponentComposition { .. }
-                | Self::ExtensionForm { .. }
-                | Self::OperationAnchorBody(_)
-                | Self::Refinement { .. } => traversal(SelectedTermTraversal::Visit(
-                    SelectedTermVisit::Edge(SelectedTermEdge::Unsupported, at),
-                ))?,
-                Self::NominalBody(body) => {
-                    body.try_visit_reference_targets(&mut |id| {
-                        traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                            SelectedTermEdge::Reference,
-                            id,
-                        )))?;
-                        Ok(())
-                    })?;
-                }
-            }
-        }
-        Ok(())
+        reference_targets::selected(self, at, traversal)
     }
 
     /// Return nested reference targets in term order, excluding type IDs and
@@ -3142,55 +2949,12 @@ impl CheckedTerm {
         targets
     }
 
+    #[implements("FR-038-AC-667")]
     pub(super) fn visit_reference_targets<'a>(
         &'a self,
         visitor: &mut impl FnMut(&'a CheckedNodeId),
     ) {
-        match self {
-            Self::Reference { target } => visitor(target),
-            Self::Application { arguments, .. } => {
-                for argument in arguments {
-                    argument.visit_reference_targets(visitor);
-                }
-            }
-            Self::Aggregate { members, .. } => {
-                for member in members {
-                    member.visit_reference_targets(visitor);
-                }
-            }
-            Self::OperationAnchorBody(body) => {
-                for member in &body.members {
-                    member.visit_reference_targets(visitor);
-                }
-            }
-            Self::NominalBody(body) => body.visit_reference_targets(visitor),
-            Self::Binding { binder, value, .. } => {
-                if let Some(binder) = binder {
-                    visitor(binder);
-                }
-                value.visit_reference_targets(visitor);
-            }
-            Self::ExtensionForm { clauses, .. } => {
-                for clause in clauses {
-                    clause.visit_reference_targets(visitor);
-                }
-            }
-            Self::Refinement {
-                objects,
-                steps,
-                histories,
-                ..
-            } => {
-                super::refinement::visit_reference_targets(objects, steps, histories, visitor);
-            }
-            Self::Literal { .. }
-            | Self::DependencyReference { .. }
-            | Self::Frame { .. }
-            | Self::AbstractionRelation { .. }
-            | Self::ModelCorrespondence { .. }
-            | Self::ImplementationGuarantee { .. }
-            | Self::ComponentComposition { .. } => {}
-        }
+        reference_targets::legacy(self, visitor);
     }
 
     /// Substitute an exact node identity in this term's typed fields and
@@ -4711,14 +4475,12 @@ mod tests {
         assert_eq!(read.type_id, &type_id);
         assert_eq!(read.kind, LiteralKind::Text);
         assert_eq!(read.value, CheckedLiteralValue::Text("literal"));
-        assert!(
-            term.model_correspondence_member_read(0, LiteralKind::Boolean)
-                .is_none()
-        );
-        assert!(
-            term.model_correspondence_member_read(1, LiteralKind::Text)
-                .is_none()
-        );
+        assert!(term
+            .model_correspondence_member_read(0, LiteralKind::Boolean)
+            .is_none());
+        assert!(term
+            .model_correspondence_member_read(1, LiteralKind::Text)
+            .is_none());
     }
 
     fn form_id(name: &str) -> CheckedNodeId {
@@ -5006,21 +4768,21 @@ mod tests {
     }
 
     use super::{
+        term_ordinals, CheckedApplicationOperationForm, CheckedCompactModelCorrespondenceMember,
+        CheckedFieldReadForm, CheckedIntervalEnd, CheckedLiteralValue,
+        CheckedModelCorrespondenceMember, CheckedOperationInterval, CheckedOperationRational,
+        CheckedTypeArgumentAlias, LiteralKind, StateClauseKind,
+    };
+    use super::{
         ApplicationOperator, CheckedApplicationOperation, CheckedBindingName,
         CheckedBindingNameKind, CheckedFairnessGranularity, CheckedFairnessKind,
         CheckedFairnessTarget, CheckedOperationMember, CheckedOperationRecord,
         CheckedOperationViews, CheckedTerm, ExecutionPoint, TermConversionCause,
     };
-    use super::{
-        CheckedApplicationOperationForm, CheckedCompactModelCorrespondenceMember,
-        CheckedFieldReadForm, CheckedIntervalEnd, CheckedLiteralValue,
-        CheckedModelCorrespondenceMember, CheckedOperationInterval, CheckedOperationRational,
-        CheckedTypeArgumentAlias, LiteralKind, StateClauseKind, term_ordinals,
-    };
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment};
     use filament_exact::Integer;
     use ix_trace_rs::trace;
-    use quire_canonical::{Limits, to_vec};
+    use quire_canonical::{to_vec, Limits};
     use serde_json::Value;
     use serde_json::{error::Category, json};
 
@@ -5386,7 +5148,8 @@ mod tests {
             assert_eq!(visits, 1);
             assert_eq!(operation.member_declaration(), Ok(Some(&replacement)));
             assert_eq!(
-                serde_json::to_value(operation.record()).expect("operation record")["member"]["declaration"],
+                serde_json::to_value(operation.record()).expect("operation record")["member"]
+                    ["declaration"],
                 json!(replacement)
             );
             let Some(mapped) = operation.read().unwrap().member else {
@@ -5402,7 +5165,8 @@ mod tests {
             };
             assert_eq!(declaration, &replacement);
             assert_eq!(
-                serde_json::to_value(operation.record()).expect("operation record")["member"]["name"],
+                serde_json::to_value(operation.record()).expect("operation record")["member"]
+                    ["name"],
                 member_wire["name"]
             );
         }
@@ -5870,7 +5634,8 @@ mod tests {
             assert_eq!(mapped, &expected);
             assert_eq!(
                 serde_json::to_value(mapped).unwrap(),
-                serde_json::to_value(operation.record()).expect("operation record")["member"]["target"]
+                serde_json::to_value(operation.record()).expect("operation record")["member"]
+                    ["target"]
             );
         }
     }
@@ -5879,7 +5644,7 @@ mod tests {
 #[cfg(test)]
 mod selected_edge_budget_tests {
     use super::{CheckedTerm, SelectedTermTraversal, SelectedTermVisit};
-    use crate::checked_package::v2::native_join_budget::{NativeReadDenied, read_charge};
+    use crate::checked_package::v2::native_join_budget::{read_charge, NativeReadDenied};
     use crate::checked_package::v2::{
         CheckedNodeId, CheckedNodePathSegment, NativeJoinBudget, NativeJoinChargeKind,
     };

@@ -8,6 +8,7 @@ use super::{
     CheckedSourceMapEntry, NativeJoinBudget, PackageReadStage,
 };
 use crate::checked_package::common::ValidationFailure;
+use ix_trace_rs::implements;
 use std::cmp::Ordering;
 
 /// Row positions sorted by the key of the row each names. The rows are not
@@ -16,6 +17,24 @@ use std::cmp::Ordering;
 pub(in crate::checked_package) struct PositionIndex(Box<[usize]>);
 
 impl PositionIndex {
+    /// A fallible lookup over this already-paid immutable position table.
+    /// The caller charges every comparison before inspecting a row key.
+    #[implements("FR-038-AC-664")]
+    pub(super) fn find_using<E>(
+        &self,
+        mut compare: impl FnMut(usize) -> Result<Ordering, E>,
+    ) -> Result<Option<usize>, E> {
+        let (mut low, mut high) = (0, self.0.len());
+        while low < high {
+            let mid = low + (high - low) / 2;
+            match compare(self.0[mid])? {
+                Ordering::Less => low = mid + 1,
+                Ordering::Greater => high = mid,
+                Ordering::Equal => return Ok(Some(self.0[mid])),
+            }
+        }
+        Ok(None)
+    }
     /// The positions `0..count` sorted by `order`, with the position as the
     /// final tie-break so the first of equal keys is found first. The block is
     /// charged at `site` before it is requested.

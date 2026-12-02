@@ -179,6 +179,8 @@ fn source_occurrences<'w, Body>(
 }
 
 /// Checks the producer-captured sidecar after graph and source-map admission.
+// These already-admitted facts share the original stage meter; none is rebuilt here.
+#[allow(clippy::too_many_arguments)]
 #[implements("FR-038-AC-657")]
 pub(super) fn validate_checked_term_data<Body>(
     data: &CheckedTermDataV2,
@@ -187,8 +189,10 @@ pub(super) fn validate_checked_term_data<Body>(
     terms: &[CheckedTerm],
     models: &RetainedModels,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
+    graph_index: &super::graph_storage::GraphIndex<'_>,
+    own_claim_rows: &[bool],
     meter: &mut WorkMeter,
-) -> Result<(), ValidationFailure> {
+) -> Result<super::use_locations::Retained, ValidationFailure> {
     let root = Path::root().key("checked_term_data");
     super::equality_projection::validate(data, wire, kinds, terms, meter)?;
     super::protocol_locations::validate(wire, kinds, terms, meter)?;
@@ -455,9 +459,10 @@ pub(super) fn validate_checked_term_data<Body>(
         terms,
         data.use_locations.as_deref().unwrap_or_default(),
         structural_keys,
+        graph_index,
+        own_claim_rows,
         meter,
-    )?;
-    Ok(())
+    )
 }
 
 #[ix_trace_rs::string_edge]
@@ -465,6 +470,7 @@ fn source_type_identity(node: &str) -> Option<(&str, &str)> {
     node.strip_prefix("ix://")?.rsplit_once('/')
 }
 
+#[implements("FR-038-AC-391", "FR-038-AC-617")]
 fn validate_probabilistic_claims<Body>(
     data: &CheckedTermDataV2,
     wire: &CheckedPackageWireV2<Body>,
@@ -497,7 +503,9 @@ fn validate_probabilistic_claims<Body>(
     let mut previous = None;
     for (row_index, claim) in claims.iter().enumerate() {
         let row = root.index(row_index);
-        stage_storage::work(meter, &data_site(row_index, row), 1)?;
+        super::observe_allocation_class("probabilistic_claim_row", || {
+            stage_storage::work(meter, &data_site(row_index, row), 1)
+        })?;
         if repeated == Some(row_index) {
             return Err(conflicting(meter, row_index, row));
         }
@@ -692,6 +700,11 @@ mod metadata_tests {
         let structural_keys = [std::sync::Arc::new(
             wire.semantic_graph.nodes[0].node_id.clone(),
         )];
+        let graph_index = super::super::graph_storage::GraphIndex::build(
+            wire.semantic_graph.nodes.iter().map(|node| &node.node_id),
+            &mut WorkMeter::new(u64::MAX),
+        )
+        .unwrap();
         let run = |data: &CheckedTermDataV2, limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
             let mut result = None;
@@ -703,6 +716,8 @@ mod metadata_tests {
                     &terms,
                     &models,
                     &structural_keys,
+                    &graph_index,
+                    &[],
                     &mut WorkMeter::over(&mut budget),
                 ));
             });

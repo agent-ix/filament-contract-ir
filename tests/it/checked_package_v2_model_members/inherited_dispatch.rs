@@ -7,89 +7,65 @@ use super::*;
 const PACKAGE: &str = "example/config-version";
 const HISTORY: &str = "ix://example/config-version/config_history";
 
-fn add_linked_check_modes(package: &mut Value) {
-    for node in package["semantic_graph"]["nodes"]
-        .as_array_mut()
-        .expect("semantic nodes")
-    {
-        if node["node_tag"] == "function" {
-            node.as_object_mut()
-                .expect("function node object")
-                .entry("check_mode")
-                .or_insert_with(|| json!("linked"));
-        }
-    }
-}
-
 fn d10_model_document() -> Value {
-    fn query(name: &str) -> Value {
-        let identity = format!("ix://{PACKAGE}/ConfigVersion/{name}");
-        json!({
-            "identity": identity,
-            "name": name,
-            "params": [],
-            "returns": {
-                "typeRef": "ix://filament/native/Integer",
-                "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true},
-                "nullable": false,
-            },
-            "pre": [], "post": [],
-            "origin": {"source": {"sourceIdentity": format!("ix://{PACKAGE}/spec"), "path": "spec.fspec", "startLine": 1, "startColumn": 1}},
-            "frame": {"modifies": [], "creates": [], "deletes": []},
-        })
-    }
-
-    let mut envelope: Value = serde_json::from_str(include_str!(
-        "../../fixtures/inherited-dispatch/config-version-model.json"
+    let document: Value = serde_json::from_str(include_str!(
+        "../../fixtures/inherited-dispatch/d10-model.json"
     ))
-    .expect("domain model fixture parses");
-    let types = envelope["types"].as_array_mut().expect("types");
+    .unwrap();
+    let types = document["types"].as_array().unwrap();
     let config = types
-        .iter_mut()
-        .find(|node| node["identity"] == format!("ix://{PACKAGE}/ConfigVersion"))
-        .expect("ConfigVersion type");
-    config["operations"] = json!([query("size"), query("other")]);
-    let mut sub_size = query("size");
-    sub_size["identity"] = json!(format!("ix://{PACKAGE}/Sub/size"));
-    sub_size["redefines"] = json!(format!("ix://{PACKAGE}/ConfigVersion/size"));
-    let mut probe = query("probe");
-    probe["identity"] = json!(format!("ix://{PACKAGE}/Sub/probe"));
-    types.push(json!({
-        "identity": format!("ix://{PACKAGE}/Sub"),
-        "displayName": format!("ix://{PACKAGE}/Sub"),
-        "kind": {"module": PACKAGE, "name": "object_type"},
-        "roles": [], "constraints": [], "extensions": [], "unknownPolicy": "reject",
-        "origin": {"generated": {"generatorIdentity": format!("ix://{PACKAGE}/Sub"), "generatorVersion": "1.0.0", "inputIdentities": [format!("ix://{PACKAGE}/Sub")]}},
-        "supertypes": [format!("ix://{PACKAGE}/ConfigVersion")], "fields": [],
-        "operations": [sub_size, probe],
-    }));
-    let history = envelope["populations"]
-        .as_array_mut()
-        .expect("populations")
-        .iter_mut()
+        .iter()
+        .find(|ty| ty["identity"] == format!("ix://{PACKAGE}/ConfigVersion"))
+        .unwrap();
+    let operations = config["operations"].as_array().unwrap();
+    for name in ["size", "other"] {
+        let query = operations.iter().find(|op| op["name"] == name).unwrap();
+        assert_eq!(query["returns"]["typeRef"], "ix://filament/native/Integer");
+        assert!(query["params"].as_array().unwrap().is_empty());
+    }
+    let sub = types
+        .iter()
+        .find(|ty| ty["identity"] == format!("ix://{PACKAGE}/Sub"))
+        .unwrap();
+    assert_eq!(
+        sub["supertypes"],
+        json!([format!("ix://{PACKAGE}/ConfigVersion")])
+    );
+    let operations = sub["operations"].as_array().unwrap();
+    let size = operations.iter().find(|op| op["name"] == "size").unwrap();
+    assert_eq!(
+        size["redefines"],
+        format!("ix://{PACKAGE}/ConfigVersion/size")
+    );
+    assert!(operations.iter().any(|op| op["name"] == "probe"));
+    let history = document["populations"]
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|population| population["identity"] == HISTORY)
-        .expect("config history population");
-    history["members"]
-        .as_array_mut()
-        .expect("population members")
-        .push(json!(format!("ix://{PACKAGE}/Sub")));
-    envelope
+        .unwrap();
+    assert!(history["members"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(format!("ix://{PACKAGE}/Sub"))));
+    document
 }
 
 #[trace("TC-472", "FR-354-AC-13")]
 #[test]
 fn genuine_fsl_d10_retains_static_context_and_complete_selected_family() {
-    let mut package: Value = serde_json::from_str(include_str!(
+    let package: Value = serde_json::from_str(include_str!(
         "../../fixtures/inherited-dispatch/d10-package.json"
     ))
     .expect("actual emitted package");
-    add_linked_check_modes(&mut package);
-    // The emitted fixture predates the claim-name rows, which no node identity reads.
-    crate::support::checked_package::refresh_claim_names(&mut package);
-    // The emitted fixture predates FR-322 "Model declaration occurrences".
-    crate::support::checked_package::align_model_declarations(&mut package);
-    crate::support::checked_package::rebuild_body_locations(&mut package);
     let document = d10_model_document();
+    assert_eq!(
+        package["checked_term_data"]["use_locations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
     let evidence = evidence_with_document(&package, PACKAGE, &document);
     let bytes = canonical(&package);
     let result = CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence);
@@ -222,6 +198,10 @@ fn direct_and_inherited_operations_retain_complete_producer_rows() {
             document["types"][1]["operations"] = json!([]);
         }
         let package = family_package(&document, context);
+        // The fixture's indexed writer adds current consuming-use facts
+        // while settling identities. Compare the complete sidecar actually
+        // supplied to the reader, including those rows.
+        let wire: Value = serde_json::from_slice(&indexed_bytes(&package)).unwrap();
         let evidence = evidence_with_document(&package, IDENTITY, &document);
         let result = read(&package, &evidence);
         let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
@@ -230,7 +210,7 @@ fn direct_and_inherited_operations_retain_complete_producer_rows() {
         let actual = admitted.checked_term_data().unwrap();
         assert_eq!(
             serde_json::to_value(actual).unwrap(),
-            package["checked_term_data"]
+            wire["checked_term_data"]
         );
         assert_eq!(actual.dispatch_tables[0].candidates.len(), 2);
     }
@@ -454,19 +434,17 @@ fn an_owner_chain_refuses_at_its_selection_key_and_a_scalar_owner_at_the_value()
     );
 }
 
-/// The D10 fixture is the FSL #950 emission converted to the FR-322 operand
-/// slot form (see the fixture README). Resolving its slots must give back the
-/// index-form graph the admitted package holds, node for node.
+/// The current genuine FSL D10 emission already carries operand rows and
+/// exact source associations. Resolving and rewiring its slots preserves every
+/// supplied row, and admission retains the same resolved graph node for node.
 #[trace("TC-472", "FR-354-AC-13")]
 #[test]
 fn converted_d10_fixture_resolves_to_the_admitted_index_form_graph() {
     use crate::support::checked_package::{resolve_operands, wire_operands};
-    let mut wire: Value = serde_json::from_str(include_str!(
+    let wire: Value = serde_json::from_str(include_str!(
         "../../fixtures/inherited-dispatch/d10-package.json"
     ))
-    .expect("converted package");
-    add_linked_check_modes(&mut wire);
-    crate::support::checked_package::refresh_claim_names(&mut wire);
+    .expect("native slot package");
     let mut resolved = wire.clone();
     resolve_operands(&mut resolved);
     let mut rewired = resolved.clone();
@@ -476,8 +454,6 @@ fn converted_d10_fixture_resolves_to_the_admitted_index_form_graph() {
         "the slot form is the deterministic conversion"
     );
     let document = d10_model_document();
-    crate::support::checked_package::align_model_declarations(&mut wire);
-    crate::support::checked_package::rebuild_body_locations(&mut wire);
     let evidence = evidence_with_document(&wire, PACKAGE, &document);
     let bytes = canonical(&wire);
     let result = CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence);

@@ -7,17 +7,17 @@
 //! stage is charged to the read's budget before it is made
 //! (FR-038 "Budget-charged strict read", stage `NodeIndex`).
 
-use super::CheckedNodeId;
-use super::TermNode;
 use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
 use super::read_charge::{self, Site};
+use super::CheckedNodeId;
+use super::TermNode;
 use super::{CheckedNodePathSegment, RawCheckedPackageWireV2, ValidationFailure};
 use crate::checked_package::common::Step;
 use crate::checked_package::evidence::CheckedPackageEvidence;
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
-    CheckedPackageRefusal, CheckedPackageRefusalCode, CheckedPackageRefusalLocation, JsonPointer,
-    push_index, push_key,
+    push_index, push_key, CheckedPackageRefusal, CheckedPackageRefusalCode,
+    CheckedPackageRefusalLocation, JsonPointer,
 };
 use ix_trace_rs::implements;
 use quire_canonical::{Document, Items, Members, Node, NodeRef};
@@ -1890,27 +1890,19 @@ pub(super) fn slot_node(
 /// segment of a node-held id as the slot the node's row names it by.
 pub(super) fn restore_slots(id: &mut super::CheckedNodeId, row: &[CheckedOperandEntry]) {
     for segment in &mut id.path {
-        let slot = row.iter().position(|entry| match (&*segment, entry) {
-            (CheckedNodePathSegment::Index(index), CheckedOperandEntry::Node(held)) => {
-                index == held
-            }
-            (
-                CheckedNodePathSegment::Dependency { package, node },
-                CheckedOperandEntry::Dependency(held),
-            ) => package == &held.package && node == &held.node,
-            _ => false,
-        });
+        let slot = crate::checked_package::shared::restored_segment_slot(segment, row, |_| {
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .unwrap_or_else(|never| match never {});
         if let Some(slot) = slot {
-            *segment = CheckedNodePathSegment::Operand(
-                u64::try_from(slot).expect("row position fits u64"),
-            );
+            *segment = CheckedNodePathSegment::Operand(slot);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{StructuralOrder, contains_inline_node_path, malformed_at};
+    use super::{contains_inline_node_path, malformed_at, StructuralOrder};
     use crate::checked_package::v2::native_join_budget::{
         NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
     };

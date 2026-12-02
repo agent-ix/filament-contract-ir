@@ -12,6 +12,7 @@
 use super::Budget;
 use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment};
 use crate::checked_package::v2::ValidationFailure;
+use ix_trace_rs::implements;
 use std::borrow::Borrow;
 
 /// The bytes `Arc::new` requests for a `T`: two counters and the value, in
@@ -60,6 +61,26 @@ impl<K, V> SortedMap<K, V> {
     /// A map over entries already in ascending key order with no repeat.
     pub(in crate::checked_package::v2) fn from_sorted(entries: Vec<(K, V)>) -> Self {
         Self { entries }
+    }
+
+    /// Borrow one entry through the existing sorted table, admitting each
+    /// key comparison through the original caller's fallible owner hook.
+    #[implements("FR-038-AC-670")]
+    pub(in crate::checked_package::v2) fn get_using<E>(
+        &self,
+        mut compare: impl FnMut(&K) -> Result<std::cmp::Ordering, E>,
+    ) -> Result<Option<&V>, E> {
+        let (mut low, mut high) = (0, self.entries.len());
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let (key, value) = &self.entries[mid];
+            match compare(key)? {
+                std::cmp::Ordering::Less => low = mid + 1,
+                std::cmp::Ordering::Greater => high = mid,
+                std::cmp::Ordering::Equal => return Ok(Some(value)),
+            }
+        }
+        Ok(None)
     }
 
     /// The entries in key order.

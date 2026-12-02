@@ -4629,7 +4629,7 @@ mod tests {
     use super::*;
     use crate::checked_package::v2::{CheckedPackageWireV2, RetainedModels};
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     #[test]
     fn bounded_map_rebuild_forwards_the_key_values_and_bound() {
@@ -4868,6 +4868,7 @@ mod tests {
             })
             .collect();
         CheckedPackageV2 {
+            use_location_roots: None,
             correlation: Default::default(),
             schedulability_claim_index: Vec::new(),
             monitor_plan_index: Vec::new(),
