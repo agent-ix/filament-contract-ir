@@ -188,6 +188,7 @@ fn clause<'a, E>(
 fn invariant<E>(
     owner: NodeRef<'_>,
     clause: NodeRef<'_>,
+    guards: bool,
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<bool, E> {
     charge(1)?;
@@ -195,7 +196,7 @@ fn invariant<E>(
         return Ok(false);
     }
     let identity = text(clause, "clauseId").unwrap_or("");
-    for transition in items(owner, "transitions") {
+    for transition in items(owner, "transitions").filter(|_| guards) {
         charge(1)?;
         if let Some(guard) = transition.get("guard") {
             let held = text(guard, "clauseId").unwrap_or("");
@@ -209,7 +210,10 @@ fn invariant<E>(
         charge(1)?;
         for role in ["pre", "post"] {
             for contract in items(operation, role) {
-                let held = text(contract, "clauseId").unwrap_or("");
+                let held = match contract.node() {
+                    Node::String(identity) => identity,
+                    _ => "",
+                };
                 charge(
                     1_usize
                         .saturating_add(held.len())
@@ -497,9 +501,12 @@ pub(super) fn validate<Body>(
             work(meter, index, row_at.key("clause"), n)
         })?
         .ok_or_else(|| missing(meter, index, row_at.key("clause")))?;
-        if !invariant(declared, authored, &mut |n| {
-            work(meter, index, row_at.key("clause"), n)
-        })? {
+        if !invariant(
+            declared,
+            authored,
+            kinds[owner_pos] == CheckedNodeKind::Model(ModelForm::StateMachine),
+            &mut |n| work(meter, index, row_at.key("clause"), n),
+        )? {
             return Err(malformed(meter, index, row_at.key("clause")));
         }
         let key = (model.identity.as_ref(), row.clause.as_ref());
@@ -536,6 +543,20 @@ pub(super) fn validate<Body>(
         })?;
         // The ordinary graph pass has already checked the literal types and shape.
         let binding = parameter_binding(&terms[parameter_pos]);
+        if let Some((name, level)) = binding {
+            work(
+                meter,
+                index,
+                row_at.key("self_parameter"),
+                name.len().saturating_add(level.len()),
+            )?;
+        }
+        id_work(&parameter.semantic_type, &mut |n| {
+            work(meter, index, row_at.key("self_parameter"), n)
+        })?;
+        id_work(&row.owner, &mut |n| {
+            work(meter, index, row_at.key("self_parameter"), n)
+        })?;
         let receiver_matches = if matches!(
             kinds[owner_pos],
             CheckedNodeKind::Model(ModelForm::RecordValueType | ModelForm::EventType)
@@ -575,6 +596,15 @@ pub(super) fn validate<Body>(
                 Code::IllTyped,
                 Some(Cause::OperatorIneligible),
             ));
+        }
+        for applicable in &row.applies_to {
+            if position(wire, applicable, &mut |n| {
+                work(meter, index, row_at.key("applies_to"), n)
+            })?
+            .is_none()
+            {
+                return Err(missing(meter, index, row_at.key("applies_to")));
+            }
         }
         let mut expected: Vec<&CheckedNodeId> = stage_storage::vec(
             meter,
@@ -624,12 +654,51 @@ pub(super) fn validate<Body>(
         }
     }
     // Every selected document is checked, including a declaration with no graph row.
-    for document in documents {
+    for (selection, document) in documents.iter().enumerate() {
+        let model = &models.selected_models()[selection];
         for owner in items(document.root(), "types") {
             work(meter, 0, at(), 1)?;
             let original = text(owner, "identity").unwrap_or("");
+            let mut eligible_type = false;
+            for (identity, fields) in model
+                .object_types
+                .iter()
+                .chain(model.record_types.iter())
+                .chain(model.event_types.iter())
+            {
+                work(
+                    meter,
+                    0,
+                    at(),
+                    1_usize
+                        .saturating_add(identity.len())
+                        .saturating_add(original.len()),
+                )?;
+                if identity.as_ref() == original {
+                    eligible_type = !fields.interface;
+                    break;
+                }
+            }
+            if !eligible_type {
+                continue;
+            }
+            let mut guards = false;
+            for machine in model.state_machines.iter() {
+                work(
+                    meter,
+                    0,
+                    at(),
+                    1_usize
+                        .saturating_add(machine.len())
+                        .saturating_add(original.len()),
+                )?;
+                if machine.as_ref() == original {
+                    guards = true;
+                    break;
+                }
+            }
             for authored in items(owner, "clauses") {
-                if !invariant(owner, authored, &mut |n| work(meter, 0, at(), n))? {
+                if !invariant(owner, authored, guards, &mut |n| work(meter, 0, at(), n))? {
                     continue;
                 }
                 let identity = text(authored, "clauseId").unwrap_or("");
@@ -687,7 +756,12 @@ impl CheckedPackageV2 {
         let bytes = rows
             .len()
             .saturating_mul(std::mem::size_of::<BorrowedTypeInvariantForm<'_>>());
-        traversal_budget::own(budget, rows.len() as u128, bytes as u128, locus)?;
+        traversal_budget::own(
+            budget,
+            (rows.len() as u128).saturating_mul(3),
+            bytes as u128,
+            locus,
+        )?;
         traversal_budget::reserve(budget, bytes, locus)?;
         let mut borrowed = Vec::with_capacity(rows.len());
         for (index, row) in rows.iter().enumerate() {

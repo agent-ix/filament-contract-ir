@@ -38,8 +38,8 @@ refusal codes, causes and member pointers. Guard, operation pre/postcondition
 and non-quire clauses are not invariant rows. Inherited invariants retain
 their declaring owner, clause and receiver.
 
-Every row, selected declaration, inheritance edge, identity comparison and
-retained reference SHALL be funded before its work or retention through the
+The reader SHALL fund every row, selected declaration, inheritance edge,
+identity comparison and retained reference before its work or retention through the
 strict read's existing cumulative FR-358 budget. No table creates a new
 allowance. The public funded read SHALL borrow original admitted row and body
 data, return `None` for unavailable facts and `Some` for a complete table,

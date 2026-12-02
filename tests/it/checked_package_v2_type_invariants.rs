@@ -48,7 +48,11 @@ fn fixture() -> (Value, CheckedPackageEvidence) {
         &[],
     );
     let mut scalars = BTreeMap::new();
-    let text = type_nodes(&Ty::String, &mut scalars);
+    let text = "scalar_type/text".to_owned();
+    scalars.insert(
+        text.clone(),
+        wire_node(&text, "scalar_type", "text", &text, &[], empty()),
+    );
     let integer = type_nodes(&Ty::Integer, &mut scalars);
     let boolean = type_nodes(&Ty::Boolean, &mut scalars);
     let money = declaration_key("Money", "record_value_type");
@@ -69,19 +73,34 @@ fn fixture() -> (Value, CheckedPackageEvidence) {
             "term":"aggregate", "members":[binding("name",&text,"text","self"),binding("level",&integer,"integer","0")]
         }),
     );
+    let projection = wire_node(
+        "invariant/amount",
+        "expression",
+        "query",
+        &integer,
+        &["invariant/self"],
+        json!({
+            "term":"application", "operator":"query", "result_type":node_id(&integer),
+            "operation":{"identity":"filament.op.record.project","laws":[],"mode":null,"member":{"kind":"field","declaration":node_id(&money),"name":"amount"},"leaves":[]},
+            "arguments":[reference("invariant/self")]
+        }),
+    );
     let body = wire_node(
         "invariant/body",
-        "value",
-        "literal",
+        "expression",
+        "binary",
         &boolean,
-        &[],
+        &["invariant/amount"],
         json!({
-            "term":"literal","type":node_id(&boolean),"value_kind":"boolean","value":true
+            "term":"application", "operator":"binary", "result_type":node_id(&boolean),
+            "operation":{"identity":"filament.op.integer.ge","laws":[],"mode":null,"member":null,"leaves":[]},
+            "arguments":[reference("invariant/amount"), {"term":"literal","type":node_id(&integer),"value_kind":"integer","value":"0"}]
         }),
     );
     let nodes = wire["semantic_graph"]["nodes"].as_array_mut().unwrap();
     nodes.extend(scalars.into_values());
     nodes.push(parameter);
+    nodes.push(projection);
     nodes.push(body);
     wire["type_invariant_forms"] = json!([{
         "owner":node_id(&money), "clause":"NonNegative", "body":node_id("invariant/body"),
@@ -143,6 +162,15 @@ fn original_inherited_invariant_is_lent_without_source_or_a_second_graph() {
         .unwrap();
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].row.clause.as_ref(), "NonNegative");
+    let filament_contract_model::CheckedTerm::Application { operation, .. } = first[0].body else {
+        panic!("original Boolean comparison body");
+    };
+    assert_eq!(operation.identity(), Some("filament.op.integer.ge"));
+    let quire_canonical::Node::String(identity) = first[0].clause.get("clauseId").unwrap().node()
+    else {
+        panic!("original clause identity");
+    };
+    assert_eq!(identity, "NonNegative");
     assert_eq!(first[0].row.applies_to.len(), 2);
     assert_eq!(first[0].row.owner, first[0].row.applies_to[0]);
     let paid = budget.consumed();
@@ -307,5 +335,167 @@ fn exact_native_read_and_one_short_keep_the_original_paid_prefix() {
         assert!(short.consumed().work <= work);
         assert!(short.read_storage_consumed() <= storage);
         assert!(short.first_unpaid().is_some() || short.first_unpaid_read_storage().is_some());
+    }
+}
+
+#[trace("FR-379-AC-1")]
+#[test]
+fn closed_carrier_shapes_refuse_before_model_joins() {
+    use CheckedPackageRefusalCode as Code;
+    let (base, evidence) = fixture();
+    for value in [Value::Null, json!(false), json!({})] {
+        let mut wire = base.clone();
+        wire["type_invariant_forms"] = value;
+        refusal(
+            &wire,
+            &evidence,
+            Code::MalformedWire,
+            None,
+            "/type_invariant_forms",
+        );
+    }
+    for member in ["owner", "clause", "body", "self_parameter", "applies_to"] {
+        let mut wire = base.clone();
+        wire["type_invariant_forms"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(member);
+        // Missing fields are attributed to their closed row by the shared decoder.
+        refusal(
+            &wire,
+            &evidence,
+            Code::MalformedWire,
+            None,
+            "/type_invariant_forms/0",
+        );
+    }
+    for (member, value) in [
+        ("clause", json!("")),
+        ("applies_to", json!([])),
+        (
+            "applies_to",
+            json!([
+                base["type_invariant_forms"][0]["owner"],
+                base["type_invariant_forms"][0]["owner"]
+            ]),
+        ),
+    ] {
+        let mut wire = base.clone();
+        wire["type_invariant_forms"][0][member] = value;
+        refusal(
+            &wire,
+            &evidence,
+            Code::MalformedWire,
+            None,
+            &format!("/type_invariant_forms/0/{member}"),
+        );
+    }
+    let mut wire = base;
+    wire["type_invariant_forms"][0]["unexpected"] = json!(1);
+    refusal(
+        &wire,
+        &evidence,
+        Code::MalformedWire,
+        None,
+        "/type_invariant_forms/0/unexpected",
+    );
+}
+
+#[trace("FR-379-AC-1", "FR-379-AC-2")]
+#[test]
+fn canonical_writer_preserves_optional_rows_without_changing_other_facts() {
+    use filament_contract_model::{
+        encode_checked_package_v2_with_type_invariant_forms, CheckedPackageSidecarsRef,
+        CheckedPackageSourceCorrespondenceRef, TypeInvariantFormRow,
+    };
+    let (wire, evidence) = fixture();
+    let package = admit(&wire, &evidence);
+    let graph = package.graph().to_owned_wire();
+    let row: TypeInvariantFormRow =
+        serde_json::from_value(wire["type_invariant_forms"][0].clone()).unwrap();
+    let supplied = vec![row.clone(), row.clone()];
+    let mut baseline = None;
+    for rows in [None, Some(&[][..]), Some(supplied.as_slice())] {
+        let bytes = encode_checked_package_v2_with_type_invariant_forms(
+            package.name(),
+            package.lock(),
+            &graph,
+            CheckedPackageSourceCorrespondenceRef {
+                source_map: package.source_map(),
+                refinement_step_rows: None,
+            },
+            CheckedPackageSidecarsRef {
+                checked_term_data: package.checked_term_data(),
+                ..Default::default()
+            },
+            None,
+            None,
+            None,
+            rows,
+            package.capability_report(),
+            package.diagnostics(),
+            quire_canonical::Limits::new(u64::MAX),
+        )
+        .unwrap();
+        let mut encoded: Value = serde_json::from_slice(&bytes).unwrap();
+        match rows {
+            None => assert!(encoded.get("type_invariant_forms").is_none()),
+            Some(rows) => assert_eq!(
+                encoded["type_invariant_forms"],
+                serde_json::to_value(rows).unwrap()
+            ),
+        }
+        encoded
+            .as_object_mut()
+            .unwrap()
+            .remove("type_invariant_forms");
+        match &baseline {
+            None => baseline = Some(encoded),
+            Some(expected) => assert_eq!(&encoded, expected),
+        }
+    }
+}
+
+#[trace("FR-379-AC-2", "FR-379-AC-3")]
+#[test]
+fn original_contract_and_guard_roles_are_not_effective_invariants() {
+    let (mut wire, _) = fixture();
+    let mut model = selected();
+    let mut machine = typed_object("Machine", "machine", &[], &[]);
+    machine["clauses"] = json!([
+        {"clauseId":"Guard","language":"quire","text":"true"},
+        {"clauseId":"Contract","language":"quire","text":"true"}
+    ]);
+    machine["operations"] = json!([{"identity":format!("{}/step",orders("Machine")),"name":"step","params":[],"pre":["Contract"]}]);
+    machine["states"] = json!([{"identity":format!("{}/ready",orders("Machine")),"name":"ready"}]);
+    machine["transitions"] = json!([{
+        "identity":format!("{}/stay",orders("Machine")),"from":format!("{}/ready",orders("Machine")),
+        "to":format!("{}/ready",orders("Machine")),"trigger":format!("{}/step",orders("Machine")),
+        "guard":{"language":"quire","clauseId":"Guard"},"emits":[]
+    }]);
+    model["constructs"].as_array_mut().unwrap().push(json!({"kind":{"module":IDENTITY,"name":"machine"},"construct":{"meaning":"filament.meaning.model.state-machine/v1"}}));
+    model["types"].as_array_mut().unwrap().push(machine);
+    let key = declaration_key("Machine", "state_machine");
+    let mut declaration = wire_node(&key, "model", "state_machine", &key, &[], empty());
+    declaration["owner"] = json!({"kind":"model","identity":IDENTITY,"node":orders("Machine")});
+    wire["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(declaration);
+    settle(&mut wire);
+    index_fixture_node_ids(&mut wire);
+    let evidence = evidence_with_document(&wire, IDENTITY, &model);
+    let _ = admit(&wire, &evidence);
+    for role in ["Guard", "Contract"] {
+        let mut altered = wire.clone();
+        altered["type_invariant_forms"][0]["owner"] = node_id(&key);
+        altered["type_invariant_forms"][0]["clause"] = json!(role);
+        refusal(
+            &altered,
+            &evidence,
+            CheckedPackageRefusalCode::InvalidModelBinding,
+            Some(CheckedPackageRefusalCause::MalformedDeclaration),
+            "/type_invariant_forms/0/clause",
+        );
     }
 }
