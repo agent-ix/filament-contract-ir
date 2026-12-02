@@ -704,7 +704,11 @@ pub struct CheckedArtifactLocator {
 }
 
 /// One segment of a checked node's structural path.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+///
+/// Segments order as FSpec FR-322 orders path components: names, then index
+/// segments, operand slots, dependency positions and nested keys, each kind by
+/// its own members and a nested key by [`CheckedNodeId`] order.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckedNodePathSegment {
     /// An authored or derived path spelling.
     Name(std::sync::Arc<str>),
@@ -1161,6 +1165,22 @@ impl PartialOrd for CheckedNodeId {
     }
 }
 
+/// The kind position of a nested operand key among path segment kinds.
+const NODE_SEGMENT_KIND: u8 = 4;
+
+/// The position of a segment's kind in FSpec FR-322's path component order:
+/// names, then index segments, operand slots, dependency positions and
+/// nested keys. Every structural order of segments reads its kinds here.
+fn segment_kind(segment: &CheckedNodePathSegment) -> u8 {
+    match segment {
+        CheckedNodePathSegment::Name(_) => 0,
+        CheckedNodePathSegment::Index(_) => 1,
+        CheckedNodePathSegment::Operand(_) => 2,
+        CheckedNodePathSegment::Dependency { .. } => 3,
+        CheckedNodePathSegment::Node(_) => NODE_SEGMENT_KIND,
+    }
+}
+
 /// The order of two path segments short of comparing nested operand keys:
 /// names, then index segments, operand slots, dependency positions and
 /// nested keys, each kind by its own members. Two nested keys compare equal
@@ -1170,15 +1190,8 @@ fn segment_order(
     right: &CheckedNodePathSegment,
 ) -> std::cmp::Ordering {
     use CheckedNodePathSegment as Segment;
-    let rank = |segment: &Segment| match segment {
-        Segment::Name(_) => 0,
-        Segment::Index(_) => 1,
-        Segment::Operand(_) => 2,
-        Segment::Dependency { .. } => 3,
-        Segment::Node(_) => 4,
-    };
-    rank(left)
-        .cmp(&rank(right))
+    segment_kind(left)
+        .cmp(&segment_kind(right))
         .then_with(|| match (left, right) {
             (Segment::Name(a), Segment::Name(b)) => a.cmp(b),
             (Segment::Index(a), Segment::Index(b)) | (Segment::Operand(a), Segment::Operand(b)) => {
@@ -1196,6 +1209,24 @@ fn segment_order(
             ) => a.cmp(b).then(x.cmp(y)),
             _ => std::cmp::Ordering::Equal,
         })
+}
+
+impl Ord for CheckedNodePathSegment {
+    /// [`segment_order`] for the kinds and their members; two nested keys
+    /// compare in [`CheckedNodeId`] order.
+    #[implements("FR-038-AC-673")]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (CheckedNodePathSegment::Node(a), CheckedNodePathSegment::Node(b)) => a.cmp(b),
+            _ => segment_order(self, other),
+        }
+    }
+}
+
+impl PartialOrd for CheckedNodePathSegment {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// A lookup key for a node ID of an importing document against a map keyed by
