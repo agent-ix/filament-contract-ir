@@ -1948,6 +1948,11 @@ mod tests {
             kernel_total <= oracle_total,
             "ranks charge {kernel_total} bytes, the old order {oracle_total}"
         );
+        println!(
+            "structural ranks: {kernel_total} bytes in {} requests; old order: {oracle_total} bytes in {} requests",
+            kernel.len(),
+            oracle.len()
+        );
         let mut prefix = Vec::with_capacity(kernel.len());
         let mut sum = 0_u64;
         for (_, bytes) in &kernel {
