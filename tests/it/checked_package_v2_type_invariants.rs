@@ -18,8 +18,8 @@ fn selected() -> Value {
         &[field("amount", "ix://filament/native/Integer")],
     );
     money["clauses"] = json!([
-        {"clauseId":"NonNegative", "language":"quire", "text":"self.amount >= 0"},
-        {"clauseId":"OtherLanguage", "language":"other", "text":"not executable"},
+        {"clauseId":"NonNegative", "language":"filament", "text":"self.amount >= 0"},
+        {"clauseId":"OtherLanguage", "language":"ocl", "text":"not executable"},
     ]);
     let mut selected = document(vec![
         money,
@@ -243,6 +243,96 @@ fn absence_is_unavailable_and_complete_empty_requires_no_invariants() {
         .unwrap()
         .unwrap()
         .is_empty());
+}
+
+#[trace("FR-379-AC-5")]
+#[test]
+fn invalid_clause_languages_refuse_before_absent_empty_or_populated_invariant_tables() {
+    let (base, _) = fixture();
+    for language in [
+        "quire", "fsl", "Filament", "QUIRE", "", "unknown", "Acme:tla", "acme:", "a:b:c",
+    ] {
+        for mixed in [false, true] {
+            for table in ["absent", "empty", "populated"] {
+                let mut wire = base.clone();
+                match table {
+                    "absent" => {
+                        wire.as_object_mut().unwrap().remove("type_invariant_forms");
+                    }
+                    "empty" => wire["type_invariant_forms"] = json!([]),
+                    _ => {}
+                }
+                let mut model = selected();
+                model["types"][0]["clauses"] = json!([
+                    {"clauseId":"NonNegative", "language":language, "text":"self.amount >= 0"}
+                ]);
+                if mixed {
+                    model["types"][0]["clauses"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({
+                            "clauseId":"New", "language":"filament", "text":"true"
+                        }));
+                }
+                let evidence = evidence_with_document(&wire, IDENTITY, &model);
+                match CheckedPackageV2::read(
+                    &canonical(&wire),
+                    CheckedPackageReadLimits::bounded(),
+                    &evidence,
+                ) {
+                    CheckedPackageV2ReadResult::Refused(refused) => {
+                        assert_eq!(
+                            refused.code,
+                            CheckedPackageRefusalCode::InvalidModelBinding,
+                            "mixed={mixed}, table={table}"
+                        );
+                        assert_eq!(
+                            refused.cause,
+                            Some(CheckedPackageRefusalCause::MalformedDeclaration)
+                        );
+                        assert_eq!(
+                            refused.document_pointer.as_ref().map(|path| path.as_str()),
+                            Some("/types/0/clauses/0/language")
+                        );
+                    }
+                    other => {
+                        panic!("old language must refuse, mixed={mixed}, table={table}: {other:?}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[trace("FR-379-AC-2", "FR-379-AC-5")]
+#[test]
+fn valid_carried_languages_remain_excluded_from_invariant_rows() {
+    let (base, _) = fixture();
+    for language in ["ocl", "sysml", "fretish", "acme:Filament_1", "quire:legacy"] {
+        let mut wire = base.clone();
+        wire["type_invariant_forms"] = json!([]);
+        let mut model = selected();
+        model["types"][0]["clauses"][0]["language"] = json!(language);
+        let evidence = evidence_with_document(&wire, IDENTITY, &model);
+        let _ = admit(&wire, &evidence);
+    }
+}
+
+#[trace("FR-379-AC-3", "FR-379-AC-5")]
+#[test]
+fn an_earlier_contract_version_refusal_precedes_the_old_language_refusal() {
+    let (mut wire, _) = fixture();
+    let mut model = selected();
+    model["types"][0]["clauses"][0]["language"] = json!("quire");
+    wire["contract_version"] = json!("unknown_contract_version");
+    let evidence = evidence_with_document(&wire, IDENTITY, &model);
+    refusal(
+        &wire,
+        &evidence,
+        CheckedPackageRefusalCode::UnknownContractVersion,
+        None,
+        "/contract_version",
+    );
 }
 
 #[trace("FR-379-AC-3")]
@@ -1003,7 +1093,7 @@ fn row_order_coverage_and_an_earlier_ordinary_defect_keep_their_precedence() {
     model["types"][0]["clauses"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"clauseId":"Positive","language":"quire","text":"self.amount >= 0"}));
+        .push(json!({"clauseId":"Positive","language":"filament","text":"self.amount >= 0"}));
     let evidence = evidence_with_document(&base, IDENTITY, &model);
     refusal(
         &base,
@@ -1139,22 +1229,22 @@ fn a_valid_object_reference_receiver_does_not_bind_a_record_invariant() {
     );
 }
 
-#[trace("FR-379-AC-2", "FR-379-AC-3")]
+#[trace("FR-379-AC-2", "FR-379-AC-3", "FR-379-AC-5")]
 #[test]
 fn original_contract_and_guard_roles_are_not_effective_invariants() {
     let (mut wire, _) = fixture();
     let mut model = selected();
     let mut machine = typed_object("Machine", "machine", &[], &[]);
     machine["clauses"] = json!([
-        {"clauseId":"Guard","language":"quire","text":"true"},
-        {"clauseId":"Contract","language":"quire","text":"true"}
+        {"clauseId":"Guard","language":"filament","text":"true"},
+        {"clauseId":"Contract","language":"filament","text":"true"}
     ]);
     machine["operations"] = json!([{"identity":format!("{}/step",orders("Machine")),"name":"step","params":[],"pre":["Contract"]}]);
     machine["states"] = json!([{"identity":format!("{}/ready",orders("Machine")),"name":"ready"}]);
     machine["transitions"] = json!([{
         "identity":format!("{}/stay",orders("Machine")),"from":format!("{}/ready",orders("Machine")),
         "to":format!("{}/ready",orders("Machine")),"trigger":format!("{}/step",orders("Machine")),
-        "guard":{"language":"quire","clauseId":"Guard"},"emits":[]
+        "guard":{"language":"filament","clauseId":"Guard"},"emits":[]
     }]);
     model["constructs"].as_array_mut().unwrap().push(json!({"kind":{"module":IDENTITY,"name":"machine"},"construct":{"meaning":"filament.meaning.model.state-machine/v1"}}));
     model["types"].as_array_mut().unwrap().push(machine);
@@ -1169,6 +1259,35 @@ fn original_contract_and_guard_roles_are_not_effective_invariants() {
     index_fixture_node_ids(&mut wire);
     let evidence = evidence_with_document(&wire, IDENTITY, &model);
     let _ = admit(&wire, &evidence);
+    for (member, language) in [
+        ("reference", "quire"),
+        ("clause", "quire"),
+        ("reference", "ocl"),
+        ("clause", "ocl"),
+    ] {
+        let mut altered = model.clone();
+        let machine = altered["types"].as_array_mut().unwrap().last_mut().unwrap();
+        if member == "reference" {
+            machine["transitions"][0]["guard"]["language"] = json!(language);
+        } else {
+            machine["clauses"][0]["language"] = json!(language);
+        }
+        let evidence = evidence_with_document(&wire, IDENTITY, &altered);
+        match CheckedPackageV2::read(
+            &canonical(&wire),
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+        ) {
+            CheckedPackageV2ReadResult::Refused(refused) => {
+                assert_eq!(refused.code, CheckedPackageRefusalCode::InvalidModelBinding);
+                assert_eq!(
+                    refused.cause,
+                    Some(CheckedPackageRefusalCause::MalformedDeclaration)
+                );
+            }
+            other => panic!("{member} with {language} guard language must refuse: {other:?}"),
+        }
+    }
     for role in ["Guard", "Contract"] {
         let mut altered = wire.clone();
         altered["type_invariant_forms"][0]["owner"] = node_id(&key);

@@ -192,7 +192,7 @@ fn clause<'a, E>(
 }
 
 /// Role is determined by the original declaring type, never by a subtype.
-#[implements("FR-379-AC-2", "FR-379-AC-3", "FR-379-AC-4")]
+#[implements("FR-379-AC-2", "FR-379-AC-3", "FR-379-AC-4", "FR-379-AC-5")]
 fn invariant<E>(
     owner: NodeRef<'_>,
     clause: NodeRef<'_>,
@@ -200,7 +200,7 @@ fn invariant<E>(
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<bool, E> {
     charge(1)?;
-    if text(clause, "language") != Some("quire") {
+    if text(clause, "language") != Some("filament") {
         return Ok(false);
     }
     let identity = text(clause, "clauseId").unwrap_or("");
