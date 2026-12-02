@@ -6751,6 +6751,28 @@ fn protocol_over_reaches_object_type(
     }
 }
 
+/// References to a protocol member are ineligible in a state clause.
+#[implements("FR-038-AC-285", "FR-038-AC-511", "FR-358-AC-13")]
+fn references_protocol_member(
+    body: &CheckedTerm,
+    kinds: &[CheckedNodeKind],
+    index: &GraphIndex<'_>,
+    meter: &mut WorkMeter,
+) -> Result<bool, ValidationFailure> {
+    let mut found = false;
+    body.visit_reference_targets_in(meter, |target, _| {
+        found |= index
+            .get(target)
+            .and_then(|&position| kinds.get(position))
+            .is_some_and(|kind| {
+                matches!(kind, CheckedNodeKind::Protocol(form)
+                if !matches!(form, ProtocolForm::ProtocolClause | ProtocolForm::ProtocolReference))
+            });
+        Ok(())
+    })?;
+    Ok(found)
+}
+
 /// Whether the last argument of a role or control is its `boundary` binding.
 #[string_edge]
 fn carries_boundary(arguments: &[CheckedTerm]) -> bool {
@@ -6954,25 +6976,10 @@ pub(super) fn validate_protocol_nodes(
             ));
         }
         if kinds.get(position) == Some(&CheckedNodeKind::State(StateForm::StateClause)) {
-            let mut has_protocol_member_reference = false;
-            if let Some(body) = terms.get(position).and_then(Option::as_ref) {
-                body.visit_reference_targets_in(meter, |target, _| {
-                    has_protocol_member_reference |= index
-                        .get(target)
-                        .and_then(|&target_position| kinds.get(target_position))
-                        .is_some_and(|kind| {
-                            matches!(
-                                kind,
-                                CheckedNodeKind::Protocol(form)
-                                    if !matches!(
-                                        form,
-                                        ProtocolForm::ProtocolClause | ProtocolForm::ProtocolReference
-                                    )
-                            )
-                        });
-                    Ok(())
-                })?;
-            }
+            let has_protocol_member_reference = match terms.get(position).and_then(Option::as_ref) {
+                Some(body) => references_protocol_member(body, kinds, index, meter)?,
+                None => false,
+            };
             if has_protocol_member_reference {
                 return Err(refuse_at(
                     meter,
@@ -7242,6 +7249,82 @@ mod tests {
     use crate::checked_package::v2::CheckedTerm;
     use ix_trace_rs::trace;
     use serde_json::json;
+
+    #[trace(
+        "FR-038-AC-285",
+        "FR-038-AC-504",
+        "FR-038-AC-511",
+        "FR-358-AC-12",
+        "FR-358-AC-13"
+    )]
+    #[test]
+    fn legacy_protocol_reference_callers_pay_every_worklist_growth_before_allocation() {
+        let keys: Vec<CheckedNodeId> = ['a', 'b', 'c']
+            .into_iter()
+            .map(|name| serde_json::from_value(id(name)).unwrap())
+            .collect();
+        let mut nested = CheckedTerm::reference(keys[1].clone());
+        for _ in 0..12 {
+            nested = CheckedTerm::aggregate(vec![nested]);
+        }
+        let body = CheckedTerm::aggregate(vec![CheckedTerm::reference(keys[2].clone()), nested]);
+        let terms = [Some(body), None, None];
+        let kinds = [
+            CheckedNodeKind::CompositeType(CompositeTypeForm::Option),
+            CheckedNodeKind::Model(ModelForm::ObjectType),
+            CheckedNodeKind::Protocol(ProtocolForm::Control),
+        ];
+        let index = GraphIndex::build(keys.iter(), &mut WorkMeter::new(u64::MAX)).unwrap();
+        for member_check in [false, true] {
+            let run = |limit| {
+                let mut budget =
+                    super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut result = Ok(false);
+                let allocated = allocation_counter::measure(|| {
+                    let mut meter = WorkMeter::over(&mut budget);
+                    meter.at_node(0, "protocol");
+                    result = if member_check {
+                        references_protocol_member(
+                            terms[0].as_ref().unwrap(),
+                            &kinds,
+                            &index,
+                            &mut meter,
+                        )
+                    } else {
+                        type_reaches_object_type(&keys[0], &kinds, &terms, &index, &mut meter)
+                    };
+                })
+                .bytes_total;
+                assert_eq!(budget.consumed().storage, 0);
+                assert!(
+                    allocated <= budget.read_storage_consumed(),
+                    "every actual allocation is funded"
+                );
+                (result, budget, allocated)
+            };
+            let (result, full, allocated) = run(u64::MAX);
+            assert!(result.unwrap());
+            let total = full.read_storage_consumed();
+            assert_eq!(allocated, total);
+            assert!(run(total).0.unwrap());
+            let mut bound = 0;
+            while bound < total {
+                let (result, denied, _) = run(bound);
+                assert!(result.is_err());
+                let request = denied.first_unpaid_read_storage().unwrap();
+                let next = bound + u64::try_from(request).unwrap();
+                let (short, short_budget, _) = run(next - 1);
+                assert!(short.is_err());
+                assert_eq!(short_budget.first_unpaid_read_storage(), Some(request));
+                assert_eq!(
+                    short_budget.first_unpaid_locus(),
+                    denied.first_unpaid_locus()
+                );
+                bound = next;
+            }
+            assert_eq!(bound, total);
+        }
+    }
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
