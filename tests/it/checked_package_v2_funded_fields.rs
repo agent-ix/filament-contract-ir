@@ -703,3 +703,326 @@ fn funded_fields_borrow_wide_declaring_ids_without_charging_copied_payloads() {
         "original owner-name comparisons still inspect and fund the wider bytes"
     );
 }
+
+fn getter_fixture() -> CheckedPackageV2 {
+    let selected = document(vec![
+        thousand_type(),
+        object("Leaf", &[], &[field("z", &orders("Thousand"))]),
+    ]);
+    admit(
+        &selected,
+        &[("Leaf", OBJECT)],
+        &[Read {
+            owner: "Leaf",
+            field: "z",
+            ty: Ty::Range(0, 1000),
+        }],
+    )
+}
+
+fn getter_values<'a>(
+    package: &'a CheckedPackageV2,
+    queries: &[CheckedNodeId],
+    ledger: &mut Ledger,
+) -> Result<
+    Vec<(
+        Option<filament_contract_model::CheckedNodeKind>,
+        Option<&'a CheckedNodeId>,
+    )>,
+    CheckedNodeComparisonError<&'static Original>,
+> {
+    queries
+        .iter()
+        .map(|query| {
+            Ok((
+                package.node_kind_with_budget(query, ledger, at())?,
+                package.structural_key_with_budget(query, ledger, at())?,
+            ))
+        })
+        .collect()
+}
+
+fn original_comparison(error: CheckedNodeComparisonError<&Original>) {
+    assert!(
+        matches!(error, CheckedNodeComparisonError::Budget(original) if std::ptr::eq(original, &ORIGINAL))
+    );
+}
+
+#[trace("FR-038-AC-666", "FR-038-AC-669")]
+#[test]
+fn funded_native_getters_match_actual_admitted_coordinates_and_borrow_original_keys() {
+    let package = getter_fixture();
+    let mut queries: Vec<_> = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .map(|node| node.node_id.clone())
+        .collect();
+    let wire: Vec<_> = package
+        .graph()
+        .nodes()
+        .map(|node| node.to_owned_wire().node_id)
+        .collect();
+    assert!(
+        wire.iter().any(|id| id
+            .path
+            .iter()
+            .any(|segment| matches!(segment, CheckedNodePathSegment::Operand(_)))),
+        "genuine read fixture must expose wire-slot coordinates"
+    );
+    queries.extend(wire);
+    let mut foreign_count = 0;
+    for node in &package.resolved_graph().nodes {
+        let mut query = node.node_id.clone();
+        let mut changed = false;
+        for segment in &mut query.path {
+            if let CheckedNodePathSegment::Index(position) = segment {
+                *segment = CheckedNodePathSegment::Dependency {
+                    package: package.name().into(),
+                    node: *position,
+                };
+                changed = true;
+            }
+        }
+        if changed {
+            let mut foreign_package = query.clone();
+            for segment in &mut foreign_package.path {
+                if let CheckedNodePathSegment::Dependency { package: owner, .. } = segment {
+                    *owner = IDENTITY.into();
+                }
+            }
+            assert_eq!(
+                package.node_kind(&foreign_package),
+                None,
+                "a selected model's package is not this graph's dependency coordinate owner"
+            );
+            queries.push(query);
+            queries.push(foreign_package);
+            foreign_count += 1;
+        }
+    }
+    assert!(
+        foreign_count > 0,
+        "foreign coordinates derive only from actual admitted graph positions"
+    );
+    let canonical = declaration_id("Leaf");
+    assert!(package.node_kind(&canonical).is_some());
+    let mut unknown = canonical.clone();
+    unknown.ordinal = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.node_id.package == canonical.package && node.node_id.path == canonical.path
+        })
+        .map(|node| node.node_id.ordinal)
+        .max()
+        .unwrap()
+        .checked_add(1)
+        .unwrap();
+    assert_eq!(package.node_kind(&unknown), None);
+    queries.push(unknown);
+    // This is the real importing package name, while the declaration belongs
+    // to its selected model. No guessed node path or graph index is introduced.
+    let mut wrong_package = canonical;
+    wrong_package.package = package.name().into();
+    assert_eq!(package.node_kind(&wrong_package), None);
+    queries.push(wrong_package);
+    let mut ledger = Ledger::new([u128::MAX, 0, 0]);
+    for query in queries {
+        let kind = package
+            .node_kind_with_budget(&query, &mut ledger, at())
+            .unwrap();
+        assert_eq!(
+            kind,
+            package.node_kind(&query),
+            "node-kind coordinate {query:?}"
+        );
+        let key = package
+            .structural_key_with_budget(&query, &mut ledger, at())
+            .unwrap();
+        let old = package.structural_key(&query);
+        assert_eq!(key, old, "structural-key coordinate {query:?}");
+        match (key, old) {
+            (Some(key), Some(original)) => assert!(
+                std::ptr::eq(key, original),
+                "return the original retained key"
+            ),
+            (None, None) => {}
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(
+        ledger.paid[1..],
+        [0, 0],
+        "flat borrowed coordinate comparisons own no scratch container"
+    );
+    assert!(
+        ledger
+            .events
+            .iter()
+            .all(|event| matches!(event, CheckedTraversalCharge::Work { .. })),
+        "a flat lookup must not reserve a temporary Vec"
+    );
+}
+
+#[trace("FR-038-AC-666", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
+#[test]
+fn funded_native_getters_compose_on_exact_original_allowance_and_keep_denied_prefixes() {
+    let package = getter_fixture();
+    let query = declaration_id("Leaf");
+    let queries = [query.clone(), query];
+    let preconsumed = [7, 11, 13];
+    let mut measured = Ledger::unlimited();
+    measured.paid = preconsumed;
+    let expected = getter_values(&package, &queries, &mut measured).unwrap();
+    assert_eq!(
+        measured.paid[1..],
+        preconsumed[1..],
+        "borrowed reads must not own temporary empty Vec headers"
+    );
+    let mut exact = Ledger::new(measured.paid);
+    exact.paid = preconsumed;
+    assert_eq!(
+        getter_values(&package, &queries, &mut exact).unwrap(),
+        expected
+    );
+    assert_eq!(exact.paid, measured.paid);
+    assert_eq!(exact.events, measured.events);
+    for limit in [preconsumed[0], measured.paid[0] - 1] {
+        let mut limits = measured.paid;
+        limits[0] = limit;
+        let mut denied = Ledger::new(limits);
+        denied.paid = preconsumed;
+        original_comparison(getter_values(&package, &queries, &mut denied).unwrap_err());
+        assert_eq!(denied.events, measured.events[..denied.events.len()]);
+        let paid = denied.paid;
+        let first = denied.denied;
+        original_comparison(getter_values(&package, &queries, &mut denied).unwrap_err());
+        assert_eq!(denied.paid, paid);
+        assert_eq!(denied.denied, first);
+    }
+    for index in 0..measured.events.len() {
+        let mut denied = Ledger::unlimited();
+        denied.paid = preconsumed;
+        denied.deny_at = Some(index);
+        original_comparison(getter_values(&package, &queries, &mut denied).unwrap_err());
+        assert_eq!(denied.events, measured.events[..index]);
+        assert_eq!(denied.denied, Some(measured.events[index]));
+    }
+}
+
+#[trace("FR-038-AC-666", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
+#[test]
+fn funded_native_getters_preserve_native_remaining_budget_and_original_cancellation() {
+    let package = getter_fixture();
+    let query = declaration_id("Leaf");
+    let cancel = filament_exact::Cancel::new();
+    let prepay = |budget: &mut NativeJoinBudget| {
+        budget
+            .accounted_charge(NativeJoinChargeKind::Work, 7, at())
+            .unwrap();
+        budget
+            .accounted_charge(NativeJoinChargeKind::Storage, 11, at())
+            .unwrap();
+    };
+    let run = |budget: &mut NativeJoinBudget| -> Result<_, CheckedNodeComparisonError<CheckedTraversalBudgetError>> {
+        let mut original = CheckedNativeTraversalBudget::new(budget, &cancel);
+        let kind = package.node_kind_with_budget(&query, &mut original, at())?;
+        let key = package.structural_key_with_budget(&query, &mut original, at())?;
+        Ok((kind, key))
+    };
+    let mut measured = NativeJoinBudget::new(1_000_000, 11);
+    prepay(&mut measured);
+    let expected = run(&mut measured).unwrap();
+    let paid = measured.consumed();
+    assert_eq!(paid.storage, 11);
+    let mut exact = NativeJoinBudget::new(paid.work, paid.storage);
+    prepay(&mut exact);
+    assert_eq!(run(&mut exact).unwrap(), expected);
+    assert_eq!(exact.consumed(), paid);
+    for work in [7, paid.work - 1] {
+        let mut budget = NativeJoinBudget::new(work, 11);
+        prepay(&mut budget);
+        let CheckedNodeComparisonError::Budget(CheckedTraversalBudgetError::Exhausted {
+            denied,
+            bound,
+            paid,
+            locus,
+        }) = run(&mut budget).unwrap_err()
+        else {
+            panic!("original native work denial")
+        };
+        assert_eq!(denied.kind, NativeJoinChargeKind::Work);
+        assert_eq!(bound, work);
+        assert_eq!(paid, budget.consumed());
+        assert_eq!(locus, at());
+        assert_eq!(budget.first_unpaid(), Some(denied));
+    }
+    let handle = std::sync::Arc::new(std::sync::OnceLock::<filament_exact::Cancel>::new());
+    let observed = std::sync::Arc::downgrade(&handle);
+    let polls = std::sync::atomic::AtomicUsize::new(0);
+    let during = filament_exact::Cancel::observing(move || {
+        if polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 3 {
+            observed
+                .upgrade()
+                .unwrap()
+                .get()
+                .unwrap()
+                .cancel(filament_exact::CancelCause::Deadline);
+        }
+    });
+    assert!(handle.set(during.clone()).is_ok());
+    for structural in [false, true] {
+        let cancel = if structural {
+            let cancel = filament_exact::Cancel::new();
+            cancel.cancel(filament_exact::CancelCause::Requested);
+            cancel
+        } else {
+            during.clone()
+        };
+        let mut budget = NativeJoinBudget::new(1_000_000, 11);
+        prepay(&mut budget);
+        let mut original = CheckedNativeTraversalBudget::new(&mut budget, &cancel);
+        let error = if structural {
+            package
+                .structural_key_with_budget(&query, &mut original, at())
+                .unwrap_err()
+        } else {
+            package
+                .node_kind_with_budget(&query, &mut original, at())
+                .unwrap_err()
+        };
+        let CheckedNodeComparisonError::Budget(CheckedTraversalBudgetError::Cancelled {
+            cause,
+            paid,
+            locus,
+        }) = error
+        else {
+            panic!("original native cancellation")
+        };
+        assert_eq!(
+            cause,
+            if structural {
+                filament_exact::CancelCause::Requested
+            } else {
+                filament_exact::CancelCause::Deadline
+            }
+        );
+        assert_eq!(paid, budget.consumed());
+        assert_eq!(locus, at());
+        assert_eq!(budget.first_unpaid(), None);
+        assert_eq!(paid.storage, 11);
+        if structural {
+            assert_eq!(
+                paid.work, 7,
+                "pre-cancelled lookup keeps only its original paid prefix"
+            );
+        } else {
+            assert!(
+                paid.work > 7,
+                "cancellation during lookup preserves work already admitted"
+            );
+        }
+    }
+}
