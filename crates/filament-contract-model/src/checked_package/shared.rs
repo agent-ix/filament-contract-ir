@@ -2972,3 +2972,72 @@ mod dependency_segment_tests {
         assert_eq!(map.get(&plain as &dyn NodeKeyProbe), Some(&12));
     }
 }
+
+#[cfg(test)]
+mod structural_rank_order_tests {
+    use super::{segment_order, CheckedNodeId, CheckedNodePathSegment};
+    use ix_trace_rs::trace;
+    use std::cmp::Ordering;
+    use std::sync::Arc;
+
+    /// One segment of each kind, two members apart where a kind has members.
+    fn one_of_each_kind(operand: &Arc<CheckedNodeId>) -> Vec<CheckedNodePathSegment> {
+        vec![
+            CheckedNodePathSegment::Name("a".into()),
+            CheckedNodePathSegment::Name("b".into()),
+            CheckedNodePathSegment::Index(0),
+            CheckedNodePathSegment::Index(2),
+            CheckedNodePathSegment::Operand(0),
+            CheckedNodePathSegment::Operand(2),
+            CheckedNodePathSegment::Dependency {
+                package: "d".into(),
+                node: 0,
+            },
+            CheckedNodePathSegment::Dependency {
+                package: "d".into(),
+                node: 2,
+            },
+            CheckedNodePathSegment::Dependency {
+                package: "e".into(),
+                node: 0,
+            },
+            CheckedNodePathSegment::Node(Arc::clone(operand)),
+        ]
+    }
+
+    fn flat(name: &str) -> Arc<CheckedNodeId> {
+        Arc::new(CheckedNodeId {
+            package: "p".into(),
+            path: vec![CheckedNodePathSegment::Name(name.into())],
+            ordinal: 0,
+        })
+    }
+
+    /// A segment's `Ord` is the FR-322 segment order over every pair of
+    /// kinds and members: names, index segments, operand slots, dependency
+    /// positions, then nested keys by `CheckedNodeId` order.
+    #[test]
+    #[trace("TC-472", "FR-038-AC-673")]
+    fn segment_ord_follows_segment_order_over_all_kind_pairs() {
+        let operand = flat("x");
+        let segments = one_of_each_kind(&operand);
+        for left in &segments {
+            for right in &segments {
+                let expected = match (left, right) {
+                    (CheckedNodePathSegment::Node(a), CheckedNodePathSegment::Node(b)) => a.cmp(b),
+                    _ => segment_order(left, right),
+                };
+                assert_eq!(left.cmp(right), expected, "{left:?} against {right:?}");
+                assert_eq!(left.partial_cmp(right), Some(expected));
+                assert_eq!(left == right, expected == Ordering::Equal);
+            }
+        }
+        // Listed in kind order, the segments are ascending.
+        assert!(segments.windows(2).all(|pair| pair[0] < pair[1]));
+        let (low, high) = (flat("x"), flat("y"));
+        assert!(
+            CheckedNodePathSegment::Node(Arc::clone(&low))
+                < CheckedNodePathSegment::Node(Arc::clone(&high))
+        );
+    }
+}
