@@ -5,7 +5,7 @@
 use super::graph_storage::GraphIndex;
 use super::model_members::{Budget, ModelOwners};
 use super::stage_storage::{
-    Path, Position, Refusal, node_id_clone_bytes, node_path, refuse_at, refuse_unlocated,
+    node_id_clone_bytes, node_path, refuse_at, refuse_unlocated, Path, Position, Refusal,
 };
 use super::{
     ApplicationOperator, BoundedDomainForm, CheckedFairnessTarget, CheckedNodeKind,
@@ -4898,12 +4898,9 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                                             valid = false;
                                             break;
                                         };
-                                        let [
-                                            CheckedTerm::Aggregate {
-                                                members: binders, ..
-                                            },
-                                            body,
-                                        ] = members.as_slice()
+                                        let [CheckedTerm::Aggregate {
+                                            members: binders, ..
+                                        }, body] = members.as_slice()
                                         else {
                                             valid = false;
                                             break;
@@ -6691,6 +6688,7 @@ pub(super) fn has_missing_temporal_selection(
 }
 
 #[string_edge]
+#[implements("FR-038-AC-511", "FR-358-AC-13")]
 fn type_reaches_object_type(
     root: &CheckedNodeId,
     kinds: &[CheckedNodeKind],
@@ -6720,17 +6718,12 @@ fn type_reaches_object_type(
         }
         if matches!(kinds.get(position), Some(CheckedNodeKind::CompositeType(_))) {
             if let Some(body) = terms.get(position).and_then(Option::as_ref) {
-                let mut failure = None;
-                body.visit_reference_targets(&mut |target| {
+                body.visit_reference_targets_in(meter, |target, meter| {
                     if let Some(&target) = index.get(target) {
-                        if let Err(error) = meter.push(&mut pending, target) {
-                            failure = Some(error);
-                        }
+                        meter.push(&mut pending, target)?;
                     }
-                });
-                if let Some(error) = failure {
-                    return Err(error);
-                }
+                    Ok(())
+                })?;
             }
         }
     }
@@ -6905,7 +6898,7 @@ pub(super) struct ProtocolPass<'a> {
     pub(super) structural_keys: &'a [std::sync::Arc<CheckedNodeId>],
 }
 
-#[implements("FR-038-AC-285")]
+#[implements("FR-038-AC-285", "FR-038-AC-511", "FR-358-AC-13")]
 pub(super) fn validate_protocol_nodes(
     nodes: &[RawSemanticNodeV2],
     kinds: &[CheckedNodeKind],
@@ -6963,7 +6956,7 @@ pub(super) fn validate_protocol_nodes(
         if kinds.get(position) == Some(&CheckedNodeKind::State(StateForm::StateClause)) {
             let mut has_protocol_member_reference = false;
             if let Some(body) = terms.get(position).and_then(Option::as_ref) {
-                body.visit_reference_targets(&mut |target| {
+                body.visit_reference_targets_in(meter, |target, _| {
                     has_protocol_member_reference |= index
                         .get(target)
                         .and_then(|&target_position| kinds.get(target_position))
@@ -6977,7 +6970,8 @@ pub(super) fn validate_protocol_nodes(
                                     )
                             )
                         });
-                });
+                    Ok(())
+                })?;
             }
             if has_protocol_member_reference {
                 return Err(refuse_at(

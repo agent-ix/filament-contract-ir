@@ -4575,25 +4575,14 @@ fn add_key(
     Ok(())
 }
 
+#[implements("FR-038-AC-511", "FR-358-AC-13")]
 fn add_term(
     targets: &mut Vec<CheckedNodeId>,
     term: &CheckedTerm,
     meter: &mut super::WorkMeter,
 ) -> Result<(), ValidationFailure> {
-    let mut failure = None;
     let mut found: Vec<&CheckedNodeId> = Vec::new();
-    // The targets are borrowed from the term; the walk allocates nothing
-    // itself, so the borrowed list is charged as it grows.
-    term.visit_reference_targets(&mut |target| {
-        if failure.is_none() {
-            if let Err(refusal) = meter.push(&mut found, target) {
-                failure = Some(refusal);
-            }
-        }
-    });
-    if let Some(refusal) = failure {
-        return Err(refusal);
-    }
+    term.visit_reference_targets_in(meter, |target, meter| meter.push(&mut found, target))?;
     for target in found {
         meter.insert_id(targets, target)?;
     }

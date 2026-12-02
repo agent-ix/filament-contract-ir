@@ -2959,6 +2959,20 @@ impl CheckedTerm {
         reference_targets::legacy(self, visitor);
     }
 
+    /// Visits borrowed references with each worklist allocation funded by the
+    /// strict reader before growth, stopping at the original caller's denial.
+    #[implements("FR-038-AC-511", "FR-038-AC-667", "FR-358-AC-13")]
+    pub(super) fn visit_reference_targets_in<'a, 'b>(
+        &'a self,
+        meter: &mut super::WorkMeter<'b>,
+        visitor: impl FnMut(
+            &'a CheckedNodeId,
+            &mut super::WorkMeter<'b>,
+        ) -> Result<(), crate::checked_package::common::ValidationFailure>,
+    ) -> Result<(), crate::checked_package::common::ValidationFailure> {
+        reference_targets::read_owned(self, meter, visitor)
+    }
+
     /// Substitute an exact node identity in this term's typed fields and
     /// closed operation payloads without changing ordinary strings.
     pub fn replace_node_id(&mut self, old: &CheckedNodeId, new: &CheckedNodeId) {
