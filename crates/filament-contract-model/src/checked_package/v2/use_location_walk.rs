@@ -766,7 +766,7 @@ pub(super) fn roots<'a, C: Charge>(
 }
 
 /// Stable bottom-up merge sort with prepaid storage and fallible comparisons.
-#[implements("FR-038-AC-659")]
+#[implements("FR-038-AC-659", "FR-358-AC-12")]
 pub(super) fn sort_indices<C: Charge>(
     len: usize,
     cost: &mut C,
@@ -774,12 +774,10 @@ pub(super) fn sort_indices<C: Charge>(
 ) -> Result<Vec<usize>, C::Error> {
     let at = CheckedUseLocationLocus::Root;
     cost.work(at, count(len))?;
-    cost.storage(
-        at,
-        len.saturating_mul(std::mem::size_of::<usize>())
-            .saturating_mul(2),
-    )?;
+    let bytes = len.saturating_mul(std::mem::size_of::<usize>());
+    cost.storage(at, bytes)?;
     let order: Vec<_> = (0..len).collect();
+    cost.storage(at, bytes)?;
     let buffer = Vec::with_capacity(len);
     sort_prepared_indices(order, buffer, cost, compare)
 }
