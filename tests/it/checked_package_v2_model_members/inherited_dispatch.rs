@@ -221,7 +221,14 @@ fn direct_and_inherited_operations_retain_complete_producer_rows() {
         if !redefine {
             document["types"][1]["operations"] = json!([]);
         }
-        let package = family_package(&document, context);
+        let mut package = family_package(&document, context);
+        let before = canonical(&package);
+        crate::support::checked_package::rebuild_use_locations(&mut package);
+        assert_eq!(
+            canonical(&package),
+            before,
+            "explicit modern metadata preserves the actual wire"
+        );
         let evidence = evidence_with_document(&package, IDENTITY, &document);
         let result = read(&package, &evidence);
         let CheckedPackageV2ReadResult::Admitted(admitted) = result else {

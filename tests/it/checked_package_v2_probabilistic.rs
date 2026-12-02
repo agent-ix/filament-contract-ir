@@ -2052,6 +2052,7 @@ fn the_public_reader_refuses_a_reward_body_of_another_type() {
 /// that pointer, so the totals of the other stages are not part of the check.
 #[trace("TC-476", "FR-369-AC-20")]
 #[test]
+#[cfg(feature = "test-support")]
 fn the_join_charges_each_support_value() {
     let rows: Vec<Value> = (1..=3)
         .map(|value| {
@@ -2066,8 +2067,69 @@ fn the_join_charges_each_support_value() {
     let with = package("random_parameter", body, |_| {});
     let bytes = canonical(&with);
     let evidence = evidence_with_document(&with, PACKAGE, &document_with(0));
-    let top = least_work(&with, 0);
-    let stopped: Vec<String> = (top - 40..top)
+    use filament_contract_model::{
+        with_native_budget_observer, NativeBudgetEvent, NativeBudgetResource,
+        NativeJoinLocusSource, PackageReadStage,
+    };
+    thread_local! {
+        static TARGET: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static COLLECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static PREFIXES: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    fn observe(event: NativeBudgetEvent) {
+        let Some(at) = event.locus else {
+            return;
+        };
+        if event.resource != NativeBudgetResource::Work
+            || !event.admitted
+            || event.amount == 0
+            || at.form != "probabilistic"
+            || at.source
+                != NativeJoinLocusSource::PackageRead(
+                    PackageReadStage::Graph,
+                    TARGET.with(std::cell::Cell::get),
+                )
+        {
+            return;
+        }
+        if COLLECT.with(std::cell::Cell::get) {
+            PREFIXES.with_borrow_mut(|values| {
+                assert!(
+                    values.len() < values.capacity(),
+                    "observer never allocates inside the reader"
+                );
+                values.push(event.consumed_before);
+            });
+        } else {
+            COUNT.with(|count| count.set(count.get() + 1));
+        }
+    }
+    let node = node_index(&with);
+    TARGET.with(|target| target.set(node));
+    COUNT.with(|count| count.set(0));
+    COLLECT.with(|collect| collect.set(false));
+    let full = || CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence);
+    assert!(matches!(
+        with_native_budget_observer(observe, full),
+        CheckedPackageV2ReadResult::Admitted(_)
+    ));
+    let count = COUNT.with(std::cell::Cell::get);
+    assert!(
+        count >= 3,
+        "each genuine support value has its original caller charge"
+    );
+    PREFIXES.with_borrow_mut(|values| *values = Vec::with_capacity(count));
+    COLLECT.with(|collect| collect.set(true));
+    assert!(matches!(
+        with_native_budget_observer(observe, full),
+        CheckedPackageV2ReadResult::Admitted(_)
+    ));
+    let mut prefixes = PREFIXES.with_borrow_mut(std::mem::take);
+    prefixes.sort_unstable();
+    prefixes.dedup();
+    let stopped: Vec<String> = prefixes
+        .into_iter()
         .filter_map(|work| {
             let mut limits = CheckedPackageReadLimits::bounded();
             limits.work = work;
@@ -2079,7 +2141,6 @@ fn the_join_charges_each_support_value() {
             }
         })
         .collect();
-    let node = node_index(&with);
     for row in 0..3 {
         let pointer = format!("/semantic_graph/nodes/{node}/{}", value_at(row));
         assert!(

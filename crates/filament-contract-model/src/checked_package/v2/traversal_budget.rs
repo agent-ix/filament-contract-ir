@@ -2,7 +2,10 @@
 // Copyright (C) 2026 Agent-IX
 //! Original-caller admission shared by additive typed SDK traversals.
 
-use super::{NativeJoinBudget, NativeJoinCharge, NativeJoinChargeKind, NativeJoinDeniedCharge, NativeJoinLocus};
+use super::{
+    NativeJoinBudget, NativeJoinCharge, NativeJoinChargeKind, NativeJoinDeniedCharge,
+    NativeJoinLocus,
+};
 use filament_exact::{Cancel, CancelCause};
 use ix_trace_rs::implements;
 
@@ -57,7 +60,9 @@ pub trait CheckedTraversalBudget {
 }
 impl<B: CheckedTraversalBudget + ?Sized> CheckedTraversalBudget for &mut B {
     type Error = B::Error;
-    fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), Self::Error> { (**self).charge(event) }
+    fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), Self::Error> {
+        (**self).charge(event)
+    }
 }
 
 /// Stable native convenience-adapter failure category.
@@ -98,7 +103,10 @@ pub enum CheckedTraversalBudgetError {
 impl CheckedTraversalBudgetError {
     /// Stable category independent of diagnostic wording.
     pub const fn code(&self) -> CheckedTraversalBudgetErrorCode {
-        match self { Self::Exhausted { .. } => CheckedTraversalBudgetErrorCode::Exhausted, Self::Cancelled { .. } => CheckedTraversalBudgetErrorCode::Cancelled }
+        match self {
+            Self::Exhausted { .. } => CheckedTraversalBudgetErrorCode::Exhausted,
+            Self::Cancelled { .. } => CheckedTraversalBudgetErrorCode::Cancelled,
+        }
     }
 }
 
@@ -107,14 +115,33 @@ impl CheckedTraversalBudgetError {
 /// The native policy funds logical ownership, not `owned_bytes` or allocator
 /// capacity. Reservation events still check its original failure/cancellation;
 /// ownership was admitted separately before allocation. No allowance is reset.
-pub struct CheckedNativeTraversalBudget<'a> { budget: &'a mut NativeJoinBudget, cancel: &'a Cancel }
+pub struct CheckedNativeTraversalBudget<'a> {
+    budget: &'a mut NativeJoinBudget,
+    cancel: &'a Cancel,
+}
 impl<'a> CheckedNativeTraversalBudget<'a> {
     /// Borrow the existing caller ledger and Cancel.
-    pub fn new(budget: &'a mut NativeJoinBudget, cancel: &'a Cancel) -> Self { Self { budget, cancel } }
+    pub fn new(budget: &'a mut NativeJoinBudget, cancel: &'a Cancel) -> Self {
+        Self { budget, cancel }
+    }
     /// Original cumulative paid work and logical storage.
-    pub fn consumed(&self) -> NativeJoinCharge { self.budget.consumed() }
-    fn exhausted(&self, denied: NativeJoinDeniedCharge, at: NativeJoinLocus) -> CheckedTraversalBudgetError {
-        CheckedTraversalBudgetError::Exhausted { denied, bound: match denied.kind { NativeJoinChargeKind::Work => self.budget.work_limit(), NativeJoinChargeKind::Storage => self.budget.storage_limit() }, paid: self.budget.consumed(), locus: self.budget.first_unpaid_locus().unwrap_or(at) }
+    pub fn consumed(&self) -> NativeJoinCharge {
+        self.budget.consumed()
+    }
+    fn exhausted(
+        &self,
+        denied: NativeJoinDeniedCharge,
+        at: NativeJoinLocus,
+    ) -> CheckedTraversalBudgetError {
+        CheckedTraversalBudgetError::Exhausted {
+            denied,
+            bound: match denied.kind {
+                NativeJoinChargeKind::Work => self.budget.work_limit(),
+                NativeJoinChargeKind::Storage => self.budget.storage_limit(),
+            },
+            paid: self.budget.consumed(),
+            locus: self.budget.first_unpaid_locus().unwrap_or(at),
+        }
     }
 }
 impl CheckedTraversalBudget for CheckedNativeTraversalBudget<'_> {
@@ -122,21 +149,62 @@ impl CheckedTraversalBudget for CheckedNativeTraversalBudget<'_> {
     #[implements("FR-038-AC-669")]
     fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), Self::Error> {
         let (kind, amount, locus) = match event {
-            CheckedTraversalCharge::Work { units, locus } => (NativeJoinChargeKind::Work, units, locus),
-            CheckedTraversalCharge::Storage { footprint, locus } => (NativeJoinChargeKind::Storage, footprint.logical_units, locus),
-            CheckedTraversalCharge::AllocationReservation { locus, .. } => (NativeJoinChargeKind::Work, 0, locus),
+            CheckedTraversalCharge::Work { units, locus } => {
+                (NativeJoinChargeKind::Work, units, locus)
+            }
+            CheckedTraversalCharge::Storage { footprint, locus } => (
+                NativeJoinChargeKind::Storage,
+                footprint.logical_units,
+                locus,
+            ),
+            CheckedTraversalCharge::AllocationReservation { locus, .. } => {
+                (NativeJoinChargeKind::Work, 0, locus)
+            }
         };
-        if let Some(denied) = self.budget.first_unpaid() { return Err(self.exhausted(denied, locus)); }
-        if self.cancel.poll() {
-            return Err(CheckedTraversalBudgetError::Cancelled { cause: self.cancel.cause().expect("poll preserves its cause"), paid: self.budget.consumed(), locus });
+        if let Some(denied) = self.budget.first_unpaid() {
+            return Err(self.exhausted(denied, locus));
         }
-        self.budget.accounted_charge(kind, amount, locus).map_err(|denied| self.exhausted(denied, locus))
+        if self.cancel.poll() {
+            return Err(CheckedTraversalBudgetError::Cancelled {
+                cause: self.cancel.cause().expect("poll preserves its cause"),
+                paid: self.budget.consumed(),
+                locus,
+            });
+        }
+        self.budget
+            .accounted_charge(kind, amount, locus)
+            .map_err(|denied| self.exhausted(denied, locus))
     }
 }
 
 #[implements("FR-038-AC-669")]
-pub(super) fn work<B: CheckedTraversalBudget + ?Sized>(budget: &mut B, units: u128, locus: NativeJoinLocus) -> Result<(), B::Error> { budget.charge(CheckedTraversalCharge::Work { units, locus }) }
+pub(super) fn work<B: CheckedTraversalBudget + ?Sized>(
+    budget: &mut B,
+    units: u128,
+    locus: NativeJoinLocus,
+) -> Result<(), B::Error> {
+    budget.charge(CheckedTraversalCharge::Work { units, locus })
+}
 #[implements("FR-038-AC-669")]
-pub(super) fn own<B: CheckedTraversalBudget + ?Sized>(budget: &mut B, logical_units: u128, owned_bytes: u128, locus: NativeJoinLocus) -> Result<(), B::Error> { budget.charge(CheckedTraversalCharge::Storage { footprint: CheckedTraversalFootprint { logical_units, owned_bytes }, locus }) }
+pub(super) fn own<B: CheckedTraversalBudget + ?Sized>(
+    budget: &mut B,
+    logical_units: u128,
+    owned_bytes: u128,
+    locus: NativeJoinLocus,
+) -> Result<(), B::Error> {
+    budget.charge(CheckedTraversalCharge::Storage {
+        footprint: CheckedTraversalFootprint {
+            logical_units,
+            owned_bytes,
+        },
+        locus,
+    })
+}
 #[implements("FR-038-AC-669")]
-pub(super) fn reserve<B: CheckedTraversalBudget + ?Sized>(budget: &mut B, bytes: usize, locus: NativeJoinLocus) -> Result<(), B::Error> { budget.charge(CheckedTraversalCharge::AllocationReservation { bytes, locus }) }
+pub(super) fn reserve<B: CheckedTraversalBudget + ?Sized>(
+    budget: &mut B,
+    bytes: usize,
+    locus: NativeJoinLocus,
+) -> Result<(), B::Error> {
+    budget.charge(CheckedTraversalCharge::AllocationReservation { bytes, locus })
+}
