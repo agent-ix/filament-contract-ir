@@ -149,10 +149,16 @@ fn funded_literals_preserve_native_values_borrowed_text_and_malformed_outcomes()
                     assert!(std::ptr::eq(text, value.as_str().unwrap()));
                     assert_eq!(ledger.paid[1..], [0, 0], "borrowing creates no ownership");
                 }
-                CheckedLiteralValue::Decimal { coefficient, scale } if scale == 4 => {
+                CheckedLiteralValue::Decimal {
+                    coefficient,
+                    scale: 4,
+                } => {
                     assert_eq!(coefficient, Integer::from(-12300_i64));
                 }
-                CheckedLiteralValue::Decimal { coefficient, scale } if scale == 3 => {
+                CheckedLiteralValue::Decimal {
+                    coefficient,
+                    scale: 3,
+                } => {
                     assert_eq!(coefficient, Integer::zero());
                 }
                 _ => {}
