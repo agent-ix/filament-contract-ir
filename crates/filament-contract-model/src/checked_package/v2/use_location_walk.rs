@@ -60,49 +60,19 @@ pub(super) fn push<T, C: Charge>(
 }
 
 #[implements("FR-038-AC-659")]
-pub(super) fn id_cost<C: Charge>(
-    id: &CheckedNodeId,
-    at: CheckedUseLocationLocus,
-    cost: &mut C,
-) -> Result<(), C::Error> {
-    let mut pending = Vec::new();
-    let mut next = Some(id);
-    while let Some(id) = next {
-        cost.work(at, 1)?;
-        cost.work(at, count(id.package.len()))?;
-        for part in &id.path {
-            cost.work(at, 1)?;
-            use crate::checked_package::shared::CheckedNodePathSegment;
-            match part {
-                CheckedNodePathSegment::Name(text) => cost.work(at, count(text.len()))?,
-                CheckedNodePathSegment::Dependency { package, .. } => {
-                    cost.work(at, count(package.len()))?
-                }
-                CheckedNodePathSegment::Node(child) => {
-                    push(&mut pending, child.as_ref(), at, cost)?
-                }
-                CheckedNodePathSegment::Index(_) | CheckedNodePathSegment::Operand(_) => {}
-            }
-        }
-        next = pending.pop();
-    }
-    Ok(())
-}
-
-#[implements("FR-038-AC-659")]
+#[implements("FR-038-AC-663", "FR-038-AC-666", "FR-038-AC-669")]
 pub(super) fn cmp_ids<C: Charge>(
     a: &CheckedNodeId,
     b: &CheckedNodeId,
     at: CheckedUseLocationLocus,
     cost: &mut C,
 ) -> Result<Ordering, C::Error> {
-    cost.work(at, 1)?;
-    if std::ptr::eq(a, b) {
-        return Ok(Ordering::Equal);
-    }
-    id_cost(a, at, cost)?;
-    id_cost(b, at, cost)?;
-    a.cmp_growing(b, &mut |bytes| cost.storage(at, bytes))
+    use crate::checked_package::shared::NodeComparisonEvent;
+    a.cmp_metered(b, &mut |event| match event {
+        NodeComparisonEvent::Work(units) => cost.work(at, u64::try_from(units).unwrap_or(u64::MAX)),
+        NodeComparisonEvent::Store(bytes) => cost.store(at, 1, bytes),
+        NodeComparisonEvent::Reserve(bytes) => cost.storage(at, bytes),
+    })
 }
 
 pub(super) struct Node<'a> {
