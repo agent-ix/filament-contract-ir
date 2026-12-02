@@ -696,6 +696,50 @@ fn projection_exact_and_one_short_preserve_the_original_native_denial() {
     }
 }
 
+#[trace("FR-379-AC-3")]
+#[test]
+fn a_valid_object_reference_receiver_does_not_bind_a_record_invariant() {
+    let (mut wire, _) = fixture();
+    let mut model = selected();
+    model["types"]
+        .as_array_mut()
+        .unwrap()
+        .push(object("Account", &[], &[]));
+    let account = declaration_key("Account", "object_type");
+    let mut owner = wire_node(&account, "model", "object_type", &account, &[], empty());
+    owner["owner"] = json!({"kind":"model","identity":IDENTITY,"node":orders("Account")});
+    let mut types = BTreeMap::new();
+    let reference_type = type_nodes(&Ty::Reference(account), &mut types);
+    let mut parameter = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["semantic_form"] == "parameter")
+        .unwrap()
+        .clone();
+    parameter["node_id"] = node_id("invariant/reference-self");
+    parameter["semantic_type"] = node_id(&reference_type);
+    wire["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .extend(types.into_values());
+    wire["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .extend([owner, parameter]);
+    wire["type_invariant_forms"][0]["self_parameter"] = node_id("invariant/reference-self");
+    settle(&mut wire);
+    index_fixture_node_ids(&mut wire);
+    let evidence = evidence_with_document(&wire, IDENTITY, &model);
+    refusal(
+        &wire,
+        &evidence,
+        CheckedPackageRefusalCode::InvalidModelBinding,
+        Some(CheckedPackageRefusalCause::MalformedDeclaration),
+        "/type_invariant_forms/0/self_parameter",
+    );
+}
+
 #[trace("FR-379-AC-2", "FR-379-AC-3")]
 #[test]
 fn original_contract_and_guard_roles_are_not_effective_invariants() {

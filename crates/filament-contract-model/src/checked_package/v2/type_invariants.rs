@@ -11,8 +11,8 @@ use super::structural::{reference_type_target_ref, typed_aggregate, typed_bindin
 use super::traversal_budget::{self, CheckedTraversalBudget};
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedPackageWireV2,
-    CheckedReferenceTraversalError, CheckedTerm, ModelForm, NativeJoinLocus, NativeJoinLocusSource,
-    PackageReadStage, ScalarTypeForm, ValueForm, WorkMeter,
+    CheckedReferenceTraversalError, CheckedTerm, CompositeTypeForm, ModelForm, NativeJoinLocus,
+    NativeJoinLocusSource, PackageReadStage, ScalarTypeForm, ValueForm, WorkMeter,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -624,6 +624,9 @@ pub(super) fn validate<Body>(
             parameter.semantic_type == row.owner
         } else {
             receiver_pos
+                .filter(|&p| {
+                    kinds[p] == CheckedNodeKind::CompositeType(CompositeTypeForm::Reference)
+                })
                 .and_then(|p| terms.get(p))
                 .and_then(reference_type_target_ref)
                 == Some(&row.owner)
