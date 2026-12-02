@@ -1196,15 +1196,31 @@ impl NominalBody {
     }
 
     /// Visit each flat nominal reference and stop immediately on visitor refusal.
+    #[implements("FR-038-AC-667")]
     pub(super) fn try_visit_reference_targets<'a, E>(
         &'a self,
         visitor: &mut impl FnMut(&'a CheckedNodeId) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.try_visit_reference_targets_charged(&mut |target| match target {
+            Some(target) => visitor(target),
+            None => Ok(()),
+        })
+    }
+
+    /// Inspect each original operand, including foreign operands skipped by
+    /// the local-reference view. `None` admits inspection before reading an
+    /// operand; `Some` visits a local target after that inspection.
+    #[implements("FR-038-AC-667", "FR-038-AC-669")]
+    pub(super) fn try_visit_reference_targets_charged<'a, E>(
+        &'a self,
+        visitor: &mut impl FnMut(Option<&'a CheckedNodeId>) -> Result<(), E>,
     ) -> Result<(), E> {
         match &self.kind {
             NominalBodyKind::Enum { .. } => {}
             NominalBodyKind::Dimension { terms, .. } => {
                 for term in terms {
-                    visitor(&term.dimension_node_id)?;
+                    visitor(None)?;
+                    visitor(Some(&term.dimension_node_id))?;
                 }
             }
             NominalBodyKind::Unit {
@@ -1212,17 +1228,20 @@ impl NominalBody {
                 target_unit_node_id,
                 ..
             } => {
-                visitor(dimension_node_id)?;
+                visitor(None)?;
+                visitor(Some(dimension_node_id))?;
+                visitor(None)?;
                 if let Some(id) = target_unit_node_id {
-                    visitor(id)?;
+                    visitor(Some(id))?;
                 }
             }
             NominalBodyKind::DimensionEquivalence {
                 dimension_node_ids, ..
             } => {
                 for operand in dimension_node_ids {
+                    visitor(None)?;
                     if let CheckedDimensionOperand::Local(id) = operand {
-                        visitor(id)?;
+                        visitor(Some(id))?;
                     }
                 }
             }

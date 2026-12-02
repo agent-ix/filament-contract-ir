@@ -2239,6 +2239,9 @@ impl Encode for CheckedModelCorrespondenceMember {
     }
 }
 
+mod reference_targets;
+pub use reference_targets::{CheckedReferenceTraversalError, CheckedReferenceTraversalErrorCode};
+
 mod literal_read;
 pub use literal_read::{CheckedLiteralReadError, CheckedLiteralReadErrorCode};
 
@@ -2933,157 +2936,13 @@ impl CheckedTerm {
         })
     }
 
+    #[implements("FR-038-AC-667")]
     pub(super) fn visit_selected_edges_charged<'a, E>(
         &'a self,
         at: &'a CheckedNodeId,
-        mut traversal: impl FnMut(SelectedTermTraversal<'a>) -> Result<(), E>,
+        traversal: impl FnMut(SelectedTermTraversal<'a>) -> Result<(), E>,
     ) -> Result<(), E> {
-        enum Pending<'a> {
-            Term(&'a CheckedTerm),
-            Children(std::slice::Iter<'a, CheckedTerm>),
-        }
-
-        traversal(SelectedTermTraversal::StackStorage(2))?;
-        let mut pending = vec![Pending::Term(self)];
-        while !pending.is_empty() {
-            traversal(SelectedTermTraversal::Step)?;
-            let next = pending.pop().expect("nonempty term worklist");
-            let current = match next {
-                Pending::Term(term) => term,
-                Pending::Children(mut children) => {
-                    if let Some(child) = children.next() {
-                        traversal(SelectedTermTraversal::StackStorage(2))?;
-                        pending.push(Pending::Children(children));
-                        pending.push(Pending::Term(child));
-                    }
-                    continue;
-                }
-            };
-            traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Term))?;
-            match current {
-                Self::Literal { type_id, .. } => traversal(SelectedTermTraversal::Visit(
-                    SelectedTermVisit::Edge(SelectedTermEdge::Type, type_id),
-                ))?,
-                Self::Reference { target } => traversal(SelectedTermTraversal::Visit(
-                    SelectedTermVisit::Edge(SelectedTermEdge::Reference, target),
-                ))?,
-                Self::Application {
-                    operation,
-                    result_type,
-                    arguments,
-                    ..
-                } => {
-                    traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                        SelectedTermEdge::Type,
-                        result_type,
-                    )))?;
-                    let Ok(read) = operation.read() else {
-                        traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                            SelectedTermEdge::Unsupported,
-                            at,
-                        )))?;
-                        continue;
-                    };
-                    if let Some(member) = read.member {
-                        let mut member_id = |id| {
-                            traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                                SelectedTermEdge::OperationMember,
-                                id,
-                            )))
-                        };
-                        match member {
-                            CheckedOperationMember::Field { declaration, .. }
-                            | CheckedOperationMember::Position { declaration, .. }
-                            | CheckedOperationMember::Element { declaration }
-                            | CheckedOperationMember::Operation { declaration, .. }
-                            | CheckedOperationMember::TypeArgument { declaration, .. }
-                            | CheckedOperationMember::History { declaration, .. } => {
-                                member_id(declaration)?;
-                            }
-                            CheckedOperationMember::RelationshipEnd {
-                                declaration,
-                                destination_type,
-                                population,
-                                ..
-                            } => {
-                                member_id(declaration)?;
-                                member_id(destination_type)?;
-                                if let Some(population) = population {
-                                    member_id(population)?;
-                                }
-                            }
-                            CheckedOperationMember::Fairness { target, .. } => {
-                                let id = match target {
-                                    CheckedFairnessTarget::Operation { declaration, .. }
-                                    | CheckedFairnessTarget::HybridTransition {
-                                        declaration, ..
-                                    } => declaration,
-                                    CheckedFairnessTarget::ProtocolRoot { node }
-                                    | CheckedFairnessTarget::AttemptNode { node }
-                                    | CheckedFairnessTarget::CompensationTemplate { node } => node,
-                                    CheckedFairnessTarget::ParallelBranch { parallel, .. } => {
-                                        parallel
-                                    }
-                                };
-                                member_id(id)?;
-                            }
-                            CheckedOperationMember::ProfileOperator { .. }
-                            | CheckedOperationMember::StateClause { .. }
-                            | CheckedOperationMember::TemporalInterval { .. } => {}
-                        }
-                    }
-                    traversal(SelectedTermTraversal::StackStorage(1))?;
-                    pending.push(Pending::Children(arguments.iter()));
-                }
-                Self::Aggregate { members, .. } => {
-                    traversal(SelectedTermTraversal::StackStorage(1))?;
-                    pending.push(Pending::Children(members.iter()));
-                }
-                Self::Binding { binder, value, .. } => {
-                    if let Some(binder) = binder {
-                        traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                            SelectedTermEdge::Reference,
-                            binder,
-                        )))?;
-                    }
-                    traversal(SelectedTermTraversal::StackStorage(1))?;
-                    pending.push(Pending::Term(value));
-                }
-                Self::DependencyReference { package, node } => {
-                    traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                        SelectedTermEdge::Dependency(package),
-                        node,
-                    )))?;
-                }
-                Self::ModelCorrespondence { literal_types, .. } => {
-                    for type_id in literal_types {
-                        traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                            SelectedTermEdge::Type,
-                            type_id,
-                        )))?;
-                    }
-                }
-                Self::Frame { .. }
-                | Self::AbstractionRelation { .. }
-                | Self::ImplementationGuarantee { .. }
-                | Self::ComponentComposition { .. }
-                | Self::ExtensionForm { .. }
-                | Self::OperationAnchorBody(_)
-                | Self::Refinement { .. } => traversal(SelectedTermTraversal::Visit(
-                    SelectedTermVisit::Edge(SelectedTermEdge::Unsupported, at),
-                ))?,
-                Self::NominalBody(body) => {
-                    body.try_visit_reference_targets(&mut |id| {
-                        traversal(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                            SelectedTermEdge::Reference,
-                            id,
-                        )))?;
-                        Ok(())
-                    })?;
-                }
-            }
-        }
-        Ok(())
+        reference_targets::selected(self, at, traversal)
     }
 
     /// Return nested reference targets in term order, excluding type IDs and
@@ -3094,55 +2953,12 @@ impl CheckedTerm {
         targets
     }
 
+    #[implements("FR-038-AC-667")]
     pub(super) fn visit_reference_targets<'a>(
         &'a self,
         visitor: &mut impl FnMut(&'a CheckedNodeId),
     ) {
-        match self {
-            Self::Reference { target } => visitor(target),
-            Self::Application { arguments, .. } => {
-                for argument in arguments {
-                    argument.visit_reference_targets(visitor);
-                }
-            }
-            Self::Aggregate { members, .. } => {
-                for member in members {
-                    member.visit_reference_targets(visitor);
-                }
-            }
-            Self::OperationAnchorBody(body) => {
-                for member in &body.members {
-                    member.visit_reference_targets(visitor);
-                }
-            }
-            Self::NominalBody(body) => body.visit_reference_targets(visitor),
-            Self::Binding { binder, value, .. } => {
-                if let Some(binder) = binder {
-                    visitor(binder);
-                }
-                value.visit_reference_targets(visitor);
-            }
-            Self::ExtensionForm { clauses, .. } => {
-                for clause in clauses {
-                    clause.visit_reference_targets(visitor);
-                }
-            }
-            Self::Refinement {
-                objects,
-                steps,
-                histories,
-                ..
-            } => {
-                super::refinement::visit_reference_targets(objects, steps, histories, visitor);
-            }
-            Self::Literal { .. }
-            | Self::DependencyReference { .. }
-            | Self::Frame { .. }
-            | Self::AbstractionRelation { .. }
-            | Self::ModelCorrespondence { .. }
-            | Self::ImplementationGuarantee { .. }
-            | Self::ComponentComposition { .. } => {}
-        }
+        reference_targets::legacy(self, visitor);
     }
 
     /// Substitute an exact node identity in this term's typed fields and
