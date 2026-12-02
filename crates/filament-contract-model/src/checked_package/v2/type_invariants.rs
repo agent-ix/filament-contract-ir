@@ -10,8 +10,8 @@ use super::structural::{reference_type_target_ref, typed_aggregate, typed_bindin
 use super::traversal_budget::{self, CheckedTraversalBudget};
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedPackageWireV2,
-    CheckedTerm, ModelForm, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
-    ScalarTypeForm, ValueForm, WorkMeter,
+    CheckedReferenceTraversalError, CheckedTerm, ModelForm, NativeJoinLocus, NativeJoinLocusSource,
+    PackageReadStage, ScalarTypeForm, ValueForm, WorkMeter,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -463,6 +463,57 @@ fn position<Body, E>(
     Ok(None)
 }
 
+/// Ordinary lexical validation owns local binders. The free level-zero
+/// receiver of this body must be the one this carrier declares.
+#[implements("FR-379-AC-3", "FR-379-AC-4")]
+fn receiver_binding<Body>(
+    wire: &CheckedPackageWireV2<Body>,
+    kinds: &[CheckedNodeKind],
+    terms: &[CheckedTerm],
+    form: &TypeInvariantFormRow,
+    root: usize,
+    meter: &mut WorkMeter,
+    row: usize,
+) -> Result<(), ValidationFailure> {
+    let path = at().index(row).key("self_parameter");
+    let count = wire.semantic_graph.nodes.len();
+    let mut pending = stage_storage::vec(meter, &site(row, path), count)?;
+    let mut seen: Vec<u8> = stage_storage::vec(meter, &site(row, path), count)?;
+    seen.resize(count, 0);
+    pending.push(root);
+    seen[root] = 1;
+    while let Some(current) = pending.pop() {
+        work(meter, row, path, 1)?;
+        let node = &wire.semantic_graph.nodes[current];
+        if kinds[current] == CheckedNodeKind::Value(ValueForm::Parameter) {
+            if let Some((_, "0")) = parameter_binding(&terms[current]) {
+                id_work(&node.node_id, &mut |n| work(meter, row, path, n))?;
+                id_work(&form.self_parameter, &mut |n| work(meter, row, path, n))?;
+                if node.node_id != form.self_parameter {
+                    return Err(malformed(meter, row, path));
+                }
+            }
+        }
+        for dependency in &node.dependencies {
+            let Some(next) = position(wire, dependency, &mut |n| work(meter, row, path, n))? else {
+                continue;
+            };
+            work(meter, row, path, 1)?;
+            if seen[next] == 0
+                && matches!(
+                    kinds[next],
+                    CheckedNodeKind::Value(_) | CheckedNodeKind::Expression(_)
+                )
+            {
+                work(meter, row, path, 1)?;
+                seen[next] = 1;
+                pending.push(next);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[implements("FR-379-AC-1", "FR-379-AC-2", "FR-379-AC-3", "FR-379-AC-4")]
 pub(super) fn validate<Body>(
     wire: &CheckedPackageWireV2<Body>,
@@ -578,6 +629,7 @@ pub(super) fn validate<Body>(
             work(meter, index, row_at.key("body"), n)
         })?
         .ok_or_else(|| missing(meter, index, row_at.key("body")))?;
+        receiver_binding(wire, kinds, terms, row, body_pos, meter, index)?;
         let body_type = position(
             wire,
             &wire.semantic_graph.nodes[body_pos].semantic_type,
@@ -744,26 +796,35 @@ impl CheckedPackageV2 {
     pub fn type_invariant_forms_with_budget<B: CheckedTraversalBudget + ?Sized>(
         &self,
         budget: &mut B,
-    ) -> Result<Option<Vec<BorrowedTypeInvariantForm<'_>>>, B::Error> {
+    ) -> Result<Option<Vec<BorrowedTypeInvariantForm<'_>>>, CheckedReferenceTraversalError<B::Error>>
+    {
         let locus = NativeJoinLocus {
             source: NativeJoinLocusSource::Package,
             form: "type_invariant_forms",
         };
-        traversal_budget::work(budget, 1, locus)?;
+        traversal_budget::work(budget, 1, locus).map_err(CheckedReferenceTraversalError::Budget)?;
         let Some(rows) = self.wire.type_invariant_forms.as_deref() else {
             return Ok(None);
         };
         let bytes = rows
             .len()
-            .saturating_mul(std::mem::size_of::<BorrowedTypeInvariantForm<'_>>());
+            .checked_mul(std::mem::size_of::<BorrowedTypeInvariantForm<'_>>())
+            .ok_or(CheckedReferenceTraversalError::Allocation {
+                requested: usize::MAX,
+            })?;
         traversal_budget::own(
             budget,
             (rows.len() as u128).saturating_mul(3),
             bytes as u128,
             locus,
-        )?;
-        traversal_budget::reserve(budget, bytes, locus)?;
-        let mut borrowed = Vec::with_capacity(rows.len());
+        )
+        .map_err(CheckedReferenceTraversalError::Budget)?;
+        traversal_budget::reserve(budget, bytes, locus)
+            .map_err(CheckedReferenceTraversalError::Budget)?;
+        let mut borrowed = Vec::new();
+        borrowed
+            .try_reserve_exact(rows.len())
+            .map_err(|_| CheckedReferenceTraversalError::Allocation { requested: bytes })?;
         for (index, row) in rows.iter().enumerate() {
             let locus = NativeJoinLocus {
                 source: NativeJoinLocusSource::PackageRead(
@@ -772,7 +833,10 @@ impl CheckedPackageV2 {
                 ),
                 form: "type_invariant_forms",
             };
-            let mut charge = |n: usize| traversal_budget::work(budget, n as u128, locus);
+            let mut charge = |n: usize| {
+                traversal_budget::work(budget, n as u128, locus)
+                    .map_err(CheckedReferenceTraversalError::Budget)
+            };
             charge(1)?;
             let owner_pos =
                 position(&self.wire, &row.owner, &mut charge)?.expect("admitted invariant owner");

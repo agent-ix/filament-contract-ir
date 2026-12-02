@@ -5,8 +5,8 @@
 
 use super::*;
 use filament_contract_model::{
-    CheckedNativeTraversalBudget, CheckedPackageV2BudgetedReadResult, CheckedTraversalBudgetError,
-    NativeJoinBudget,
+    CheckedNativeTraversalBudget, CheckedPackageV2BudgetedReadResult,
+    CheckedReferenceTraversalError, CheckedTraversalBudgetError, NativeJoinBudget,
 };
 use filament_exact::{Cancel, CancelCause};
 
@@ -151,10 +151,17 @@ fn refusal(
 #[test]
 fn original_inherited_invariant_is_lent_without_source_or_a_second_graph() {
     let (wire, evidence) = fixture();
-    let package = admit(&wire, &evidence);
+    let mut ledger = NativeJoinBudget::unlimited();
+    let CheckedPackageV2BudgetedReadResult::Admitted(package) = CheckedPackageV2::read_with_budget(
+        &canonical(&wire),
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+        &mut ledger,
+    ) else {
+        panic!("invariant package admits under the original ledger");
+    };
     drop(evidence);
     let cancel = Cancel::new();
-    let mut ledger = NativeJoinBudget::unlimited();
     let mut budget = CheckedNativeTraversalBudget::new(&mut ledger, &cancel);
     let first = package
         .type_invariant_forms_with_budget(&mut budget)
@@ -189,10 +196,12 @@ fn original_inherited_invariant_is_lent_without_source_or_a_second_graph() {
     cancel.cancel(CancelCause::Requested);
     assert!(matches!(
         package.type_invariant_forms_with_budget(&mut budget),
-        Err(CheckedTraversalBudgetError::Cancelled {
-            cause: CancelCause::Requested,
-            ..
-        })
+        Err(CheckedReferenceTraversalError::Budget(
+            CheckedTraversalBudgetError::Cancelled {
+                cause: CancelCause::Requested,
+                ..
+            }
+        ))
     ));
 }
 
@@ -426,7 +435,12 @@ fn canonical_writer_preserves_optional_rows_without_changing_other_facts() {
             },
             CheckedPackageSidecarsRef {
                 checked_term_data: package.checked_term_data(),
-                ..Default::default()
+                temporal_bindings: None,
+                temporal_clause_names: None,
+                claim_names: None,
+                schedulability_claims: None,
+                operation_effects: None,
+                operation_bodies: None,
             },
             None,
             None,
