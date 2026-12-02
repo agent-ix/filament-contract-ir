@@ -25,6 +25,18 @@ fn id(label: &str) -> CheckedNodeId {
 fn reference(label: &str) -> CheckedTerm {
     CheckedTerm::reference(id(label))
 }
+fn map_reference_pair() -> CheckedTerm {
+    // MapValue carries ordered key/value pairs in the existing aggregate grammar.
+    CheckedTerm::decode_admitted(&json!({
+        "term":"aggregate","members":[{
+            "term":"aggregate","members":[
+                {"term":"reference","target":id("map-key")},
+                {"term":"reference","target":id("map-value")}
+            ]
+        }]
+    }))
+    .expect("typed map pair carrier")
+}
 fn locus() -> NativeJoinLocus {
     NativeJoinLocus {
         source: NativeJoinLocusSource::Package,
@@ -238,6 +250,7 @@ fn all_forms() -> CheckedTerm {
             supplies: vec![],
             environment: vec![],
         },
+        map_reference_pair(),
         reference("repeated"),
         reference("repeated"),
     ])
@@ -342,6 +355,8 @@ fn funded_reference_targets_preserve_all_closed_specialized_orders_and_exclusion
         "protocol-argument",
         "history-initial",
         "history-update",
+        "map-key",
+        "map-value",
         "repeated",
         "repeated",
     ]
@@ -358,7 +373,7 @@ fn funded_reference_targets_preserve_all_closed_specialized_orders_and_exclusion
     let CheckedTerm::Reference { target } = &members[members.len() - 2] else {
         unreachable!()
     };
-    assert!(std::ptr::eq(actual[19], target));
+    assert!(std::ptr::eq(actual[21], target));
 }
 
 #[trace("FR-038-AC-667", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
@@ -366,6 +381,7 @@ fn funded_reference_targets_preserve_all_closed_specialized_orders_and_exclusion
 fn funded_reference_targets_use_exact_remaining_original_bounds_and_paid_callback_prefixes() {
     let term = CheckedTerm::aggregate(vec![
         reference("first"),
+        map_reference_pair(),
         CheckedTerm::aggregate(vec![reference("second"), reference("first")]),
     ]);
     let preconsumed = [7, 11, 13];
