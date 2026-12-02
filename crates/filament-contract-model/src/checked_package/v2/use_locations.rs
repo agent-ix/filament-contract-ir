@@ -19,7 +19,6 @@ use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedSourceMapEntry, CheckedSourceRegion};
 use ix_trace_rs::{implements, string_edge};
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
 
 pub(super) const MAX_SAFE: u64 = 9_007_199_254_740_991;
 
@@ -239,6 +238,7 @@ fn intake_beyond_safe_ordinal(text: &str) -> bool {
 /// Apply the independent captured delta after prepaying all inspection/copy work.
 #[implements("FR-038-AC-657")]
 #[implements("FR-038-AC-659")]
+#[implements("FR-358-AC-12")]
 pub(super) fn delta<C: Charge>(
     path: &mut Vec<CheckedKeyOrdinal>,
     location: &CheckedUseLocation,
@@ -271,9 +271,7 @@ pub(super) fn delta<C: Charge>(
         let capacity = path.capacity().saturating_mul(2).max(4).max(required);
         cost.storage(
             at,
-            capacity
-                .saturating_sub(path.capacity())
-                .saturating_mul(std::mem::size_of::<CheckedKeyOrdinal>()),
+            capacity.saturating_mul(std::mem::size_of::<CheckedKeyOrdinal>()),
         )?;
         path.reserve_exact(capacity - path.len());
     }
@@ -295,8 +293,66 @@ fn supported(kind: CheckedNodeKind) -> bool {
 struct State {
     path: Vec<CheckedKeyOrdinal>,
     visits: u64,
-    counts: BTreeMap<(usize, u64), u64>,
     missing: bool,
+}
+
+/// Original row identities resolved once through the admitted graph index.
+/// Unknown coordinates remain absent until the original semantic check.
+#[derive(Clone, Copy)]
+struct ResolvedRow {
+    owner: Option<usize>,
+    application: Option<usize>,
+}
+
+type CountKey = (Option<usize>, u64, Slot, Option<usize>, u64);
+
+impl ResolvedRow {
+    #[implements("FR-038-AC-657", "FR-038-AC-663")]
+    fn count_key(self, row: &CheckedUseSemanticLocation) -> CountKey {
+        (
+            self.owner,
+            row.root.occurrence,
+            row.root.slot,
+            self.application,
+            row.occurrence.ordinal,
+        )
+    }
+}
+
+/// Group supplied row indices privately, retaining expected ordinals at their
+/// original indices. Canonical row order is still checked by validation;
+/// this scalar order neither selects roots nor repairs an invalid array.
+#[implements("FR-038-AC-657", "FR-038-AC-659", "FR-038-AC-663")]
+fn expected_ordinals<C: Charge>(
+    rows: &[CheckedUseSemanticLocation],
+    resolved: &[ResolvedRow],
+    cost: &mut C,
+) -> Result<Vec<u64>, C::Error> {
+    let order = walk::sort_indices(rows.len(), cost, |a, b, cost| {
+        cost.work(Locus::Root, 6)?;
+        Ok(resolved[a]
+            .count_key(&rows[a])
+            .cmp(&resolved[b].count_key(&rows[b]))
+            .then(a.cmp(&b)))
+    })?;
+    cost.storage(
+        Locus::Root,
+        rows.len().saturating_mul(std::mem::size_of::<u64>()),
+    )?;
+    cost.work(Locus::Root, walk::count(rows.len()))?;
+    let mut expected = vec![0; rows.len()];
+    let mut previous = None;
+    let mut first = 0;
+    for (sorted, original) in order.into_iter().enumerate() {
+        cost.work(Locus::Row(original), 7)?;
+        let key = resolved[original].count_key(&rows[original]);
+        if previous != Some(key) {
+            first = sorted;
+            previous = Some(key);
+        }
+        expected[original] = walk::count(sorted - first);
+    }
+    Ok(expected)
 }
 
 #[implements("FR-038-AC-657")]
@@ -530,13 +586,26 @@ pub(super) fn validate<Body>(
     )?;
     cost.work(Locus::Root, walk::count(roots.len()))?;
     let mut covered = vec![false; roots.len()];
+    let mut resolved = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        cost.work(Locus::Row(index), 1)?;
+        let owner = graph.find(&row.root.declaration, &mut cost)?;
+        let application = graph.find(&row.application, &mut cost)?;
+        walk::push(
+            &mut resolved,
+            ResolvedRow { owner, application },
+            Locus::Row(index),
+            &mut cost,
+        )?;
+    }
+    let expected = expected_ordinals(rows, &resolved, &mut cost)?;
     let mut active: Option<(usize, State)> = None;
     let mut missing = false;
     let mut previous: Option<(usize, u64)> = None;
     for (row_index, row) in rows.iter().enumerate() {
         let at = array().index(row_index);
         cost.work(Locus::Row(row_index), 1)?;
-        let owner = graph.find(&row.root.declaration, &mut cost)?;
+        let owner = resolved[row_index].owner;
         let valid_owner = owner.is_some_and(|owner| supported(graph.nodes[owner].kind))
             && graph.local(&row.root.declaration, Locus::Row(row_index), &mut cost)?;
         let owner = match owner {
@@ -592,7 +661,8 @@ pub(super) fn validate<Body>(
             }
         }
         previous = Some((root_index, row.visit));
-        let Some(application) = graph.find(&row.application, &mut cost)? else {
+        cost.work(Locus::Row(row_index), 1)?;
+        let Some(application) = resolved[row_index].application else {
             return Err(invalid(cost.meter, row_index, at.key("application")));
         };
         let node = &graph.nodes[application];
@@ -640,7 +710,6 @@ pub(super) fn validate<Body>(
                 State {
                     path: Vec::new(),
                     visits: 0,
-                    counts: BTreeMap::new(),
                     missing: false,
                 },
             ));
@@ -669,30 +738,16 @@ pub(super) fn validate<Body>(
         if reached != application {
             return Err(invalid(cost.meter, row_index, at.key("application")));
         }
-        let key = (application, row.occurrence.ordinal);
-        cost.work(
-            Locus::Row(row_index),
-            walk::count(state.counts.len().checked_ilog2().unwrap_or(0) as usize).saturating_add(1),
-        )?;
-        let expected = state.counts.get(&key).copied().unwrap_or(0);
-        if row.term_ordinal != expected {
+        cost.work(Locus::Row(row_index), 1)?;
+        if row.term_ordinal != expected[row_index] {
             return Err(invalid(cost.meter, row_index, at.key("term_ordinal")));
         }
-        if expected == 0 {
-            cost.storage(
-                Locus::Row(row_index),
-                std::mem::size_of::<((usize, u64), u64)>()
-                    .saturating_mul(32)
-                    .saturating_add(1024),
-            )?;
-        }
-        state.counts.insert(key, expected + 1);
         if !delta(&mut state.path, &row.location, row_index, &mut cost)? {
             return Err(invalid(cost.meter, row_index, at.key("location").key("up")));
         }
     }
     // Missing coverage is reported only after all supplied rows pass. Only
-    // one root's active walk, counters and current path are retained at once.
+    // one root's active walk and current path are retained at once.
     if let Some((index, state)) = active {
         covered[index] = true;
         missing |= state.missing;
@@ -737,4 +792,223 @@ pub(super) fn validate<Body>(
     Ok(Retained {
         roots: order.into_iter().map(|at| retained[at]).collect(),
     })
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    use serde_json::json;
+
+    #[derive(Debug)]
+    struct Original;
+    static ORIGINAL: Original = Original;
+
+    struct Paid {
+        work: u128,
+        storage: u128,
+        work_limit: u128,
+        storage_limit: u128,
+        denied: bool,
+    }
+    impl Paid {
+        fn unlimited() -> Self {
+            Self {
+                work: 0,
+                storage: 0,
+                work_limit: u128::MAX,
+                storage_limit: u128::MAX,
+                denied: false,
+            }
+        }
+    }
+    impl Charge for Paid {
+        type Error = &'static Original;
+        fn work(&mut self, _: Locus, amount: u64) -> Result<(), Self::Error> {
+            if self.denied || u128::from(amount) > self.work_limit - self.work {
+                self.denied = true;
+                return Err(&ORIGINAL);
+            }
+            self.work += u128::from(amount);
+            Ok(())
+        }
+        fn storage(&mut self, _: Locus, bytes: usize) -> Result<(), Self::Error> {
+            if self.denied || bytes as u128 > self.storage_limit - self.storage {
+                self.denied = true;
+                return Err(&ORIGINAL);
+            }
+            self.storage += bytes as u128;
+            Ok(())
+        }
+    }
+
+    fn row(
+        root_occurrence: u64,
+        slot: Slot,
+        occurrence: u64,
+        visit: u64,
+    ) -> CheckedUseSemanticLocation {
+        let id = json!({"package":"count-test","path":["declared"],"ordinal":0});
+        serde_json::from_value(json!({
+            "root":{"declaration":id,"occurrence":root_occurrence,"slot":slot},
+            "visit":visit,"application":id,"occurrence":{"role":"expression","ordinal":occurrence},
+            "term_ordinal":0,"region":{"source":{"authority":"test","identity":"source"},"start":0,"end":1},
+            "location":{"up":0,"down":[]},
+        })).unwrap()
+    }
+
+    #[trace("FR-038-AC-657", "FR-038-AC-659", "FR-038-AC-663")]
+    #[test]
+    fn count_groups_preserve_original_visits_and_reset_for_exact_root_slot_and_occurrence() {
+        let cases = [
+            (Some(0), 1, Slot::Formula, Some(5), 4),
+            (Some(0), 1, Slot::Formula, Some(7), 4),
+            (Some(0), 1, Slot::Formula, Some(5), 4),
+            (Some(0), 1, Slot::Formula, Some(5), 7),
+            (Some(0), 1, Slot::Formula, Some(5), 4),
+            (Some(0), 1, Slot::ActivationGuard, Some(5), 4),
+            (Some(0), 2, Slot::Formula, Some(5), 4),
+            (Some(1), 1, Slot::Formula, Some(5), 4),
+            (Some(1), 1, Slot::Formula, Some(5), 4),
+        ];
+        let rows: Vec<_> = cases
+            .iter()
+            .enumerate()
+            .map(|(index, (_, root, slot, _, occurrence))| {
+                row(*root, *slot, *occurrence, index as u64)
+            })
+            .collect();
+        let resolved: Vec<_> = cases
+            .iter()
+            .map(|&(owner, _, _, application, _)| ResolvedRow { owner, application })
+            .collect();
+        let mut cost = Paid::unlimited();
+        assert_eq!(
+            expected_ordinals(&rows, &resolved, &mut cost).unwrap(),
+            [0, 0, 1, 0, 2, 0, 0, 0, 1]
+        );
+    }
+
+    #[trace("FR-038-AC-657", "FR-038-AC-659", "FR-038-AC-663")]
+    #[test]
+    fn count_setup_keeps_unknown_coordinates_as_metadata_and_returns_original_budget_denials() {
+        let rows = [row(0, Slot::Formula, 0, 0), row(0, Slot::Formula, 0, 1)];
+        let resolved = [ResolvedRow {
+            owner: None,
+            application: None,
+        }; 2];
+        let mut measured = Paid::unlimited();
+        let expected = expected_ordinals(&rows, &resolved, &mut measured).unwrap();
+        assert_eq!(
+            expected,
+            [0, 1],
+            "unknown IDs stay metadata until the original validation point"
+        );
+        let mut exact = Paid {
+            work_limit: measured.work,
+            storage_limit: measured.storage,
+            ..Paid::unlimited()
+        };
+        assert_eq!(
+            expected_ordinals(&rows, &resolved, &mut exact).unwrap(),
+            expected
+        );
+        for storage in [false, true] {
+            let mut short = Paid {
+                work_limit: if storage {
+                    measured.work
+                } else {
+                    measured.work - 1
+                },
+                storage_limit: if storage {
+                    measured.storage - 1
+                } else {
+                    measured.storage
+                },
+                ..Paid::unlimited()
+            };
+            let error = expected_ordinals(&rows, &resolved, &mut short).unwrap_err();
+            assert!(std::ptr::eq(error, &ORIGINAL));
+            let paid = (short.work, short.storage);
+            assert!(short.work <= short.work_limit && short.storage <= short.storage_limit);
+            assert!(std::ptr::eq(
+                expected_ordinals(&rows, &resolved, &mut short).unwrap_err(),
+                &ORIGINAL
+            ));
+            assert_eq!(
+                (short.work, short.storage),
+                paid,
+                "a failed setup never refunds or resets payment"
+            );
+        }
+    }
+
+    #[trace("FR-038-AC-657", "FR-038-AC-659", "FR-038-AC-663")]
+    #[test]
+    fn count_setup_pays_real_scalar_vector_requests_without_opaque_map_layout_fees() {
+        let rows: Vec<_> = (0..17)
+            .map(|visit| row(0, Slot::Formula, 0, visit))
+            .collect();
+        let resolved = vec![
+            ResolvedRow {
+                owner: Some(3),
+                application: Some(5)
+            };
+            rows.len()
+        ];
+        let mut cost = Paid::unlimited();
+        let mut result = None;
+        let allocated = allocation_counter::measure(|| {
+            result = Some(expected_ordinals(&rows, &resolved, &mut cost).unwrap());
+        });
+        assert_eq!(result.unwrap(), (0..17).collect::<Vec<_>>());
+        assert_eq!(cost.storage, allocated.bytes_total as u128);
+        assert_eq!(
+            cost.storage,
+            (rows.len() * (2 * std::mem::size_of::<usize>() + std::mem::size_of::<u64>())) as u128,
+            "two original scalar sort buffers and one row-aligned ordinal buffer"
+        );
+    }
+
+    #[trace("FR-038-AC-659", "FR-358-AC-12")]
+    #[test]
+    fn delta_growth_pays_full_original_blocks_and_stops_before_unpaid_reallocation() {
+        let first = CheckedUseLocation {
+            up: 0,
+            down: (1..=4).map(CheckedKeyOrdinal::Safe).collect(),
+        };
+        let second = CheckedUseLocation {
+            up: 0,
+            down: (5..=9).map(CheckedKeyOrdinal::Safe).collect(),
+        };
+        let mut path = Vec::new();
+        let mut paid = Paid::unlimited();
+        let allocated = allocation_counter::measure(|| {
+            assert!(delta(&mut path, &first, 0, &mut paid).unwrap());
+            assert!(delta(&mut path, &second, 1, &mut paid).unwrap());
+        });
+        assert_eq!(
+            path,
+            (1..=9).map(CheckedKeyOrdinal::Safe).collect::<Vec<_>>()
+        );
+        let full_blocks = ((4 + 9) * std::mem::size_of::<CheckedKeyOrdinal>()) as u128;
+        assert_eq!(paid.storage, full_blocks);
+        assert_eq!(paid.storage, allocated.bytes_total as u128);
+        let mut short = Paid {
+            storage_limit: full_blocks - 1,
+            ..Paid::unlimited()
+        };
+        let mut prefix = Vec::new();
+        assert!(delta(&mut prefix, &first, 0, &mut short).unwrap());
+        let error = delta(&mut prefix, &second, 1, &mut short).unwrap_err();
+        assert!(std::ptr::eq(error, &ORIGINAL));
+        assert_eq!(
+            prefix, first.down,
+            "denied growth cannot publish the unpaid suffix"
+        );
+        assert_eq!(
+            short.storage,
+            (4 * std::mem::size_of::<CheckedKeyOrdinal>()) as u128
+        );
+    }
 }
