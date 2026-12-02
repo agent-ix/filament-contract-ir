@@ -1469,7 +1469,7 @@ mod rank_tests {
             path: vec![Segment::Name("holder".into()), Segment::Node(Arc::clone(&leaf))],
             ordinal: 0,
         });
-        let keys = vec![leaf, Arc::clone(&holder)];
+        let keys = [leaf, Arc::clone(&holder)];
         let table = filament_exact::NodeRankTable::build(
             keys.iter().map(|key| &**key),
             keys.len(),
@@ -1491,10 +1491,11 @@ mod rank_tests {
         };
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut meter = WorkMeter::over(&mut budget);
-            meter.at_node(3, "dependency_order");
-            let rank = meter.probe_rank(&table, &probe);
-            drop(meter);
+            let rank = {
+                let mut meter = WorkMeter::over(&mut budget);
+                meter.at_node(3, "dependency_order");
+                meter.probe_rank(&table, &probe)
+            };
             (rank, budget)
         };
         let (rank, measured) = run(u64::MAX);
@@ -1516,9 +1517,7 @@ mod rank_tests {
         // A member is ranked by its storage and requests nothing.
         let (rank, member) = {
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(0);
-            let mut meter = WorkMeter::over(&mut budget);
-            let rank = meter.probe_rank(&table, &holder);
-            drop(meter);
+            let rank = WorkMeter::over(&mut budget).probe_rank(&table, &holder);
             (rank, budget)
         };
         assert_eq!(rank.ok(), Some(table.rank_index(&holder)));
