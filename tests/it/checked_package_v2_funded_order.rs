@@ -288,3 +288,102 @@ fn empty_order_and_original_native_cancel_do_not_publish_partial_indexes() {
     assert_eq!(original.consumed().work, 0);
     assert_eq!(original.consumed().storage, 0);
 }
+
+#[test]
+#[trace("FR-038-AC-666", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
+fn empty_rank_query_observes_post_construction_cancel_and_original_paid_prefix() {
+    let cancel = Cancel::new();
+    let mut native = NativeJoinBudget::new(100, 100);
+    let mut original = CheckedNativeTraversalBudget::new(&mut native, &cancel);
+    let query = flat("unknown", Segment::Index(0));
+    let result: Result<(), _> =
+        with_checked_node_order(&[], &mut original, at(), |index, budget| {
+            assert!(index.rank_of(&query, budget, at())?.is_none());
+            let before = budget.consumed();
+            cancel.cancel(CancelCause::Requested);
+            let error = index.rank_of(&query, budget, at()).unwrap_err();
+            assert!(matches!(
+                &error,
+                CheckedNodeComparisonError::Budget(
+                    filament_contract_model::CheckedTraversalBudgetError::Cancelled {
+                        cause: CancelCause::Requested,
+                        paid,
+                        locus,
+                    }
+                ) if *paid == before && *locus == at()
+            ));
+            assert_eq!(budget.consumed(), before);
+            Err(error)
+        });
+    assert!(matches!(
+        result,
+        Err(CheckedNodeComparisonError::Budget(
+            filament_contract_model::CheckedTraversalBudgetError::Cancelled {
+                cause: CancelCause::Requested,
+                ..
+            }
+        ))
+    ));
+}
+
+#[test]
+#[trace("FR-038-AC-666", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
+fn empty_rank_query_charges_exhaustion_and_retains_an_earlier_original_denial() {
+    use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinChargeKind};
+
+    for prior_denial in [false, true] {
+        let cancel = Cancel::new();
+        let mut native = NativeJoinBudget::new(100, 100);
+        let mut original = CheckedNativeTraversalBudget::new(&mut native, &cancel);
+        let query = flat("unknown", Segment::Index(0));
+        let result: Result<(), _> = with_checked_node_order(
+            &[],
+            &mut original,
+            at(),
+            |index, budget| {
+                let remaining = 100 - budget.consumed().work;
+                budget
+                    .charge(CheckedTraversalCharge::Work {
+                        units: u128::from(remaining),
+                        locus: at(),
+                    })
+                    .unwrap();
+                let paid = budget.consumed();
+                let earlier = prior_denial.then(|| {
+                    budget
+                        .charge(CheckedTraversalCharge::Work {
+                            units: 3,
+                            locus: at(),
+                        })
+                        .unwrap_err()
+                });
+                let error = index.rank_of(&query, budget, at()).unwrap_err();
+                let CheckedNodeComparisonError::Budget(original_error) = &error else {
+                    panic!("the original native denial must survive");
+                };
+                if let Some(earlier) = earlier {
+                    assert_eq!(*original_error, earlier);
+                }
+                assert!(matches!(
+                    original_error,
+                    CheckedTraversalBudgetError::Exhausted {
+                        denied,
+                        bound: 100,
+                        paid: prefix,
+                        locus,
+                    } if denied.kind == NativeJoinChargeKind::Work
+                        && denied.amount == if prior_denial { 3 } else { 1 }
+                        && *prefix == paid && *locus == at()
+                ));
+                assert_eq!(budget.consumed(), paid);
+                let again = index.rank_of(&query, budget, at()).unwrap_err();
+                assert!(
+                    matches!(again, CheckedNodeComparisonError::Budget(cause) if cause == *original_error)
+                );
+                assert_eq!(budget.consumed(), paid);
+                Err(error)
+            },
+        );
+        assert!(matches!(result, Err(CheckedNodeComparisonError::Budget(_))));
+    }
+}

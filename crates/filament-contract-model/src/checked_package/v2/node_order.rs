@@ -49,6 +49,7 @@ impl<'order> CheckedNodeOrderIndex<'_, 'order> {
         budget: &mut B,
         locus: NativeJoinLocus,
     ) -> Result<Option<CheckedNodeOrderRank<'order>>, CheckedNodeComparisonError<B::Error>> {
+        traversal_budget::work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
         let (mut low, mut high) = (0, self.order.len());
         while low < high {
             traversal_budget::work(budget, 2, locus).map_err(CheckedNodeComparisonError::Budget)?;
@@ -70,14 +71,17 @@ struct Sorting<'a, B: CheckedTraversalBudget + ?Sized> {
 }
 impl<B: CheckedTraversalBudget + ?Sized> super::use_location_walk::Charge for Sorting<'_, B> {
     type Error = CheckedNodeComparisonError<B::Error>;
+    #[implements("FR-038-AC-666", "FR-038-AC-669")]
     fn work(&mut self, _: CheckedUseLocationLocus, amount: u64) -> Result<(), Self::Error> {
         traversal_budget::work(self.budget, u128::from(amount), self.locus)
             .map_err(CheckedNodeComparisonError::Budget)
     }
+    #[implements("FR-038-AC-666", "FR-038-AC-669")]
     fn storage(&mut self, _: CheckedUseLocationLocus, bytes: usize) -> Result<(), Self::Error> {
         traversal_budget::reserve(self.budget, bytes, self.locus)
             .map_err(CheckedNodeComparisonError::Budget)
     }
+    #[implements("FR-038-AC-666", "FR-038-AC-669")]
     fn store(
         &mut self,
         _: CheckedUseLocationLocus,
@@ -87,6 +91,7 @@ impl<B: CheckedTraversalBudget + ?Sized> super::use_location_walk::Charge for So
         traversal_budget::own(self.budget, entries as u128, bytes as u128, self.locus)
             .map_err(CheckedNodeComparisonError::Budget)
     }
+    #[implements("FR-038-AC-666", "FR-038-AC-669")]
     fn clear(&mut self, _: CheckedUseLocationLocus, entries: usize) -> Result<(), Self::Error> {
         traversal_budget::work(self.budget, entries as u128, self.locus)
             .map_err(CheckedNodeComparisonError::Budget)
