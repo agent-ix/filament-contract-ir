@@ -903,7 +903,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-038-AC-597", "FR-038-AC-663", "FR-038-AC-669")]
+    #[trace("FR-038-AC-663", "FR-038-AC-669")]
     fn natural_sort_preserves_stable_order_for_runs_mixed_reverse_and_duplicates() {
         for keys in [
             vec![],
@@ -953,10 +953,10 @@ mod tests {
         assert_eq!(result, Err("original cancellation"));
         assert_eq!(cost.stores, 0);
 
-        // Two funded run comparisons precede the first merge move. Deny
-        // that move and retain the caller's error before any store occurs.
+        // The caller can pay the initial inspection but not the comparator's
+        // next event. Keep that paid prefix and original denial before store.
         let mut cost = SortCharge {
-            limit: 4,
+            limit: 1,
             ..SortCharge::default()
         };
         let result = sort_prepared_values(
@@ -969,7 +969,7 @@ mod tests {
             },
         );
         assert_eq!(result, Err("original work denial"));
-        assert_eq!(cost.work, 4);
+        assert_eq!(cost.work, 1);
         assert_eq!(cost.stores, 0);
     }
 
