@@ -321,6 +321,7 @@ fn ledger_document() -> Value {
     let operation = |name: &str, params: Vec<Value>, returns: &str| {
         json!({
             "identity": iri(LEDGER, &format!("Ledger/{name}")),
+            "name": name,
             "params": params,
             "returns": slot(returns, ONE),
         })
