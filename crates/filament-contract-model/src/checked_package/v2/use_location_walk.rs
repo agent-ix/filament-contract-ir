@@ -895,6 +895,248 @@ mod tests {
     use super::*;
     use ix_trace_rs::trace;
 
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum ComparisonEvent {
+        Work(u64),
+        Reserve(usize),
+        Store(usize, usize),
+    }
+
+    struct ComparisonCharge {
+        paid: u64,
+        limit: u64,
+        events: Vec<(CheckedUseLocationLocus, ComparisonEvent)>,
+        denied: Option<(CheckedUseLocationLocus, ComparisonEvent)>,
+        deny_reserve: bool,
+        deny_store: bool,
+    }
+    impl ComparisonCharge {
+        fn new(limit: u64) -> Self {
+            Self {
+                paid: 7,
+                limit,
+                events: Vec::new(),
+                denied: None,
+                deny_reserve: false,
+                deny_store: false,
+            }
+        }
+        fn event(
+            &mut self,
+            at: CheckedUseLocationLocus,
+            event: ComparisonEvent,
+        ) -> Result<(), &'static str> {
+            let work = match event {
+                ComparisonEvent::Work(units) => units,
+                _ => 0,
+            };
+            if work > self.limit - self.paid
+                || (self.deny_reserve && matches!(event, ComparisonEvent::Reserve(_)))
+                || (self.deny_store && matches!(event, ComparisonEvent::Store(_, _)))
+            {
+                self.denied.get_or_insert((at, event));
+                return Err("original comparison denial");
+            }
+            self.paid += work;
+            self.events.push((at, event));
+            Ok(())
+        }
+    }
+    impl Charge for ComparisonCharge {
+        type Error = &'static str;
+        fn work(&mut self, at: CheckedUseLocationLocus, units: u64) -> Result<(), Self::Error> {
+            self.event(at, ComparisonEvent::Work(units))
+        }
+        fn storage(
+            &mut self,
+            at: CheckedUseLocationLocus,
+            bytes: usize,
+        ) -> Result<(), Self::Error> {
+            self.event(at, ComparisonEvent::Reserve(bytes))
+        }
+        fn store(
+            &mut self,
+            at: CheckedUseLocationLocus,
+            entries: usize,
+            bytes: usize,
+        ) -> Result<(), Self::Error> {
+            self.event(at, ComparisonEvent::Store(entries, bytes))
+        }
+    }
+
+    fn comparison_key(path: Vec<super::super::CheckedNodePathSegment>) -> CheckedNodeId {
+        CheckedNodeId {
+            package: "p".into(),
+            path,
+            ordinal: 0,
+        }
+    }
+
+    fn comparison_chain(depth: usize) -> CheckedNodeId {
+        use super::super::CheckedNodePathSegment as Segment;
+        let mut id = comparison_key(vec![Segment::Name("leaf".into())]);
+        for _ in 0..depth {
+            id = comparison_key(vec![Segment::Node(std::sync::Arc::new(id))]);
+        }
+        id
+    }
+
+    #[test]
+    #[trace("FR-038-AC-659", "FR-038-AC-663", "FR-038-AC-666", "FR-038-AC-669")]
+    fn consuming_comparison_stops_at_the_native_deciding_prefix() {
+        use super::super::CheckedNodePathSegment as Segment;
+        let at = CheckedUseLocationLocus::Node(19);
+        let shallow = [
+            comparison_key(vec![Segment::Name("a".into())]),
+            comparison_key(vec![Segment::Name("z".into())]),
+        ];
+        let nested = comparison_chain(128);
+        let deep = shallow.clone().map(|mut key| {
+            key.path
+                .push(Segment::Node(std::sync::Arc::new(nested.clone())));
+            key
+        });
+        let mut first = ComparisonCharge::new(u64::MAX);
+        let mut second = ComparisonCharge::new(u64::MAX);
+        assert_eq!(
+            cmp_ids(&shallow[0], &shallow[1], at, &mut first),
+            Ok(Ordering::Less)
+        );
+        assert_eq!(
+            cmp_ids(&deep[0], &deep[1], at, &mut second),
+            Ok(Ordering::Less)
+        );
+        assert_eq!(
+            first.events, second.events,
+            "unvisited tails cause no work or allocation"
+        );
+        assert_eq!(first.paid, second.paid);
+        assert!(first
+            .events
+            .iter()
+            .all(|(locus, event)| *locus == at && matches!(event, ComparisonEvent::Work(_))));
+    }
+
+    #[test]
+    #[trace("FR-038-AC-659", "FR-038-AC-663", "FR-038-AC-666")]
+    fn consuming_comparison_keeps_native_mixed_segment_order_and_value_equality() {
+        use super::super::CheckedNodePathSegment as Segment;
+        let keys = [
+            comparison_key(vec![Segment::Name("z".into())]),
+            comparison_key(vec![Segment::Index(3)]),
+            comparison_key(vec![Segment::Operand(1)]),
+            comparison_key(vec![Segment::Dependency {
+                package: "dep".into(),
+                node: 2,
+            }]),
+            comparison_key(vec![Segment::Node(std::sync::Arc::new(comparison_chain(
+                8,
+            )))]),
+        ];
+        for (left, a) in keys.iter().enumerate() {
+            for (right, b) in keys.iter().enumerate() {
+                assert_eq!(
+                    cmp_ids(
+                        a,
+                        b,
+                        CheckedUseLocationLocus::Root,
+                        &mut ComparisonCharge::new(u64::MAX)
+                    ),
+                    Ok(left.cmp(&right))
+                );
+            }
+        }
+        assert_eq!(
+            cmp_ids(
+                &comparison_chain(32),
+                &comparison_chain(32),
+                CheckedUseLocationLocus::Root,
+                &mut ComparisonCharge::new(u64::MAX)
+            ),
+            Ok(Ordering::Equal)
+        );
+    }
+
+    #[test]
+    #[trace("FR-038-AC-659", "FR-038-AC-663", "FR-038-AC-669")]
+    fn consuming_comparison_exact_short_and_growth_denials_keep_original_prefix() {
+        let left = comparison_chain(12);
+        let right = comparison_chain(12);
+        let at = CheckedUseLocationLocus::Node(19);
+        let mut measured = ComparisonCharge::new(u64::MAX);
+        assert_eq!(
+            cmp_ids(&left, &right, at, &mut measured),
+            Ok(Ordering::Equal)
+        );
+        let mut exact = ComparisonCharge::new(measured.paid);
+        assert_eq!(cmp_ids(&left, &right, at, &mut exact), Ok(Ordering::Equal));
+        assert_eq!(exact.events, measured.events);
+        let mut short = ComparisonCharge::new(measured.paid - 1);
+        assert_eq!(
+            cmp_ids(&left, &right, at, &mut short),
+            Err("original comparison denial")
+        );
+        assert_eq!(short.events, measured.events[..short.events.len()]);
+        let (locus, ComparisonEvent::Work(amount)) = short.denied.unwrap() else {
+            panic!("one-short must retain its first work denial");
+        };
+        assert_eq!(locus, at);
+        assert_eq!(short.paid + amount, measured.paid);
+        for store in [false, true] {
+            let mut denied = ComparisonCharge::new(u64::MAX);
+            denied.deny_reserve = !store;
+            denied.deny_store = store;
+            assert_eq!(
+                cmp_ids(&left, &right, at, &mut denied),
+                Err("original comparison denial")
+            );
+            assert_eq!(denied.events, measured.events[..denied.events.len()]);
+            let first = denied.denied.unwrap();
+            assert_eq!(first, measured.events[denied.events.len()]);
+            assert_eq!(first.0, at);
+        }
+
+        use super::super::{
+            NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocusSource, PackageReadStage,
+        };
+        for limit in [measured.paid, measured.paid - 1] {
+            let mut budget = NativeJoinBudget::new(limit, 31).with_read_storage_limit(1 << 20);
+            assert!(budget.charge(NativeJoinChargeKind::Work, 7));
+            let result = {
+                let mut meter = WorkMeter::over(&mut budget);
+                let mut admission = super::super::use_locations::Admission { meter: &mut meter };
+                cmp_ids(&left, &right, at, &mut admission)
+            };
+            assert_eq!(budget.work_limit(), limit);
+            assert_eq!(budget.storage_limit(), 31);
+            assert_eq!(budget.consumed().storage, 0);
+            if limit == measured.paid {
+                assert_eq!(result.unwrap(), Ordering::Equal);
+                assert_eq!(budget.consumed().work, measured.paid);
+                assert_eq!(budget.first_unpaid(), None);
+            } else {
+                let crate::checked_package::common::ValidationFailure::Budget(stop) =
+                    result.unwrap_err()
+                else {
+                    panic!("the original native work denial must propagate");
+                };
+                assert_eq!(stop.resource, super::super::PackageReadResource::Work);
+                assert_eq!(stop.amount, u128::from(amount));
+                assert_eq!(stop.path.unwrap().as_str(), "/semantic_graph/nodes/19");
+                assert_eq!(budget.consumed().work, short.paid);
+                let unpaid = budget.first_unpaid().unwrap();
+                assert_eq!(unpaid.kind, NativeJoinChargeKind::Work);
+                assert_eq!(unpaid.amount, u128::from(amount));
+                let unpaid_at = budget.first_unpaid_locus().unwrap();
+                assert_eq!(
+                    unpaid_at.source,
+                    NativeJoinLocusSource::PackageRead(PackageReadStage::CheckedTermData, 0)
+                );
+                assert_eq!(unpaid_at.form, "checked_term_data");
+            }
+        }
+    }
+
     #[derive(Default)]
     struct SortCharge {
         work: u64,
