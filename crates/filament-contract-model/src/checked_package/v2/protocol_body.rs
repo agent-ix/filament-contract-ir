@@ -6752,7 +6752,7 @@ fn protocol_over_reaches_object_type(
 }
 
 /// References to a protocol member are ineligible in a state clause.
-#[implements("FR-038-AC-285", "FR-038-AC-511", "FR-358-AC-13")]
+#[implements("FR-038-AC-436", "FR-038-AC-511", "FR-358-AC-13")]
 fn references_protocol_member(
     body: &CheckedTerm,
     kinds: &[CheckedNodeKind],
@@ -7250,13 +7250,7 @@ mod tests {
     use ix_trace_rs::trace;
     use serde_json::json;
 
-    #[trace(
-        "FR-038-AC-285",
-        "FR-038-AC-504",
-        "FR-038-AC-511",
-        "FR-358-AC-12",
-        "FR-358-AC-13"
-    )]
+    #[trace("FR-038-AC-504", "FR-038-AC-511", "FR-358-AC-12", "FR-358-AC-13")]
     #[test]
     fn legacy_protocol_reference_callers_pay_every_worklist_growth_before_allocation() {
         let keys: Vec<CheckedNodeId> = ['a', 'b', 'c']
