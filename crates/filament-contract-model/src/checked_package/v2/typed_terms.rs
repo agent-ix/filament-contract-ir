@@ -2239,63 +2239,15 @@ impl Encode for CheckedModelCorrespondenceMember {
     }
 }
 
-fn rational_parts(value: &CheckedJson) -> Option<(Integer, Integer)> {
-    let text = value.as_str()?;
-    let (numerator, denominator) = text.split_once('/').unwrap_or((text, "1"));
-    Some((numerator.parse().ok()?, denominator.parse().ok()?))
-}
+mod literal_read;
+pub use literal_read::{CheckedLiteralReadError, CheckedLiteralReadErrorCode};
 
+#[implements("FR-038-AC-668")]
 pub(super) fn literal_value(
     kind: LiteralKind,
     value: &CheckedJson,
 ) -> Option<CheckedLiteralValue<'_>> {
-    Some(match kind {
-        LiteralKind::Boolean => CheckedLiteralValue::Boolean(value.as_bool()?),
-        LiteralKind::Integer => {
-            let text = value.as_str().or_else(|| value.number_text())?;
-            CheckedLiteralValue::Integer(text.parse().ok()?)
-        }
-        LiteralKind::Rational | LiteralKind::Quantity => {
-            let (numerator, denominator) = rational_parts(value)?;
-            CheckedLiteralValue::Rational {
-                numerator,
-                denominator,
-            }
-        }
-        LiteralKind::Decimal => {
-            let text = value.as_str()?;
-            let (whole, fractional) = text.split_once('.').unwrap_or((text, ""));
-            let scale = fractional.len();
-            let digits = format!("{whole}{fractional}");
-            let negative = digits.starts_with('-');
-            let magnitude = digits.trim_start_matches('-').trim_start_matches('0');
-            let canonical = if magnitude.is_empty() {
-                "0".to_owned()
-            } else if negative {
-                format!("-{magnitude}")
-            } else {
-                magnitude.to_owned()
-            };
-            CheckedLiteralValue::Decimal {
-                coefficient: canonical.parse().ok()?,
-                scale,
-            }
-        }
-        LiteralKind::Float32Bits => {
-            CheckedLiteralValue::Float32Bits(u32::from_str_radix(value.as_str()?, 16).ok()?)
-        }
-        LiteralKind::Float64Bits => {
-            CheckedLiteralValue::Float64Bits(u64::from_str_radix(value.as_str()?, 16).ok()?)
-        }
-        LiteralKind::Text => CheckedLiteralValue::Text(value.as_str()?),
-        LiteralKind::String => CheckedLiteralValue::String(value.as_str()?),
-        LiteralKind::Uuid => CheckedLiteralValue::Uuid(value.as_str()?),
-        LiteralKind::Timestamp => CheckedLiteralValue::Timestamp(value.as_str()?.parse().ok()?),
-        LiteralKind::Enum => CheckedLiteralValue::Enum(value.as_str()?),
-        LiteralKind::None if value.is_null() => CheckedLiteralValue::None,
-        LiteralKind::None => return None,
-        LiteralKind::Reference => CheckedLiteralValue::Reference(value.as_str()?),
-    })
+    literal_read::unmetered_value(kind, value)
 }
 
 /// A body term in an admitted checked-package V2 node.
