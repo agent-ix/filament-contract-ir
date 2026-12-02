@@ -3,7 +3,7 @@
 
 //! Original dependency-selection fixture, shared without copying its recipe.
 
-use super::checked_package::{refresh_temporal_bindings, v2_all_families};
+use super::checked_package::{rebuild_use_locations, refresh_temporal_bindings, v2_all_families};
 use serde_json::{json, Value};
 
 pub fn dependency_selection_package(name: &str) -> Value {
@@ -37,5 +37,6 @@ pub fn dependency_selection_package(name: &str) -> Value {
     rename_package(&mut package, name);
     package["name"] = json!(name);
     refresh_temporal_bindings(&mut package);
+    rebuild_use_locations(&mut package);
     package
 }

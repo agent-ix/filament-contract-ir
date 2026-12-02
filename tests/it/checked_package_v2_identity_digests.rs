@@ -65,6 +65,7 @@ fn local_package() -> Value {
         .cloned()
         .collect::<Vec<_>>());
     crate::support::checked_package::refresh_temporal_bindings(&mut package);
+    crate::support::checked_package::rebuild_use_locations(&mut package);
     package
 }
 
@@ -250,6 +251,7 @@ fn package_with_independent_requests() -> Value {
     reference_map["node_id"] = package["semantic_graph"]["nodes"][2]["node_id"].clone();
     package["source_map"] = json!([original, integer_map, reference_map]);
     crate::support::checked_package::refresh_temporal_bindings(&mut package);
+    crate::support::checked_package::rebuild_use_locations(&mut package);
     package
 }
 

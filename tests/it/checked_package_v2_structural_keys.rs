@@ -31,6 +31,7 @@ fn local_package() -> Value {
         .cloned()
         .collect::<Vec<_>>());
     crate::support::checked_package::refresh_temporal_bindings(&mut package);
+    crate::support::checked_package::rebuild_use_locations(&mut package);
     package
 }
 
