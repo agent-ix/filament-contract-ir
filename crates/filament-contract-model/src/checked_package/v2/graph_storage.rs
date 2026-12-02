@@ -385,14 +385,35 @@ impl<'b> WorkMeter<'b> {
         }
     }
 
-    /// The order of two node ids. A comparison nested past the inline stack
-    /// asks for its spill here, so the block is charged before it is made.
+    /// The original node order, admitting every actual comparison step and
+    /// continuation reservation through this same read meter before use.
+    #[implements("FR-038-AC-663", "FR-038-AC-669")]
     pub(super) fn compare_ids(
         &mut self,
         left: &CheckedNodeId,
         right: &CheckedNodeId,
     ) -> Result<Ordering, ValidationFailure> {
-        left.cmp_growing(right, &mut |bytes| self.reserve(bytes))
+        use crate::checked_package::shared::NodeComparisonEvent;
+        let at = self.site.unwrap_or(ReadSite {
+            index: 0,
+            form: "graph",
+            value: SiteValue::Package,
+        });
+        let site = super::stage_storage::Site::new(
+            PackageReadStage::Graph,
+            at.index,
+            at.form,
+            at.path().unwrap_or_else(Path::root),
+        );
+        left.cmp_metered(right, &mut |event| match event {
+            NodeComparisonEvent::Work(units) => {
+                super::stage_storage::work(self, &site, u64::try_from(units).unwrap_or(u64::MAX))
+            }
+            NodeComparisonEvent::Reserve(bytes) => self.reserve(bytes),
+            // Strict read owns its separate allocator-byte counter. It never
+            // converts frame ownership into native logical storage.
+            NodeComparisonEvent::Store(_) => Ok(()),
+        })
     }
 
     /// Where `id` belongs in `items`, sorted by `CheckedNodeId::cmp`: `Ok`

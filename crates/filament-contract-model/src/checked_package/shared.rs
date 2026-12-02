@@ -1648,7 +1648,19 @@ impl<'a> CheckedNodeIdOrder<'a> {
                                         Ordering::Equal => {}
                                         order => return Ok(order),
                                     }
+                                    paid(NodeComparisonEvent::Work(1))?;
+                                    if frames.capacity() == 0 {
+                                        paid(NodeComparisonEvent::Store(std::mem::size_of::<
+                                            Vec<NodeIdComparisonFrame<'_>>,
+                                        >(
+                                        )))?;
+                                    }
+                                    paid(NodeComparisonEvent::Store(std::mem::size_of::<
+                                        NodeIdComparisonFrame<'_>,
+                                    >(
+                                    )))?;
                                     if frames.len() == frames.capacity() {
+                                        paid(NodeComparisonEvent::Work(frames.len() as u128))?;
                                         let target = frames.capacity().saturating_mul(2).max(4);
                                         let bytes = target.saturating_mul(std::mem::size_of::<
                                             NodeIdComparisonFrame<'_>,
@@ -1668,11 +1680,6 @@ impl<'a> CheckedNodeIdOrder<'a> {
                                             frames.reserve_exact(target - frames.len());
                                         }
                                     }
-                                    paid(NodeComparisonEvent::Work(1))?;
-                                    paid(NodeComparisonEvent::Store(std::mem::size_of::<
-                                        NodeIdComparisonFrame<'_>,
-                                    >(
-                                    )))?;
                                     frames.push(NodeIdComparisonFrame {
                                         left,
                                         right,
@@ -1732,11 +1739,35 @@ impl CheckedNodeId {
         projections: (NodeComparisonProjection<'a>, NodeComparisonProjection<'a>),
         charge: &mut dyn FnMut(NodeComparisonEvent) -> Result<(), E>,
     ) -> Result<std::cmp::Ordering, NodeComparisonFailure<E>> {
-        charge(NodeComparisonEvent::Store(std::mem::size_of::<
-            Vec<NodeIdComparisonFrame<'_>>,
-        >()))
-        .map_err(NodeComparisonFailure::Caller)?;
         CheckedNodeIdOrder::with_capacity(0).compare_using(self, other, charge, true, projections)
+    }
+}
+
+impl CheckedNodeId {
+    /// Existing strict-reader allocation policy with complete comparison work
+    /// events. Native caller-funded APIs use the fallible allocation entry.
+    #[implements("FR-038-AC-663", "FR-038-AC-669")]
+    pub(crate) fn cmp_metered<E>(
+        &self,
+        other: &Self,
+        charge: &mut dyn FnMut(NodeComparisonEvent) -> Result<(), E>,
+    ) -> Result<std::cmp::Ordering, E> {
+        match CheckedNodeIdOrder::with_capacity(0).compare_using(
+            self,
+            other,
+            charge,
+            false,
+            (
+                NodeComparisonProjection::Direct,
+                NodeComparisonProjection::Direct,
+            ),
+        ) {
+            Ok(order) => Ok(order),
+            Err(NodeComparisonFailure::Caller(error)) => Err(error),
+            Err(NodeComparisonFailure::Allocation { .. }) => {
+                unreachable!("the existing reader reserve policy is infallible")
+            }
+        }
     }
 }
 
