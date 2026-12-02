@@ -208,3 +208,201 @@ pub(super) fn reserve<B: CheckedTraversalBudget + ?Sized>(
 ) -> Result<(), B::Error> {
     budget.charge(CheckedTraversalCharge::AllocationReservation { bytes, locus })
 }
+
+/// Stable original-order comparison failure category.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckedNodeComparisonErrorCode {
+    /// Original caller denial or cancellation.
+    Budget,
+    /// Physical continuation storage could not be allocated after admission.
+    Allocation,
+}
+
+/// Preserve original caller failure separately from a physical reserve failure.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum CheckedNodeComparisonError<E> {
+    /// The original caller error, unchanged.
+    #[error("node comparison caller admission failed")]
+    Budget(E),
+    /// The original continuation owner could not reserve its admitted block.
+    #[error("node comparison allocation of {requested} bytes failed")]
+    Allocation {
+        /// Original whole-block reservation request, not retained bytes.
+        requested: usize,
+        /// Original allocator failure.
+        source: std::collections::TryReserveError,
+    },
+}
+impl<E> CheckedNodeComparisonError<E> {
+    /// Stable category independent of diagnostic text.
+    pub const fn code(&self) -> CheckedNodeComparisonErrorCode {
+        match self {
+            Self::Budget(_) => CheckedNodeComparisonErrorCode::Budget,
+            Self::Allocation { .. } => CheckedNodeComparisonErrorCode::Allocation,
+        }
+    }
+}
+
+/// Original native ID order through its single owned comparison machine.
+#[implements("FR-038-AC-666", "FR-038-AC-669")]
+pub(super) fn compare_ids<B: CheckedTraversalBudget + ?Sized>(
+    left: &super::CheckedNodeId,
+    right: &super::CheckedNodeId,
+    budget: &mut B,
+    locus: NativeJoinLocus,
+) -> Result<std::cmp::Ordering, CheckedNodeComparisonError<B::Error>> {
+    use crate::checked_package::shared::{NodeComparisonEvent, NodeComparisonFailure};
+    left.cmp_charged(right, &mut |event| match event {
+        NodeComparisonEvent::Work(units) => work(budget, units, locus),
+        NodeComparisonEvent::Store(bytes) => own(budget, 1, bytes as u128, locus),
+        NodeComparisonEvent::Reserve(bytes) => reserve(budget, bytes, locus),
+    })
+    .map_err(|error| match error {
+        NodeComparisonFailure::Caller(error) => CheckedNodeComparisonError::Budget(error),
+        NodeComparisonFailure::Allocation { requested, source } => {
+            CheckedNodeComparisonError::Allocation { requested, source }
+        }
+    })
+}
+
+fn comparison_failure<E>(
+    error: crate::checked_package::shared::NodeComparisonFailure<E>,
+) -> CheckedNodeComparisonError<E> {
+    use crate::checked_package::shared::NodeComparisonFailure;
+    match error {
+        NodeComparisonFailure::Caller(error) => CheckedNodeComparisonError::Budget(error),
+        NodeComparisonFailure::Allocation { requested, source } => {
+            CheckedNodeComparisonError::Allocation { requested, source }
+        }
+    }
+}
+
+#[implements("FR-038-AC-666", "FR-038-AC-669")]
+fn compare_projected<B: CheckedTraversalBudget + ?Sized>(
+    left: &super::CheckedNodeId,
+    right: &super::CheckedNodeId,
+    projections: (
+        crate::checked_package::shared::NodeComparisonProjection<'_>,
+        crate::checked_package::shared::NodeComparisonProjection<'_>,
+    ),
+    budget: &mut B,
+    locus: NativeJoinLocus,
+) -> Result<std::cmp::Ordering, CheckedNodeComparisonError<B::Error>> {
+    use crate::checked_package::shared::NodeComparisonEvent;
+    left.cmp_projected_charged(right, projections, &mut |event| match event {
+        NodeComparisonEvent::Work(units) => work(budget, units, locus),
+        NodeComparisonEvent::Store(bytes) => own(budget, 1, bytes as u128, locus),
+        NodeComparisonEvent::Reserve(bytes) => reserve(budget, bytes, locus),
+    })
+    .map_err(comparison_failure)
+}
+
+/// Same retained-index, foreign-coordinate and unique wire-slot lookup rules
+/// as `position_of`, with no lazy whole-sidecar allocation. Canonical queries
+/// use the already-paid immutable index. A wire-slot query can use an existing
+/// slot index; otherwise each inspected candidate is paid by the caller.
+#[implements("FR-038-AC-666", "FR-038-AC-669", "FR-038-AC-670")]
+pub(super) fn node_position<B: CheckedTraversalBudget + ?Sized>(
+    package: &super::CheckedPackageV2,
+    id: &super::CheckedNodeId,
+    budget: &mut B,
+    locus: NativeJoinLocus,
+) -> Result<Option<usize>, CheckedNodeComparisonError<B::Error>> {
+    use super::CheckedNodePathSegment;
+    use crate::checked_package::shared::NodeComparisonProjection as Projection;
+    let mut slots = false;
+    let mut foreign = false;
+    for segment in &id.path {
+        work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
+        match segment {
+            CheckedNodePathSegment::Operand(_) => slots = true,
+            CheckedNodePathSegment::Dependency { package: name, .. } => {
+                work(
+                    budget,
+                    name.len() as u128 + package.name().len() as u128,
+                    locus,
+                )
+                .map_err(CheckedNodeComparisonError::Budget)?;
+                foreign = true;
+            }
+            _ => {}
+        }
+    }
+    let graph = &package.wire.semantic_graph;
+    if slots {
+        let mut compare = |position: usize| {
+            work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
+            compare_projected(
+                &graph.nodes[position].node_id,
+                id,
+                (
+                    Projection::Slots(&graph.operand_rows[position]),
+                    Projection::Direct,
+                ),
+                budget,
+                locus,
+            )
+        };
+        if let Some(view) = package.slot_view.get() {
+            let (mut low, mut high) = (0, view.positions.len());
+            while low < high {
+                let mid = low + (high - low) / 2;
+                if compare(view.positions[mid])?.is_lt() {
+                    low = mid + 1;
+                } else {
+                    high = mid;
+                }
+            }
+            let Some(&found) = view.positions.get(low) else {
+                return Ok(None);
+            };
+            if !compare(found)?.is_eq() {
+                return Ok(None);
+            }
+            return match view.positions.get(low + 1) {
+                Some(&next) if compare(next)?.is_eq() => Ok(None),
+                _ => Ok(Some(found)),
+            };
+        }
+        let mut found = None;
+        for position in 0..graph.nodes.len() {
+            if compare(position)?.is_eq() {
+                if found.is_some() {
+                    return Ok(None);
+                }
+                found = Some(position);
+            }
+        }
+        return Ok(found);
+    }
+    if foreign {
+        for segment in &id.path {
+            work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
+            if let CheckedNodePathSegment::Dependency { package: name, .. } = segment {
+                work(
+                    budget,
+                    name.len() as u128 + package.name().len() as u128,
+                    locus,
+                )
+                .map_err(CheckedNodeComparisonError::Budget)?;
+                if name.as_ref() != package.name() {
+                    return Ok(None);
+                }
+            }
+        }
+        return package.node_index.find_using(|position| {
+            work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
+            compare_projected(
+                &graph.nodes[position].node_id,
+                id,
+                (Projection::Direct, Projection::Foreign(package.name())),
+                budget,
+                locus,
+            )
+        });
+    }
+    package.node_index.find_using(|position| {
+        work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
+        compare_ids(&graph.nodes[position].node_id, id, budget, locus)
+    })
+}

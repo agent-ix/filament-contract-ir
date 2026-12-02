@@ -221,14 +221,11 @@ fn direct_and_inherited_operations_retain_complete_producer_rows() {
         if !redefine {
             document["types"][1]["operations"] = json!([]);
         }
-        let mut package = family_package(&document, context);
-        let before = canonical(&package);
-        crate::support::checked_package::rebuild_use_locations(&mut package);
-        assert_eq!(
-            canonical(&package),
-            before,
-            "explicit modern metadata preserves the actual wire"
-        );
+        let package = family_package(&document, context);
+        // The fixture's canonical writer adds its current consuming-use
+        // associations after settling operand rows. Compare the complete
+        // sidecar actually supplied to the reader, including those rows.
+        let wire: Value = serde_json::from_slice(&canonical(&package)).unwrap();
         let evidence = evidence_with_document(&package, IDENTITY, &document);
         let result = read(&package, &evidence);
         let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
@@ -237,7 +234,7 @@ fn direct_and_inherited_operations_retain_complete_producer_rows() {
         let actual = admitted.checked_term_data().unwrap();
         assert_eq!(
             serde_json::to_value(actual).unwrap(),
-            package["checked_term_data"]
+            wire["checked_term_data"]
         );
         assert_eq!(actual.dispatch_tables[0].candidates.len(), 2);
     }

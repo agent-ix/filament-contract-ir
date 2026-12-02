@@ -96,7 +96,11 @@ pub(in crate::checked_package) mod read_charge;
 pub use operation_catalog::{CatalogReadError, initialize_operation_catalog};
 mod body_location_read;
 mod traversal_budget;
-pub use traversal_budget::{CheckedTraversalBudget, CheckedTraversalCharge, CheckedTraversalFootprint, CheckedNativeTraversalBudget, CheckedTraversalBudgetError, CheckedTraversalBudgetErrorCode};
+pub use traversal_budget::{
+    CheckedNativeTraversalBudget, CheckedNodeComparisonError, CheckedNodeComparisonErrorCode,
+    CheckedTraversalBudget, CheckedTraversalBudgetError, CheckedTraversalBudgetErrorCode,
+    CheckedTraversalCharge, CheckedTraversalFootprint,
+};
 mod body_locations;
 mod use_location_read;
 mod use_location_walk;
