@@ -3,10 +3,10 @@
 //! strict read").
 
 use super::*;
+use crate::checked_package::v2::PackageReadStage;
 use crate::checked_package::v2::native_join_budget::{
     NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
 };
-use crate::checked_package::v2::PackageReadStage;
 
 /// The position of the selected model whose read these tests charge.
 const POSITION: usize = 3;
@@ -158,11 +158,13 @@ fn population_keys_are_paid_before_both_retained_copies_are_allocated() {
     }]);
     let model = read(&selected).expect("selected population reads");
     assert!(model.populations.contains(POPULATION));
-    assert!(model
-        .population_members
-        .get(POPULATION)
-        .expect("retained population members")
-        .contains(WIDGET));
+    assert!(
+        model
+            .population_members
+            .get(POPULATION)
+            .expect("retained population members")
+            .contains(WIDGET)
+    );
 
     let unlimited = run(&selected, u64::MAX);
     assert!(unlimited.admitted);

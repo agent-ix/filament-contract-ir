@@ -75,11 +75,13 @@ fn selected_artifact_ids_admit_hyphens_and_reject_other_punctuation() {
         .expect("hyphenated artifact ids admit");
     assert!(model.object_types.get(OBJECT).is_some());
     assert!(model.populations.contains(POPULATION));
-    assert!(model
-        .population_members
-        .get(POPULATION)
-        .expect("population members")
-        .contains(OBJECT));
+    assert!(
+        model
+            .population_members
+            .get(POPULATION)
+            .expect("population members")
+            .contains(OBJECT)
+    );
 
     input["populations"][0]["identity"] = json!("ix://acme/orders/widgets.second");
     assert_eq!(refusal(input).refusal, ModelRefusal::malformed());
@@ -621,11 +623,13 @@ fn tc_048_intake_group_origin_requires_every_valid_equal_candidate() {
             .retain(|construct| construct["kind"]["name"] == json!("entity"));
         doc
     };
-    assert!(selected(missing_origins(1), u64::MAX)
-        .0
-        .expect("genuine control admits")
-        .object_types
-        .contains_key(WIDGET));
+    assert!(
+        selected(missing_origins(1), u64::MAX)
+            .0
+            .expect("genuine control admits")
+            .object_types
+            .contains_key(WIDGET)
+    );
     let two = missing_origins(2);
     let three = missing_origins(3);
     for doc in [&two, &three] {
@@ -846,10 +850,11 @@ fn tc_048_intake_metadata_work_and_original_first_refusal_are_exact() {
     admitted_node["origin"] = source("valid.md");
     let admitted_document = document(vec![admitted_node]);
     let (read, used) = selected(admitted_document.clone(), u64::MAX);
-    assert!(read
-        .expect("actual success")
-        .object_types
-        .contains_key(WIDGET));
+    assert!(
+        read.expect("actual success")
+            .object_types
+            .contains_key(WIDGET)
+    );
     assert!(selected(admitted_document.clone(), used).0.is_ok());
     assert_work_limit(selected(admitted_document, used - 1).0, used - 1, used);
     let mut good = field(WIDGET, "good", "ix://filament/native/Integer");

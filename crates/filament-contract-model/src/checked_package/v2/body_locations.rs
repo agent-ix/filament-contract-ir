@@ -82,12 +82,16 @@ pub(super) fn is_term(kind: CheckedNodeKind, term: &CheckedTerm) -> bool {
 /// Whether the body walk follows a reference to this node kind.
 #[implements("FR-322-AC-539")]
 #[implements("FR-038-AC-658")]
+#[implements("FR-322-AC-659")]
 pub(super) fn is_walk_node(kind: CheckedNodeKind) -> bool {
     matches!(
         kind,
         CheckedNodeKind::Expression(_)
             | CheckedNodeKind::Value(
-                ValueForm::RecordValue | ValueForm::TupleValue | ValueForm::OptionValue,
+                ValueForm::RecordValue
+                    | ValueForm::TupleValue
+                    | ValueForm::OptionValue
+                    | ValueForm::MapValue,
             )
     )
 }
@@ -852,11 +856,13 @@ mod tests {
             } else {
                 (0, vec![key(0)])
             };
-            assert!(step(&mut path, up, &down, |amount| {
-                charged += amount;
-                Ok(())
-            })
-            .expect("no meter"));
+            assert!(
+                step(&mut path, up, &down, |amount| {
+                    charged += amount;
+                    Ok(())
+                })
+                .expect("no meter")
+            );
             assert_eq!(path.len(), k);
         }
         assert_eq!(charged, 0);
@@ -867,11 +873,13 @@ mod tests {
             } else {
                 (1, vec![key(1), key(0)])
             };
-            assert!(step(&mut path, up, &down, |amount| {
-                charged += amount;
-                Ok(())
-            })
-            .expect("no meter"));
+            assert!(
+                step(&mut path, up, &down, |amount| {
+                    charged += amount;
+                    Ok(())
+                })
+                .expect("no meter")
+            );
             // `k` ones then a zero.
             assert_eq!(path.len(), k + 1);
             assert_eq!(path.last(), Some(&key(0)));

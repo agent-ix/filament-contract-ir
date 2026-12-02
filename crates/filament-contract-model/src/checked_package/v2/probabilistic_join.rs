@@ -13,8 +13,8 @@ use unicode_normalization::{is_nfc, is_nfd, is_nfkc, is_nfkd};
 
 use super::model_fields::RetainedModels;
 use super::model_members::{
-    member_name, DeclarationForm, DomainModel, FieldBearingTypeDecl, MemberType, NativeTypeRef,
-    OperationDecl, SelectedTypeRef, TypedSlot,
+    DeclarationForm, DomainModel, FieldBearingTypeDecl, MemberType, NativeTypeRef, OperationDecl,
+    SelectedTypeRef, TypedSlot, member_name,
 };
 use super::native_join_budget::PackageReadStage;
 use super::operation_effects::own_operation;
@@ -446,7 +446,7 @@ pub(super) trait ExactParse {
 
     /// `text` as an exact integer, `None` when it is not the canonical spelling.
     fn exact_integer(&mut self, text: &str)
-        -> Result<Option<filament_exact::Integer>, Self::Error>;
+    -> Result<Option<filament_exact::Integer>, Self::Error>;
 
     /// `text` as a canonical reduced rational: its numerator and denominator.
     fn canonical_rational(
@@ -1399,7 +1399,7 @@ pub(super) fn validate(
                     position,
                     node_at(position),
                     Cause::ConflictingDefinition,
-                ))
+                ));
             }
             Err(at) => seen.insert(at, key),
         }

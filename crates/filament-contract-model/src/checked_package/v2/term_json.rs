@@ -23,7 +23,7 @@ use crate::checked_package::common::{
     ReferenceMember, ReferenceSite, Step, TermField, TermTag, Trail, ValidationFailure,
 };
 use crate::checked_package::shared::{CheckedNodeId, CheckedPackageRefusalCode};
-use filament_walk::{walk_reserved, Children, Denied, Reservation, Walk};
+use filament_walk::{Children, Denied, Reservation, Walk, walk_reserved};
 use ix_trace_rs::implements;
 use quire_canonical::{Node, NodeRef};
 use std::cell::RefCell;
@@ -556,12 +556,12 @@ impl ReadStorage for Storage<'_, '_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checked_package::common::{validate_term, with_unmetered_ids, TermGrammar};
+    use crate::checked_package::common::{TermGrammar, validate_term, with_unmetered_ids};
+    use crate::checked_package::v2::PackageReadStage;
     use crate::checked_package::v2::checked_json::CheckedJson;
     use crate::checked_package::v2::native_join_budget::NativeJoinBudget;
-    use crate::checked_package::v2::PackageReadStage;
     use ix_trace_rs::trace;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     fn id(name: &str) -> Value {
         json!({"package": "test", "path": [name, {"operand": 1}], "ordinal": 0})

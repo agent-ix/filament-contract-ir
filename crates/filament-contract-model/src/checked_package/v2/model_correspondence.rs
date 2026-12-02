@@ -5,14 +5,14 @@
 //! checked before the reader retains its typed body.
 
 use super::super::terms::TermSource;
-use super::read_charge::{charge_node_id_clone, ReadStorage, Site};
+use super::read_charge::{ReadStorage, Site, charge_node_id_clone};
 use super::term_view::NodeIdRead;
 use super::{BodyTerm, CheckedNodeId, CheckedPackageRefusalCode};
 use crate::checked_package::common::{
     Ids, ReferenceMember, ReferenceSite, ReferenceVisitor, Trail, ValidationFailure,
 };
 use ix_trace_rs::implements;
-use quire_canonical::{to_vec, Limits};
+use quire_canonical::{Limits, to_vec};
 
 fn node_ref_encoded_bound(id: &CheckedNodeId) -> u128 {
     let mut bytes = 128_u128.saturating_add((id.package.len() as u128).saturating_mul(6));

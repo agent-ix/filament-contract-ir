@@ -96,10 +96,10 @@ mod map_types;
 mod option_types;
 mod view;
 pub(super) use charged::{
-    arc_bytes, arc_str_bytes, checked_member_type_bytes, field_decl_bytes, node_id_bytes,
-    relationship_decl_bytes, SortedMap, SortedSet,
+    SortedMap, SortedSet, arc_bytes, arc_str_bytes, checked_member_type_bytes, field_decl_bytes,
+    node_id_bytes, relationship_decl_bytes,
 };
-use intake_origin::{retained_origin, IntakeDeclarationOrigin, OriginView};
+use intake_origin::{IntakeDeclarationOrigin, OriginView, retained_origin};
 use view::{List, View};
 
 /// Puts `name` into the sorted `seen`; `false` when it was already there.
@@ -4184,7 +4184,12 @@ fn rational_value_type(
     let bounds = if read == 0 {
         None
     } else {
-        let [numerator_min, numerator_max, denominator_min, denominator_max] = numbers;
+        let [
+            numerator_min,
+            numerator_max,
+            denominator_min,
+            denominator_max,
+        ] = numbers;
         let bounds = RationalBounds {
             numerator_min,
             numerator_max,
@@ -6898,14 +6903,14 @@ pub(super) mod tests;
 
 #[cfg(test)]
 mod structural_member_type_tests {
-    use super::{declaration_id, CollectionKind, DeclarationForm, IntegerBounds, MemberType};
+    use super::{CollectionKind, DeclarationForm, IntegerBounds, MemberType, declaration_id};
     use serde_json::json;
 
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn member_type_identity_allocates_only_reserved_storage() {
         use super::{Budget, RationalBounds, TextBounds};
-        use crate::checked_package::v2::{native_join_budget::NativeJoinBudget, WorkMeter};
+        use crate::checked_package::v2::{WorkMeter, native_join_budget::NativeJoinBudget};
         let target = declaration_id("model", DeclarationForm::ObjectType, "Thing");
         let bounds = RationalBounds {
             numerator_min: i128::MIN,
@@ -7082,8 +7087,8 @@ mod structural_member_type_tests {
     #[test]
     fn selected_rational_bounds_preserve_canonical_signed_64_values() {
         use super::{
-            document::admit_document, Budget, CheckedPackageRefusalCause, ModelRefusal,
-            RationalValueError, SelectionFailure, UnitRefs, ValueBounds, View, WorkMeter,
+            Budget, CheckedPackageRefusalCause, ModelRefusal, RationalValueError, SelectionFailure,
+            UnitRefs, ValueBounds, View, WorkMeter, document::admit_document,
         };
 
         let selected = |lower: serde_json::Value, upper: serde_json::Value| {
@@ -7260,7 +7265,7 @@ mod model_work_position_tests {
 
 #[cfg(test)]
 mod declaration_id_rows {
-    use super::{declaration_id, DeclarationForm};
+    use super::{DeclarationForm, declaration_id};
     use crate::checked_package::shared::CheckedNodePathSegment;
     use ix_trace_rs::trace;
 

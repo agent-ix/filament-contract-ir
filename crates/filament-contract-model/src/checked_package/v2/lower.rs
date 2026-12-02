@@ -988,6 +988,7 @@ fn requires_bound(kind: CheckedNodeKind) -> bool {
             ValueForm::Literal
             | ValueForm::EnumValue
             | ValueForm::CollectionValue
+            | ValueForm::MapValue
             | ValueForm::RecordValue
             | ValueForm::TupleValue
             | ValueForm::UnionValue

@@ -564,11 +564,11 @@ mod tests {
     use super::*;
     use crate::checked_package::v2::test_support::{id, node_id, private_wire};
     use crate::checked_package::v2::{
-        retained_node_index, retained_source_index, CheckedNodeTag, CheckedPackageWireV2,
-        RetainedModels,
+        CheckedNodeTag, CheckedPackageWireV2, RetainedModels, retained_node_index,
+        retained_source_index,
     };
     use ix_trace_rs::trace;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     fn fixture(with_anchor: bool) -> CheckedPackageV2 {
         let empty = || json!({"term": "aggregate", "members": []});
@@ -715,11 +715,13 @@ mod tests {
             temporal_profile: None,
         };
         let selected = SelectedOperationMembers::from_stage_rows(&package, [], 0).unwrap();
-        assert!(package
-            .callable_table(&selected, 100)
-            .expect("declaration only")
-            .rows()
-            .is_empty());
+        assert!(
+            package
+                .callable_table(&selected, 100)
+                .expect("declaration only")
+                .rows()
+                .is_empty()
+        );
         drop(selected);
         std::sync::Arc::make_mut(&mut package.wire)
             .semantic_graph

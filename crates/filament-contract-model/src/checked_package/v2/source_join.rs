@@ -9,18 +9,18 @@
 
 use filament_exact::Integer;
 
+use super::SelectedSourceEnumRow;
 use super::model_members::{IntegerBounds, RationalBounds};
 use super::native_join_budget::{
     NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
 };
 use super::probabilistic_join::{
-    bound, bounded_not_member, members, target, text, Bounded, ExactParse, NotMember,
+    Bounded, ExactParse, NotMember, bound, bounded_not_member, members, target, text,
 };
 use super::source_object::{
-    is_source_declared_object_type, SelectedSourceObjectError, SelectedSourceObjectErrorCode,
-    SelectedSourceObjectMember, SelectedSourceObjectRow, SelectedSourceObjects,
+    SelectedSourceObjectError, SelectedSourceObjectErrorCode, SelectedSourceObjectMember,
+    SelectedSourceObjectRow, SelectedSourceObjects, is_source_declared_object_type,
 };
-use super::SelectedSourceEnumRow;
 use super::{
     BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedPackageV2, CheckedTerm, LiteralKind,
     ProbabilisticForm, ScalarTypeForm, ValueForm,

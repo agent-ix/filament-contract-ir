@@ -31,7 +31,7 @@ use filament_contract_model::{
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
     CheckedPackageV2ReadResult, JsonPointer,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 
@@ -1705,9 +1705,9 @@ pub fn admitted_protocol_families() -> Value {
         .iter()
         .position(|node| node["semantic_form"] == "obligation")
         .expect("finish obligation");
-    let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
-        ["target"]
-        .clone();
+    let over =
+        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
+            .clone();
     package["semantic_graph"]["nodes"][finish]["body"]["arguments"][1]["value"] =
         json!({"term": "reference", "target": over});
     settle(&mut package);

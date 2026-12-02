@@ -76,12 +76,13 @@ use super::{
     RawSemanticNodeV2 as CheckedSemanticNodeV2, RelationForm, ScalarTypeForm, StateForm,
     TemporalForm, ValueForm,
 };
-use crate::checked_package::common::{node_pointer, ValidationFailure};
+use crate::checked_package::common::{ValidationFailure, node_pointer};
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedNodePathSegment, CheckedOccurrenceRole, CheckedPackageRefusalCode,
 };
 use filament_exact::TextProfile;
+use ix_trace_rs::implements;
 use std::cmp::Ordering;
 
 /// The member of one node a structural defect is about.
@@ -210,6 +211,7 @@ enum StructuralForm {
     UnionType,
     MapType,
     UnionValue,
+    MapValue,
     ProtocolReference,
     AbstractionRelation,
 }
@@ -234,7 +236,8 @@ impl StructuralForm {
             | Self::BoundedQuantity
             | Self::UnionType
             | Self::MapType
-            | Self::UnionValue => None,
+            | Self::UnionValue
+            | Self::MapValue => None,
         }
     }
 
@@ -294,6 +297,7 @@ impl StructuralForm {
                 | BoundedDomainForm::FiniteTracePopulation,
             ) => None,
             K::Value(ValueForm::UnionValue) => Some(Self::UnionValue),
+            K::Value(ValueForm::MapValue) => Some(Self::MapValue),
             K::Value(
                 ValueForm::Literal
                 | ValueForm::EnumValue
@@ -628,6 +632,7 @@ impl<'k> DependencyKeyOrder<'k> {
     }
 }
 
+#[implements("FR-322-AC-659")]
 pub(super) fn validate_structural_nodes_with_keys(
     nodes: &[CheckedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
@@ -814,6 +819,81 @@ pub(super) fn validate_structural_nodes_with_keys(
                 .and_then(typed_union_value_body)
                 .is_none()
                 .then_some(Defect::Body),
+            Some(StructuralForm::MapValue) => {
+                let Some((_, map_type, map_kind)) = graph.node_at(&node.semantic_type) else {
+                    return Err(refuse(meter, Defect::SemanticType));
+                };
+                if map_kind != CheckedNodeKind::CompositeType(CompositeTypeForm::Map) {
+                    Some(Defect::SemanticType)
+                } else {
+                    let Some(map_position) = index.get(&map_type.node_id).copied() else {
+                        return Err(refuse(meter, Defect::SemanticType));
+                    };
+                    let Some(map_term) = terms.get(map_position).and_then(Option::as_ref) else {
+                        return Err(refuse(meter, Defect::Body));
+                    };
+                    let Some([key_member, value_member]) = typed_aggregate(map_term) else {
+                        return Err(refuse(meter, Defect::Body));
+                    };
+                    let (Some(key_type), Some(value_type)) = (
+                        typed_binding(key_member, "key").and_then(typed_reference),
+                        typed_binding(value_member, "value").and_then(typed_reference),
+                    ) else {
+                        return Err(refuse(meter, Defect::Body));
+                    };
+                    let Some(entries) = term.and_then(typed_aggregate) else {
+                        return Err(refuse(meter, Defect::Body));
+                    };
+                    let mut expected = meter.vec(entries.len().saturating_mul(2))?;
+                    let mut path_targets =
+                        meter.vec(entries.len().saturating_mul(2).saturating_add(1))?;
+                    path_targets.push(&map_type.node_id);
+                    let mut well_typed = true;
+                    for entry in entries {
+                        let Some([key, value]) = typed_aggregate(entry) else {
+                            well_typed = false;
+                            break;
+                        };
+                        let (Some(key_type_actual), Some(value_type_actual)) =
+                            (map_entry_type(key, &graph), map_entry_type(value, &graph))
+                        else {
+                            well_typed = false;
+                            break;
+                        };
+                        if key_type_actual != key_type || value_type_actual != value_type {
+                            well_typed = false;
+                            break;
+                        }
+                        for operand in [key, value] {
+                            if let Some(target) = typed_reference(operand) {
+                                expected.push(target);
+                                path_targets.push(target);
+                            }
+                        }
+                    }
+                    if !well_typed {
+                        Some(Defect::Body)
+                    } else if !map_value_path_matches(
+                        &node.node_id,
+                        &path_targets,
+                        index,
+                        structural_keys,
+                        meter,
+                    )? {
+                        Some(Defect::Body)
+                    } else if !dependency_order.matches(
+                        &node.dependencies,
+                        &expected,
+                        index,
+                        structural_keys,
+                        meter,
+                    )? {
+                        Some(Defect::Dependencies)
+                    } else {
+                        None
+                    }
+                }
+            }
             Some(StructuralForm::ProtocolReference) => protocol_reference_defect(node, term),
             // The per-node body loop already read the frame body; the
             // abstraction step (FR-346) reads its own, so only the role is
@@ -1676,6 +1756,20 @@ pub(super) fn typed_reference(term: &super::CheckedTerm) -> Option<&CheckedNodeI
     }
 }
 
+#[implements("FR-322-AC-659")]
+fn map_entry_type<'a>(
+    term: &'a super::CheckedTerm,
+    graph: &'a Graph<'a>,
+) -> Option<&'a CheckedNodeId> {
+    match term {
+        super::CheckedTerm::Reference { target } => {
+            graph.node(target).map(|(node, _)| &node.semantic_type)
+        }
+        super::CheckedTerm::Literal { type_id, .. } => Some(type_id),
+        _ => None,
+    }
+}
+
 /// Borrow a reference from the strict reader's authenticated term table.
 /// Its node ID was already checked by the retained-document decoder. Unlike
 /// `typed_reference`, this must not be used for arbitrary caller-built terms.
@@ -2159,6 +2253,40 @@ pub(super) fn typed_union_value_body(
     Some((name, typed_aggregate(value)?))
 }
 
+/// The map value identity retains its selected map type followed by its
+/// source-ordered key/value target pairs.
+#[implements("FR-322-AC-659")]
+fn map_value_path_matches(
+    id: &CheckedNodeId,
+    targets: &[&CheckedNodeId],
+    index: &GraphIndex<'_>,
+    structural_keys: &[std::sync::Arc<CheckedNodeId>],
+    meter: &mut WorkMeter,
+) -> Result<bool, ValidationFailure> {
+    let path = id.path.as_slice();
+    if path.len() != targets.len().saturating_add(2)
+        || !matches!(path.first(), Some(CheckedNodePathSegment::Name(name)) if name.as_ref() == "value")
+        || !matches!(path.get(1), Some(CheckedNodePathSegment::Name(name)) if name.as_ref() == "map_value")
+    {
+        return Ok(false);
+    }
+    for (segment, target) in path[2..].iter().zip(targets) {
+        let CheckedNodePathSegment::Node(actual) = segment else {
+            return Ok(false);
+        };
+        let Some(position) = index.get(target) else {
+            return Ok(false);
+        };
+        let Some(expected) = structural_keys.get(*position) else {
+            return Ok(false);
+        };
+        if meter.compare_ids(actual, expected)? != Ordering::Equal {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// FR-322's dependency join for a body that contains an `application` term
 /// at any depth: `None` for a body holding none, else the unique
 /// structural-id-ascending reference targets and member declarations, plus the member
@@ -2410,7 +2538,7 @@ mod tests {
     use super::*;
     use crate::checked_package::shared::checked_node_comparisons;
     use ix_trace_rs::trace;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::collections::BTreeSet;
 
     #[trace("TC-472", "FR-038-AC-511", "FR-038-AC-512")]
@@ -2516,6 +2644,233 @@ mod tests {
                 ))
             );
         }
+    }
+
+    #[trace("TC-2091", "FR-322-AC-659")]
+    #[test]
+    fn map_value_admits_ordered_typed_pairs_and_rejects_wrong_value_types() {
+        let scalar_id = |form: &str| CheckedNodeId {
+            package: "fixture".into(),
+            path: vec![
+                CheckedNodePathSegment::Name("scalar_type".into()),
+                CheckedNodePathSegment::Name(form.into()),
+            ],
+            ordinal: 0,
+        };
+        let text_type = scalar_id("text");
+        let integer_type = scalar_id("integer");
+        let text_type_key = std::sync::Arc::new(text_type.clone());
+        let integer_type_key = std::sync::Arc::new(integer_type.clone());
+        let map_type = CheckedNodeId {
+            package: "fixture".into(),
+            path: vec![
+                CheckedNodePathSegment::Name("composite_type".into()),
+                CheckedNodePathSegment::Name("map".into()),
+                CheckedNodePathSegment::Node(text_type_key.clone()),
+                CheckedNodePathSegment::Node(integer_type_key.clone()),
+            ],
+            ordinal: 0,
+        };
+        let map_type_key = std::sync::Arc::new(map_type.clone());
+        let map_value = CheckedNodeId {
+            package: "fixture".into(),
+            path: vec![
+                CheckedNodePathSegment::Name("value".into()),
+                CheckedNodePathSegment::Name("map_value".into()),
+                CheckedNodePathSegment::Node(map_type_key.clone()),
+            ],
+            ordinal: 0,
+        };
+        let scalar = |node_id: CheckedNodeId, form: &str| {
+            let semantic_type = node_id.clone();
+            CheckedSemanticNodeV2 {
+                node_id,
+                schema_version: "filament.checked-semantic-graph/v2".into(),
+                node_tag: "scalar_type".into(),
+                semantic_form: form.into(),
+                semantic_type,
+                dependencies: Vec::new(),
+                occurrences: Vec::new(),
+                recursion_group: None,
+                declaration: None,
+                owner: None,
+                owner_model: None,
+                check_mode: None,
+                body: super::super::CheckedJson::from_serializable(
+                    &json!({"term":"aggregate","members":[]}),
+                )
+                .expect("scalar body"),
+            }
+        };
+        let map_type_dependencies = vec![text_type.clone(), integer_type.clone()];
+        let map_type_node = CheckedSemanticNodeV2 {
+            node_id: map_type.clone(),
+            schema_version: "filament.checked-semantic-graph/v2".into(),
+            node_tag: "composite_type".into(),
+            semantic_form: "map".into(),
+            semantic_type: map_type.clone(),
+            dependencies: map_type_dependencies,
+            occurrences: Vec::new(),
+            recursion_group: None,
+            declaration: None,
+            owner: None,
+            owner_model: None,
+            check_mode: None,
+            body: super::super::CheckedJson::from_serializable(&json!({
+                "term":"aggregate", "members":[
+                    {"term":"binding","name":"key","value":{"term":"reference","target":text_type}},
+                    {"term":"binding","name":"value","value":{"term":"reference","target":integer_type}}
+                ]
+            }))
+            .expect("map type body"),
+        };
+        let map_body = json!({"term":"aggregate","members":[
+            {"term":"aggregate","members":[
+                {"term":"literal","type":text_type,"value_kind":"text","value":"k"},
+                {"term":"literal","type":integer_type,"value_kind":"integer","value":"1"}
+            ]}
+        ]});
+        let make_map_node = |body: &Value| CheckedSemanticNodeV2 {
+            node_id: map_value.clone(),
+            schema_version: "filament.checked-semantic-graph/v2".into(),
+            node_tag: "value".into(),
+            semantic_form: "map_value".into(),
+            semantic_type: map_type.clone(),
+            dependencies: Vec::new(),
+            occurrences: Vec::new(),
+            recursion_group: None,
+            declaration: None,
+            owner: None,
+            owner_model: None,
+            check_mode: None,
+            body: super::super::CheckedJson::from_serializable(body).expect("map value body"),
+        };
+        let mut nodes = vec![
+            scalar(text_type.clone(), "text"),
+            scalar(integer_type.clone(), "integer"),
+            map_type_node,
+            make_map_node(&map_body),
+        ];
+        nodes.sort_by(|left, right| left.node_id.cmp(&right.node_id));
+        let kinds: Vec<_> = nodes
+            .iter()
+            .map(|node| {
+                CheckedNodeKind::decode(
+                    CheckedNodeTag::from_wire(&node.node_tag).expect("tag"),
+                    &node.semantic_form,
+                )
+                .expect("kind")
+            })
+            .collect();
+        let terms: Vec<_> = nodes
+            .iter()
+            .map(|node| Some(CheckedTerm::decode_admitted(&node.body.to_value()).expect("term")))
+            .collect();
+        let keys: Vec<_> = nodes
+            .iter()
+            .map(|node| {
+                if node.node_id == text_type {
+                    text_type_key.clone()
+                } else if node.node_id == integer_type {
+                    integer_type_key.clone()
+                } else if node.node_id == map_type {
+                    map_type_key.clone()
+                } else {
+                    std::sync::Arc::new(node.node_id.clone())
+                }
+            })
+            .collect();
+        let mut order_budget =
+            crate::NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+        let mut order_meter = WorkMeter::over(&mut order_budget);
+        let order = order_meter
+            .structural_order(&[&keys])
+            .expect("dependency order")
+            .expect("structural keys");
+        let map_position = nodes
+            .iter()
+            .position(|node| node.node_id == map_type)
+            .expect("map type node");
+        let dependency_ranks: Vec<_> = nodes[map_position]
+            .dependencies
+            .iter()
+            .map(|dependency| {
+                let position = nodes
+                    .iter()
+                    .position(|node| node.node_id == *dependency)
+                    .expect("dependency node");
+                (
+                    dependency.clone(),
+                    order.rank(&keys[position]).expect("dependency rank"),
+                )
+            })
+            .collect();
+        nodes[map_position].dependencies.sort_by_key(|dependency| {
+            dependency_ranks
+                .iter()
+                .find(|(id, _)| id == dependency)
+                .expect("dependency rank")
+                .1
+        });
+        let index: GraphIndex<'_> = nodes
+            .iter()
+            .enumerate()
+            .map(|(position, node)| (&node.node_id, position))
+            .collect();
+        let validate = |nodes: &[CheckedSemanticNodeV2],
+                        kinds: &[CheckedNodeKind],
+                        terms: &[Option<CheckedTerm>],
+                        index: &GraphIndex<'_>,
+                        keys: &[std::sync::Arc<CheckedNodeId>]| {
+            let mut budget =
+                crate::NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+            let mut meter = WorkMeter::over(&mut budget);
+            validate_structural_nodes_with_keys(nodes, kinds, terms, index, keys, None, &mut meter)
+        };
+        let admitted = validate(&nodes, &kinds, &terms, &index, &keys);
+        assert!(admitted.is_ok(), "valid map value refused: {admitted:?}");
+
+        let mut empty = nodes.clone();
+        let map_position = empty
+            .iter()
+            .position(|node| node.node_id == map_value)
+            .expect("map node");
+        empty[map_position] = make_map_node(&json!({"term":"aggregate","members":[]}));
+        let empty_terms: Vec<_> = empty
+            .iter()
+            .map(|node| Some(CheckedTerm::decode_admitted(&node.body.to_value()).expect("term")))
+            .collect();
+        let empty_admitted = validate(&empty, &kinds, &empty_terms, &index, &keys);
+        assert!(
+            empty_admitted.is_ok(),
+            "empty map value refused: {empty_admitted:?}"
+        );
+
+        let wrong = json!({"term":"aggregate","members":[
+            {"term":"aggregate","members":[
+                {"term":"literal","type":text_type,"value_kind":"text","value":"k"},
+                {"term":"literal","type":text_type,"value_kind":"text","value":"wrong type"}
+            ]}
+        ]});
+        let mut invalid = nodes.clone();
+        let position = invalid
+            .iter()
+            .position(|node| node.node_id == map_value)
+            .expect("map node");
+        invalid[position] = make_map_node(&wrong);
+        let invalid_terms: Vec<_> = invalid
+            .iter()
+            .map(|node| Some(CheckedTerm::decode_admitted(&node.body.to_value()).expect("term")))
+            .collect();
+        let Err(ValidationFailure::Refused(refusal)) =
+            validate(&invalid, &kinds, &invalid_terms, &index, &keys)
+        else {
+            panic!("wrong map value type was admitted");
+        };
+        assert_eq!(
+            refusal.code,
+            CheckedPackageRefusalCode::InvalidSemanticGraph
+        );
     }
 
     #[trace("TC-472", "FR-038-AC-511")]

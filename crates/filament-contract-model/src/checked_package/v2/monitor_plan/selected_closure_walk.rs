@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::checked_package::v2::native_join_budget::{
-    read_charge, read_node_storage, NativeReadDenied,
+    NativeReadDenied, read_charge, read_node_storage,
 };
 use crate::checked_package::v2::typed_terms::{
     SelectedTermEdge, SelectedTermTraversal, SelectedTermVisit,

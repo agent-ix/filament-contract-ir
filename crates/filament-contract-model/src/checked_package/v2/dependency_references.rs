@@ -44,7 +44,7 @@ use super::{
     RawSemanticNodeV2 as CheckedSemanticNodeV2, ValueForm, WorkMeter,
 };
 use crate::checked_package::common::{
-    count, node_pointer, Step as PointerStep, Trail, ValidationFailure,
+    Step as PointerStep, Trail, ValidationFailure, count, node_pointer,
 };
 use crate::checked_package::evidence::CheckedPackageEvidence;
 use crate::checked_package::shared::{
@@ -1277,7 +1277,7 @@ mod tests {
 #[cfg(test)]
 mod allocation_tests {
     use super::{
-        admit_dependencies, CheckedDependencySelection, CheckedPackageEvidence, WorkMeter,
+        CheckedDependencySelection, CheckedPackageEvidence, WorkMeter, admit_dependencies,
     };
     use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::{
