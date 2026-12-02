@@ -24,9 +24,14 @@ use super::model_members::{
     SelectedVariantCase, SortedMap, SortedSet, arc_bytes, arc_str_bytes, check_declaration_node,
     checked_member_type_bytes, field_decl_bytes, member_name, relationship_decl_bytes, units,
 };
+use super::traversal_budget::{self, CheckedTraversalBudget};
+use super::NativeJoinLocus;
 use super::{CheckedNodeId, CheckedPackageV2, CheckedTerm, PackageReadStage, WorkMeter};
 use crate::checked_package::common::ValidationFailure;
+use ix_trace_rs::implements;
+use std::cmp::Ordering;
 use std::fmt;
+use std::mem::size_of;
 use std::sync::Arc;
 
 /// One exposed field of a table: the declaration and the member type FR-322
@@ -1134,6 +1139,7 @@ impl RetainedModels {
     }
 
     /// The row of `rows` for this selection and original identity.
+    #[implements("FR-038-AC-670")]
     fn original_row<'r>(
         &self,
         rows: &'r [OriginalRow],
@@ -1141,24 +1147,38 @@ impl RetainedModels {
         original: &str,
     ) -> Option<&'r OriginalRow> {
         let entries = self.index.0.as_slice();
-        let at = rows
-            .binary_search_by(|row| {
-                let node = entries
-                    .get(row.entry)
-                    .map_or("", |entry| entry.1.node.as_ref());
-                (row.selection, node).cmp(&(selection, original))
-            })
-            .ok()?;
-        rows.get(at)
+        match Self::original_row_using(rows, |row| {
+            let node = entries
+                .get(row.entry)
+                .map_or("", |entry| entry.1.node.as_ref());
+            Ok::<_, std::convert::Infallible>((row.selection, node).cmp(&(selection, original)))
+        }) {
+            Ok(row) => row,
+            Err(never) => match never {},
+        }
     }
 
-    /// The object declaration of this selection and original identity.
-    pub(super) fn object_declaration(
-        &self,
-        selection: usize,
-        original: &str,
-    ) -> Option<DeclaringNode<'_>> {
-        let row = self.original_row(&self.object_declarations, selection, original)?;
+    /// Search the same retained original-owner rows through a fallible comparison.
+    #[implements("FR-038-AC-670")]
+    fn original_row_using<'r, E>(
+        rows: &'r [OriginalRow],
+        mut compare: impl FnMut(&OriginalRow) -> Result<Ordering, E>,
+    ) -> Result<Option<&'r OriginalRow>, E> {
+        let (mut low, mut high) = (0, rows.len());
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let row = &rows[mid];
+            match compare(row)? {
+                Ordering::Less => low = mid + 1,
+                Ordering::Greater => high = mid,
+                Ordering::Equal => return Ok(Some(row)),
+            }
+        }
+        Ok(None)
+    }
+
+    #[implements("FR-038-AC-670")]
+    fn declaring_node(&self, row: &OriginalRow) -> Option<DeclaringNode<'_>> {
         if row.ambiguous {
             return Some(DeclaringNode::Ambiguous);
         }
@@ -1167,6 +1187,17 @@ impl RetainedModels {
             .as_slice()
             .get(row.entry)
             .map(|entry| DeclaringNode::One(&entry.0))
+    }
+
+    /// The object declaration of this selection and original identity.
+    #[implements("FR-038-AC-670")]
+    pub(super) fn object_declaration(
+        &self,
+        selection: usize,
+        original: &str,
+    ) -> Option<DeclaringNode<'_>> {
+        let row = self.original_row(&self.object_declarations, selection, original)?;
+        self.declaring_node(row)
     }
 
     /// The complete effective record fields in selected declaration order.
@@ -2167,3 +2198,566 @@ pub(super) mod probe {
 
 #[cfg(test)]
 mod tests;
+
+/// One borrowed admission-retained member type, inspected a layer at a time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CheckedMemberTypeReader<'a>(&'a MemberType);
+
+/// A borrowed layer of an admission-retained member type.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckedMemberTypeView<'a> {
+    /// Native Boolean.
+    Boolean,
+    /// Native Integer.
+    Integer,
+    /// Native IEEE binary32.
+    Float32,
+    /// Native IEEE binary64.
+    Float64,
+    /// Native String.
+    String,
+    /// Native UUID.
+    Uuid,
+    /// Native Timestamp.
+    Timestamp,
+    /// Native octet sequence.
+    Bytes,
+    /// Native opaque JSON.
+    JsonObject,
+    /// Native clock marker.
+    Clock,
+    /// A clock-place reference.
+    ClockReference,
+    /// Inclusive integer bounds.
+    IntRange {
+        /// Lower bound.
+        lower: i128,
+        /// Upper bound.
+        upper: i128,
+    },
+    /// Inclusive rational bounds.
+    RationalRange {
+        /// Minimum numerator.
+        numerator_min: i128,
+        /// Maximum numerator.
+        numerator_max: i128,
+        /// Minimum denominator.
+        denominator_min: i128,
+        /// Maximum denominator.
+        denominator_max: i128,
+    },
+    /// A rational carrier and its original unit.
+    CarriedRational {
+        /// Original checked unit node.
+        unit: &'a CheckedNodeId,
+        /// Minimum numerator.
+        numerator_min: i128,
+        /// Maximum numerator.
+        numerator_max: i128,
+        /// Minimum denominator.
+        denominator_min: i128,
+        /// Maximum denominator.
+        denominator_max: i128,
+    },
+    /// Text bounds and a borrowed profile.
+    TextBounds {
+        /// Lower bound.
+        lower: u64,
+        /// Upper bound.
+        upper: u64,
+        /// Original profile spelling.
+        profile: &'a str,
+    },
+    /// Original object declaration node.
+    Reference(&'a CheckedNodeId),
+    /// Original record declaration node.
+    Record(&'a CheckedNodeId),
+    /// Original tuple declaration node.
+    Tuple(&'a CheckedNodeId),
+    /// Original variant declaration node.
+    Variant(&'a CheckedNodeId),
+    /// Original unit node.
+    Quantity(&'a CheckedNodeId),
+    /// A borrowed inner type.
+    Option(CheckedMemberTypeReader<'a>),
+    /// A borrowed collection element and fixed bounds.
+    Collection {
+        /// Collection form.
+        kind: CheckedCollectionKind,
+        /// Original element type.
+        element: CheckedMemberTypeReader<'a>,
+        /// Inclusive bounds, when bounded.
+        bounds: Option<(u64, u64)>,
+    },
+}
+
+impl<'a> CheckedMemberTypeReader<'a> {
+    /// Admit this layer's inspection before exposing its scalars or borrowed
+    /// payload. Nested readers keep borrowing the same admitted owner.
+    #[implements("FR-038-AC-669", "FR-038-AC-670")]
+    pub fn read<B: CheckedTraversalBudget + ?Sized>(
+        self,
+        budget: &mut B,
+        locus: NativeJoinLocus,
+    ) -> Result<CheckedMemberTypeView<'a>, B::Error> {
+        traversal_budget::work(budget, 1, locus)?;
+        Ok(match self.0 {
+            MemberType::Boolean => CheckedMemberTypeView::Boolean,
+            MemberType::Integer => CheckedMemberTypeView::Integer,
+            MemberType::Float32 => CheckedMemberTypeView::Float32,
+            MemberType::Float64 => CheckedMemberTypeView::Float64,
+            MemberType::String => CheckedMemberTypeView::String,
+            MemberType::Uuid => CheckedMemberTypeView::Uuid,
+            MemberType::Timestamp => CheckedMemberTypeView::Timestamp,
+            MemberType::Bytes => CheckedMemberTypeView::Bytes,
+            MemberType::JsonObject => CheckedMemberTypeView::JsonObject,
+            MemberType::Clock => CheckedMemberTypeView::Clock,
+            MemberType::ClockReference => CheckedMemberTypeView::ClockReference,
+            MemberType::IntRange(range) => CheckedMemberTypeView::IntRange {
+                lower: range.lower,
+                upper: range.upper,
+            },
+            MemberType::RationalRange(bounds) => CheckedMemberTypeView::RationalRange {
+                numerator_min: bounds.numerator_min,
+                numerator_max: bounds.numerator_max,
+                denominator_min: bounds.denominator_min,
+                denominator_max: bounds.denominator_max,
+            },
+            MemberType::CarriedRational(bounds, unit) => CheckedMemberTypeView::CarriedRational {
+                unit,
+                numerator_min: bounds.numerator_min,
+                numerator_max: bounds.numerator_max,
+                denominator_min: bounds.denominator_min,
+                denominator_max: bounds.denominator_max,
+            },
+            MemberType::TextBounds(bounds) => CheckedMemberTypeView::TextBounds {
+                lower: bounds.lower,
+                upper: bounds.upper,
+                profile: &bounds.profile,
+            },
+            MemberType::Reference(target) => CheckedMemberTypeView::Reference(target),
+            MemberType::Record(target) => CheckedMemberTypeView::Record(target),
+            MemberType::Tuple(target) => CheckedMemberTypeView::Tuple(target),
+            MemberType::Variant(target) => CheckedMemberTypeView::Variant(target),
+            MemberType::Quantity(target) => CheckedMemberTypeView::Quantity(target),
+            MemberType::Option(element) => CheckedMemberTypeView::Option(Self(element)),
+            MemberType::Collection {
+                kind,
+                element,
+                bounds,
+            } => CheckedMemberTypeView::Collection {
+                kind: (*kind).into(),
+                element: Self(element),
+                bounds: *bounds,
+            },
+        })
+    }
+}
+
+/// One effective object field borrowing its original declaration and payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CheckedBorrowedModelField<'a> {
+    declaring_node_id: &'a CheckedNodeId,
+    name: &'a str,
+    member_type: Option<CheckedMemberTypeReader<'a>>,
+}
+impl<'a> CheckedBorrowedModelField<'a> {
+    /// The actual declaring object's retained structural node ID.
+    #[implements("FR-038-AC-670")]
+    pub fn declaring_node_id(&self) -> &'a CheckedNodeId {
+        self.declaring_node_id
+    }
+    /// The field's borrowed declared name.
+    #[implements("FR-038-AC-670")]
+    pub fn name(&self) -> &'a str {
+        self.name
+    }
+    /// The admission-derived member type, if this field has one.
+    #[implements("FR-038-AC-670")]
+    pub fn member_type(&self) -> Option<CheckedMemberTypeReader<'a>> {
+        self.member_type
+    }
+}
+
+/// A funded row vector borrowing all effective object field payloads.
+#[derive(Debug, Eq, PartialEq)]
+pub struct CheckedBorrowedModelObjectFields<'a> {
+    fields: Vec<CheckedBorrowedModelField<'a>>,
+}
+impl<'a> CheckedBorrowedModelObjectFields<'a> {
+    /// Effective fields in inherited source order, followed by own order.
+    #[implements("FR-038-AC-670")]
+    pub fn fields(&self) -> &[CheckedBorrowedModelField<'a>] {
+        &self.fields
+    }
+}
+
+/// One effective record field borrowing its original identity and type.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CheckedBorrowedModelRecordField<'a> {
+    identity: &'a str,
+    name: &'a str,
+    optional: bool,
+    member_type: Option<CheckedMemberTypeReader<'a>>,
+}
+impl<'a> CheckedBorrowedModelRecordField<'a> {
+    /// The original selected IR field identity.
+    #[implements("FR-038-AC-670")]
+    pub fn identity(&self) -> &'a str {
+        self.identity
+    }
+    /// The field's borrowed declared name.
+    #[implements("FR-038-AC-670")]
+    pub fn name(&self) -> &'a str {
+        self.name
+    }
+    /// Whether the field may be absent.
+    #[implements("FR-038-AC-670")]
+    pub fn optional(&self) -> bool {
+        self.optional
+    }
+    /// The admission-derived member type, if this field has one.
+    #[implements("FR-038-AC-670")]
+    pub fn member_type(&self) -> Option<CheckedMemberTypeReader<'a>> {
+        self.member_type
+    }
+}
+
+/// A funded row vector borrowing all effective record field payloads.
+#[derive(Debug, Eq, PartialEq)]
+pub struct CheckedBorrowedModelRecordFields<'a> {
+    fields: Vec<CheckedBorrowedModelRecordField<'a>>,
+}
+impl<'a> CheckedBorrowedModelRecordFields<'a> {
+    /// Effective fields in their admitted declaration order.
+    #[implements("FR-038-AC-670")]
+    pub fn fields(&self) -> &[CheckedBorrowedModelRecordField<'a>] {
+        &self.fields
+    }
+}
+
+/// Stable funded field-read failure category.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckedModelFieldReadErrorCode {
+    /// Original caller admission or cancellation failure.
+    Budget,
+    /// Existing model-object semantic refusal.
+    Object,
+    /// Existing model-record semantic refusal.
+    Record,
+    /// Original identity comparison owner failure.
+    Compare,
+    /// The row or diagnostic buffer allocator refused an admitted request.
+    Allocation,
+}
+
+/// Funded field reads preserve original caller failures and native semantic errors.
+#[derive(Debug, thiserror::Error)]
+pub enum CheckedModelFieldReadError<E> {
+    /// Original caller error without conversion.
+    #[error("field caller admission failed")]
+    Budget(E),
+    /// Existing object-field refusal with its original precedence and payload.
+    #[error(transparent)]
+    Object(CheckedModelFieldsError),
+    /// Existing record-field refusal with its original precedence and payload.
+    #[error(transparent)]
+    Record(CheckedModelRecordFieldsError),
+    /// Original comparator error, including physical scratch allocation failure.
+    #[error("field identity comparison failed")]
+    Compare(super::CheckedNodeComparisonError<E>),
+    /// Physical allocation failure after successful caller admission.
+    #[error("field allocation of {requested} bytes failed")]
+    Allocation {
+        /// Original requested size, or `usize::MAX` for overflow.
+        requested: usize,
+    },
+}
+impl<E> CheckedModelFieldReadError<E> {
+    /// Stable category independent of error wording.
+    pub const fn code(&self) -> CheckedModelFieldReadErrorCode {
+        match self {
+            Self::Budget(_) => CheckedModelFieldReadErrorCode::Budget,
+            Self::Object(_) => CheckedModelFieldReadErrorCode::Object,
+            Self::Record(_) => CheckedModelFieldReadErrorCode::Record,
+            Self::Compare(_) => CheckedModelFieldReadErrorCode::Compare,
+            Self::Allocation { .. } => CheckedModelFieldReadErrorCode::Allocation,
+        }
+    }
+}
+
+struct FieldReadCost<'a, B: CheckedTraversalBudget + ?Sized> {
+    budget: &'a mut B,
+    locus: NativeJoinLocus,
+}
+impl<B: CheckedTraversalBudget + ?Sized> FieldReadCost<'_, B> {
+    #[implements("FR-038-AC-669", "FR-038-AC-670")]
+    fn work(&mut self, units: u128) -> Result<(), CheckedModelFieldReadError<B::Error>> {
+        traversal_budget::work(self.budget, units, self.locus)
+            .map_err(CheckedModelFieldReadError::Budget)
+    }
+    #[implements("FR-038-AC-669", "FR-038-AC-670")]
+    fn own(
+        &mut self,
+        logical: u128,
+        bytes: u128,
+    ) -> Result<(), CheckedModelFieldReadError<B::Error>> {
+        traversal_budget::own(self.budget, logical, bytes, self.locus)
+            .map_err(CheckedModelFieldReadError::Budget)
+    }
+    #[implements("FR-038-AC-669", "FR-038-AC-670")]
+    fn reserve(&mut self, bytes: usize) -> Result<(), CheckedModelFieldReadError<B::Error>> {
+        traversal_budget::reserve(self.budget, bytes, self.locus)
+            .map_err(CheckedModelFieldReadError::Budget)
+    }
+    #[implements("FR-038-AC-669", "FR-038-AC-670")]
+    fn compare_ids(
+        &mut self,
+        left: &CheckedNodeId,
+        right: &CheckedNodeId,
+    ) -> Result<Ordering, CheckedModelFieldReadError<B::Error>> {
+        traversal_budget::compare_ids(left, right, self.budget, self.locus)
+            .map_err(CheckedModelFieldReadError::Compare)
+    }
+    #[implements("FR-038-AC-669", "FR-038-AC-670")]
+    fn compare_text(
+        &mut self,
+        left: &str,
+        right: &str,
+    ) -> Result<Ordering, CheckedModelFieldReadError<B::Error>> {
+        let mut left = left.bytes();
+        let mut right = right.bytes();
+        loop {
+            self.work(1)?;
+            match (left.next(), right.next()) {
+                (Some(left), Some(right)) if left == right => {}
+                (left, right) => return Ok(left.cmp(&right)),
+            }
+        }
+    }
+    #[implements("FR-038-AC-669", "FR-038-AC-670")]
+    fn rows<T>(&mut self, len: usize) -> Result<Vec<T>, CheckedModelFieldReadError<B::Error>> {
+        self.own(1, size_of::<Vec<T>>() as u128)?;
+        let bytes =
+            len.checked_mul(size_of::<T>())
+                .ok_or(CheckedModelFieldReadError::Allocation {
+                    requested: usize::MAX,
+                })?;
+        if bytes != 0 {
+            self.reserve(bytes)?;
+        }
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(len)
+            .map_err(|_| CheckedModelFieldReadError::Allocation { requested: bytes })?;
+        Ok(rows)
+    }
+    #[implements("FR-038-AC-669", "FR-038-AC-670")]
+    fn push<T>(
+        &mut self,
+        rows: &mut Vec<T>,
+        row: T,
+    ) -> Result<(), CheckedModelFieldReadError<B::Error>> {
+        self.work(1)?;
+        self.own(1, size_of::<T>() as u128)?;
+        rows.push(row);
+        Ok(())
+    }
+    #[implements("FR-038-AC-669", "FR-038-AC-670")]
+    fn diagnostic(&mut self, text: &str) -> Result<Box<str>, CheckedModelFieldReadError<B::Error>> {
+        self.work(text.len() as u128)?;
+        self.own(
+            1 + text.len() as u128,
+            size_of::<String>() as u128 + text.len() as u128,
+        )?;
+        if !text.is_empty() {
+            self.reserve(text.len())?;
+        }
+        let mut owned = String::new();
+        owned.try_reserve_exact(text.len()).map_err(|_| {
+            CheckedModelFieldReadError::Allocation {
+                requested: text.len(),
+            }
+        })?;
+        owned.push_str(text);
+        // A shrink, if the allocator supplied extra capacity, is a distinct
+        // original reservation. Moving this payload into its Box copies no bytes.
+        if owned.capacity() != owned.len() {
+            self.reserve(owned.len())?;
+        }
+        self.own(1, size_of::<Box<str>>() as u128)?;
+        Ok(owned.into_boxed_str())
+    }
+}
+
+impl RetainedModels {
+    /// The original selected declaring-node resolver with paid comparisons.
+    #[implements("FR-038-AC-670")]
+    fn object_declaration_with_budget<B: CheckedTraversalBudget + ?Sized>(
+        &self,
+        selection: usize,
+        original: &str,
+        cost: &mut FieldReadCost<'_, B>,
+    ) -> Result<Option<DeclaringNode<'_>>, CheckedModelFieldReadError<B::Error>> {
+        let entries = self.index.0.as_slice();
+        let row = Self::original_row_using(&self.object_declarations, |row| {
+            cost.work(1)?;
+            let node = entries
+                .get(row.entry)
+                .map_or("", |entry| entry.1.node.as_ref());
+            match row.selection.cmp(&selection) {
+                Ordering::Equal => cost.compare_text(node, original),
+                order => Ok(order),
+            }
+        })?;
+        Ok(row.and_then(|row| self.declaring_node(row)))
+    }
+}
+
+impl CheckedPackageV2 {
+    #[implements("FR-038-AC-670")]
+    fn funded_field_table<'a, B: CheckedTraversalBudget + ?Sized>(
+        &'a self,
+        node: &CheckedNodeId,
+        record: bool,
+        cost: &mut FieldReadCost<'_, B>,
+    ) -> Result<(&'a FieldTable, usize), CheckedModelFieldReadError<B::Error>> {
+        let unknown = || {
+            if record {
+                CheckedModelFieldReadError::Record(CheckedModelRecordFieldsError::UnknownNode)
+            } else {
+                CheckedModelFieldReadError::Object(CheckedModelFieldsError::UnknownNode)
+            }
+        };
+        let wrong_kind = || {
+            if record {
+                CheckedModelFieldReadError::Record(
+                    CheckedModelRecordFieldsError::NotModelRecordType,
+                )
+            } else {
+                CheckedModelFieldReadError::Object(CheckedModelFieldsError::NotModelObjectType)
+            }
+        };
+        traversal_budget::node_position(self, node, cost.budget, cost.locus)
+            .map_err(CheckedModelFieldReadError::Compare)?
+            .ok_or_else(unknown)?;
+        let declared = self
+            .models
+            .index
+            .0
+            .get_using(|candidate| cost.compare_ids(candidate, node))?
+            .ok_or_else(wrong_kind)?;
+        cost.work(1)?;
+        // The retained declaration index is produced only after declaration
+        // shape/body admission; a changed declaration cannot reach this read.
+        let required = if record {
+            DeclarationForm::RecordValueType
+        } else {
+            DeclarationForm::ObjectType
+        };
+        if declared.form != required {
+            return Err(wrong_kind());
+        }
+        let model = self
+            .models
+            .models
+            .get(declared.selection)
+            .ok_or_else(wrong_kind)?;
+        let at = model
+            .fields
+            .by_type
+            .get_using(|candidate| cost.compare_text(candidate, &declared.node))?
+            .ok_or_else(wrong_kind)?;
+        cost.work(1)?;
+        let table = model.fields.components.get(*at).ok_or_else(wrong_kind)?;
+        if let Some(name) = &table.ambiguous {
+            let name = cost.diagnostic(name)?;
+            return Err(if record {
+                CheckedModelFieldReadError::Record(CheckedModelRecordFieldsError::AmbiguousField(
+                    name,
+                ))
+            } else {
+                CheckedModelFieldReadError::Object(CheckedModelFieldsError::AmbiguousField(name))
+            });
+        }
+        Ok((table, declared.selection))
+    }
+
+    /// Borrow the complete effective object fields under original caller
+    /// admission. Every row retains its actual selected declaring node; no
+    /// name, type or node ID is cloned. A failure publishes no partial view.
+    #[implements("FR-038-AC-669", "FR-038-AC-670")]
+    pub fn model_object_fields_with_budget<B: CheckedTraversalBudget + ?Sized>(
+        &self,
+        node: &CheckedNodeId,
+        budget: &mut B,
+        locus: NativeJoinLocus,
+    ) -> Result<CheckedBorrowedModelObjectFields<'_>, CheckedModelFieldReadError<B::Error>> {
+        let mut cost = FieldReadCost { budget, locus };
+        let (table, selection) = self.funded_field_table(node, false, &mut cost)?;
+        let mut fields = cost.rows(table.ordered_exposed.len())?;
+        for slot in &table.ordered_exposed {
+            cost.work(1)?;
+            let entry = &slot.entry;
+            let declaring_node_id = match self.models.object_declaration_with_budget(
+                selection,
+                &entry.declaring_owner,
+                &mut cost,
+            )? {
+                Some(DeclaringNode::One(id)) => id,
+                Some(DeclaringNode::Ambiguous) => {
+                    return Err(CheckedModelFieldReadError::Object(
+                        CheckedModelFieldsError::AmbiguousDeclaringNode {
+                            field_identity: cost.diagnostic(&entry.identity)?,
+                        },
+                    ))
+                }
+                None => {
+                    return Err(CheckedModelFieldReadError::Object(
+                        CheckedModelFieldsError::MissingDeclaringNode {
+                            field_identity: cost.diagnostic(&entry.identity)?,
+                        },
+                    ))
+                }
+            };
+            cost.work(entry.identity.len() as u128)?;
+            cost.push(
+                &mut fields,
+                CheckedBorrowedModelField {
+                    declaring_node_id,
+                    name: entry.name(),
+                    member_type: entry.member_type.as_ref().map(CheckedMemberTypeReader),
+                },
+            )?;
+        }
+        Ok(CheckedBorrowedModelObjectFields { fields })
+    }
+
+    /// Borrow effective record fields, including presence and admission-derived
+    /// member types, under the same original caller admission interface.
+    #[implements("FR-038-AC-669", "FR-038-AC-670")]
+    pub fn model_record_fields_with_budget<B: CheckedTraversalBudget + ?Sized>(
+        &self,
+        node: &CheckedNodeId,
+        budget: &mut B,
+        locus: NativeJoinLocus,
+    ) -> Result<CheckedBorrowedModelRecordFields<'_>, CheckedModelFieldReadError<B::Error>> {
+        let mut cost = FieldReadCost { budget, locus };
+        let (table, _) = self.funded_field_table(node, true, &mut cost)?;
+        let mut fields = cost.rows(table.ordered_exposed.len())?;
+        for slot in &table.ordered_exposed {
+            cost.work(1)?;
+            let entry = &slot.entry;
+            cost.work(entry.identity.len() as u128)?;
+            cost.push(
+                &mut fields,
+                CheckedBorrowedModelRecordField {
+                    identity: &entry.identity,
+                    name: entry.name(),
+                    optional: entry.decl.optional,
+                    member_type: entry.member_type.as_ref().map(CheckedMemberTypeReader),
+                },
+            )?;
+        }
+        Ok(CheckedBorrowedModelRecordFields { fields })
+    }
+}
