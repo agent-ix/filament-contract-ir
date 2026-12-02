@@ -1422,8 +1422,6 @@ pub struct CheckedPackageSidecarsRef<'a> {
     pub operation_effects: Option<&'a [CheckedOperationEffectRow]>,
     /// Selected model operation body rows, absent when bodies are unavailable.
     pub operation_bodies: Option<&'a [OperationBodyRow]>,
-    /// Checked type-invariant facts, absent when unavailable.
-    pub type_invariant_forms: Option<&'a [TypeInvariantFormRow]>,
 }
 
 /// Canonically encodes a complete checked-package V2 envelope under the
@@ -1468,6 +1466,40 @@ pub fn encode_checked_package_v2_with_path_condition_frames<Body: quire_canonica
     diagnostics: &CheckedDiagnosticsV2,
     limits: quire_canonical::Limits,
 ) -> Result<Vec<u8>, quire_canonical::Error> {
+    encode_checked_package_v2_with_type_invariant_forms(
+        name,
+        lock,
+        semantic_graph,
+        sources,
+        sidecars,
+        requirement_items,
+        protocol_correlation_occurrences,
+        path_condition_frames,
+        None,
+        capability_report,
+        diagnostics,
+        limits,
+    )
+}
+
+/// Canonically encode the optional checked type-invariant table alongside all
+/// existing carriers. Absence and complete emptiness remain distinct.
+#[allow(clippy::too_many_arguments)]
+#[implements("FR-379-AC-1")]
+pub fn encode_checked_package_v2_with_type_invariant_forms<Body: quire_canonical::Encode>(
+    name: &str,
+    lock: &CheckedPackageLockV2,
+    semantic_graph: &CheckedSemanticGraphV2<Body>,
+    sources: CheckedPackageSourceCorrespondenceRef<'_>,
+    sidecars: CheckedPackageSidecarsRef<'_>,
+    requirement_items: Option<&[RequirementItemRow]>,
+    protocol_correlation_occurrences: Option<&[ProtocolCorrelationRow]>,
+    path_condition_frames: Option<&[PathConditionFrame]>,
+    type_invariant_forms: Option<&[TypeInvariantFormRow]>,
+    capability_report: &[CheckedCapability],
+    diagnostics: &CheckedDiagnosticsV2,
+    limits: quire_canonical::Limits,
+) -> Result<Vec<u8>, quire_canonical::Error> {
     if semantic_graph.nodes.iter().any(|node| {
         [&node.node_id, &node.semantic_type]
             .into_iter()
@@ -1499,7 +1531,7 @@ pub fn encode_checked_package_v2_with_path_condition_frames<Body: quire_canonica
         path_condition_frames,
         operation_effects: sidecars.operation_effects,
         operation_bodies: sidecars.operation_bodies,
-        type_invariant_forms: sidecars.type_invariant_forms,
+        type_invariant_forms,
         capability_report,
         diagnostics,
     };
@@ -2865,6 +2897,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         allow_unselected_law_definitions,
     } = args;
     check_package_header(wire, &mut WorkMeter::over(budget))?;
+    type_invariants::check_shape(wire, &mut WorkMeter::over(budget))?;
     // The body grammar is strict wire validation: a body outside it refuses
     // here, before any identity is recomputed (FR-038-AC-116).
     let flat_kinds = flat_wire::check(wire, bodies, budget)?;
@@ -6841,7 +6874,6 @@ mod tests {
                     claim_names: None,
                     operation_effects: None,
                     operation_bodies: None,
-                    type_invariant_forms: None,
                     checked_term_data: None,
                     temporal_bindings: None,
                     schedulability_claims: None,
@@ -7001,7 +7033,6 @@ mod tests {
                     claim_names: wire.claim_names.as_deref(),
                     operation_effects: wire.operation_effects.as_deref(),
                     operation_bodies: wire.operation_bodies.as_deref(),
-                    type_invariant_forms: wire.type_invariant_forms.as_deref(),
                     checked_term_data: wire.checked_term_data.as_ref(),
                     temporal_bindings: wire.temporal_bindings.as_deref(),
                     schedulability_claims: wire.schedulability_claims.as_deref(),
@@ -7074,7 +7105,6 @@ mod tests {
                     claim_names: wire.claim_names.as_deref(),
                     operation_effects: wire.operation_effects.as_deref(),
                     operation_bodies: wire.operation_bodies.as_deref(),
-                    type_invariant_forms: wire.type_invariant_forms.as_deref(),
                     checked_term_data: wire.checked_term_data.as_ref(),
                     temporal_bindings: wire.temporal_bindings.as_deref(),
                     schedulability_claims: wire.schedulability_claims.as_deref(),
@@ -7177,7 +7207,6 @@ mod tests {
                             claim_names: wire.claim_names.as_deref(),
                             operation_effects: wire.operation_effects.as_deref(),
                             operation_bodies: wire.operation_bodies.as_deref(),
-                            type_invariant_forms: wire.type_invariant_forms.as_deref(),
                             checked_term_data: wire.checked_term_data.as_ref(),
                             temporal_bindings: wire.temporal_bindings.as_deref(),
                             schedulability_claims: wire.schedulability_claims.as_deref(),

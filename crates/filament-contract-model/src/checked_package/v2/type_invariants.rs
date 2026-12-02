@@ -4,7 +4,7 @@
 //! Strict admission and original-owner lending of FSpec FR-832 invariant facts.
 
 use super::model_fields::RetainedModels;
-use super::model_members::{Budget, DomainModel};
+use super::model_members::DomainModel;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::structural::{reference_type_target_ref, typed_aggregate, typed_binding};
 use super::traversal_budget::{self, CheckedTraversalBudget};
@@ -250,6 +250,152 @@ fn eligible(kind: CheckedNodeKind) -> bool {
     )
 }
 
+/// The same inheritance relation as the selected model, with each original
+/// identity comparison and temporary reference paid at this carrier's locus.
+#[implements("FR-379-AC-2", "FR-379-AC-4")]
+fn applies(
+    model: &DomainModel,
+    sub: &str,
+    original: &str,
+    meter: &mut WorkMeter,
+    row: usize,
+) -> Result<bool, ValidationFailure> {
+    let path = at().index(row).key("applies_to");
+    let count = model.object_types.len() + model.record_types.len() + model.event_types.len();
+    let mut pending = stage_storage::vec(meter, &site(row, path), count)?;
+    let mut seen = stage_storage::vec(meter, &site(row, path), count)?;
+    work(meter, row, path, 1)?;
+    pending.push(sub);
+    seen.push(sub);
+    while let Some(current) = pending.pop() {
+        work(
+            meter,
+            row,
+            path,
+            1_usize
+                .saturating_add(current.len())
+                .saturating_add(original.len()),
+        )?;
+        if current == original {
+            return Ok(true);
+        }
+        for (identity, declared) in model
+            .object_types
+            .iter()
+            .chain(model.record_types.iter())
+            .chain(model.event_types.iter())
+        {
+            work(
+                meter,
+                row,
+                path,
+                1_usize
+                    .saturating_add(current.len())
+                    .saturating_add(identity.len()),
+            )?;
+            if current != identity.as_ref() {
+                continue;
+            }
+            for parent in &declared.supertypes {
+                work(meter, row, path, 1_usize.saturating_add(parent.len()))?;
+                let mut visited = false;
+                for earlier in &seen {
+                    work(meter, row, path, parent.len().saturating_add(earlier.len()))?;
+                    if parent.as_ref() == *earlier {
+                        visited = true;
+                        break;
+                    }
+                }
+                if !visited {
+                    work(meter, row, path, 2)?;
+                    seen.push(parent.as_ref());
+                    pending.push(parent.as_ref());
+                }
+            }
+            break;
+        }
+    }
+    Ok(false)
+}
+
+/// Closed value constraints run with the ordinary wire checks, before joins.
+#[implements("FR-379-AC-1", "FR-379-AC-3", "FR-379-AC-4")]
+pub(super) fn check_shape<Body>(
+    wire: &CheckedPackageWireV2<Body>,
+    meter: &mut WorkMeter,
+) -> Result<(), ValidationFailure> {
+    let Some(rows) = wire.type_invariant_forms.as_deref() else {
+        return Ok(());
+    };
+    for (row, value) in rows.iter().enumerate() {
+        let path = at().index(row);
+        work(meter, row, path, 1)?;
+        if value.clause.is_empty() {
+            return Err(refuse(
+                meter,
+                row,
+                path.key("clause"),
+                Code::MalformedWire,
+                None,
+            ));
+        }
+        if value.applies_to.is_empty() {
+            return Err(refuse(
+                meter,
+                row,
+                path.key("applies_to"),
+                Code::MalformedWire,
+                None,
+            ));
+        }
+        for (member, id) in [
+            ("owner", &value.owner),
+            ("body", &value.body),
+            ("self_parameter", &value.self_parameter),
+        ] {
+            id_work(id, &mut |n| work(meter, row, path.key(member), n))?;
+            let valid = super::node_id_is_valid(
+                id,
+                meter.budget_mut().expect("strict read owns its budget"),
+                super::read_charge::Site::new(
+                    PackageReadStage::WireChecks,
+                    row,
+                    "type_invariant_forms",
+                ),
+            )?;
+            if !valid {
+                return Err(refuse(
+                    meter,
+                    row,
+                    path.key(member),
+                    Code::MalformedWire,
+                    None,
+                ));
+            }
+        }
+        for (position, id) in value.applies_to.iter().enumerate() {
+            id_work(id, &mut |n| {
+                work(meter, row, path.key("applies_to").index(position), n)
+            })?;
+            for earlier in &value.applies_to[..position] {
+                id_work(earlier, &mut |n| {
+                    work(meter, row, path.key("applies_to"), n)
+                })?;
+                if earlier == id {
+                    return Err(refuse(
+                        meter,
+                        row,
+                        path.key("applies_to"),
+                        Code::MalformedWire,
+                        None,
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn model_owner<'a, Body, E>(
     wire: &'a CheckedPackageWireV2<Body>,
     position: usize,
@@ -450,12 +596,7 @@ pub(super) fn validate<Body>(
             if target_selection != selection {
                 continue;
             }
-            let applies = model.conforms_to(
-                target_original,
-                original,
-                &mut Budget::node(meter, index).at(PackageReadStage::TypeInvariantForms, index),
-            )?;
-            if applies {
+            if applies(model, target_original, original, meter, index)? {
                 id_work(&target.node_id, &mut |n| {
                     work(meter, index, row_at.key("applies_to"), n)
                 })?;

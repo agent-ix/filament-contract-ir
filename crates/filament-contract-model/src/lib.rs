@@ -294,7 +294,8 @@ pub use checked_package::{
 
 pub use checked_package::{
     encode_checked_package_v2_with_path_condition_frames,
-    encode_checked_package_v2_with_requirement_items, CapabilityKind, DomainKey, DomainKind,
+    encode_checked_package_v2_with_requirement_items,
+    encode_checked_package_v2_with_type_invariant_forms, CapabilityKind, DomainKey, DomainKind,
     OperationContractRecord, OperationPopulation, PathConditionFrame, PathConditionFrameId,
     PathConditionIter, PathConditionView, RequirementExtent, RequirementGuard, RequirementItemRow,
     RequirementRecord, ValueValidityRecord,

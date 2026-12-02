@@ -48,7 +48,7 @@ fn fixture() -> (Value, CheckedPackageEvidence) {
         &[],
     );
     let mut scalars = BTreeMap::new();
-    let text = type_nodes(&Ty::Text, &mut scalars);
+    let text = type_nodes(&Ty::String, &mut scalars);
     let integer = type_nodes(&Ty::Integer, &mut scalars);
     let boolean = type_nodes(&Ty::Boolean, &mut scalars);
     let money = declaration_key("Money", "record_value_type");
