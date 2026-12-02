@@ -100,14 +100,33 @@ fn funded_native_order_is_exact_for_mixed_segments_duplicates_and_input_permutat
         flat("a", Segment::Operand(0)),
         flat("b", Segment::Index(0)),
         flat("a", Segment::Index(2)),
+        flat(
+            "a",
+            Segment::Dependency {
+                package: "dep".into(),
+                node: 7,
+            },
+        ),
+        flat(
+            "a",
+            Segment::Node(Arc::new(flat("child", Segment::Index(0)))),
+        ),
     ];
-    let ids = [&names[2], &names[0], &names[1], &names[3], &names[0]];
+    let ids = [
+        &names[2], &names[0], &names[1], &names[3], &names[0], &names[4], &names[5],
+    ];
     let mut budget = Ledger::new();
     with_checked_node_order(&ids, &mut budget, at(), |index, budget| {
         let ranks: Vec<_> = (0..ids.len())
             .map(|position| index.rank_at(position, budget, at()).unwrap().unwrap())
             .collect();
-        assert!(ranks[3] < ranks[1] && ranks[1] < ranks[2] && ranks[2] < ranks[0]);
+        assert!(
+            ranks[3] < ranks[1]
+                && ranks[1] < ranks[2]
+                && ranks[2] < ranks[5]
+                && ranks[5] < ranks[6]
+                && ranks[6] < ranks[0]
+        );
         assert_eq!(ranks[1], ranks[4]);
         let before = budget.paid;
         assert_eq!(ranks[0].cmp(&ranks[1]), std::cmp::Ordering::Greater);
@@ -132,7 +151,9 @@ fn funded_native_order_is_exact_for_mixed_segments_duplicates_and_input_permutat
         let b = index.rank_of(&names[0], budget, at())?.unwrap();
         let c = index.rank_of(&names[1], budget, at())?.unwrap();
         let d = index.rank_of(&names[2], budget, at())?.unwrap();
-        assert!(a < b && b < c && c < d);
+        let dependency = index.rank_of(&names[4], budget, at())?.unwrap();
+        let nested = index.rank_of(&names[5], budget, at())?.unwrap();
+        assert!(a < b && b < c && c < dependency && dependency < nested && nested < d);
         Ok(())
     })
     .unwrap();
