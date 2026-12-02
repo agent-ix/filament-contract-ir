@@ -2635,6 +2635,7 @@ impl CheckedPackageV2 {
     /// The retained structural keys in graph order, borrowed without copying
     /// keys or shared handles. A node-held resolver can use this slice with
     /// [`HeldIn::NodeKey`] and the holding node's operand row.
+    #[implements("FR-038-AC-674")]
     pub fn structural_keys(&self) -> &[Arc<CheckedNodeId>] {
         &self.structural_keys
     }
