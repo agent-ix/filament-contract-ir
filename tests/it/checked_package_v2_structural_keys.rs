@@ -709,7 +709,7 @@ fn selected_model_field_range_joins_exact_body_members() {
     }
 }
 
-#[trace("TC-048")]
+#[trace("TC-048", "FR-038-AC-364")]
 #[test]
 fn structural_identity_is_retained_without_body_derivation() {
     let first = local_package();
@@ -766,7 +766,7 @@ fn second_equal_structural_node_id_refuses_at_that_node() {
     );
 }
 
-#[trace("TC-048")]
+#[trace("TC-048", "FR-038-AC-364")]
 #[test]
 fn a_distinct_path_is_a_distinct_node_even_with_equal_bodies() {
     let mut package = local_package();
