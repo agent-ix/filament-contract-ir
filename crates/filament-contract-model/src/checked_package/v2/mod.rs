@@ -6173,26 +6173,18 @@ mod tests {
         );
 
         let graph = package.resolved_graph();
-        let (holder, row, slot, index) = graph
+        let (holder, row) = graph
             .operand_rows
             .iter()
             .enumerate()
-            .find_map(|(holder, row)| {
-                row.iter()
-                    .enumerate()
-                    .find_map(|(slot, entry)| match entry {
-                        super::CheckedOperandEntry::Node(index) => {
-                            Some((holder, row, slot, *index))
-                        }
-                        super::CheckedOperandEntry::Dependency(_) => None,
-                    })
-            })
-            .expect("the admitted fixture has a local operand");
+            .next()
+            .expect("the admitted fixture has a holding node");
+        let index = retained.len().checked_sub(1).expect("a retained graph key");
         let id = super::CheckedNodeId {
             package: package.name().into(),
             path: vec![
                 super::CheckedNodePathSegment::Name("reference".into()),
-                super::CheckedNodePathSegment::Operand(u64::try_from(slot).expect("fixture slot")),
+                super::CheckedNodePathSegment::Index(u64::try_from(index).expect("fixture index")),
             ],
             ordinal: 3,
         };
@@ -6211,10 +6203,7 @@ mod tests {
         let super::CheckedNodePathSegment::Node(operand) = &resolved.path[1] else {
             panic!("the local operand resolves to its structural key")
         };
-        assert!(Arc::ptr_eq(
-            operand,
-            &package.structural_keys()[usize::try_from(index).expect("fixture graph index")]
-        ));
+        assert!(Arc::ptr_eq(operand, &package.structural_keys()[index]));
     }
 
     fn refinement_internals(
