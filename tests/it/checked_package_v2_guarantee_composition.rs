@@ -283,6 +283,7 @@ fn composition_body(package: &Value) -> Value {
     json!({
         "term": "component_composition",
         "rule": "assume-guarantee",
+        "composition_profile": null,
         "components": [
             {"name": "Consumer", "package": DEPENDENCY, "subject": sub()},
             {"name": "Producer", "package": DEPENDENCY, "subject": order()},
@@ -490,6 +491,16 @@ fn admitted_ok(case: &str, package: &Value) {
     drop(admitted(case, package));
 }
 
+fn add_composition_profile_selection(package: &mut Value, role: &str, identity: &str) {
+    let selections = package["lock"]["profile_selections"]
+        .as_array_mut()
+        .expect("profile selections");
+    selections.push(json!({
+        "role": role,
+        "definition": {"authority": "agent-ix", "identity": identity},
+    }));
+}
+
 #[trace("TC-474", "FR-038-AC-532")]
 #[test]
 fn tc_474_a_component_composition_node_admits_with_its_typed_term() {
@@ -506,6 +517,7 @@ fn tc_474_a_component_composition_node_admits_with_its_typed_term() {
         .to_owned_wire();
     let Some(CheckedTerm::ComponentComposition {
         rule,
+        composition_profile,
         components,
         guarantees,
         relies,
@@ -517,6 +529,7 @@ fn tc_474_a_component_composition_node_admits_with_its_typed_term() {
         panic!("an admitted composition has a typed composition body");
     };
     assert_eq!(&**rule, "assume-guarantee");
+    assert!(composition_profile.is_none());
     assert_eq!(components.len(), 2);
     assert_eq!(guarantees.len(), 2);
     // The premise lists stay separate.
@@ -529,6 +542,105 @@ fn tc_474_a_component_composition_node_admits_with_its_typed_term() {
     for rule in ["protocol-refinement", "refinement-transfer", "interface"] {
         let (other, _) = composed(|body| body["rule"] = json!(rule));
         admitted_ok(rule, &other);
+    }
+}
+
+#[trace("TC-474", "FR-038-AC-672", "FSpec-FR-322-AC-660")]
+#[test]
+fn a_composition_profile_is_joined_to_exactly_one_lock_selection() {
+    const PROFILE: &str = "filament.composition.guarantee-powerset/v1";
+    let profile = json!({"authority": "agent-ix", "identity": PROFILE});
+    let (mut selected, position) = composed(|body| body["composition_profile"] = profile.clone());
+    add_composition_profile_selection(&mut selected, "composition_profile", PROFILE);
+    let selected_admitted = admitted("matching composition profile", &selected);
+    let node = &selected_admitted
+        .graph()
+        .node(position)
+        .expect("composition node")
+        .to_owned_wire();
+    let Some(CheckedTerm::ComponentComposition {
+        composition_profile: Some(retained),
+        ..
+    }) = selected_admitted.term(&node.node_id)
+    else {
+        panic!("the admitted composition retains its selected profile");
+    };
+    assert_eq!(retained.authority.as_ref(), "agent-ix");
+    assert_eq!(retained.identity.as_ref(), PROFILE);
+    assert_eq!(
+        serde_json::to_value(&node.body).expect("typed composition body")["composition_profile"],
+        profile
+    );
+
+    let (mut unused, position) = composed(|_| {});
+    add_composition_profile_selection(&mut unused, "composition_profile", PROFILE);
+    let unused_admitted = admitted("unused profile with null body", &unused);
+    let node = &unused_admitted
+        .graph()
+        .node(position)
+        .expect("composition node")
+        .to_owned_wire();
+    assert_eq!(
+        serde_json::to_value(&node.body).expect("typed composition body")["composition_profile"],
+        Value::Null
+    );
+    assert!(matches!(
+        unused_admitted.term(&node.node_id),
+        Some(CheckedTerm::ComponentComposition {
+            composition_profile: None,
+            ..
+        })
+    ));
+
+    for (case, role, identity, copies) in [
+        ("no matching row", "composition_profile", PROFILE, 0),
+        ("wrong role", "protocol_profile", PROFILE, 1),
+        (
+            "different identity",
+            "composition_profile",
+            "other-profile/v1",
+            1,
+        ),
+        ("ambiguous matching rows", "composition_profile", PROFILE, 2),
+    ] {
+        let (mut package, position) =
+            composed(|body| body["composition_profile"] = profile.clone());
+        for _ in 0..copies {
+            add_composition_profile_selection(&mut package, role, identity);
+        }
+        expect(
+            case,
+            &package,
+            Code::InvalidPackage,
+            Some(Cause::OperationLawUnselected),
+            &at(position, "/body/composition_profile"),
+        );
+    }
+}
+
+#[trace("TC-474", "FR-038-AC-672", "FSpec-FR-322-AC-660")]
+#[test]
+fn a_composition_profile_must_be_present_and_a_closed_definition_ref() {
+    let malformed = (Code::MalformedWire, None);
+    for (case, edit) in [
+        ("missing composition_profile", 0_u8),
+        ("malformed composition_profile", 1_u8),
+    ] {
+        let (package, position) = composed(|body| match edit {
+            0 => {
+                body.as_object_mut()
+                    .expect("body object")
+                    .remove("composition_profile");
+            }
+            _ => body["composition_profile"] = json!({"authority": "agent-ix", "extra": true}),
+        });
+        expect(
+            case,
+            &package,
+            malformed.0,
+            malformed.1,
+            &at(position, "/body/composition_profile"),
+        );
     }
 }
 

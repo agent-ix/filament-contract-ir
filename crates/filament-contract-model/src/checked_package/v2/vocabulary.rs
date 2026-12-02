@@ -353,6 +353,7 @@ closed_vocabulary! {
         TemporalProfile => "temporal_profile",
         ProtocolProfile => "protocol_profile",
         AssuranceProfile => "assurance_profile",
+        CompositionProfile => "composition_profile",
     }
 }
 

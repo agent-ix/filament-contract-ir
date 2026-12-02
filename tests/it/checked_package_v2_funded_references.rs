@@ -238,6 +238,7 @@ fn all_forms() -> CheckedTerm {
         },
         CheckedTerm::ComponentComposition {
             rule: "rule".into(),
+            composition_profile: None,
             components: vec![],
             guarantees: vec![],
             relies: vec![],

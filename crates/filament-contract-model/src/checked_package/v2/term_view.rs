@@ -27,6 +27,7 @@ use super::{
 use crate::checked_package::common::{TermField, TermTag, ValidationFailure};
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::identity::ExecutionPoint;
+use ix_trace_rs::implements;
 use quire_canonical::{Document, Items, Members, Node, NodeRef};
 use serde::Deserialize;
 use serde_json::error::Category;
@@ -1029,10 +1030,10 @@ impl<'d> RefinementDocument<'_, 'd> {
 /// the refusal it returns. A member the object lacks is located at the object.
 mod refinement_fault {
     use super::super::refinement::{
-        RefinementClassKind, RefinementFairnessKind, RefinementGranularity, RefinementMemoryModel,
-        class_kind, invalid,
+        class_kind, invalid, RefinementClassKind, RefinementFairnessKind, RefinementGranularity,
+        RefinementMemoryModel,
     };
-    use super::{FlatShape, RefinementAtom, TermNode, flat_shape};
+    use super::{flat_shape, FlatShape, RefinementAtom, TermNode};
     use crate::checked_package::common::{Trail, ValidationFailure};
     use crate::checked_package::shared::CheckedPackageRefusalCode;
     use crate::checked_package::v2::read_charge::WalkReservation;
@@ -1432,6 +1433,8 @@ enum FlatShape {
     Granularity,
     Measure,
     Supply,
+    DefinitionRef,
+    CompositionProfile,
     Id,
     List(&'static FlatShape),
 }
@@ -1444,7 +1447,7 @@ fn flat_shape(node: TermNode<'_>, kind: FlatShape) -> bool {
             ("initial",List(&Text)),("progress",List(&Progress)),("environment",List(&Environment)),
         ],
         Composition => &[
-            ("term",Text),("rule",Text),("components",List(&Component)),
+            ("term",Text),("rule",Text),("composition_profile",CompositionProfile),("components",List(&Component)),
             ("guarantees",List(&Clause)),("relies",List(&Premise)),
             ("liveness_dependencies",List(&Premise)),("supplies",List(&Fairness)),
             ("environment",List(&Environment)),
@@ -1460,6 +1463,8 @@ fn flat_shape(node: TermNode<'_>, kind: FlatShape) -> bool {
         Granularity => return matches!(node.as_str(),Some("whole"|"each")),
         Measure => return (node.exact_members(&["decreases"]) && node.get("decreases").is_some_and(|n| flat_shape(n,List(&Text)))) || (node.exact_members(&["bound"]) && node.get("bound").and_then(TermNode::as_u64).is_some()),
         Supply => return (node.exact_members(&["fairness"]) && node.get("fairness").is_some_and(|n| flat_shape(n,Fairness))) || (node.exact_members(&["assumption"]) && node.get("assumption").is_some_and(|n| flat_shape(n,Id))),
+        DefinitionRef => return node.exact_members(&["authority", "identity"]) && node.get("authority").and_then(TermNode::as_str).is_some_and(|value| !value.is_empty()) && node.get("identity").and_then(TermNode::as_str).is_some_and(|value| !value.is_empty()),
+        CompositionProfile => return node.is_null() || flat_shape(node, DefinitionRef),
         Id => return node.exact_members(&["package","path","ordinal"]) && node.get("package").and_then(TermNode::as_str).is_some() && node.get("ordinal").and_then(TermNode::as_u64).is_some() && node.get("path").and_then(TermNode::items).is_some_and(|mut path| path.all(|n| matches!(n.segment_form(),Some(SegmentForm::Name(_))) || matches!(n.segment_form(),Some(SegmentForm::Node(i)|SegmentForm::Operand(i)) if i <= 9_007_199_254_740_991))),
         List(kind) => return node.items().is_some_and(|mut items|items.all(|n|flat_shape(n,*kind))),
     };
@@ -1471,6 +1476,8 @@ fn flat_shape(node: TermNode<'_>, kind: FlatShape) -> bool {
 }
 
 #[ix_trace_rs::string_edge]
+#[implements("FR-038-AC-672")]
+#[implements("FSpec-FR-322-AC-660")]
 fn decode_term<'d>(
     context: &DecodeContext<'d>,
     document: &'d Arc<Document>,
@@ -1479,6 +1486,16 @@ fn decode_term<'d>(
     if let Some(kind @ ("implementation_guarantee" | "component_composition")) =
         term.get("term").and_then(TermNode::as_str)
     {
+        if kind == "component_composition"
+            && !term
+                .get("composition_profile")
+                .is_some_and(|value| flat_shape(value, FlatShape::CompositionProfile))
+        {
+            return Err(TermConversionCause::MalformedMember {
+                member: "composition_profile",
+                category: Category::Data,
+            });
+        }
         let shape = if kind == "implementation_guarantee" {
             FlatShape::Guarantee
         } else {
@@ -1579,6 +1596,7 @@ fn decode_term<'d>(
         }
         TermTag::Known(BodyTerm::ComponentComposition) => Ok(CheckedTerm::ComponentComposition {
             rule: decode_field(context, term, TermField::Rule)?,
+            composition_profile: decode_field(context, term, TermField::CompositionProfile)?,
             components: decode_vec_field(context, term, TermField::Components)?,
             guarantees: decode_vec_field(context, term, TermField::Guarantees)?,
             relies: decode_vec_field(context, term, TermField::Relies)?,
@@ -1719,7 +1737,7 @@ mod tests {
     use crate::checked_package::v2::CheckedTermView as ValueView;
     use crate::checked_package::v2::{CheckedJson, CheckedTerm};
     use crate::identity::ExecutionPoint;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     /// The `Value` parse of a node ID the node read is checked against.
     fn node_id_from_value(
@@ -1895,18 +1913,14 @@ mod tests {
             if decoded.is_ok() && required > 0 {
                 let mut exact =
                     NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
-                assert!(
-                    TermNode::of(&json)
-                        .decode(json.document(), &mut exact, site)
-                        .is_ok_and(|decoded| decoded.is_ok())
-                );
+                assert!(TermNode::of(&json)
+                    .decode(json.document(), &mut exact, site)
+                    .is_ok_and(|decoded| decoded.is_ok()));
                 let mut short =
                     NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required - 1);
-                assert!(
-                    TermNode::of(&json)
-                        .decode(json.document(), &mut short, site)
-                        .is_err()
-                );
+                assert!(TermNode::of(&json)
+                    .decode(json.document(), &mut short, site)
+                    .is_err());
             }
         }
     }
@@ -1968,18 +1982,14 @@ mod tests {
 
         let required = budget.read_storage_consumed();
         let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
-        assert!(
-            TermNode::of(&handle)
-                .decode_anchor_in(handle.document(), &mut exact, site, &[])
-                .is_ok_and(|result| result.is_ok())
-        );
+        assert!(TermNode::of(&handle)
+            .decode_anchor_in(handle.document(), &mut exact, site, &[])
+            .is_ok_and(|result| result.is_ok()));
         let mut short =
             NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required.saturating_sub(1));
-        assert!(
-            TermNode::of(&handle)
-                .decode_anchor_in(handle.document(), &mut short, site, &[])
-                .is_err()
-        );
+        assert!(TermNode::of(&handle)
+            .decode_anchor_in(handle.document(), &mut short, site, &[])
+            .is_err());
     }
 
     /// Operand slots read through the holder's row at read time agree with the
@@ -2276,13 +2286,11 @@ mod flat_document_allocation_tests {
         protocol_step["steps"] = json!([{"source_class":"act","source_node":id,"target":{"kind":"protocol_step","class":"step","node":null,"arguments":[]}}]);
         cases.push(protocol_step);
         for wire in cases {
-            assert!(
-                super::super::refinement::decode_body(
-                    &wire,
-                    &crate::checked_package::common::Trail::Base(&[])
-                )
-                .is_err()
-            );
+            assert!(super::super::refinement::decode_body(
+                &wire,
+                &crate::checked_package::common::Trail::Base(&[])
+            )
+            .is_err());
             let body = CheckedJson::from_value(&wire).expect("document");
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
             let measured = allocation_counter::measure(|| {

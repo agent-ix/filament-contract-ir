@@ -5111,6 +5111,7 @@ fn validate_graph<'w>(
         &terms,
         &index,
         &owners,
+        &wire.lock.profile_selections,
         dependencies,
         &guarantee_composition::CompositionSources {
             entries: &name_sources,
@@ -7366,7 +7367,7 @@ mod admitted_document_bridge_tests {
             (
                 CheckedNodeKind::Correspondence(CorrespondenceForm::ComponentComposition),
                 json!({"term":"component_composition",
-                "rule":"interface","components":[],"guarantees":[],"relies":[],"liveness_dependencies":[],"supplies":[],"environment":[]}),
+                "rule":"interface","composition_profile":null,"components":[],"guarantees":[],"relies":[],"liveness_dependencies":[],"supplies":[],"environment":[]}),
             ),
         ];
         for (kind, wire) in cases {
@@ -7449,6 +7450,7 @@ mod admitted_document_bridge_tests {
                 CheckedNodeKind::Correspondence(CorrespondenceForm::ComponentComposition) => {
                     let CheckedTerm::ComponentComposition {
                         rule,
+                        composition_profile,
                         components,
                         guarantees,
                         relies,
@@ -7460,6 +7462,7 @@ mod admitted_document_bridge_tests {
                         panic!("typed composition");
                     };
                     assert_eq!(rule.as_ref(), "interface");
+                    assert!(composition_profile.is_none());
                     assert!(
                         components.is_empty()
                             && guarantees.is_empty()

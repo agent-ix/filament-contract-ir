@@ -38,11 +38,11 @@
 //! Implements: FR-038 "Implementation guarantee and component composition bodies".
 
 use super::abstraction::{
-    Defect, Parse, Site, ascending, closed, conflict, defect_failure, entries, failure, identifier,
-    is_object_type, model_refusal, node_key, path, text,
+    ascending, closed, conflict, defect_failure, entries, failure, identifier, is_object_type,
+    model_refusal, node_key, path, text, Defect, Parse, Site,
 };
 use super::dependency_references::SuppliedDependencies;
-use super::frame::{StepGraph, join};
+use super::frame::{join, StepGraph};
 use super::guarantee_terms::{granularity_spelling, kind_spelling};
 use super::model_members::{Budget, MemberKind, ModelOwners, ModelRefusal, Resolved};
 use super::native_join_budget::PackageReadStage;
@@ -54,13 +54,15 @@ use super::{
     BodyTerm, CheckedComponentClause, CheckedCompositionComponent, CheckedCompositionPremise,
     CheckedEnvironmentEntry, CheckedEnvironmentSupplies, CheckedFairnessGranularity,
     CheckedFairnessKind, CheckedFairnessSupply, CheckedGuaranteeMeasure, CheckedGuaranteeProgress,
-    CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm,
-    CorrespondenceForm, FunctionForm, TemporalForm, ValueForm, WorkMeter,
+    CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedSelection, CheckedSelectionRole,
+    CheckedSemanticNodeV2, CheckedTerm, CorrespondenceForm, FunctionForm, TemporalForm, ValueForm,
+    WorkMeter,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
-    CheckedNodeId, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
+    CheckedArtifactRef, CheckedNodeId, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
 };
+use ix_trace_rs::implements;
 
 /// The four composition rule spellings of FSpec FR-491.
 const RULES: [&str; 4] = [
@@ -84,6 +86,7 @@ struct GuaranteeBody {
 
 /// A component composition body, entries in wire order.
 struct CompositionBody {
+    composition_profile: Option<CheckedArtifactRef>,
     components: Vec<CheckedCompositionComponent>,
     guarantees: Vec<CheckedComponentClause>,
     relies: Vec<CheckedCompositionPremise>,
@@ -340,11 +343,15 @@ fn read_composition(
     at: &Path<'static>,
     ctx: &Parse<'_, '_>,
 ) -> Result<(Box<str>, CompositionBody), Defect> {
+    if body.get("composition_profile").is_none() {
+        return Err(ctx.malformed(&at.key("composition_profile")));
+    }
     let object = closed(
         body,
         &[
             "term",
             "rule",
+            "composition_profile",
             "components",
             "guarantees",
             "relies",
@@ -359,9 +366,11 @@ fn read_composition(
     let rule = text(object, "rule", ctx)
         .filter(|rule| RULES.contains(&rule.as_ref()))
         .ok_or_else(|| ctx.invalid(at))?;
+    let composition_profile = read_composition_profile(object, at, ctx)?;
     Ok((
         rule,
         CompositionBody {
+            composition_profile,
             components: entries(object, "components", at, read_component, ctx)?,
             guarantees: entries(object, "guarantees", at, read_clause, ctx)?,
             relies: entries(object, "relies", at, read_premise, ctx)?,
@@ -370,6 +379,47 @@ fn read_composition(
             environment: entries(object, "environment", at, read_environment, ctx)?,
         },
     ))
+}
+
+fn read_composition_profile(
+    object: TermNode<'_>,
+    at: &Path<'static>,
+    ctx: &Parse<'_, '_>,
+) -> Result<Option<CheckedArtifactRef>, Defect> {
+    let profile_at = at.key("composition_profile");
+    let Some(profile) = object.get("composition_profile") else {
+        return Err(ctx.malformed(&profile_at));
+    };
+    if profile.is_null() {
+        return Ok(None);
+    }
+    if !profile.exact_members(&["authority", "identity"]) {
+        return Err(ctx.malformed(&profile_at));
+    }
+    let Some(authority) = profile
+        .get("authority")
+        .and_then(TermNode::as_str)
+        .filter(|authority| !authority.is_empty())
+    else {
+        return Err(ctx.malformed(&profile_at));
+    };
+    let Some(identity) = profile
+        .get("identity")
+        .and_then(TermNode::as_str)
+        .filter(|identity| !identity.is_empty())
+    else {
+        return Err(ctx.malformed(&profile_at));
+    };
+    let authority = ctx
+        .copy(authority)
+        .ok_or_else(|| ctx.malformed(&profile_at))?;
+    let identity = ctx
+        .copy(identity)
+        .ok_or_else(|| ctx.malformed(&profile_at))?;
+    Ok(Some(CheckedArtifactRef {
+        authority,
+        identity,
+    }))
 }
 
 fn refuse(
@@ -401,6 +451,7 @@ pub(super) fn validate<Body: super::model_members::EmptyAggregateBody>(
     terms: &[Option<CheckedTerm>],
     index: &super::graph_storage::GraphIndex<'_>,
     owners: &ModelOwners<'_>,
+    profile_selections: &[CheckedSelection],
     dependencies: &SuppliedDependencies<'_>,
     sources: &CompositionSources<'_, '_>,
     meter: &mut WorkMeter,
@@ -429,6 +480,7 @@ pub(super) fn validate<Body: super::model_members::EmptyAggregateBody>(
         check_composition(
             &site,
             &graph,
+            profile_selections,
             dependencies,
             sources,
             &mut generic_checked,
@@ -702,6 +754,7 @@ fn check_guarantee_members<Body: super::model_members::EmptyAggregateBody>(
 fn check_composition<'e, Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
     graph: &StepGraph<'_, '_, Body>,
+    profile_selections: &[CheckedSelection],
     dependencies: &SuppliedDependencies<'e>,
     sources: &CompositionSources<'_, '_>,
     generic_checked: &mut bool,
@@ -720,6 +773,12 @@ fn check_composition<'e, Body: super::model_members::EmptyAggregateBody>(
     let (_, body) = result.map_err(|defect| defect_failure(defect, site, meter))?;
     check_identity(site, body.targets(meter)?, meter)?;
     check_composition_order(site, &body, meter)?;
+    check_composition_profile(
+        site,
+        body.composition_profile.as_ref(),
+        profile_selections,
+        meter,
+    )?;
     let places = Places {
         dependencies,
         body: &body,
@@ -740,6 +799,45 @@ fn check_composition<'e, Body: super::model_members::EmptyAggregateBody>(
     check_composition_clauses(site, &body, &places, meter)?;
     check_composition_operations(site, &body, &places, meter)?;
     check_environment_names(site, &body.environment, meter)
+}
+
+#[implements("FR-038-AC-672")]
+fn check_composition_profile<Body>(
+    site: &Site<'_, Body>,
+    profile: Option<&CheckedArtifactRef>,
+    profile_selections: &[CheckedSelection],
+    meter: &mut WorkMeter,
+) -> Result<(), ValidationFailure> {
+    let Some(profile) = profile else {
+        return Ok(());
+    };
+    let at = site.body_at().key("composition_profile");
+    let charge_site = stage_storage::Site::new(
+        PackageReadStage::Graph,
+        site.position,
+        "composition_profile",
+        at.clone(),
+    );
+    let mut matches = 0_usize;
+    for selection in profile_selections {
+        stage_storage::work(meter, &charge_site, 1)?;
+        if selection.role == CheckedSelectionRole::CompositionProfile
+            && selection.definition == *profile
+        {
+            matches += 1;
+        }
+    }
+    if matches == 1 {
+        Ok(())
+    } else {
+        Err(failure(
+            meter,
+            CheckedPackageRefusalCode::InvalidPackage,
+            at,
+            Some(CheckedPackageRefusalCause::OperationLawUnselected),
+            &site.node.node_id,
+        ))
+    }
 }
 
 /// A node of a directly selected component package: its kind, the package
@@ -1351,7 +1449,7 @@ fn check_composition_members<Body: super::model_members::EmptyAggregateBody>(
 
 #[cfg(test)]
 mod document_storage_tests {
-    use super::super::{CheckedJson, NativeJoinBudget, test_support::node_id};
+    use super::super::{test_support::node_id, CheckedJson, NativeJoinBudget};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -1363,7 +1461,7 @@ mod document_storage_tests {
             let body = if guarantee {
                 json!({"term":"implementation_guarantee","clause":node_id('b'),"relation":node_id('c'),"initial":["initial"],"progress":[{"context":node_id('d'),"operation":"act","measure":{"bound":"wrong"}}],"environment":[]})
             } else {
-                json!({"term":"component_composition","rule":"interface","components":[],"guarantees":[],"relies":[],"liveness_dependencies":[],"supplies":[],"environment":[]})
+                json!({"term":"component_composition","rule":"interface","composition_profile":null,"components":[],"guarantees":[],"relies":[],"liveness_dependencies":[],"supplies":[],"environment":[]})
             };
             let nodes:[CheckedSemanticNodeV2<CheckedJson>;1]=[serde_json::from_value(json!({"node_id":node_id('a'),"schema_version":"filament.checked-semantic-graph/v2","node_tag":"correspondence","semantic_form":if guarantee {"implementation_guarantee"} else {"component_composition"},"semantic_type":node_id('a'),"dependencies":[],"occurrences":[{"role":"declaration","ordinal":0}],"body":body})).unwrap()];
             let source_map: Vec<super::super::CheckedSourceMapEntry> = serde_json::from_value(json!([{"node_id":node_id('a'),"role":"declaration","ordinal":0,"regions":[{"source":{"authority":"agent-ix","identity":"example"},"start":0,"end":10}]}])).unwrap();
@@ -1409,6 +1507,7 @@ mod document_storage_tests {
                         &[None],
                         &index,
                         &owners,
+                        &[],
                         &dependencies,
                         &CompositionSources {
                             entries: &entries,
@@ -1449,7 +1548,7 @@ mod document_storage_tests {
     #[trace("TC-474", "FR-038-AC-612")]
     #[test]
     fn the_generic_source_map_pass_runs_once_however_many_compositions_follow() {
-        let composition = |digit: char| json!({"node_id":node_id(digit),"schema_version":"filament.checked-semantic-graph/v2","node_tag":"correspondence","semantic_form":"component_composition","semantic_type":node_id(digit),"dependencies":[],"occurrences":[{"role":"declaration","ordinal":0}],"body":{"term":"component_composition","rule":"interface","components":[],"guarantees":[],"relies":[],"liveness_dependencies":[],"supplies":[],"environment":[]}});
+        let composition = |digit: char| json!({"node_id":node_id(digit),"schema_version":"filament.checked-semantic-graph/v2","node_tag":"correspondence","semantic_form":"component_composition","semantic_type":node_id(digit),"dependencies":[],"occurrences":[{"role":"declaration","ordinal":0}],"body":{"term":"component_composition","rule":"interface","composition_profile":null,"components":[],"guarantees":[],"relies":[],"liveness_dependencies":[],"supplies":[],"environment":[]}});
         let region =
             json!({"source":{"authority":"agent-ix","identity":"example"},"start":0,"end":10});
         for count in [1_usize, 2, 3] {
@@ -1504,6 +1603,7 @@ mod document_storage_tests {
                 &vec![None; count],
                 &index,
                 &owners,
+                &[],
                 &dependencies,
                 &CompositionSources {
                     entries: &entries,
