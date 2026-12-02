@@ -393,7 +393,13 @@ impl<'b> WorkMeter<'b> {
         left: &CheckedNodeId,
         right: &CheckedNodeId,
     ) -> Result<Ordering, ValidationFailure> {
-        left.cmp_growing(right, &mut |bytes| self.reserve(bytes))
+        use crate::checked_package::shared::NodeComparisonEvent;
+        left.cmp_metered(right, &mut |event| match event {
+            NodeComparisonEvent::Reserve(bytes) => self.reserve(bytes),
+            // SDK inspections and logical ownership are admitted by SDK owners;
+            // strict reading keeps its validation visits and allocator account.
+            NodeComparisonEvent::Work(_) | NodeComparisonEvent::Store(_) => Ok(()),
+        })
     }
 
     /// Where `id` belongs in `items`, sorted by `CheckedNodeId::cmp`: `Ok`
