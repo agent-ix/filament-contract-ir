@@ -2354,6 +2354,8 @@ pub enum CheckedTerm {
     ComponentComposition {
         /// The composition rule spelling.
         rule: Box<str>,
+        /// The exact selected composition profile, or null when none is selected.
+        composition_profile: Option<CheckedArtifactRef>,
         /// The component subjects.
         components: Vec<CheckedCompositionComponent>,
         /// The component guarantees.
@@ -3468,6 +3470,7 @@ impl CheckedTerm {
             }
             TermTag::Known(BodyTerm::ComponentComposition) => Ok(Self::ComponentComposition {
                 rule: field(wire, TermField::Rule)?,
+                composition_profile: field(wire, TermField::CompositionProfile)?,
                 components: field(wire, TermField::Components)?,
                 guarantees: field(wire, TermField::Guarantees)?,
                 relies: field(wire, TermField::Relies)?,
@@ -3492,7 +3495,9 @@ impl CheckedTerm {
 
 impl Encode for CheckedTerm {
     #[implements("FR-051-AC-4")]
+    #[implements("FR-038-AC-672")]
     #[implements("FSpec-FR-322-AC-553")]
+    #[implements("FSpec-FR-322-AC-660")]
     fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
         enum Action<'a> {
             Term(&'a CheckedTerm),
@@ -3706,6 +3711,7 @@ impl Encode for CheckedTerm {
                         }
                         Self::ComponentComposition {
                             rule,
+                            composition_profile,
                             components,
                             guarantees,
                             relies,
@@ -3717,6 +3723,8 @@ impl Encode for CheckedTerm {
                             writer.string("component_composition")?;
                             writer.name("rule")?;
                             writer.serialize(rule)?;
+                            writer.name("composition_profile")?;
+                            writer.serialize(composition_profile)?;
                             writer.name("components")?;
                             super::guarantee_terms::encode_all(components, writer)?;
                             writer.name("guarantees")?;
