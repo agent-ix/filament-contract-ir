@@ -209,10 +209,12 @@ pub use model_enum_witness::{
     SelectedModelEnumShapeRow, SelectedModelEnums,
 };
 pub use model_fields::{
-    CheckedCollectionKind, CheckedMemberType, CheckedModelField, CheckedModelFieldsError,
-    CheckedModelObjectFields, CheckedModelRecordField, CheckedModelRecordFields,
-    CheckedModelRecordFieldsError, CheckedModelVariantBody, CheckedModelVariantCase,
-    CheckedVariantPayloadType,
+    CheckedBorrowedModelField, CheckedBorrowedModelObjectFields, CheckedBorrowedModelRecordField,
+    CheckedBorrowedModelRecordFields, CheckedCollectionKind, CheckedMemberType,
+    CheckedMemberTypeReader, CheckedMemberTypeView, CheckedModelField, CheckedModelFieldReadError,
+    CheckedModelFieldReadErrorCode, CheckedModelFieldsError, CheckedModelObjectFields,
+    CheckedModelRecordField, CheckedModelRecordFields, CheckedModelRecordFieldsError,
+    CheckedModelVariantBody, CheckedModelVariantCase, CheckedVariantPayloadType,
 };
 pub use model_population_catalog::{
     CheckedModelPopulation, CheckedModelPopulationCatalog, CheckedModelPopulationCatalogError,

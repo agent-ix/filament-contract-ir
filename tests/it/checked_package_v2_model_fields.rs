@@ -11925,3 +11925,6 @@ fn tc_048_a_field_of_an_event_supertype_cycle_is_projected() {
         &(package, evidence),
     );
 }
+
+#[path = "checked_package_v2_funded_fields.rs"]
+mod funded_fields;
