@@ -51,41 +51,6 @@ fn add_node(package: &mut Value, node: Value) {
         .push(node);
 }
 
-fn dimension(name: &str) -> Value {
-    let key = id(&["scalar_type", "dimension", name]);
-    json!({
-        "node_id": key, "schema_version": "filament.checked-semantic-graph/v2",
-        "node_tag": "scalar_type", "semantic_form": "dimension", "semantic_type": key,
-        "declaration": {"qualified_name": ["scalar_type", "dimension", name]},
-        "dependencies": [], "occurrences": [{"role": "declaration", "ordinal": 0}],
-        "owner": {"kind": "source", "authority": "agent-ix", "identity": "example"},
-        "body": {"term": "dimension", "base": true, "terms": []},
-    })
-}
-
-fn unit(name: &str, dimension: &str) -> Value {
-    let key = id(&["scalar_type", "unit", name]);
-    let dimension = id(&["scalar_type", "dimension", dimension]);
-    let target = (name == "s").then(|| id(&["scalar_type", "unit", "ms"]));
-    let scale = if name == "s" { "1000" } else { "1" };
-    let dependencies = if let Some(target) = &target {
-        json!([dimension, target])
-    } else {
-        json!([dimension])
-    };
-    json!({
-        "node_id": key, "schema_version": "filament.checked-semantic-graph/v2",
-        "node_tag": "scalar_type", "semantic_form": "unit", "semantic_type": dimension,
-        "declaration": {"qualified_name": ["scalar_type", "unit", name]},
-        "dependencies": dependencies, "occurrences": [{"role": "declaration", "ordinal": 0}],
-        "owner": {"kind": "source", "authority": "agent-ix", "identity": "example"},
-        "body": {"term": "unit", "dimension_node_id": dimension,
-                 "target_unit_node_id": target,
-                 "scale": {"numerator": scale, "denominator": "1"},
-                 "offset": {"numerator": "0", "denominator": "1"}},
-    })
-}
-
 fn source_dimension(name: &str) -> Value {
     let key = id(&[name]);
     json!({
@@ -255,23 +220,21 @@ fn source_duration_package_in(
     {
         crate::support::checked_package::carry_check_mode(node);
     }
+    let mut removed = Vec::new();
     package["semantic_graph"]["nodes"]
         .as_array_mut()
         .expect("nodes")
         .retain(|node| {
-            !matches!(node["semantic_form"].as_str(), Some("dimension" | "unit"))
-                || node["node_id"]["path"][0] != "scalar_type"
+            let unit = matches!(node["semantic_form"].as_str(), Some("dimension" | "unit"));
+            if unit {
+                removed.push(node["node_id"].clone());
+            }
+            !unit
         });
     package["source_map"]
         .as_array_mut()
         .expect("source map")
-        .retain(|row| {
-            !matches!(row["node_id"]["path"][0].as_str(), Some("scalar_type"))
-                || !matches!(
-                    row["node_id"]["path"][1].as_str(),
-                    Some("dimension" | "unit")
-                )
-        });
+        .retain(|row| !removed.contains(&row["node_id"]));
     if units_owner == "example" {
         add_node(&mut package, source_dimension("Time"));
         add_node(&mut package, source_unit("ms", "Time"));
@@ -363,10 +326,12 @@ fn package_for(row: &Value, published: &Value) -> (Value, usize) {
         }
         other => panic!("published profile {other}"),
     }
-    add_node(&mut package, dimension("Time"));
-    add_node(&mut package, dimension("Length"));
+    // The clause's source unit `example` declares the clock unit and the
+    // other units the vectors name (FSpec FR-322 "Clause source unit").
+    add_node(&mut package, source_dimension("Time"));
+    add_node(&mut package, source_dimension("Length"));
     for (name, dimension) in [("ms", "Time"), ("s", "Time"), ("m", "Length")] {
-        add_node(&mut package, unit(name, dimension));
+        add_node(&mut package, source_unit(name, dimension));
     }
     for reference in published["references"].as_array().expect("references") {
         let family = reference["family"].as_str().expect("family");
@@ -595,6 +560,7 @@ fn duration_bounds_match_every_occurrence_clock_unit() {
     let mut second_binding = bindings[0].clone();
     second_binding["occurrence"] = json!(1);
     bindings.insert(1, second_binding);
+    cover_added_occurrences(&mut package, &clause_id, 2, &second_region);
     let CheckedPackageV2ReadResult::Admitted(admitted) =
         read_package(&package).expect("complete package")
     else {
@@ -1315,14 +1281,16 @@ fn owned_identity(value: &Value) -> Option<(String, String)> {
         return None;
     }
     let path = members.get("path")?.as_array()?;
-    let [tag, kind, name] = path.as_slice() else {
+    let [name] = path.as_slice() else {
         return None;
     };
-    let (kind, name) = (kind.as_str()?, name.as_str()?);
-    (tag == "scalar_type"
-        && ((kind == "unit" && ["ms", "s"].contains(&name))
-            || (kind == "dimension" && name == "Time")))
-        .then(|| (kind.to_owned(), format!("ix://{OWNER}/{kind}/{name}")))
+    let kind = match name.as_str()? {
+        "ms" | "s" => "unit",
+        "Time" => "dimension",
+        _ => return None,
+    };
+    let name = name.as_str()?;
+    Some((kind.to_owned(), format!("ix://{OWNER}/{kind}/{name}")))
 }
 
 fn rename_time(value: &mut Value) {
@@ -1348,6 +1316,16 @@ fn move_time_to_owner(package: &mut Value) {
     {
         if node["node_id"]["package"] == OWNER && node["node_id"]["path"][0] == "scalar_type" {
             let identity = node["node_id"]["path"][2].clone();
+            // The selected document's units: `s` targets `ms`, `ms` is the base.
+            if node["semantic_form"] == "unit" {
+                let mut dependencies = vec![json!({"package": OWNER, "ordinal": 0,
+                    "path": ["scalar_type", "dimension", format!("ix://{OWNER}/dimension/Time")]})];
+                if identity == format!("ix://{OWNER}/unit/s") {
+                    dependencies.push(json!({"package": OWNER, "ordinal": 0,
+                        "path": ["scalar_type", "unit", format!("ix://{OWNER}/unit/ms")]}));
+                }
+                node["dependencies"] = json!(dependencies);
+            }
             node.as_object_mut().expect("node").remove("declaration");
             node["owner"] = json!({"kind": "model", "identity": OWNER, "node": identity});
             node["body"] = json!({"term": "aggregate", "members": []});
@@ -1358,6 +1336,20 @@ fn move_time_to_owner(package: &mut Value) {
     for row in package["source_map"].as_array_mut().expect("source map") {
         if owned.contains(&row["node_id"]) {
             row["role"] = json!("type");
+        }
+    }
+    // Renamed identities keep every dependency list in structural order.
+    for node in package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("graph nodes")
+    {
+        if let Some(dependencies) = node["dependencies"]
+            .as_array_mut()
+            .filter(|dependencies| dependencies.iter().any(|id| id["package"] == OWNER))
+        {
+            dependencies.sort_by_cached_key(|id| {
+                serde_json::from_value::<CheckedNodeId>(id.clone()).expect("dependency identity")
+            });
         }
     }
 }
