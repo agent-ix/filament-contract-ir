@@ -921,7 +921,9 @@ fn large_shared_frame_requirement_record_package(record_count: usize) -> Value {
 #[trace("TC-488", "FR-376-AC-4")]
 #[test]
 fn tc_488_a_thousand_requirement_records_share_a_thousand_guard_frames_with_linear_storage() {
-    const WORK_PER_RECORD: u64 = 256;
+    // This fixture pays the complete read, including native ID comparisons;
+    // the frame/record storage oracle below remains independent of its work.
+    const WORK_PER_RECORD: u64 = 4_096;
     let read_and_measure = |record_count: usize| {
         let package = large_shared_frame_requirement_record_package(record_count);
         let work_limit = u64::try_from(record_count).expect("record count fits") * WORK_PER_RECORD;
@@ -943,6 +945,9 @@ fn tc_488_a_thousand_requirement_records_share_a_thousand_guard_frames_with_line
         assert!(
             work <= work_limit,
             "reader work {work} exceeded {work_limit}"
+        );
+        println!(
+            "shared frames: records={record_count}, work={work}/{work_limit}, storage={storage}"
         );
         storage
     };

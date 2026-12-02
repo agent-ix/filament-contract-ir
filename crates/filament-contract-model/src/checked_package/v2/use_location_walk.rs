@@ -765,7 +765,7 @@ pub(super) fn roots<'a, C: Charge>(
     Ok(order.into_iter().map(|at| roots[at]).collect())
 }
 
-/// Stable bottom-up merge sort with prepaid storage and fallible comparisons.
+/// Stable natural merge sort with prepaid storage and fallible comparisons.
 #[implements("FR-038-AC-659", "FR-358-AC-12")]
 pub(super) fn sort_indices<C: Charge>(
     len: usize,
@@ -795,7 +795,9 @@ pub(super) fn sort_prepared_indices<C: Charge>(
 }
 
 /// The single fallible merge machine, also used by the original graph index.
-#[implements("FR-038-AC-663", "FR-038-AC-666", "FR-038-AC-669")]
+/// Each pass pairs maximal ordered runs, so a fixed number of input runs
+/// needs linear work rather than a pass for every power of the input length.
+#[implements("FR-038-AC-597", "FR-038-AC-663", "FR-038-AC-666", "FR-038-AC-669")]
 pub(super) fn sort_prepared_values<T: Copy, C: Charge>(
     mut order: Vec<T>,
     mut buffer: Vec<T>,
@@ -804,13 +806,20 @@ pub(super) fn sort_prepared_values<T: Copy, C: Charge>(
 ) -> Result<Vec<T>, C::Error> {
     let at = CheckedUseLocationLocus::Root;
     let len = order.len();
-    let mut width = 1;
-    while width < len {
+    if len < 2 {
+        return Ok(order);
+    }
+    loop {
+        let mut mid = ordered_run_end(&mut order, 0, cost, &mut compare)?;
+        if mid == len {
+            return Ok(order);
+        }
         cost.clear(at, buffer.len())?;
         buffer.clear();
-        for base in (0..len).step_by(width.saturating_mul(2)) {
-            let mid = base.saturating_add(width).min(len);
-            let end = mid.saturating_add(width).min(len);
+        let mut base = 0;
+        let mut merged_runs = 0;
+        while base < len {
+            let end = ordered_run_end(&mut order, mid, cost, &mut compare)?;
             let mut left = base;
             let mut right = mid;
             while left < mid || right < end {
@@ -828,11 +837,56 @@ pub(super) fn sort_prepared_values<T: Copy, C: Charge>(
                     right += 1;
                 }
             }
+            merged_runs += 1;
+            base = end;
+            if base < len {
+                mid = ordered_run_end(&mut order, base, cost, &mut compare)?;
+            }
         }
         std::mem::swap(&mut order, &mut buffer);
-        width = width.saturating_mul(2);
+        if merged_runs == 1 {
+            return Ok(order);
+        }
     }
-    Ok(order)
+}
+
+/// Prepare an ascending run, reversing only a fully funded strict descent.
+#[implements("FR-038-AC-597", "FR-038-AC-663", "FR-038-AC-669")]
+fn ordered_run_end<T: Copy, C: Charge>(
+    order: &mut [T],
+    start: usize,
+    cost: &mut C,
+    compare: &mut impl FnMut(T, T, &mut C) -> Result<Ordering, C::Error>,
+) -> Result<usize, C::Error> {
+    let mut end = start.saturating_add(1).min(order.len());
+    if end == order.len() {
+        return Ok(end);
+    }
+    let at = CheckedUseLocationLocus::Root;
+    cost.work(at, 1)?;
+    let descending = compare(order[start], order[end], cost)?.is_gt();
+    end += 1;
+    while end < order.len() {
+        cost.work(at, 1)?;
+        let next = compare(order[end - 1], order[end], cost)?;
+        if (descending && !next.is_gt()) || (!descending && next.is_gt()) {
+            break;
+        }
+        end += 1;
+    }
+    if descending {
+        // Only strict descents can reverse: equal keys must keep their
+        // original order. Fund both scalar writes before each swap.
+        let (mut left, mut right) = (start, end - 1);
+        while left < right {
+            cost.work(at, 2)?;
+            cost.store(at, 2, std::mem::size_of::<T>().saturating_mul(2))?;
+            order.swap(left, right);
+            left += 1;
+            right -= 1;
+        }
+    }
+    Ok(end)
 }
 
 #[cfg(test)]
@@ -840,6 +894,108 @@ mod tests {
     use super::super::{ExpressionForm, WorkMeter};
     use super::*;
     use ix_trace_rs::trace;
+
+    #[derive(Default)]
+    struct SortCharge {
+        work: u64,
+        limit: u64,
+        stores: usize,
+    }
+
+    impl Charge for SortCharge {
+        type Error = &'static str;
+        fn work(&mut self, _: CheckedUseLocationLocus, amount: u64) -> Result<(), Self::Error> {
+            if amount > self.limit - self.work {
+                return Err("original work denial");
+            }
+            self.work += amount;
+            Ok(())
+        }
+        fn storage(&mut self, _: CheckedUseLocationLocus, _: usize) -> Result<(), Self::Error> {
+            Ok(())
+        }
+        fn store(
+            &mut self,
+            _: CheckedUseLocationLocus,
+            len: usize,
+            _: usize,
+        ) -> Result<(), Self::Error> {
+            self.stores += len;
+            Ok(())
+        }
+    }
+
+    #[test]
+    #[trace("FR-038-AC-663", "FR-038-AC-669")]
+    fn natural_sort_preserves_stable_order_for_runs_mixed_reverse_and_duplicates() {
+        for keys in [
+            vec![],
+            vec![1],
+            vec![0, 1, 2, 3, 4, 5],
+            vec![3, 4, 5, 0, 1, 2],
+            vec![5, 4, 3, 2, 1, 0],
+            vec![3, 3, 2, 2, 1, 1],
+            vec![3, 1, 3, 0, 1, 3, 2, 0],
+        ] {
+            let input: Vec<_> = keys
+                .into_iter()
+                .enumerate()
+                .map(|(i, key)| (key, i))
+                .collect();
+            let mut expected = input.clone();
+            expected.sort_by_key(|(key, _)| *key);
+            let mut cost = SortCharge {
+                limit: 1000,
+                ..SortCharge::default()
+            };
+            let buffer = Vec::with_capacity(input.len());
+            let sorted = sort_prepared_values(input, buffer, &mut cost, |a, b, cost| {
+                cost.work(CheckedUseLocationLocus::Root, 1)?;
+                Ok(a.0.cmp(&b.0))
+            })
+            .unwrap();
+            assert_eq!(
+                sorted, expected,
+                "equal keys retain their original positions"
+            );
+        }
+    }
+
+    #[test]
+    #[trace("FR-038-AC-663", "FR-038-AC-669")]
+    fn natural_sort_returns_original_comparison_and_first_work_errors_before_store() {
+        let mut cost = SortCharge {
+            limit: 1000,
+            ..SortCharge::default()
+        };
+        let result = sort_prepared_values(
+            vec![2, 0, 1],
+            Vec::with_capacity(3),
+            &mut cost,
+            |_, _, _| Err("original cancellation"),
+        );
+        assert_eq!(result, Err("original cancellation"));
+        assert_eq!(cost.stores, 0);
+
+        // The caller can pay the initial inspection but not the comparator's
+        // next event. Keep that paid prefix and original denial before store.
+        let mut cost = SortCharge {
+            limit: 1,
+            ..SortCharge::default()
+        };
+        let result = sort_prepared_values(
+            vec![2, 0, 1],
+            Vec::with_capacity(3),
+            &mut cost,
+            |a, b, cost| {
+                cost.work(CheckedUseLocationLocus::Root, 1)?;
+                Ok(a.cmp(&b))
+            },
+        );
+        assert_eq!(result, Err("original work denial"));
+        assert_eq!(cost.work, 1);
+        assert_eq!(cost.stores, 0);
+    }
 
     #[test]
     #[trace("TC-495", "FR-038-AC-659", "FR-038-AC-663")]
