@@ -614,7 +614,9 @@ fn every_operation_bearing_model_form_can_expose_its_declared_census() {
         } else {
             typed_object("Context", kind, &[], &[])
         };
-        let name = if kind == "process" { "advance" } else { "step" };
+        // The process fixture's step is `advance`; an operation of that name
+        // would repeat the step's identity (FR-154).
+        let name = if kind == "process" { "restart" } else { "step" };
         ty["operations"] = json!([operation("Context", name)]);
         if kind == "persistence" {
             ty["persists"] = json!([orders("Stored")]);
