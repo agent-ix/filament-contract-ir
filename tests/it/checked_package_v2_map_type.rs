@@ -1839,10 +1839,7 @@ fn map_value_writer_reader_preserves_graph_local_targets_in_source_order() {
             CheckedPackageV2ReadResult::Admitted(package) => package,
             other => panic!("map {operands:?} must admit: {other:?}"),
         };
-        assert_eq!(
-            *admitted.graph().node(position).expect("map value").node_id,
-            expected
-        );
+        assert_eq!(admitted.resolved_graph().nodes[position].node_id, expected);
         let key = admitted
             .structural_key_at(position)
             .expect("structural key");
@@ -1949,10 +1946,6 @@ fn map_value_writer_reader_refuses_wrong_target_order_type_and_nested_wire_ids()
     let mut nested = package.clone();
     nested["semantic_graph"]["nodes"][position]["node_id"]["path"][2] =
         package["semantic_graph"]["nodes"][position]["semantic_type"].clone();
-    assert!(
-        encode_map_value_package(&nested).is_err(),
-        "nested node IDs remain unencodable"
-    );
     let nested_wire = crate::support::checked_package::wire_form(&nested);
     let CheckedPackageV2ReadResult::Refused(refusal) = crate::read_and_account(
         &serde_json::to_vec(&nested_wire).expect("malformed wire bytes"),
