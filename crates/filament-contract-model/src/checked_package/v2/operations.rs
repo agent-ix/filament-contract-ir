@@ -671,15 +671,15 @@ fn literal_kind_for_type(
                 ScalarTypeForm::Float64 => LiteralKind::Float64Bits,
                 ScalarTypeForm::Text => LiteralKind::Text,
                 ScalarTypeForm::String => LiteralKind::String,
+                ScalarTypeForm::Bytes => LiteralKind::Bytes,
+                ScalarTypeForm::JsonObject => LiteralKind::JsonObject,
                 ScalarTypeForm::Uuid => LiteralKind::Uuid,
                 ScalarTypeForm::Timestamp => LiteralKind::Timestamp,
                 ScalarTypeForm::Enum => LiteralKind::Enum,
                 ScalarTypeForm::Unit
                 | ScalarTypeForm::CarriedQuantity
                 | ScalarTypeForm::BoundedQuantity => LiteralKind::Quantity,
-                ScalarTypeForm::Bytes
-                | ScalarTypeForm::JsonObject
-                | ScalarTypeForm::Dimension
+                ScalarTypeForm::Dimension
                 | ScalarTypeForm::DimensionEquivalence
                 | ScalarTypeForm::CompoundUnit
                 | ScalarTypeForm::ClockReference => return None,
@@ -826,6 +826,8 @@ fn literal_defect<'t>(
                 LiteralKind::Float64Bits => family == Some("float64"),
                 LiteralKind::Text => family == Some("text"),
                 LiteralKind::String => family == Some("string"),
+                LiteralKind::Bytes => family == Some("bytes"),
+                LiteralKind::JsonObject => family == Some("json_object"),
                 LiteralKind::Uuid => family == Some("uuid"),
                 LiteralKind::Timestamp => family == Some("timestamp"),
                 LiteralKind::Enum => matches!(family, Some("enum" | "ordered_enum")),
@@ -860,6 +862,9 @@ fn literal_defect<'t>(
             let valid_native =
                 match kind {
                     LiteralKind::String => Some(value.is_string()),
+                    LiteralKind::Bytes | LiteralKind::JsonObject => {
+                        Some(super::typed_terms::literal_value(*kind, value).is_some())
+                    }
                     LiteralKind::Uuid => Some(value.as_str().is_some_and(canonical_uuid)),
                     LiteralKind::Timestamp => Some(value.as_str().is_some_and(|text| {
                         text.parse::<i128>().is_ok_and(|n| displays_as(n, text))
@@ -14302,6 +14307,88 @@ mod tests {
             ))),
             "a clause application at a boolean position"
         );
+    }
+
+    /// Trace: FSpec-FR-091-AC-56, FSpec-TC-1231.
+    /// Provenance: IR-1648.
+    #[trace("FSpec-FR-091-AC-56", "FSpec-TC-1231")]
+    #[test]
+    fn bytes_and_json_object_literals_require_matching_types_and_canonical_payloads() {
+        let defect = |type_form: &str, value_kind: &str, payload: Value| {
+            let literal = graph_node(
+                'l',
+                "value",
+                "literal",
+                &node_id('t'),
+                json!({
+                    "term": "literal",
+                    "type": node_ref_of('t'),
+                    "value_kind": value_kind,
+                    "value": payload,
+                }),
+            );
+            let scalar = scalar_type_node('t', type_form);
+            let nodes = vec![literal, scalar];
+            let index: super::GraphIndex<'_> = nodes
+                .iter()
+                .enumerate()
+                .map(|(position, node)| (&node.node_id, position))
+                .collect();
+            let kinds = kinds_of(&nodes);
+            let terms = decoded_terms(&nodes);
+            let structural_keys: Vec<_> = nodes
+                .iter()
+                .map(|node| std::sync::Arc::new(node.node_id.clone()))
+                .collect();
+            let graph = Graph {
+                nodes: &nodes,
+                kinds: &kinds,
+                index: &index,
+                structural_keys: &structural_keys,
+                terms: &terms,
+            };
+            super::literal_defect(
+                &nodes[0],
+                0,
+                &graph,
+                &ModelOwners::default(),
+                &mut WorkMeter::new(100_000),
+            )
+        };
+
+        assert_eq!(defect("bytes", "bytes", json!("00ff")), Ok(None));
+        assert_eq!(
+            defect("json_object", "json_object", json!(r#"{"a":1}"#)),
+            Ok(None)
+        );
+
+        for (type_form, value_kind, payload) in [
+            ("bytes", "json_object", json!(r#"{"a":1}"#)),
+            ("json_object", "bytes", json!("00ff")),
+        ] {
+            let refusal = defect(type_form, value_kind, payload)
+                .expect("literal check completes")
+                .expect("wrong native literal kind refuses");
+            let ValidationFailure::Refused(refusal) = refusal else {
+                panic!("wrong native literal kind should refuse")
+            };
+            assert_eq!(refusal.code, CheckedPackageRefusalCode::IllTyped);
+            assert_eq!(
+                refusal.cause,
+                Some(CheckedPackageRefusalCause::OperatorIneligible)
+            );
+            assert_eq!(
+                refusal.primary_path().map(JsonPointer::as_str),
+                Some("/semantic_graph/nodes/0/body/type")
+            );
+        }
+
+        assert!(defect("bytes", "bytes", json!("00FF"))
+            .expect("literal check completes")
+            .is_some());
+        assert!(defect("json_object", "json_object", json!(r#"{"a": 1}"#))
+            .expect("literal check completes")
+            .is_some());
     }
 
     /// Trace: FR-322-AC-101, TC-965-RL-06.
