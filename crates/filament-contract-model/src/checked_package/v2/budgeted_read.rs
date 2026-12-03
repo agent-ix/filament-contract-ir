@@ -461,6 +461,7 @@ impl CheckedPackageV2 {
 
 /// Builds the budgeted outcome of a stopped read, charging an owned
 /// diagnostic first. A host allocation failure carries no diagnostic.
+#[implements("FR-358-AC-12")]
 fn budgeted_outcome(
     stop: ValidationFailure,
     budget: &mut NativeJoinBudget,

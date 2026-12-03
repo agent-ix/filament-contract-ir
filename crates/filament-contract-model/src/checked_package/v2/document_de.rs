@@ -584,6 +584,7 @@ struct NodeIdStorage<'c, 'd> {
     context: &'c DecodeContext<'d>,
 }
 impl super::read_charge::ReadStorage for NodeIdStorage<'_, '_> {
+    #[implements("FSpec-FR-330-AC-17")]
     fn read_storage_consumed(&self) -> u64 {
         self.context.budget.borrow().read_storage_consumed()
     }

@@ -795,6 +795,7 @@ impl ContractSourceKeyV1 {
 }
 
 impl From<ValidationFailure> for ContractRootViewError {
+    #[implements("FSpec-FR-330-AC-17")]
     fn from(failure: ValidationFailure) -> Self {
         match failure {
             ValidationFailure::Refused(refusal) => Self::Refused(refusal),
@@ -1726,6 +1727,7 @@ impl ContractPackageWireV1 {
         )
     }
 
+    #[implements("FSpec-FR-330-AC-17")]
     fn read_with_catalog(
         catalog: Result<super::operation_catalog::CatalogRef, super::CatalogReadError>,
         bytes: &[u8],

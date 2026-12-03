@@ -518,6 +518,7 @@ struct Storage<'x, 'm, 'b> {
 }
 
 impl ReadStorage for Storage<'_, '_, '_> {
+    #[implements("FSpec-FR-330-AC-17")]
     fn read_storage_consumed(&self) -> u64 {
         self.shared.meter.borrow().read_storage_consumed()
     }

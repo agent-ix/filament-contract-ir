@@ -81,6 +81,7 @@ struct MeterSink<'a, 'b> {
 }
 
 impl ReadStorage for MeterSink<'_, '_> {
+    #[implements("FSpec-FR-330-AC-17")]
     fn read_storage_consumed(&self) -> u64 {
         ReadStorage::read_storage_consumed(&*self.meter)
     }

@@ -111,6 +111,7 @@ pub(super) fn shared_text<S: ReadStorage + ?Sized>(
 }
 
 impl ReadStorage for NativeJoinBudget {
+    #[implements("FSpec-FR-330-AC-17")]
     fn read_storage_consumed(&self) -> u64 {
         NativeJoinBudget::read_storage_consumed(self)
     }

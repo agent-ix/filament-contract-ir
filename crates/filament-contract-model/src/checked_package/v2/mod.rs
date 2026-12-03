@@ -1844,6 +1844,7 @@ enum WorkSource<'b> {
 }
 
 impl read_charge::ReadStorage for WorkMeter<'_> {
+    #[implements("FSpec-FR-330-AC-17")]
     fn read_storage_consumed(&self) -> u64 {
         match &self.source {
             WorkSource::Own { .. } => 0,

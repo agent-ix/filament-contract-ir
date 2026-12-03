@@ -69,7 +69,7 @@ impl Sink for OrderOutput<'_, '_> {
     }
 }
 
-#[implements("FR-358-AC-13")]
+#[implements("FR-358-AC-13", "FSpec-FR-330-AC-17")]
 fn encode_node_ref(
     id: &CheckedNodeId,
     sink: &mut dyn ReadStorage,
