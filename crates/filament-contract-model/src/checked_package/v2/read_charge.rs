@@ -59,6 +59,9 @@ pub(in crate::checked_package) struct Denied;
 /// Where a read's heap requests are charged: the caller's budget, or a meter
 /// with a limit of its own. A request is charged before it is made.
 pub(in crate::checked_package) trait ReadStorage {
+    /// The read-storage bytes admitted so far, including temporary blocks.
+    fn read_storage_consumed(&self) -> u64;
+
     /// Admits `bytes` of heap about to be requested at `site`, or refuses.
     fn reserve(&mut self, bytes: u128, site: Site) -> Result<(), Denied>;
 
@@ -108,6 +111,11 @@ pub(super) fn shared_text<S: ReadStorage + ?Sized>(
 }
 
 impl ReadStorage for NativeJoinBudget {
+    #[implements("FSpec-FR-330-AC-17")]
+    fn read_storage_consumed(&self) -> u64 {
+        NativeJoinBudget::read_storage_consumed(self)
+    }
+
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
         NativeJoinBudget::known_name(self, text)
     }

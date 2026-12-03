@@ -24,6 +24,7 @@ use crate::checked_package::shared::{
     CheckedNodeId, CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageRefusal,
     CheckedSelection, CheckedSourceMapEntry,
 };
+use ix_trace_rs::implements;
 use quire_canonical::{Encode, Error, FixedShape, LimitKind, Limits, Sink, Writer};
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -553,6 +554,7 @@ impl CheckedPackageV2 {
             .collect()
     }
 
+    #[implements("FR-035-AC-1")]
     fn lower_one(
         &self,
         request: &CheckedNodeId,
@@ -646,6 +648,11 @@ impl CheckedPackageV2 {
                         body_node_id: node.node_id.clone(),
                         incomplete: stop.clone().without_budget(),
                     };
+                }
+                // Production facts retain only successful admission's term
+                // counts. Failed body facts are internal test fixtures.
+                Err(ValidationFailure::HostAllocation(_)) => {
+                    unreachable!("a host allocation failure cannot be an admitted lowering fact")
                 }
             };
             let edges = u64::try_from(fact.successors.len()).unwrap_or(u64::MAX);

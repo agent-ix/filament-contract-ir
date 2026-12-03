@@ -1596,6 +1596,7 @@ fn tc_048_reading_and_resolving_are_charged_to_the_work_limit() {
         ValidationFailure::Incomplete(record) => record.path.map(|path| path.to_string()),
         ValidationFailure::Refused(refusal) => panic!("a limit, not {refusal:?}"),
         ValidationFailure::Budget(stop) => panic!("a limit, not {stop:?}"),
+        ValidationFailure::HostAllocation(failure) => panic!("a limit, not {failure:?}"),
     };
     // The read: exact work admits, one less is incomplete at the row.
     let document = document(types());
