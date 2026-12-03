@@ -395,49 +395,38 @@ fn find_root<C: Charge>(
 
 #[implements("FR-038-AC-657")]
 #[implements("FR-038-AC-659")]
+#[implements("FR-038-AC-612", "FR-038-AC-663")]
 fn source_region<C: Charge>(
     entries: &[CheckedSourceMapEntry],
-    index: &[(usize, usize)],
-    application: usize,
+    index: &super::source_map::ValidatedSources<'_>,
     row: &CheckedUseSemanticLocation,
     cost: &mut C,
 ) -> Result<(bool, bool), C::Error> {
-    // Resolve original source IDs once; this private position index then pays
-    // each tuple comparison and selected source reference/interval inspection.
-    let mut low = 0;
-    let mut high = index.len();
-    while low < high {
-        let mid = low + (high - low) / 2;
-        let (position, original) = index[mid];
+    let original = index.find_using(|(id, role, ordinal), original| {
         let at = Locus::Source(original);
         cost.work(at, 3)?;
-        let entry = &entries[original];
-        let order = position
-            .cmp(&application)
-            .then(entry.role.cmp(&row.occurrence.role))
-            .then(entry.ordinal.cmp(&row.occurrence.ordinal));
-        match order {
-            Ordering::Less => low = mid + 1,
-            Ordering::Greater => high = mid,
-            Ordering::Equal => {
-                for region in &entry.regions {
-                    cost.work(at, 1)?;
-                    cost.work(
-                        at,
-                        walk::count(region.source.authority.len())
-                            .saturating_add(walk::count(region.source.identity.len()))
-                            .saturating_add(walk::count(row.region.source.authority.len()))
-                            .saturating_add(walk::count(row.region.source.identity.len())),
-                    )?;
-                    if region == &row.region {
-                        return Ok((true, true));
-                    }
-                }
-                return Ok((true, false));
-            }
+        Ok(walk::cmp_ids(id, &row.application, at, cost)?
+            .then(role.cmp(&row.occurrence.role))
+            .then(ordinal.cmp(&row.occurrence.ordinal)))
+    })?;
+    let Some(original) = original else {
+        return Ok((false, false));
+    };
+    let at = Locus::Source(original);
+    for region in &entries[original].regions {
+        cost.work(at, 1)?;
+        cost.work(
+            at,
+            walk::count(region.source.authority.len())
+                .saturating_add(walk::count(region.source.identity.len()))
+                .saturating_add(walk::count(row.region.source.authority.len()))
+                .saturating_add(walk::count(row.region.source.identity.len())),
+        )?;
+        if region == &row.region {
+            return Ok((true, true));
         }
     }
-    Ok((false, false))
+    Ok((true, false))
 }
 
 /// Admit only complete, explicit consuming-use associations.
@@ -454,6 +443,7 @@ pub(super) fn validate<Body>(
     rows: &[CheckedUseSemanticLocation],
     keys: &[std::sync::Arc<CheckedNodeId>],
     graph_index: &super::graph_storage::GraphIndex<'_>,
+    source_map_index: &super::source_map::ValidatedSources<'_>,
     own_claim_rows: &[bool],
     meter: &mut WorkMeter,
 ) -> Result<Retained, ValidationFailure> {
@@ -518,33 +508,6 @@ pub(super) fn validate<Body>(
     )?;
     cost.work(Locus::Root, walk::count(named.len()))?;
     let named: Vec<_> = order.into_iter().map(|at| named[at]).collect();
-    let mut source_positions = Vec::new();
-    for (original, entry) in wire.source_map.iter().enumerate() {
-        let position = graph.find(&entry.node_id, &mut cost)?.unwrap_or(usize::MAX);
-        walk::push(
-            &mut source_positions,
-            (position, original),
-            Locus::Source(original),
-            &mut cost,
-        )?;
-    }
-    let order = walk::sort_indices(source_positions.len(), &mut cost, |a, b, cost| {
-        cost.work(Locus::Root, 3)?;
-        let (a_pos, a) = source_positions[a];
-        let (b_pos, b) = source_positions[b];
-        Ok(a_pos
-            .cmp(&b_pos)
-            .then(wire.source_map[a].role.cmp(&wire.source_map[b].role))
-            .then(wire.source_map[a].ordinal.cmp(&wire.source_map[b].ordinal)))
-    })?;
-    cost.storage(
-        Locus::Root,
-        source_positions
-            .len()
-            .saturating_mul(std::mem::size_of::<(usize, usize)>()),
-    )?;
-    cost.work(Locus::Root, walk::count(source_positions.len()))?;
-    let sources: Vec<_> = order.into_iter().map(|at| source_positions[at]).collect();
     let mut walking = Walk::empty(&graph, &mut cost)?;
     let roots = match walk::roots(
         &graph,
@@ -673,7 +636,7 @@ pub(super) fn validate<Body>(
             return Err(invalid(cost.meter, row_index, at.key("application")));
         }
         let (occurrence, region) =
-            source_region(&wire.source_map, &sources, application, row, &mut cost)?;
+            source_region(&wire.source_map, source_map_index, row, &mut cost)?;
         if !occurrence {
             return Err(invalid(cost.meter, row_index, at.key("occurrence")));
         }

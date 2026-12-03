@@ -2884,9 +2884,8 @@ struct ValidatedGraph<'w> {
     terms: Vec<CheckedTerm>,
     declarations: DeclarationIndex,
     lowering_facts: Vec<lower::LoweringNodeFacts>,
-    /// Whether the graph stage already ran the package-wide source-map check
-    /// to success, so the package stage does not pay for it again.
-    source_map_checked: bool,
+    /// The source-map check's paid table, when a graph phase already needs it.
+    source_map_index: Option<source_map::ValidatedSources<'w>>,
     /// Result of the one admitted declaration-set/own-node resolver, by row.
     own_claim_rows: Vec<bool>,
 }
@@ -2903,7 +2902,7 @@ struct ValidationArgs<'a> {
     allow_unselected_law_definitions: bool,
 }
 
-#[implements("FR-038-AC-657")]
+#[implements("FR-038-AC-657", "FR-038-AC-612", "FR-038-AC-663")]
 fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFailure> {
     let ValidationArgs {
         catalog,
@@ -2938,7 +2937,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         terms,
         declarations,
         lowering_facts,
-        source_map_checked,
+        source_map_index,
         own_claim_rows,
     } = validate_graph(
         catalog,
@@ -2953,8 +2952,9 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         opaque_law_definitions,
         allow_unselected_law_definitions,
     )?;
-    if !source_map_checked {
-        validate_source_map_entries(
+    let source_map_index = match source_map_index {
+        Some(index) => index,
+        None => validate_source_map_entries(
             wire.semantic_graph
                 .nodes
                 .iter()
@@ -2963,8 +2963,8 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &wire.lock.sources,
             limits,
             &mut meter,
-        )?;
-    }
+        )?,
+    };
     identity::validate_equivalence_occurrences(wire, &kinds, &mut meter)?;
     extension::validate_source_regions(wire, &kinds, &mut meter)?;
     validate_capabilities(wire, evidence, &mut meter)?;
@@ -3013,6 +3013,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &models,
             &structural_keys,
             &graph_index,
+            &source_map_index,
             &own_claim_rows,
             &mut meter,
         )?
@@ -3026,10 +3027,12 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &[],
             &structural_keys,
             &graph_index,
+            &source_map_index,
             &own_claim_rows,
             &mut meter,
         )?
     };
+    drop(source_map_index);
     type_invariants::validate(
         wire,
         &graph_index,
@@ -4504,6 +4507,7 @@ fn structural_key<'a>(
 // selected package's original views and its own operand row.
 #[allow(unused_variables)]
 #[allow(clippy::too_many_arguments)] // the catalog and the node bodies are two inputs of one graph check
+#[implements("FR-038-AC-612", "FR-038-AC-663")]
 fn validate_graph<'w>(
     catalog: &operation_catalog::OperationCatalog,
     wire: &'w RawCheckedPackageWireV2,
@@ -5133,12 +5137,12 @@ fn validate_graph<'w>(
     // The package-wide source-map check is a pure function of the graph and
     // the map: the first phase that needs it pays for it and the later phases
     // (and the final package stage) read this recorded success.
-    let source_map_checked = std::cell::Cell::new(false);
+    let source_map_index = std::cell::RefCell::new(None);
     let generic_source_map = |meter: &mut WorkMeter| {
-        if source_map_checked.get() {
+        if source_map_index.borrow().is_some() {
             return Ok(());
         }
-        validate_source_map_entries(
+        let index = validate_source_map_entries(
             graph
                 .nodes
                 .iter()
@@ -5148,7 +5152,7 @@ fn validate_graph<'w>(
             limits,
             meter,
         )?;
-        source_map_checked.set(true);
+        source_map_index.replace(Some(index));
         Ok(())
     };
     if kinds.contains(&CheckedNodeKind::Temporal(TemporalForm::MonitorPlan)) {
@@ -5571,7 +5575,7 @@ fn validate_graph<'w>(
         terms: admitted_terms,
         declarations,
         lowering_facts,
-        source_map_checked: source_map_checked.get(),
+        source_map_index: source_map_index.into_inner(),
         own_claim_rows,
     })
 }

@@ -181,7 +181,7 @@ fn source_occurrences<'w, Body>(
 /// Checks the producer-captured sidecar after graph and source-map admission.
 // These already-admitted facts share the original stage meter; none is rebuilt here.
 #[allow(clippy::too_many_arguments)]
-#[implements("FR-038-AC-657")]
+#[implements("FR-038-AC-657", "FR-038-AC-612", "FR-038-AC-663")]
 pub(super) fn validate_checked_term_data<Body>(
     data: &CheckedTermDataV2,
     wire: &CheckedPackageWireV2<Body>,
@@ -190,6 +190,7 @@ pub(super) fn validate_checked_term_data<Body>(
     models: &RetainedModels,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     graph_index: &super::graph_storage::GraphIndex<'_>,
+    source_map_index: &super::source_map::ValidatedSources<'_>,
     own_claim_rows: &[bool],
     meter: &mut WorkMeter,
 ) -> Result<super::use_locations::Retained, ValidationFailure> {
@@ -460,6 +461,7 @@ pub(super) fn validate_checked_term_data<Body>(
         data.use_locations.as_deref().unwrap_or_default(),
         structural_keys,
         graph_index,
+        source_map_index,
         own_claim_rows,
         meter,
     )
@@ -669,9 +671,10 @@ mod metadata_tests {
     fn document_metadata_sidecar_join_prepays_tables_and_checks_occurrence_values() {
         let id = json!({"package":"test/sidecar", "path":["claim"], "ordinal":0});
         let definition = json!({"authority":"test", "identity":"sidecar-definition"});
+        let source = json!({"authority":"test", "identity":"sidecar-source"});
         let mut wire: CheckedPackageWireV2<CheckedJson> = serde_json::from_value(json!({
             "contract_version":super::super::CHECKED_PACKAGE_V2, "name":"test/sidecar",
-            "lock":{"sources":[], "edition":{"role":"edition", "definition":definition},
+            "lock":{"sources":[source], "edition":{"role":"edition", "definition":definition},
                 "dependency_selections":[], "definition_selections":[],
                 "profile_selections":[], "required_features":[]},
             "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2", "operand_rows":[[]], "nodes":[{
@@ -680,7 +683,8 @@ mod metadata_tests {
                 "dependencies":[], "occurrences":[{"role":"claim", "ordinal":7}],
                 "body":{"term":"aggregate", "members":[]}
             }]},
-            "source_map":[{"node_id":id, "role":"claim", "ordinal":7, "regions":[]}],
+            "source_map":[{"node_id":id, "role":"claim", "ordinal":7,
+                "regions":[{"source":source, "start":0, "end":1}]}],
             "capability_report":[], "diagnostics":{"catalog":definition, "entries":[]}
         }))
         .expect("retained document metadata");
@@ -705,6 +709,17 @@ mod metadata_tests {
             &mut WorkMeter::new(u64::MAX),
         )
         .unwrap();
+        let source_map_index = super::super::source_map::validate_source_map_entries(
+            wire.semantic_graph
+                .nodes
+                .iter()
+                .map(|node| (&node.node_id, node.occurrences.as_slice())),
+            &wire.source_map,
+            &wire.lock.sources,
+            super::super::CheckedPackageReadLimits::bounded(),
+            &mut WorkMeter::new(u64::MAX),
+        )
+        .expect("the sidecar fixture's source occurrences are valid");
         let run = |data: &CheckedTermDataV2, limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
             let mut result = None;
@@ -717,6 +732,7 @@ mod metadata_tests {
                     &models,
                     &structural_keys,
                     &graph_index,
+                    &source_map_index,
                     &[],
                     &mut WorkMeter::over(&mut budget),
                 ));

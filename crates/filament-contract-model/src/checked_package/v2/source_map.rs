@@ -7,27 +7,56 @@
 //! Every table is a sorted exact-capacity slice charged to the caller's budget
 //! at `PackageRead(SourceMap, entry)` before it is requested.
 
-use super::WorkMeter;
 use super::native_join_budget::PackageReadStage;
 use super::stage_storage::{self, Path, Refusal, Site};
-use crate::checked_package::common::{ValidationFailure, exceeds};
+use super::WorkMeter;
+use crate::checked_package::common::{exceeds, ValidationFailure};
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageLimit,
     CheckedPackageReadLimits, CheckedPackageRefusalCode, CheckedSourceMapEntry, CheckedSourceRef,
 };
+use ix_trace_rs::implements;
+use std::cmp::Ordering;
 
 /// One occurrence key: node, role and ordinal.
 type Key<'a> = (&'a CheckedNodeId, &'a CheckedOccurrenceRole, u64);
 
+/// The original source-occurrence table, retained from its successful check.
+pub(super) struct ValidatedSources<'a> {
+    entries: Vec<(Key<'a>, usize)>,
+}
+
+impl ValidatedSources<'_> {
+    /// Searches the paid table; the caller funds each comparison it reaches.
+    #[implements("FR-038-AC-612", "FR-038-AC-663")]
+    pub(super) fn find_using<E>(
+        &self,
+        mut compare: impl FnMut(Key<'_>, usize) -> Result<Ordering, E>,
+    ) -> Result<Option<usize>, E> {
+        let (mut low, mut high) = (0, self.entries.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let (key, original) = self.entries[middle];
+            match compare(key, original)? {
+                Ordering::Less => low = middle + 1,
+                Ordering::Greater => high = middle,
+                Ordering::Equal => return Ok(Some(original)),
+            }
+        }
+        Ok(None)
+    }
+}
+
 /// Requires the source map to be exactly the graph's occurrence set, with
 /// nonempty, locked, current, non-overlapping half-open regions.
-pub(in crate::checked_package) fn validate_source_map_entries<'a, N>(
+#[implements("FR-038-AC-612", "FR-038-AC-663")]
+pub(super) fn validate_source_map_entries<'a, N>(
     nodes: N,
-    source_map: &[CheckedSourceMapEntry],
+    source_map: &'a [CheckedSourceMapEntry],
     locked_sources: &[CheckedSourceRef],
     limits: CheckedPackageReadLimits,
     meter: &mut WorkMeter,
-) -> Result<(), ValidationFailure>
+) -> Result<ValidatedSources<'a>, ValidationFailure>
 where
     N: Iterator<Item = (&'a CheckedNodeId, &'a [CheckedOccurrence])> + Clone,
 {
@@ -167,5 +196,114 @@ where
             Refusal::new(invalid, at),
         ));
     }
-    Ok(())
+    Ok(ValidatedSources { entries: actual })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{NativeJoinBudget, NativeJoinLocusSource};
+    use super::*;
+    use crate::checked_package::shared::{CheckedNodePathSegment, CheckedSourceRegion};
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("TC-472", "FR-038-AC-612", "FR-038-AC-663", "FR-358-AC-13")]
+    fn validated_occurrence_table_lends_original_rows_without_reallocating_or_hiding_denial() {
+        let id = |name: &str| CheckedNodeId {
+            package: "source-table".into(),
+            path: vec![CheckedNodePathSegment::Name(name.into())],
+            ordinal: 0,
+        };
+        let (a, b, absent) = (id("a"), id("b"), id("absent"));
+        let generated = CheckedOccurrence {
+            role: CheckedOccurrenceRole::Generated,
+            ordinal: 0,
+        };
+        let claim = CheckedOccurrence {
+            role: CheckedOccurrenceRole::Claim,
+            ordinal: 7,
+        };
+        let nodes = [
+            (&a, vec![generated.clone(), claim.clone()]),
+            (&b, vec![generated.clone()]),
+        ];
+        let sources = [CheckedSourceRef {
+            authority: "test".into(),
+            identity: "source-table".into(),
+        }];
+        let entry =
+            |node_id: &CheckedNodeId, occurrence: &CheckedOccurrence| CheckedSourceMapEntry {
+                node_id: node_id.clone(),
+                role: occurrence.role,
+                ordinal: occurrence.ordinal,
+                regions: vec![CheckedSourceRegion {
+                    source: sources[0].clone(),
+                    start: 0,
+                    end: 1,
+                }],
+            };
+        let entries = [
+            entry(&b, &generated),
+            entry(&a, &claim),
+            entry(&a, &generated),
+        ];
+        let build = |limit| {
+            let mut budget = NativeJoinBudget::new(0, 0).with_read_storage_limit(limit);
+            let table = validate_source_map_entries(
+                nodes
+                    .iter()
+                    .map(|(id, occurrences)| (*id, occurrences.as_slice())),
+                &entries,
+                &sources,
+                CheckedPackageReadLimits::bounded(),
+                &mut WorkMeter::over(&mut budget),
+            );
+            (table, budget)
+        };
+        let (table, measured) = build(u64::MAX);
+        let table = table.expect("the original occurrence relation is valid");
+        let required = measured.read_storage_consumed();
+        assert!(required > 0);
+        assert_eq!(measured.consumed().work, 0);
+        assert!(
+            build(required).0.is_ok(),
+            "the exact table allowance admits"
+        );
+        let (short, budget) = build(required - 1);
+        assert!(matches!(short, Err(ValidationFailure::Budget(_))));
+        assert_eq!(
+            budget.first_unpaid_locus().unwrap().source,
+            NativeJoinLocusSource::PackageRead(PackageReadStage::SourceMap, 2)
+        );
+        assert_eq!(budget.consumed().work, 0);
+        assert!(budget.read_storage_consumed() < required);
+
+        let requests = allocation_counter::measure(|| {
+            for (id, role, ordinal, expected) in [
+                (&a, CheckedOccurrenceRole::Generated, 0, Some(2)),
+                (&a, CheckedOccurrenceRole::Claim, 7, Some(1)),
+                (&b, CheckedOccurrenceRole::Generated, 0, Some(0)),
+                (&a, CheckedOccurrenceRole::Claim, 8, None),
+                (&absent, CheckedOccurrenceRole::Generated, 0, None),
+            ] {
+                let found = table.find_using::<std::convert::Infallible>(
+                    |(held, held_role, held_ordinal), _| {
+                        Ok(held
+                            .cmp(id)
+                            .then(held_role.cmp(&role))
+                            .then(held_ordinal.cmp(&ordinal)))
+                    },
+                );
+                assert_eq!(found.unwrap(), expected);
+            }
+        });
+        assert_eq!(requests.bytes_total, 0, "lookup borrows the original table");
+        let mut reached = 0;
+        let denied = table.find_using::<&'static str>(|_, _| {
+            reached += 1;
+            Err("original comparison denial")
+        });
+        assert_eq!(denied, Err("original comparison denial"));
+        assert_eq!(reached, 1, "no comparison follows the original denial");
+    }
 }
