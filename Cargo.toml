@@ -127,9 +127,9 @@ filament-contract-model = { version = "=0.1.2", path = "crates/filament-contract
 # First-party dependencies use release tags; Cargo.lock records the immutable commits.
 # These Exact and semantic-value main revisions keep contract-model's identity types
 # aligned with this package until the next release tags.
-quire-canonical = { version = "0.3", git = "https://github.com/agent-ix/quire-canonical", tag = "quire-canonical-v0.3.3" }
+quire-canonical = { version = "0.3", git = "https://github.com/agent-ix/quire-canonical", rev = "cfa18d4abcd14bf944d7c99e8eec8be5ccf0c860" }
 filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", rev = "cef7f7ba6064067474b9f286a5ec2d3c4f1a933f" }
-filament-verification-contracts = { version = "0.2", git = "https://github.com/agent-ix/filament-verification-contracts", rev = "16ba4da3141b524305d49cb630f30ac4d20f2881" }
+filament-verification-contracts = { version = "0.2", git = "https://github.com/agent-ix/filament-verification-contracts", rev = "3003fba7e5c76e49c293593fc1104282c60c994f" }
 jsonschema = { version = "=0.17.1", default-features = false, features = ["draft202012"] }
 sha2 = "=0.10.9"
 

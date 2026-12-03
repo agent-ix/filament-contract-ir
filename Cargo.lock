@@ -300,7 +300,7 @@ dependencies = [
  "ix-cli-kit",
  "ix-trace-rs",
  "jsonschema 0.17.1",
- "quire-canonical 0.3.3 (git+https://github.com/agent-ix/quire-canonical?tag=quire-canonical-v0.3.3)",
+ "quire-canonical",
  "quire-rs",
  "serde",
  "serde_json",
@@ -323,7 +323,7 @@ dependencies = [
  "num-bigint",
  "num-integer",
  "num-traits",
- "quire-canonical 0.3.3 (git+https://github.com/agent-ix/quire-canonical?tag=quire-canonical-v0.3.3)",
+ "quire-canonical",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -361,7 +361,7 @@ source = "git+https://github.com/agent-ix/filament-semantic-value?rev=2ad7452330
 dependencies = [
  "filament-exact",
  "ix-trace-rs",
- "quire-canonical 0.3.3 (git+https://github.com/agent-ix/quire-canonical?rev=cfa18d4abcd14bf944d7c99e8eec8be5ccf0c860)",
+ "quire-canonical",
  "thiserror",
  "triomphe",
  "trybox",
@@ -370,10 +370,10 @@ dependencies = [
 [[package]]
 name = "filament-verification-contracts"
 version = "0.2.1"
-source = "git+https://github.com/agent-ix/filament-verification-contracts?rev=16ba4da3141b524305d49cb630f30ac4d20f2881#16ba4da3141b524305d49cb630f30ac4d20f2881"
+source = "git+https://github.com/agent-ix/filament-verification-contracts?rev=3003fba7e5c76e49c293593fc1104282c60c994f#3003fba7e5c76e49c293593fc1104282c60c994f"
 dependencies = [
  "jsonschema 0.55.1",
- "quire-canonical 0.3.3 (git+https://github.com/agent-ix/quire-canonical?tag=quire-canonical-v0.3.3)",
+ "quire-canonical",
  "regress",
  "schemars",
  "serde",
@@ -1143,36 +1143,14 @@ dependencies = [
 [[package]]
 name = "quire-canonical"
 version = "0.3.3"
-source = "git+https://github.com/agent-ix/quire-canonical?tag=quire-canonical-v0.3.3#9e6c3002a71944899c532b727dd05957d3c97265"
+source = "git+https://github.com/agent-ix/quire-canonical?rev=cfa18d4abcd14bf944d7c99e8eec8be5ccf0c860#cfa18d4abcd14bf944d7c99e8eec8be5ccf0c860"
 dependencies = [
- "quire-canonical-derive 0.3.0 (git+https://github.com/agent-ix/quire-canonical?tag=quire-canonical-v0.3.3)",
+ "quire-canonical-derive",
  "ryu-js",
  "serde",
  "serde_json",
  "sha2",
  "thiserror",
-]
-
-[[package]]
-name = "quire-canonical"
-version = "0.3.3"
-source = "git+https://github.com/agent-ix/quire-canonical?rev=cfa18d4abcd14bf944d7c99e8eec8be5ccf0c860#cfa18d4abcd14bf944d7c99e8eec8be5ccf0c860"
-dependencies = [
- "quire-canonical-derive 0.3.0 (git+https://github.com/agent-ix/quire-canonical?rev=cfa18d4abcd14bf944d7c99e8eec8be5ccf0c860)",
- "ryu-js",
- "serde",
- "sha2",
- "thiserror",
-]
-
-[[package]]
-name = "quire-canonical-derive"
-version = "0.3.0"
-source = "git+https://github.com/agent-ix/quire-canonical?tag=quire-canonical-v0.3.3#9e6c3002a71944899c532b727dd05957d3c97265"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.9",
 ]
 
 [[package]]
