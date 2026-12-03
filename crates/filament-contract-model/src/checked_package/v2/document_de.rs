@@ -770,11 +770,16 @@ impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
         };
         if let Some(tag_name) = tag_name {
             let node = super::TermNode::from_ref(self.node);
-            let tag = node
-                .get(tag_name)
-                .and_then(super::TermNode::as_str)
-                .ok_or(Error::Invalid)?;
             let context = self.context;
+            let tag_node = node.get(tag_name).ok_or(Error::Invalid)?;
+            let Some(tag) = tag_node.as_str() else {
+                if name != CLOSED_ENUM_TOKEN {
+                    context.push(Segment::Key(tag_name));
+                    context.record_error(&Error::Invalid);
+                    context.pop();
+                }
+                return Err(Error::Invalid);
+            };
             let original_path = *context.path.borrow();
             let previous_error = context.schema_error.get();
             let decoded = visitor.visit_enum(ClosedEnum {
@@ -788,7 +793,13 @@ impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
                     // The original tagged decoder reported schema failures at
                     // the buffered enum, while resource denials keep their
                     // actual first unpaid request's locus.
-                    if !matches!(error, Error::Denied) && previous_error.is_none() {
+                    let tag_failure = context.schema_at.borrow().as_ref().is_some_and(
+                        |(path, count)| {
+                            *count == original_path.1 + 1
+                                && matches!(path.get(original_path.1), Some(Some(Segment::Key(key))) if *key == tag_name)
+                        },
+                    );
+                    if !matches!(error, Error::Denied) && previous_error.is_none() && !tag_failure {
                         *context.schema_at.borrow_mut() = Some(original_path);
                     }
                 }

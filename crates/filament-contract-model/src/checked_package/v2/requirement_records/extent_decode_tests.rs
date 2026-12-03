@@ -97,11 +97,19 @@ fn native_result<T>(
 where
     T: for<'de> serde::Deserialize<'de> + serde::Serialize,
 {
+    #[derive(serde::Deserialize)]
+    struct Field<T> {
+        value: T,
+    }
+    // Requirement enums occur as fields: the parent map records a detached
+    // original-derive payload error after its ContentDeserializer returns.
+    let wrapped = format!("{{\"value\":{input}}}");
     let document =
-        std::sync::Arc::new(quire_canonical::read(input.as_bytes(), u64::MAX).expect("JSON"));
+        std::sync::Arc::new(quire_canonical::read(wrapped.as_bytes(), u64::MAX).expect("JSON"));
     let mut budget = super::super::NativeJoinBudget::unlimited();
-    match crate::checked_package::common::decode_closed_document::<T>(&document, &mut budget) {
-        Ok(value) => Ok(serde_json::to_value(value).expect("typed wire")),
+    match crate::checked_package::common::decode_closed_document::<Field<T>>(&document, &mut budget)
+    {
+        Ok(value) => Ok(serde_json::to_value(value.value).expect("typed wire")),
         Err(crate::checked_package::common::ValidationFailure::Refused(refusal)) => Err(refusal),
         Err(other) => panic!("unexpected decode outcome: {other:?}"),
     }
@@ -121,6 +129,7 @@ fn streamed_domain_variants_preserve_original_validation_order_and_locus() {
         r#"{"node":{"package":"p","path":[],"ordinal":0},"type":"node"}"#,
         r#"{"extra":0,"type":"node"}"#,
         r#"{"node":false,"type":"wrong"}"#,
+        r#"{"node":false,"type":false}"#,
         r#"{"member_type":false,"node":false,"type":"node"}"#,
         r#"{"ordinal":false,"type":"population"}"#,
     ] {
@@ -151,6 +160,7 @@ fn streamed_extents_preserve_original_validation_order_and_locus() {
         r#"{"classification":"unbounded"}"#,
         r#"{"classification":"bounded","domains":null}"#,
         r#"{"classification":"wrong","domains":null}"#,
+        r#"{"classification":false,"domains":null}"#,
         r#"{"classification":"unbounded","domains":false,"extra":0}"#,
         r#"{"classification":"unbounded","domains":[{"domain":{"node":false,"type":"wrong"},"kind":"integer"}]}"#,
         r#"{"classification":"unbounded","domains":[{"domain":{"type":"node","path":[]},"kind":"integer"}]}"#,
