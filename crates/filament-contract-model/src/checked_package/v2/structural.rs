@@ -632,7 +632,7 @@ impl<'k> DependencyKeyOrder<'k> {
     }
 }
 
-#[implements("FR-322-AC-659")]
+#[implements("FR-322-AC-659", "FR-038-AC-675")]
 pub(super) fn validate_structural_nodes_with_keys(
     nodes: &[CheckedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
@@ -1756,7 +1756,7 @@ pub(super) fn typed_reference(term: &super::CheckedTerm) -> Option<&CheckedNodeI
     }
 }
 
-#[implements("FR-322-AC-659")]
+#[implements("FR-322-AC-659", "FR-038-AC-675")]
 fn map_entry_type<'a>(
     term: &'a super::CheckedTerm,
     graph: &'a Graph<'a>,
@@ -2255,7 +2255,7 @@ pub(super) fn typed_union_value_body(
 
 /// The map value identity retains its selected map type followed by its
 /// source-ordered key/value target pairs.
-#[implements("FR-322-AC-659")]
+#[implements("FR-322-AC-659", "FR-038-AC-675")]
 fn map_value_path_matches(
     position: usize,
     targets: &[&CheckedNodeId],
