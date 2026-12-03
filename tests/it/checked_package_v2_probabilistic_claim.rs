@@ -2217,6 +2217,7 @@ fn longrun_profile_tampering_keeps_typed_refusals_and_exact_loci() {
         "missing",
         "foreign",
         "wrong_role",
+        "duplicate",
         "malformed",
         "empty_identity",
     ] {
@@ -2246,6 +2247,11 @@ fn longrun_profile_tampering_keeps_typed_refusals_and_exact_loci() {
             }
             "malformed" => {
                 body["temporal_profile"] = json!({"identity":"bad"});
+            }
+            "duplicate" => {
+                value["lock"]["profile_selections"].as_array_mut().expect("selections").push(
+                    json!({"role":"temporal_profile", "definition":profile_definition("filament.temporal.infinite-trace/v1")})
+                );
             }
             _ => {
                 body["temporal_profile"]["identity"] = json!("");
@@ -2317,5 +2323,27 @@ fn longrun_selected_profiles_keep_exact_caller_work_and_storage_limits() {
             ),
             "one-less caller allowance must stop without a partial package: {result:?}"
         );
+    }
+}
+
+#[trace("FR-377-AC-5", "FR-377-AC-2")]
+#[test]
+fn longrun_profile_does_not_hide_earlier_claim_defects() {
+    for defect in ["subject", "weighting"] {
+        let mut value = mixed_profiles(false);
+        let index = claim_at(&value, "Claim");
+        let body = &mut value["semantic_graph"]["nodes"][index]["body"];
+        body.as_object_mut()
+            .expect("claim body")
+            .remove("temporal_profile");
+        let at = if defect == "subject" {
+            *member(body, 0) = reference(predicate());
+            "/body/members/0/value/target"
+        } else {
+            member(body, 5)["members"][2]["value"]["members"][0]["value"] = text("delay");
+            "/body/members/5/value/members/2/value/members/0/value"
+        };
+        refresh_identity(&mut value);
+        assert_refused(&value, "Claim", INVALID, invalid_value(), at);
     }
 }

@@ -661,7 +661,7 @@ fn claim_over(slots: Slots) {
         }
         _ => kinded(&wire, "origin", vec![]),
     };
-    let claim = aggregate(vec![
+    let mut claim = aggregate(vec![
         binding("subject", reference(&subject)),
         binding("scheduler", reference(&steady)),
         binding("reward", aggregate(vec![])),
@@ -672,6 +672,7 @@ fn claim_over(slots: Slots) {
         binding("activation", activation),
         binding("confidence", aggregate(vec![])),
     ]);
+    super::probabilistic_claim_timed::retain_longrun_profile(&mut wire, &mut claim);
     let claim_id = local_id(&wire, &["claim", "probabilistic_claim", "Probe"]);
     let mut targets = Vec::new();
     targets_of(&claim, &mut targets);

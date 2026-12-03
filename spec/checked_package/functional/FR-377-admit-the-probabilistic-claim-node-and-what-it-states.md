@@ -45,8 +45,9 @@ After the existing claim checks, a missing LongRun selection or a present
 selection without exactly one equal `temporal_profile` lock row SHALL refuse
 `invalid_package`/`operation-law-unselected` at the claim body's
 `temporal_profile`. Malformed references SHALL refuse `malformed_wire` at
-that member. Non-LongRun claims without a selection retain their existing
-behavior. Reader visits and retained reference allocations SHALL be charged
+that member, or at its malformed `authority` or `identity` submember as
+the shared definition reader specifies. Non-LongRun claims without a selection
+retain their existing behavior. Reader visits and retained reference allocations SHALL be charged
 to the original caller before inspecting or cloning them.
 
 ## Inputs
