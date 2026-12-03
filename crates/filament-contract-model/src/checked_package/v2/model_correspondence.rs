@@ -5,14 +5,14 @@
 //! checked before the reader retains its typed body.
 
 use super::super::terms::TermSource;
-use super::read_charge::{ReadStorage, Site, charge_node_id_clone};
+use super::read_charge::{charge_node_id_clone, ReadStorage, Site};
 use super::term_view::NodeIdRead;
 use super::{BodyTerm, CheckedNodeId, CheckedPackageRefusalCode};
 use crate::checked_package::common::{
     Ids, ReferenceMember, ReferenceSite, ReferenceVisitor, Trail, ValidationFailure,
 };
 use ix_trace_rs::implements;
-use quire_canonical::{Limits, to_vec};
+use quire_canonical::{to_vec, Limits};
 
 fn node_ref_encoded_bound(id: &CheckedNodeId) -> u128 {
     let mut bytes = 128_u128.saturating_add((id.package.len() as u128).saturating_mul(6));
@@ -235,4 +235,124 @@ fn charge_work(
 ) -> Result<(), ValidationFailure> {
     let mut pointer = || at.pointer();
     sink.charge_work(1, site, &mut pointer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::native_join_budget::{NativeJoinBudget, NativeJoinLocus, PackageReadStage};
+    use super::super::read_charge::Denied;
+    use super::super::{CheckedJson, PackageReadResource, TermNode};
+    use super::*;
+    use crate::checked_package::shared::JsonPointer;
+    use ix_trace_rs::trace;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    struct Requests {
+        budget: NativeJoinBudget,
+        blocks: [Option<(u128, NativeJoinLocus)>; 256],
+        count: usize,
+    }
+
+    impl ReadStorage for Requests {
+        fn reserve(&mut self, bytes: u128, site: Site) -> Result<(), Denied> {
+            if bytes != 0 {
+                let slot = self
+                    .blocks
+                    .get_mut(self.count)
+                    .expect("fixture request capacity");
+                *slot = Some((bytes, site.locus()));
+                self.count += 1;
+            }
+            self.budget.reserve(bytes, site)
+        }
+
+        fn charge_work(
+            &mut self,
+            work: u64,
+            site: Site,
+            at: &mut dyn FnMut() -> JsonPointer,
+        ) -> Result<(), ValidationFailure> {
+            self.budget.charge_work(work, site, at)
+        }
+
+        fn denial(&self) -> ValidationFailure {
+            self.budget.denial()
+        }
+
+        fn known_name(&self, text: &str) -> Option<Arc<str>> {
+            self.budget.known_name(text)
+        }
+    }
+
+    fn body() -> CheckedJson {
+        let id = |head: &str| {
+            json!({
+                "package": "pkg",
+                "path": [format!("{head}{}", "\\\"\u{10000}".repeat(32))],
+                "ordinal": 0
+            })
+        };
+        serde_json::from_value(json!({
+            "term": "model_correspondence",
+            "literal_types": [id("a"), id("b")],
+            "members": [{"type_ref": 0, "value": 1}, {"type_ref": 1, "value": "text"}]
+        }))
+        .unwrap()
+    }
+
+    fn run(body: &CheckedJson, limit: u64) -> (Result<u64, ValidationFailure>, u64, Requests) {
+        let mut requests = Requests {
+            budget: NativeJoinBudget::new(1_048_576, 0).with_read_storage_limit(limit),
+            blocks: [None; 256],
+            count: 0,
+        };
+        let site = Site::new(PackageReadStage::Graph, 7, "model_correspondence");
+        let mut result = None;
+        let measured = allocation_counter::measure(|| {
+            result = Some(scan_body(
+                TermNode::of(body),
+                &Trail::Base(&[]),
+                &mut |_, _, _, _, _| Ok(()),
+                Ids {
+                    sink: &mut requests,
+                    site,
+                    row: &[],
+                },
+            ));
+        });
+        (result.unwrap(), measured.bytes_total, requests)
+    }
+
+    #[test]
+    #[trace("TC-472", "FR-358-AC-12", "FR-358-AC-13")]
+    fn model_correspondence_storage_matches_allocator_requests() {
+        let body = body();
+        let (result, allocated, requests) = run(&body, 1_048_576);
+        result.unwrap();
+        assert_eq!(allocated, requests.budget.read_storage_consumed());
+        let required = requests.budget.read_storage_consumed();
+        assert!(run(&body, required).0.is_ok());
+        let mut admitted = 0_u128;
+        for (bytes, locus) in requests.blocks[..requests.count].iter().flatten() {
+            let limit = u64::try_from(admitted + bytes - 1).unwrap();
+            let (result, allocated, denied) = run(&body, limit);
+            let Err(ValidationFailure::Budget(stop)) = result else {
+                panic!("one short of an allocator request must remain a budget stop");
+            };
+            assert_eq!(stop.resource, PackageReadResource::ReadStorage);
+            assert_eq!(stop.amount, *bytes);
+            assert_eq!(denied.budget.first_unpaid_read_storage(), Some(*bytes));
+            assert_eq!(denied.budget.first_unpaid_locus(), Some(*locus));
+            assert_eq!(
+                u128::from(allocated),
+                admitted,
+                "denied block allocated at {locus:?}"
+            );
+            assert_eq!(u128::from(denied.budget.read_storage_consumed()), admitted);
+            admitted += bytes;
+        }
+        assert_eq!(admitted, u128::from(required));
+        assert_eq!(requests.budget.consumed().storage, 0);
+    }
 }
