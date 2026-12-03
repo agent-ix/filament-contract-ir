@@ -24,6 +24,7 @@ use crate::checked_package::shared::{
     CheckedNodeId, CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageRefusal,
     CheckedSelection, CheckedSourceMapEntry,
 };
+use ix_trace_rs::implements;
 use quire_canonical::{Encode, Error, FixedShape, LimitKind, Limits, Sink, Writer};
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -553,6 +554,7 @@ impl CheckedPackageV2 {
             .collect()
     }
 
+    #[implements("FR-035-AC-1")]
     fn lower_one(
         &self,
         request: &CheckedNodeId,
