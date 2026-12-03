@@ -1296,7 +1296,7 @@ impl<'de> VariantAccess<'de> for ValueDe<'_, 'de> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::intake::decode_borrowed_wire;
     use super::super::{NativeJoinBudget, ValidationFailure};
     use crate::checked_package::shared::{CheckedArtifactRef, CheckedSelection};
@@ -1379,7 +1379,10 @@ mod tests {
     /// read-storage allowance up to its requirement. The bytes allocated are
     /// always the bytes admitted, so no request is made before its charge or
     /// without one.
-    fn assert_every_request_is_paid_first(member: &str, rows: serde_json::Value) {
+    pub(in crate::checked_package::v2) fn assert_every_request_is_paid_first(
+        member: &str,
+        rows: serde_json::Value,
+    ) {
         let artifact = json!({"authority": "a", "identity": "i"});
         let mut package = json!({
             "contract_version": "filament.checked-package/v2",

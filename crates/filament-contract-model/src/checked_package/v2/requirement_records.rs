@@ -21,6 +21,9 @@ use quire_canonical::{Encode, Error, FixedShape, Sink, Writer};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+#[cfg(test)]
+mod extent_decode_tests;
+
 /// One capability requested at a claim occurrence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, FixedShape)]
 pub enum CapabilityKind {
@@ -598,6 +601,9 @@ fn row_key_order(
 
 #[cfg(test)]
 mod order_tests;
+
+#[cfg(test)]
+mod storage_tests;
 
 fn refuse(
     index: usize,
