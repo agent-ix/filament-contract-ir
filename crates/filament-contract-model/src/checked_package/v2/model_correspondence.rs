@@ -12,7 +12,84 @@ use crate::checked_package::common::{
     Ids, ReferenceMember, ReferenceSite, ReferenceVisitor, Trail, ValidationFailure,
 };
 use ix_trace_rs::implements;
-use quire_canonical::{to_vec, Limits};
+use quire_canonical::{Limits, Reservation, ReservationDenied, Sink};
+use std::cell::RefCell;
+
+struct OrderReservation<'a, 's> {
+    storage: &'a RefCell<&'s mut dyn ReadStorage>,
+    site: Site,
+}
+
+impl Reservation for OrderReservation<'_, '_> {
+    fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
+        self.storage
+            .borrow_mut()
+            .reserve(bytes as u128, self.site)
+            .map_err(|_| ReservationDenied)
+    }
+}
+
+struct OrderOutput<'a, 's> {
+    reservation: OrderReservation<'a, 's>,
+    bytes: Vec<u8>,
+}
+
+impl Sink for OrderOutput<'_, '_> {
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), quire_canonical::Error> {
+        let needed = self.bytes.len().checked_add(bytes.len()).ok_or(
+            quire_canonical::Error::Allocation {
+                requested: usize::MAX,
+            },
+        )?;
+        if needed > self.bytes.capacity() {
+            let target = needed.max(self.bytes.capacity().saturating_mul(2)).max(4);
+            self.reservation
+                .reserve(target)
+                .map_err(|_| quire_canonical::Error::ReservationDenied { requested: target })?;
+            self.bytes
+                .try_reserve_exact(target - self.bytes.len())
+                .map_err(|_| quire_canonical::Error::Allocation { requested: target })?;
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+fn encode_node_ref(
+    id: &CheckedNodeId,
+    sink: &mut dyn ReadStorage,
+    site: Site,
+    at: &Trail<'_>,
+) -> Result<Vec<u8>, ValidationFailure> {
+    let Ok(limit) = u64::try_from(node_ref_encoded_bound(id)) else {
+        return Err(sink.denial());
+    };
+    let storage = RefCell::new(sink);
+    let mut reservation = OrderReservation {
+        storage: &storage,
+        site,
+    };
+    let mut output = OrderOutput {
+        reservation: OrderReservation {
+            storage: &storage,
+            site,
+        },
+        bytes: Vec::new(),
+    };
+    match quire_canonical::encode_with_reservation(
+        &mut output,
+        id,
+        Limits::new(limit),
+        &mut reservation,
+    ) {
+        Ok(_) => Ok(output.bytes),
+        Err(quire_canonical::Error::ReservationDenied { .. }) => Err(storage.borrow().denial()),
+        Err(_) => Err(ValidationFailure::refused(
+            CheckedPackageRefusalCode::MalformedWire,
+            at.pointer(),
+        )),
+    }
+}
 
 fn node_ref_encoded_bound(id: &CheckedNodeId) -> u128 {
     let mut bytes = 128_u128.saturating_add((id.package.len() as u128).saturating_mul(6));
@@ -102,18 +179,12 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
                 entry_at.pointer(),
             ));
         };
-        let encoded_bound = node_ref_encoded_bound(&id);
-        let Ok(encoded_limit) = u64::try_from(encoded_bound) else {
-            return Err(sink.denial());
-        };
-        sink.reserve(
-            encoded_bound,
+        let encoded = encode_node_ref(
+            &id,
+            &mut *sink,
             ids.site.form("model_correspondence_node_ref_order"),
-        )
-        .map_err(|_| sink.denial())?;
-        let encoded = to_vec(&id, Limits::new(encoded_limit)).map_err(|_| {
-            ValidationFailure::refused(CheckedPackageRefusalCode::MalformedWire, entry_at.pointer())
-        })?;
+            &entry_at,
+        )?;
         if previous.as_ref().is_some_and(|prior| prior >= &encoded) {
             return Err(ValidationFailure::refused(
                 CheckedPackageRefusalCode::InvalidSemanticGraph,
@@ -354,5 +425,55 @@ mod tests {
         }
         assert_eq!(admitted, u128::from(required));
         assert_eq!(requests.budget.consumed().storage, 0);
+    }
+
+    #[test]
+    #[trace("TC-472", "FR-358-AC-12", "FSpec-FR-322-AC-553")]
+    fn model_correspondence_preserves_canonical_byte_order_and_duplicates() {
+        for (indices, valid) in [([10, 2], true), ([2, 10], false), ([10, 10], false)] {
+            let ids = indices.map(|index| {
+                json!({
+                    "package": "pkg", "path": [{"node": index}], "ordinal": 0
+                })
+            });
+            let body: CheckedJson = serde_json::from_value(json!({
+                "term": "model_correspondence", "literal_types": ids,
+                "members": [{"type_ref": 0, "value": 1}, {"type_ref": 1, "value": 2}]
+            }))
+            .unwrap();
+            let result = run(&body, 1_048_576).0;
+            if valid {
+                result.unwrap();
+            } else {
+                let Err(ValidationFailure::Refused(refusal)) = result else {
+                    panic!("non-increasing canonical table accepted: {indices:?}");
+                };
+                assert_eq!(
+                    refusal.code,
+                    CheckedPackageRefusalCode::InvalidSemanticGraph
+                );
+                assert_eq!(refusal.primary_path().unwrap().as_str(), "/literal_types/1");
+            }
+        }
+
+        let id: CheckedNodeId = serde_json::from_value(json!({
+            "package": "pkg/\\\"\u{10000}",
+            "path": ["a\\\"\u{10000}", {"node": 10}], "ordinal": 0
+        }))
+        .unwrap();
+        let expected = quire_canonical::to_vec(&id, Limits::new(1_048_576)).unwrap();
+        let mut budget = NativeJoinBudget::new(1_048_576, 0).with_read_storage_limit(1_048_576);
+        let encoded = encode_node_ref(
+            &id,
+            &mut budget,
+            Site::new(
+                PackageReadStage::Graph,
+                7,
+                "model_correspondence_node_ref_order",
+            ),
+            &Trail::Base(&[]),
+        )
+        .unwrap();
+        assert_eq!(encoded, expected);
     }
 }
