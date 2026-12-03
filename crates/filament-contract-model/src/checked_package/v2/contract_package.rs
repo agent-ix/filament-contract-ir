@@ -714,7 +714,7 @@ pub enum ContractRootViewV1<'a> {
     Absent,
 }
 
-/// A defensive failure if the admitted body walk can no longer be reproduced.
+/// A body walk's defensive failure or a host allocation failure.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ContractRootViewError {
     /// The host could not provide an admitted validation allocation.

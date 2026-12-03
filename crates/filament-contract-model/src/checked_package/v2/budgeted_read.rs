@@ -1272,7 +1272,7 @@ mod canonical_verdict_tests {
         );
     }
 
-    #[trace("TC-472", "FR-358-AC-12", "FR-038-AC-614")]
+    #[trace("TC-472", "FR-358-AC-12")]
     #[test]
     fn a_validator_host_failure_keeps_its_admitted_block_without_a_diagnostic() {
         let mut budget = NativeJoinBudget::new(1024, 0).with_read_storage_limit(1024);
