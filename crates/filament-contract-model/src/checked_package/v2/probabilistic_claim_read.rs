@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use num_bigint::BigInt;
+use ix_trace_rs::implements;
 
 use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
 use super::probabilistic_join::{bound, members, target, text};
@@ -466,6 +467,7 @@ impl Reader<'_, '_, '_> {
         })
     }
 
+    #[implements("FR-377-AC-5")]
     fn claim(
         &mut self,
         position: usize,

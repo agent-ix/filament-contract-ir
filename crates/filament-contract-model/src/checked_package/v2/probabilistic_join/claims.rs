@@ -8,6 +8,7 @@
 //! Implements: FR-377 "Behavior".
 
 use filament_exact::Integer as Exact;
+use ix_trace_rs::implements;
 
 use super::super::operation_effects::own_operation;
 use super::super::stage_storage::{self, Path, Refusal, Site};
@@ -198,6 +199,7 @@ enum RewardType<'a> {
 }
 
 impl<'j, 'a> Check<'j, 'a> {
+    #[implements("FR-377-AC-5")]
     fn run(&self, meter: &mut WorkMeter) -> Result<(), ValidationFailure> {
         let position = self.position;
         visit(meter, position, node_at(position))?;
@@ -220,6 +222,7 @@ impl<'j, 'a> Check<'j, 'a> {
         self.profile(meter, body)
     }
 
+    #[implements("FR-377-AC-5")]
     fn profile(&self, meter: &mut WorkMeter, body: &CheckedTerm) -> Result<(), ValidationFailure> {
         let CheckedTerm::Aggregate {
             temporal_profile, ..

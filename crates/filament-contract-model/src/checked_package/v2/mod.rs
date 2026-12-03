@@ -3716,6 +3716,7 @@ fn source_nominal_body(kind: CheckedNodeKind, term: Option<&str>) -> bool {
 /// [`abstraction::validate_abstraction`]), never through the generic
 /// reference edges `validate_graph` resolves for every other body.
 /// `at` is the body's own position, `/semantic_graph/nodes/{n}/body`.
+#[implements("FR-377-AC-5")]
 fn validate_body<'a, V: TermSource<'a>>(
     kind: CheckedNodeKind,
     body: V,
