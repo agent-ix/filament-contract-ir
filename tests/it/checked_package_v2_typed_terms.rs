@@ -268,7 +268,7 @@ fn public_literal_and_binding_reads_preserve_exact_values() {
     assert_eq!(encoded, bytes);
 }
 
-#[trace("FR-349-AC-6")]
+#[trace("FR-349-AC-6", "FSpec-FR-091-AC-56", "FSpec-TC-1231")]
 #[test]
 fn public_literal_read_covers_the_closed_payload_vocabulary() {
     let type_id = filament_contract_model::CheckedNodeId {
@@ -288,6 +288,8 @@ fn public_literal_read_covers_the_closed_payload_vocabulary() {
         ("float64_bits", json!("7ff8000000000001")),
         ("text", json!("text")),
         ("string", json!("string")),
+        ("bytes", json!("00ff")),
+        ("json_object", json!(r#"{"a":1}"#)),
         ("uuid", json!("00000000-0000-0000-0000-000000000000")),
         (
             "timestamp",
@@ -347,7 +349,11 @@ fn public_literal_read_covers_the_closed_payload_vocabulary() {
             ("float32_bits", CheckedLiteralValue::Float32Bits(0x80000000))
             | ("float64_bits", CheckedLiteralValue::Float64Bits(0x7ff8000000000001))
             | ("text", CheckedLiteralValue::Text("text"))
-            | ("string", CheckedLiteralValue::String("string"))
+            | ("string", CheckedLiteralValue::String("string")) => {}
+            ("bytes", CheckedLiteralValue::Bytes(value)) => {
+                assert_eq!(value, [0x00, 0xff]);
+            }
+            ("json_object", CheckedLiteralValue::JsonObject(r#"{"a":1}"#))
             | ("uuid", CheckedLiteralValue::Uuid("00000000-0000-0000-0000-000000000000"))
             | ("timestamp", CheckedLiteralValue::Timestamp(i128::MAX))
             | ("enum", CheckedLiteralValue::Enum("READY"))

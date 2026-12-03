@@ -31,6 +31,25 @@ subject, scheduler, rewards, distributions and delays, and its form, event or
 measure, exact thresholds, `over` parameter, activation and confidence
 parameters, from the package and never from the source text.
 
+### Canonical temporal-profile selection
+
+For a `long_run_fraction` claim, the root body aggregate SHALL carry
+`temporal_profile`, using the existing `CheckedArtifactRef` (`DefinitionRef`)
+type and aggregate reader and writer. Other probabilistic forms MAY retain
+their source-chosen selection in that same slot. This member is canonical
+claim material, separate from the nine stated bindings. Canonical encoding
+and definition-reference visitation SHALL include it. The typed claim read
+SHALL expose this selection without guessing from other claims or lock order.
+
+After the existing claim checks, a missing LongRun selection or a present
+selection without exactly one equal `temporal_profile` lock row SHALL refuse
+`invalid_package`/`operation-law-unselected` at the claim body's
+`temporal_profile`. Malformed references SHALL refuse `malformed_wire` at
+that member, or at its malformed `authority` or `identity` submember as
+the shared definition reader specifies. Non-LongRun claims without a selection
+retain their existing behavior. Reader visits and retained reference allocations SHALL be charged
+to the original caller before inspecting or cloning them.
+
 ## Inputs
 
 The untrusted `filament.checked-package/v2` bytes, evidence and limits of
@@ -122,6 +141,7 @@ structural node-id order:
 
 ```rust
 pub struct CheckedProbabilisticClaimNode {
+    pub temporal_profile: Option<CheckedArtifactRef>,
     pub node: CheckedNodeId,
     pub subject: CheckedNodeId,                 // the model_root
     pub scheduler: ProbabilisticScheduler,              // Workload(node) | Every(Vec<FairnessMember>)
@@ -173,6 +193,7 @@ The writer SHALL write each claim node exactly as admitted.
 | FR-377-AC-2 | Each refusing mutation of FSpec FR-640-AC-9 and FR-640-AC-11 refuses with FR-640's exact code, cause and pointer, observed through the public reader, with no partial package: among them `P95`'s `form` `kind` `median` at that `kind`, `P95`'s `bound` `value` `Rational(5)` at the literal, `P95`'s `level` `1` at the literal, `P95`'s `level` spelled `38/40` at the literal's `value` (FR-322's refusal, not rule 7's), `Avail`'s `event` `formula` referencing the `true` literal node as `ill_typed`/`operator-ineligible`, `Avail`'s `trigger` referencing it as `invalid_model_binding`/`malformed-declaration`, `Cost`'s empty `reward` at `reward`, and the node with both a rule-6 and a rule-7 defect at rule 6's member. FR-640-AC-11's path rewrite is admitted. | Test (TC-489) |
 | FR-377-AC-3 | The claim checks run inside `probabilistic_join::validate` after rules 1 to 5 and before FR-376's step: a package with a rule-7 defect and a requirement-record defect refuses at the rule-7 defect. FR-640-AC-8's package is admitted with exactly its full charged count, which includes FR-376's visits for its `requirement_items` rows and their domains; a reader budget one visit short of the visits charged up to the end of FR-640's reader (every step before it included, FR-376's step excluded) returns `incomplete` at `P95`'s `confidence` `indifference` member, the last member FR-640's reader charges (FSpec FR-640-AC-9), with no partial package. | Test (TC-489) |
 | FR-377-AC-4 | The placement pass admits FSpec FR-640-AC-8's package, whose `Avail` and `Fair` `event` `formula` bindings reference a `temporal`/`formula` node, and refuses `ill_typed`/`operator-ineligible` at the claim node, before FR-640's rules, each package of FSpec FR-370-AC-22: the formula node referenced as `P95`'s `measure` `from`, and a `temporal`/`fairness` node referenced as `Avail`'s `event` `formula`. Over FSL FR-233-AC-3's `tick` `Rpc` model, the `expected_elapsed` and `elapsed` claims of FSpec FR-640-AC-11 are admitted with quantities at `ms`, and the `delay` weighting refuses at its `kind`; a `within` `integer` `10` typed at an `Int[0, 10]` node refuses `invalid-value` at the literal. | Test (TC-489) |
+| FR-377-AC-5 | The mixed-profile package of FSpec FR-640-AC-16 retains Claim's infinite-trace selection and Other's event-position selection in their body aggregates and typed reads through canonical emission and definition-reference visitation, including reversed declaration order. Changing only a selection changes the canonical claim material. Missing, foreign and wrong-role LongRun selections refuse operation-law-unselected at body/temporal_profile; malformed references retain the shared definition reader's malformed_wire loci. Existing claim failures keep their earlier loci. Exact caller work and storage admit the selected read; one-less work or storage stops without a partial package. | Test (TC-489) |
 
 ## Dependencies
 

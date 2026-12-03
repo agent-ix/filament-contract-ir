@@ -2147,6 +2147,7 @@ impl<'de> Deserialize<'de> for CheckedBindingName {
 }
 
 /// A literal's decoded value. Exact numbers are retained without floating point conversion.
+#[implements("FR-038-AC-668", "FSpec-FR-091-AC-56")]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckedLiteralValue<'a> {
     /// Boolean value.
@@ -2168,6 +2169,10 @@ pub enum CheckedLiteralValue<'a> {
     Text(&'a str),
     /// Native string value.
     String(&'a str),
+    /// Byte sequence decoded from the canonical lowercase hexadecimal wire text.
+    Bytes(Vec<u8>),
+    /// Canonical JCS text for one JSON value.
+    JsonObject(&'a str),
     /// Canonical UUID spelling.
     Uuid(&'a str),
     /// Signed nanoseconds from the POSIX epoch.
@@ -2283,9 +2288,8 @@ pub enum CheckedTerm {
     Aggregate {
         /// Typed members in source order.
         members: Vec<CheckedTerm>,
-        /// The profile definition a finite-domain hyperproperty body names; carried
-        /// only by a hyperproperty node's own body aggregate (FR-322 "Hyper clause
-        /// rows"), absent everywhere else.
+        /// The source-chosen profile of a hyperproperty or probabilistic claim,
+        /// carried only by its root body aggregate.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         temporal_profile: Option<CheckedArtifactRef>,
     },
@@ -2807,6 +2811,7 @@ impl CheckedTerm {
 
     /// Read a scalar literal without inspecting its JSON wire payload.
     /// Returns `None` for another term or a directly decoded malformed literal.
+    #[implements("FR-038-AC-668", "FSpec-FR-091-AC-56")]
     pub fn literal_read(&self) -> Option<CheckedLiteralRead<'_>> {
         let Self::Literal {
             type_id,
@@ -3333,6 +3338,29 @@ impl CheckedTerm {
             type_id,
             value_kind: LiteralKind::Text,
             value: CheckedJson::scalar(&value.into()),
+        }
+    }
+
+    /// Construct a Bytes literal whose wire payload is lowercase hexadecimal.
+    #[implements("FR-019-AC-5", "FSpec-FR-091-AC-56")]
+    pub fn literal_bytes(type_id: CheckedNodeId, lowercase_hex: impl Into<Box<str>>) -> Self {
+        Self::Literal {
+            type_id,
+            value_kind: LiteralKind::Bytes,
+            value: CheckedJson::scalar(&lowercase_hex.into()),
+        }
+    }
+
+    /// Construct a JsonObject literal whose wire payload is canonical JCS text.
+    #[implements("FR-019-AC-5", "FSpec-FR-091-AC-56")]
+    pub fn literal_json_object(
+        type_id: CheckedNodeId,
+        canonical_json: impl Into<Box<str>>,
+    ) -> Self {
+        Self::Literal {
+            type_id,
+            value_kind: LiteralKind::JsonObject,
+            value: CheckedJson::scalar(&canonical_json.into()),
         }
     }
 
@@ -4455,6 +4483,91 @@ pub fn term_ordinals<'a>(
 
 #[cfg(test)]
 mod tests {
+    /// Trace: FSpec-FR-091-AC-56, FSpec-TC-1231.
+    /// Provenance: IR-1648.
+    #[trace("FSpec-FR-091-AC-56", "FSpec-TC-1231")]
+    #[test]
+    fn bytes_and_json_object_literals_round_trip_and_reject_bad_payloads() {
+        let type_id = CheckedNodeId {
+            package: "literal-test".into(),
+            path: vec![CheckedNodePathSegment::Name("type".into())],
+            ordinal: 0,
+        };
+        let cases = [
+            (
+                CheckedTerm::literal_bytes(type_id.clone(), ""),
+                serde_json::json!({
+                    "term": "literal",
+                    "type": type_id.clone(),
+                    "value_kind": "bytes",
+                    "value": ""
+                }),
+                CheckedLiteralValue::Bytes(Vec::new()),
+            ),
+            (
+                CheckedTerm::literal_bytes(type_id.clone(), "00ff"),
+                serde_json::json!({
+                    "term": "literal",
+                    "type": type_id.clone(),
+                    "value_kind": "bytes",
+                    "value": "00ff"
+                }),
+                CheckedLiteralValue::Bytes(vec![0x00, 0xff]),
+            ),
+            (
+                CheckedTerm::literal_json_object(type_id.clone(), r#"{"a":1}"#),
+                serde_json::json!({
+                    "term": "literal",
+                    "type": type_id.clone(),
+                    "value_kind": "json_object",
+                    "value": r#"{"a":1}"#
+                }),
+                CheckedLiteralValue::JsonObject(r#"{"a":1}"#),
+            ),
+        ];
+
+        for (term, expected_wire, expected_value) in cases {
+            let encoded = quire_canonical::to_vec(&term, quire_canonical::Limits::new(512))
+                .expect("encode typed literal");
+            assert_eq!(
+                encoded,
+                quire_canonical::to_vec(&expected_wire, quire_canonical::Limits::new(512))
+                    .expect("encode expected wire")
+            );
+            let decoded: CheckedTerm = serde_json::from_slice(&encoded).expect("decode literal");
+            assert_eq!(
+                decoded.literal_read().expect("typed literal").value,
+                expected_value
+            );
+        }
+
+        for malformed in ["0", "0x00", "00 ff", "00FF", "gg"] {
+            assert!(
+                CheckedTerm::literal_bytes(type_id.clone(), malformed)
+                    .literal_read()
+                    .is_none(),
+                "malformed Bytes payload {malformed:?}"
+            );
+        }
+        for malformed in [r#"{"a": 1}"#, r#"{"b":1,"a":1}"#, "", "{"] {
+            assert!(
+                CheckedTerm::literal_json_object(type_id.clone(), malformed)
+                    .literal_read()
+                    .is_none(),
+                "malformed JsonObject payload {malformed:?}"
+            );
+        }
+
+        let wrong_wire_kind = serde_json::from_str::<CheckedTerm>(
+            r#"{"term":"literal","type":{"package":"p","path":[],"ordinal":0},"value_kind":"future_kind","value":"00"}"#,
+        );
+        assert!(wrong_wire_kind.is_err(), "unknown literal kind is refused");
+        let unknown_field = serde_json::from_str::<CheckedTerm>(
+            r#"{"term":"literal","type":{"package":"p","path":[],"ordinal":0},"value_kind":"bytes","value":"00","extra":true}"#,
+        );
+        assert!(unknown_field.is_err(), "unknown literal field is refused");
+    }
+
     #[trace("FSpec-FR-322-AC-553")]
     #[test]
     fn model_correspondence_members_encode_canonically_from_owned_and_borrowed_values() {

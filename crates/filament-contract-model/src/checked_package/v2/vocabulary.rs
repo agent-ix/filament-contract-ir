@@ -399,6 +399,8 @@ closed_vocabulary! {
         Float64Bits => "float64_bits",
         Text => "text",
         String => "string",
+        Bytes => "bytes",
+        JsonObject => "json_object",
         Uuid => "uuid",
         Timestamp => "timestamp",
         Enum => "enum",

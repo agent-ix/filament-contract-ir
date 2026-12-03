@@ -1845,6 +1845,14 @@ enum WorkSource<'b> {
 }
 
 impl read_charge::ReadStorage for WorkMeter<'_> {
+    #[implements("FSpec-FR-330-AC-17")]
+    fn read_storage_consumed(&self) -> u64 {
+        match &self.source {
+            WorkSource::Own { .. } => 0,
+            WorkSource::Budget(budget) => budget.read_storage_consumed(),
+        }
+    }
+
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
         match &self.source {
             WorkSource::Own { .. } => None,
@@ -3717,6 +3725,7 @@ fn source_nominal_body(kind: CheckedNodeKind, term: Option<&str>) -> bool {
 /// [`abstraction::validate_abstraction`]), never through the generic
 /// reference edges `validate_graph` resolves for every other body.
 /// `at` is the body's own position, `/semantic_graph/nodes/{n}/body`.
+#[implements("FR-377-AC-5")]
 fn validate_body<'a, V: TermSource<'a>>(
     kind: CheckedNodeKind,
     body: V,
@@ -3806,9 +3815,11 @@ fn validate_body<'a, V: TermSource<'a>>(
             identity::NominalBodyKind::Enum { members, .. } => members.len() as u64,
         });
     }
-    // Only a hyperproperty's body aggregate carries a `temporal_profile`.
-    if kind != CheckedNodeKind::Claim(ClaimForm::Hyperproperty)
-        && body.member("temporal_profile").is_some()
+    // Claim profiles are canonical material of the root aggregate.
+    if !matches!(
+        kind,
+        CheckedNodeKind::Claim(ClaimForm::Hyperproperty | ClaimForm::ProbabilisticClaim)
+    ) && body.member("temporal_profile").is_some()
     {
         return Err(refuse(
             CheckedPackageRefusalCode::MalformedWire,

@@ -268,6 +268,8 @@ impl<'p> Join<'p, '_> {
                 ScalarTypeForm::Float64 => plain(LiteralKind::Float64Bits),
                 ScalarTypeForm::Text => plain(LiteralKind::Text),
                 ScalarTypeForm::String => plain(LiteralKind::String),
+                ScalarTypeForm::Bytes => plain(LiteralKind::Bytes),
+                ScalarTypeForm::JsonObject => plain(LiteralKind::JsonObject),
                 ScalarTypeForm::Uuid => plain(LiteralKind::Uuid),
                 ScalarTypeForm::Timestamp => plain(LiteralKind::Timestamp),
                 ScalarTypeForm::Unit => Some(Slot {
@@ -292,9 +294,7 @@ impl<'p> Join<'p, '_> {
                         enumeration: None,
                     })
                 }
-                ScalarTypeForm::Bytes
-                | ScalarTypeForm::JsonObject
-                | ScalarTypeForm::Dimension
+                ScalarTypeForm::Dimension
                 | ScalarTypeForm::DimensionEquivalence
                 | ScalarTypeForm::CompoundUnit
                 | ScalarTypeForm::BoundedQuantity

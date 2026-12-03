@@ -91,7 +91,12 @@ impl CheckedTraversalBudget for Ledger {
     }
 }
 
-#[trace("FR-038-AC-668", "FR-038-AC-669")]
+#[trace(
+    "FR-038-AC-668",
+    "FR-038-AC-669",
+    "FSpec-FR-091-AC-56",
+    "FSpec-TC-1231"
+)]
 #[test]
 fn funded_literals_preserve_native_values_borrowed_text_and_malformed_outcomes() {
     let cases = [
@@ -116,6 +121,8 @@ fn funded_literals_preserve_native_values_borrowed_text_and_malformed_outcomes()
         (LiteralKind::Float64Bits, json!("7ff8000000000001")),
         (LiteralKind::Text, json!("borrowed text")),
         (LiteralKind::String, json!("native string")),
+        (LiteralKind::Bytes, json!("00ff")),
+        (LiteralKind::JsonObject, json!(r#"{"a":1}"#)),
         (
             LiteralKind::Uuid,
             json!("00000000-0000-0000-0000-000000000000"),
@@ -124,6 +131,8 @@ fn funded_literals_preserve_native_values_borrowed_text_and_malformed_outcomes()
         (LiteralKind::Enum, json!("READY")),
         (LiteralKind::None, json!(null)),
         (LiteralKind::Reference, json!("canonical-target")),
+        (LiteralKind::Bytes, json!("00FF")),
+        (LiteralKind::JsonObject, json!(r#"{"a": 1}"#)),
         (LiteralKind::Integer, json!("00")),
         (LiteralKind::Rational, json!("1/2/3")),
         (LiteralKind::Decimal, json!("1.2.3")),
@@ -148,6 +157,21 @@ fn funded_literals_preserve_native_values_borrowed_text_and_malformed_outcomes()
                     };
                     assert!(std::ptr::eq(text, value.as_str().unwrap()));
                     assert_eq!(ledger.paid[1..], [0, 0], "borrowing creates no ownership");
+                }
+                CheckedLiteralValue::Bytes(bytes) => {
+                    assert_eq!(bytes, [0x00, 0xff]);
+                    assert!(ledger.paid[1] > 0, "decoded Bytes owns storage");
+                }
+                CheckedLiteralValue::JsonObject(text) => {
+                    let CheckedTerm::Literal { value, .. } = &term else {
+                        unreachable!()
+                    };
+                    assert!(std::ptr::eq(text, value.as_str().unwrap()));
+                    assert_eq!(
+                        ledger.paid[1..],
+                        [0, 0],
+                        "canonical JSON text stays borrowed"
+                    );
                 }
                 CheckedLiteralValue::Decimal {
                     coefficient,
@@ -283,6 +307,41 @@ fn funded_literal_reservation_denial_returns_original_error_and_paid_prefix() {
         assert!(
             matches!(error, CheckedLiteralReadError::Budget(original) if std::ptr::eq(original, &ORIGINAL))
         );
+        assert_eq!(denied.denied, Some(*event));
+        assert_eq!(denied.events, measured.events[..index]);
+    }
+}
+
+#[trace(
+    "FR-038-AC-668",
+    "FR-038-AC-669",
+    "FR-358-AC-2",
+    "FR-358-AC-3",
+    "FSpec-TC-1231"
+)]
+#[test]
+fn funded_json_object_validation_uses_original_reservations() {
+    let term = literal(LiteralKind::JsonObject, json!(r#"{"a":[1,true,null]}"#));
+    let mut measured = Ledger::unlimited();
+    assert!(term
+        .literal_read_with_budget(&mut measured, locus())
+        .unwrap()
+        .is_some());
+    assert!(measured.events.iter().any(|event| matches!(
+        event,
+        CheckedTraversalCharge::AllocationReservation { .. }
+    )));
+
+    for (index, event) in measured.events.iter().enumerate() {
+        let mut denied = Ledger::unlimited();
+        denied.deny_at = Some(index);
+        let error = term
+            .literal_read_with_budget(&mut denied, locus())
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            CheckedLiteralReadError::Budget(original) if std::ptr::eq(original, &ORIGINAL)
+        ));
         assert_eq!(denied.denied, Some(*event));
         assert_eq!(denied.events, measured.events[..index]);
     }

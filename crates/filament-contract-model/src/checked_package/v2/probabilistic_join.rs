@@ -117,6 +117,7 @@ impl<'a> Operation<'a> {
 type Key<'a> = (u8, Option<&'a CheckedNodeId>, &'a str, &'a str);
 
 struct Join<'a> {
+    lock: &'a super::CheckedPackageLockV2,
     nodes: &'a [super::RawSemanticNodeV2],
     kinds: &'a [CheckedNodeKind],
     terms: &'a [CheckedTerm],
@@ -338,6 +339,8 @@ fn member_literal_kind(kind: &MemberType) -> Option<LiteralKind> {
         MemberType::Float32 => LiteralKind::Float32Bits,
         MemberType::Float64 => LiteralKind::Float64Bits,
         MemberType::String => LiteralKind::String,
+        MemberType::Bytes => LiteralKind::Bytes,
+        MemberType::JsonObject => LiteralKind::JsonObject,
         MemberType::Uuid => LiteralKind::Uuid,
         MemberType::Timestamp => LiteralKind::Timestamp,
         MemberType::RationalRange(_) => LiteralKind::Rational,
@@ -562,6 +565,8 @@ fn literal_kind(package: &DomainModel, slot: &TypedSlot) -> Option<LiteralKind> 
         SelectedTypeRef::Native(NativeTypeRef::Rational) => LiteralKind::Rational,
         SelectedTypeRef::Native(NativeTypeRef::Decimal) => LiteralKind::Decimal,
         SelectedTypeRef::Native(NativeTypeRef::Text) => LiteralKind::Text,
+        SelectedTypeRef::Native(NativeTypeRef::Bytes) => LiteralKind::Bytes,
+        SelectedTypeRef::Native(NativeTypeRef::JsonObject) => LiteralKind::JsonObject,
         SelectedTypeRef::Declared(_) => LiteralKind::Enum,
         _ => return None,
     })
@@ -1333,6 +1338,7 @@ pub(super) fn validate(
     by_id.extend(0..nodes.len());
     by_id.sort_unstable_by(|&left, &right| nodes[left].node_id.cmp(&nodes[right].node_id));
     let join = Join {
+        lock: &wire.lock,
         nodes,
         kinds,
         terms,

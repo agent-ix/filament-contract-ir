@@ -1902,10 +1902,7 @@ fn selected_record_invariant_owner_joins_its_real_declaration() {
     );
 }
 
-/// Trace: FR-038-AC-420, FSpec FR-322-AC-68.
-#[trace("TC-048", "TC-281", "FR-038-AC-420")]
-#[test]
-fn selected_event_invariant_owner_joins_its_real_declaration() {
+fn event_clause_package() -> (Value, Value) {
     let (base, mut document) = model_package();
     let event = "ix://acme/owners/OrderPlaced";
     let occurrence = format!("{event}/occurred_at");
@@ -1920,6 +1917,15 @@ fn selected_event_invariant_owner_joins_its_real_declaration() {
     }]);
     document["types"][0]["occurrenceField"] = json!(occurrence);
     let package = owned_clause(base, &document, event, "invariant");
+    (package, document)
+}
+
+/// Trace: FR-038-AC-420, FSpec FR-322-AC-68.
+#[trace("TC-048", "TC-281", "FR-038-AC-420")]
+#[test]
+fn selected_event_invariant_owner_joins_its_real_declaration() {
+    let (package, document) = event_clause_package();
+    let event = "ix://acme/owners/OrderPlaced";
     let result = read_with_model(&package, &document);
     assert!(
         matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
@@ -1947,6 +1953,59 @@ fn selected_event_invariant_owner_joins_its_real_declaration() {
         refusal.loci[0].path.as_ref().map(|path| path.as_str()),
         Some(format!("/semantic_graph/nodes/{position}/node_id").as_str())
     );
+}
+
+#[trace("FR-379-AC-5")]
+#[test]
+fn selected_event_invalid_clause_languages_refuse_before_absent_or_empty_invariant_tables() {
+    let (base, model) = event_clause_package();
+    for empty in [false, true] {
+        let mut package = base.clone();
+        if empty {
+            package["type_invariant_forms"] = json!([]);
+        } else {
+            package
+                .as_object_mut()
+                .unwrap()
+                .remove("type_invariant_forms");
+        }
+        assert!(matches!(
+            read_with_model(&package, &model),
+            CheckedPackageV2ReadResult::Admitted(_)
+        ));
+        for language in [
+            "quire", "fsl", "Filament", "QUIRE", "", "unknown", "Acme:tla", "acme:", "a:b:c",
+        ] {
+            for mixed in [false, true] {
+                let mut document = model.clone();
+                document["types"][0]["clauses"] = json!([
+                    {"clauseId":"Old", "language":language, "text":"original event body"}
+                ]);
+                if mixed {
+                    document["types"][0]["clauses"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({
+                            "clauseId":"New", "language":"filament", "text":"new event body"
+                        }));
+                }
+                let CheckedPackageV2ReadResult::Refused(refused) =
+                    read_with_model(&package, &document)
+                else {
+                    panic!("old event language must refuse, empty={empty}, mixed={mixed}");
+                };
+                assert_eq!(refused.code, CheckedPackageRefusalCode::InvalidModelBinding);
+                assert_eq!(
+                    refused.cause,
+                    Some(CheckedPackageRefusalCause::MalformedDeclaration)
+                );
+                assert_eq!(
+                    refused.document_pointer.as_ref().map(|path| path.as_str()),
+                    Some("/types/0/clauses/0/language")
+                );
+            }
+        }
+    }
 }
 
 fn refused(package: &Value, code: CheckedPackageRefusalCode, path: &str) {

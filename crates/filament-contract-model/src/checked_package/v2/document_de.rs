@@ -86,6 +86,9 @@ const SEQUENCE_TOKEN: &str = "$quire::Sequence";
 /// A closed internally tagged record decoded without serde content buffering.
 pub(in crate::checked_package) const CLOSED_ENUM_TOKEN: &str = "$quire::ClosedEnum";
 
+pub(super) const DOMAIN_KEY_TOKEN: &str = "$quire::DomainKey";
+pub(super) const REQUIREMENT_EXTENT_TOKEN: &str = "$quire::RequirementExtent";
+
 thread_local! {
     static BOX_BYTES: Cell<usize> = const { Cell::new(0) };
     static ELEMENT_BYTES: Cell<usize> = const { Cell::new(0) };
@@ -584,6 +587,11 @@ struct NodeIdStorage<'c, 'd> {
     context: &'c DecodeContext<'d>,
 }
 impl super::read_charge::ReadStorage for NodeIdStorage<'_, '_> {
+    #[implements("FSpec-FR-330-AC-17")]
+    fn read_storage_consumed(&self) -> u64 {
+        self.context.budget.borrow().read_storage_consumed()
+    }
+
     fn known_name(&self, text: &str) -> Option<Arc<str>> {
         self.context.budget.borrow().known_name(text)
     }
@@ -659,6 +667,7 @@ impl<'c, 'd> ValueDe<'c, 'd> {
 impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
     type Error = Error;
 
+    #[implements("FR-358-AC-12", "FR-358-AC-13")]
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         let context = self.context;
         let outcome = match self.node.node() {
@@ -719,7 +728,7 @@ impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
                     parent: self,
                     path_slots,
                     name: "",
-                    skip_kind: false,
+                    skip_tag: None,
                 })
             }
         };
@@ -747,18 +756,55 @@ impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
     }
 
     #[ix_trace_rs::string_edge]
+    #[implements("FR-358-AC-12", "FR-358-AC-13")]
     fn deserialize_newtype_struct<V: Visitor<'de>>(
         self,
         name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Error> {
-        if name == CLOSED_ENUM_TOKEN {
+        let tag_name = match name {
+            CLOSED_ENUM_TOKEN => Some("kind"),
+            DOMAIN_KEY_TOKEN => Some("type"),
+            REQUIREMENT_EXTENT_TOKEN => Some("classification"),
+            _ => None,
+        };
+        if let Some(tag_name) = tag_name {
             let node = super::TermNode::from_ref(self.node);
-            let tag = node
-                .get("kind")
-                .and_then(super::TermNode::as_str)
-                .ok_or(Error::Invalid)?;
-            return visitor.visit_enum(ClosedEnum { parent: self, tag });
+            let context = self.context;
+            let tag_node = node.get(tag_name).ok_or(Error::Invalid)?;
+            let Some(tag) = tag_node.as_str() else {
+                if name != CLOSED_ENUM_TOKEN {
+                    context.push(Segment::Key(tag_name));
+                    context.record_error(&Error::Invalid);
+                    context.pop();
+                }
+                return Err(Error::Invalid);
+            };
+            let original_path = *context.path.borrow();
+            let previous_error = context.schema_error.get();
+            let decoded = visitor.visit_enum(ClosedEnum {
+                parent: self,
+                tag,
+                tag_name,
+            });
+            if name != CLOSED_ENUM_TOKEN {
+                if let Err(error) = &decoded {
+                    context.record_error(error);
+                    // The original tagged decoder reported schema failures at
+                    // the buffered enum, while resource denials keep their
+                    // actual first unpaid request's locus.
+                    let tag_failure = context.schema_at.borrow().as_ref().is_some_and(
+                        |(path, count)| {
+                            *count == original_path.1 + 1
+                                && matches!(path.get(original_path.1), Some(Some(Segment::Key(key))) if *key == tag_name)
+                        },
+                    );
+                    if !matches!(error, Error::Denied) && previous_error.is_none() && !tag_failure {
+                        *context.schema_at.borrow_mut() = Some(original_path);
+                    }
+                }
+            }
+            return decoded;
         }
         if name == super::typed_terms::OPERATION_TOKEN {
             let context = self.context;
@@ -995,15 +1041,17 @@ impl<'de, 'c> SeqAccess<'de> for Sequence<'c, 'de> {
 struct ClosedEnum<'c, 'd> {
     parent: ValueDe<'c, 'd>,
     tag: &'d str,
+    tag_name: &'static str,
 }
 impl<'c, 'de> de::EnumAccess<'de> for ClosedEnum<'c, 'de> {
     type Error = Error;
     type Variant = ClosedFields<'c, 'de>;
+    #[implements("FR-358-AC-12", "FR-358-AC-13")]
     fn variant_seed<V: DeserializeSeed<'de>>(
         self,
         seed: V,
     ) -> Result<(V::Value, Self::Variant), Error> {
-        self.parent.context.push(Segment::Key("kind"));
+        self.parent.context.push(Segment::Key(self.tag_name));
         let tag = seed.deserialize(serde::de::value::BorrowedStrDeserializer::<Error>::new(
             self.tag,
         ));
@@ -1016,12 +1064,14 @@ impl<'c, 'de> de::EnumAccess<'de> for ClosedEnum<'c, 'de> {
             tag,
             ClosedFields {
                 parent: self.parent,
+                tag_name: self.tag_name,
             },
         ))
     }
 }
 struct ClosedFields<'c, 'd> {
     parent: ValueDe<'c, 'd>,
+    tag_name: &'static str,
 }
 impl<'c, 'de> de::VariantAccess<'de> for ClosedFields<'c, 'de> {
     type Error = Error;
@@ -1048,6 +1098,7 @@ impl<'c, 'de> de::VariantAccess<'de> for ClosedFields<'c, 'de> {
 }
 impl<'c, 'de> de::Deserializer<'de> for ClosedFields<'c, 'de> {
     type Error = Error;
+    #[implements("FR-358-AC-12", "FR-358-AC-13")]
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         let Node::Object(members) = self.parent.node.node() else {
             return Err(Error::Invalid);
@@ -1058,7 +1109,7 @@ impl<'c, 'de> de::Deserializer<'de> for ClosedFields<'c, 'de> {
             parent: self.parent,
             path_slots: false,
             name: "",
-            skip_kind: true,
+            skip_tag: Some(self.tag_name),
         })
     }
     serde::forward_to_deserialize_any! {bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map struct enum identifier ignored_any}
@@ -1071,7 +1122,7 @@ struct Mapping<'c, 'd> {
     /// This object is a node ID read through an operand row: its `path`
     /// resolves operand slots.
     path_slots: bool,
-    skip_kind: bool,
+    skip_tag: Option<&'static str>,
     /// The name of the member whose value is next.
     name: &'d str,
 }
@@ -1178,6 +1229,7 @@ impl<'de, 'c> MapAccess<'de> for Mapping<'c, 'de> {
     type Error = Error;
 
     #[ix_trace_rs::string_edge]
+    #[implements("FR-358-AC-12", "FR-358-AC-13")]
     fn next_key_seed<K: DeserializeSeed<'de>>(
         &mut self,
         seed: K,
@@ -1185,7 +1237,7 @@ impl<'de, 'c> MapAccess<'de> for Mapping<'c, 'de> {
         let Some((name, value)) = self
             .members
             .by_ref()
-            .find(|(name, _)| !(self.skip_kind && *name == "kind"))
+            .find(|(name, _)| self.skip_tag != Some(*name))
         else {
             return Ok(None);
         };
@@ -1291,7 +1343,7 @@ impl<'de> VariantAccess<'de> for ValueDe<'_, 'de> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::intake::decode_borrowed_wire;
     use super::super::{NativeJoinBudget, ValidationFailure};
     use crate::checked_package::shared::{CheckedArtifactRef, CheckedSelection};
@@ -1374,7 +1426,10 @@ mod tests {
     /// read-storage allowance up to its requirement. The bytes allocated are
     /// always the bytes admitted, so no request is made before its charge or
     /// without one.
-    fn assert_every_request_is_paid_first(member: &str, rows: serde_json::Value) {
+    pub(in crate::checked_package::v2) fn assert_every_request_is_paid_first(
+        member: &str,
+        rows: serde_json::Value,
+    ) {
         let artifact = json!({"authority": "a", "identity": "i"});
         let mut package = json!({
             "contract_version": "filament.checked-package/v2",
@@ -1420,6 +1475,9 @@ mod tests {
                 budget.read_storage_consumed(),
                 "{member}: unpaid allocation at allowance {limit}"
             );
+            if limit < required {
+                assert!(matches!(&outcome, Err(ValidationFailure::Budget(_))), "{member}: denial at allowance {limit} retains its typed budget outcome: {outcome:?}");
+            }
             assert_eq!(outcome.is_ok(), limit == required, "{member}: {limit}");
         }
     }

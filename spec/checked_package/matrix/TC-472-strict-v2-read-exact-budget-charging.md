@@ -70,6 +70,28 @@ and that every sufficient budget returns the unlimited budget's outcome.
    and source-derived allocation class; do not infer classes from amounts.
    Record boundaries in runtime order; stage labels may decrease and must
    not be treated as a monotonic search key.
+3a. Exercise FR-038-AC-676's accounting-owner boundary separately from full
+   package validation. Prepare the general graph index over 200 ascending and
+   200 reverse-ordered distinct flat node keys with zero work available and
+   ample read storage; require zero work delta and independently record all
+   requested entry, marker and scratch blocks. Replay exact and one-byte-short
+   read-storage boundaries at actual requests and require denial before the
+   unpaid allocation. Do not call this a zero-work read of a 200-node package.
+   Read the worked singleton through both public strict-read forms: zero work
+   denies the first one-unit visit at `/semantic_graph/nodes/0/node_id`, six
+   admits and five denies the final one-unit visit at `/semantic_graph/nodes/0`,
+   with attempted work six and paid work five. Preserve the original active
+   work locus and diagnostic-affordability rules. Include a package with actual
+   consuming roots, checking its independently measured validation requirement
+   at zero, exact and one short. Attribute the consuming-use node-view and
+   active-stamp setup to their own `N` charges at
+   `/checked_term_data/use_locations`, retaining intervening charges and reset
+   order; verify that roots share those paid admission tables. Repeat a
+   retained-root cursor and check its own availability/lookup/row/path charges,
+   without charging for a graph or stamp table it does not construct. Neither
+   root presence nor use of a budgeted entry may select another general-index
+   tariff. Keep funded-SDK inspection and logical-storage controls under their
+   existing owner rather than substituting them for this strict-read control.
 4. Separately measure each input under an unlimited native budget, preserving
    its structural read limits. For a seeded caller, use its exact snapshot
    rebound to unlimited work/read storage rather than reconstructing state.
@@ -196,6 +218,12 @@ and that every sufficient budget returns the unlimited budget's outcome.
   FR-038-AC-509 states, independent of the budget once it is sufficient.
 - The work delta of every TC-048 fixture that states a work requirement equals
   that requirement.
+- General-index setup retains zero additional validation work for both read
+  forms and both root-presence cases, while its actual allocations remain
+  funded. The worked singleton retains its six ordered validation visits and
+  original zero/exact/one-short loci. Genuine consuming-use admission and SDK
+  operations retain their separately owned charges and reuse already-paid
+  admission data instead of repaying setup that was not performed.
 - Inspection finds one budgeted read implementation with no `serde_json`
   parse, `Value`, map or set construction, and no private work meter.
 - The structural ranks order keys as `CheckedNodeId` does; at every limit of

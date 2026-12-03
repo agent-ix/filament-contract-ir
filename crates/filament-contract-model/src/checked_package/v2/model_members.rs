@@ -96,10 +96,10 @@ mod map_types;
 mod option_types;
 mod view;
 pub(super) use charged::{
-    SortedMap, SortedSet, arc_bytes, arc_str_bytes, checked_member_type_bytes, field_decl_bytes,
-    node_id_bytes, relationship_decl_bytes,
+    arc_bytes, arc_str_bytes, checked_member_type_bytes, field_decl_bytes, node_id_bytes,
+    relationship_decl_bytes, SortedMap, SortedSet,
 };
-use intake_origin::{IntakeDeclarationOrigin, OriginView, retained_origin};
+use intake_origin::{retained_origin, IntakeDeclarationOrigin, OriginView};
 use view::{List, View};
 
 /// Puts `name` into the sorted `seen`; `false` when it was already there.
@@ -4184,12 +4184,7 @@ fn rational_value_type(
     let bounds = if read == 0 {
         None
     } else {
-        let [
-            numerator_min,
-            numerator_max,
-            denominator_min,
-            denominator_max,
-        ] = numbers;
+        let [numerator_min, numerator_max, denominator_min, denominator_max] = numbers;
         let bounds = RationalBounds {
             numerator_min,
             numerator_max,
@@ -4516,6 +4511,7 @@ const SET_FORM: &str = "declarations";
 
 /// FR-208's required members are checked before a selected declaration can
 /// contribute an authenticated Process, StateMachine or PersistenceInterface key.
+#[implements("FR-379-AC-5")]
 fn check_selected_meaning<'v>(
     value: View<'v>,
     meaning: meaning::Kind,
@@ -4638,12 +4634,13 @@ fn check_selected_meaning<'v>(
                     let clause_id = guard.get("clauseId").and_then(View::as_str);
                     let clause = clause_id.and_then(|id| clauses.get(id).copied());
                     match clause {
-                        _ if guard.get("language").and_then(View::as_str) != Some("quire") => {
+                        _ if guard.get("language").and_then(View::as_str) != Some("filament") => {
                             defects.push(Row::Meaning, &path, ModelRefusal::malformed());
                         }
                         None => defects.push(Row::Reference, &path, ModelRefusal::missing_name()),
                         Some(clause)
-                            if clause.get("language").and_then(View::as_str) != Some("quire") =>
+                            if clause.get("language").and_then(View::as_str)
+                                != Some("filament") =>
                         {
                             defects.push(Row::Meaning, &path, ModelRefusal::malformed());
                         }
@@ -6595,12 +6592,37 @@ fn operation_frame(
     }))
 }
 
+#[string_edge]
+#[implements("FR-379-AC-5")]
+fn valid_clause_language(language: &str) -> bool {
+    if matches!(language, "filament" | "ocl" | "sysml" | "fretish") {
+        return true;
+    }
+    let Some((namespace, name)) = language.split_once(':') else {
+        return false;
+    };
+    namespace
+        .bytes()
+        .next()
+        .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        && namespace.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'-')
+        })
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
 /// One object type or systems interface; every failure of the node is
 /// recorded in `defects`, and the declaration returned is meaningful only
 /// when there is none.
 // Reads a selected domain package document's supertype references.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-#[implements("FR-038-AC-643", "FR-154-AC-12", "FR-154-AC-20")]
+#[implements("FR-038-AC-643", "FR-154-AC-12", "FR-154-AC-20", "FR-379-AC-5")]
 fn semantic_ir_object_type<'v>(
     value: View<'v>,
     node: &str,
@@ -6657,6 +6679,28 @@ fn semantic_ir_object_type<'v>(
         defects,
         budget,
     )?;
+    for (index, clause) in list(value, "clauses")
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+    {
+        if !clause
+            .get("language")
+            .and_then(View::as_str)
+            .is_some_and(valid_clause_language)
+        {
+            defects.context(clause);
+            defects.push(
+                Row::Meaning,
+                &[
+                    Segment::Name("clauses"),
+                    Segment::Index(index),
+                    Segment::Name("language"),
+                ],
+                ModelRefusal::malformed(),
+            );
+        }
+    }
     let mut fields = budget.vec(field_rows.len(), F)?;
     for (index, field) in field_rows.iter().enumerate() {
         defects.context(field);
@@ -6918,14 +6962,14 @@ pub(super) mod tests;
 
 #[cfg(test)]
 mod structural_member_type_tests {
-    use super::{CollectionKind, DeclarationForm, IntegerBounds, MemberType, declaration_id};
+    use super::{declaration_id, CollectionKind, DeclarationForm, IntegerBounds, MemberType};
     use serde_json::json;
 
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn member_type_identity_allocates_only_reserved_storage() {
         use super::{Budget, RationalBounds, TextBounds};
-        use crate::checked_package::v2::{WorkMeter, native_join_budget::NativeJoinBudget};
+        use crate::checked_package::v2::{native_join_budget::NativeJoinBudget, WorkMeter};
         let target = declaration_id("model", DeclarationForm::ObjectType, "Thing");
         let bounds = RationalBounds {
             numerator_min: i128::MIN,
@@ -7102,8 +7146,8 @@ mod structural_member_type_tests {
     #[test]
     fn selected_rational_bounds_preserve_canonical_signed_64_values() {
         use super::{
-            Budget, CheckedPackageRefusalCause, ModelRefusal, RationalValueError, SelectionFailure,
-            UnitRefs, ValueBounds, View, WorkMeter, document::admit_document,
+            document::admit_document, Budget, CheckedPackageRefusalCause, ModelRefusal,
+            RationalValueError, SelectionFailure, UnitRefs, ValueBounds, View, WorkMeter,
         };
 
         let selected = |lower: serde_json::Value, upper: serde_json::Value| {
@@ -7280,7 +7324,7 @@ mod model_work_position_tests {
 
 #[cfg(test)]
 mod declaration_id_rows {
-    use super::{DeclarationForm, declaration_id};
+    use super::{declaration_id, DeclarationForm};
     use crate::checked_package::shared::CheckedNodePathSegment;
     use ix_trace_rs::trace;
 

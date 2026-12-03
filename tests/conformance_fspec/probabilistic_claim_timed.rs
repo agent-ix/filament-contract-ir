@@ -124,7 +124,7 @@ fn with_claim(fixture: &str, form: impl Fn(&Wire) -> Value) -> Value {
     ]);
     let claim_id = json!({"package": package,
         "path": ["claim", "probabilistic_claim", "Probe"], "ordinal": 0});
-    let claim = aggregate(vec![
+    let mut claim = aggregate(vec![
         binding("subject", wire.at(root)),
         binding("scheduler", reference(steady_id.clone())),
         binding("reward", aggregate(vec![])),
@@ -135,6 +135,7 @@ fn with_claim(fixture: &str, form: impl Fn(&Wire) -> Value) -> Value {
         binding("activation", wire.kinded("origin", vec![])),
         binding("confidence", aggregate(vec![])),
     ]);
+    retain_longrun_profile(&mut value, &mut claim);
     let mut targets = vec![node_id(&wire.value, order), node_id(&wire.value, root)];
     targets.push(steady_id.clone());
     for text in claim.to_string().split("\"target\":").skip(1) {
@@ -194,6 +195,23 @@ fn with_claim(fixture: &str, form: impl Fn(&Wire) -> Value) -> Value {
     fixture_support::rebuild_source_map(&mut value);
     fixture_support::refresh_identity(&mut value);
     value
+}
+
+/// The source-chosen infinite-trace definition of these LongRun fixtures.
+pub(super) fn retain_longrun_profile(package: &mut Value, claim: &mut Value) {
+    if claim["members"][5]["value"]["members"][0]["value"]["value"] != "long_run_fraction" {
+        return;
+    }
+    let definition =
+        json!({"authority":"agent-ix", "identity":"filament.temporal.infinite-trace/v1"});
+    claim["temporal_profile"] = definition.clone();
+    let selection = json!({"role":"temporal_profile", "definition":definition});
+    let selections = package["lock"]["profile_selections"]
+        .as_array_mut()
+        .expect("profile selections");
+    if !selections.contains(&selection) {
+        selections.push(selection);
+    }
 }
 
 fn elapsed(wire: &Wire, within: Value) -> Value {

@@ -5,14 +5,117 @@
 //! checked before the reader retains its typed body.
 
 use super::super::terms::TermSource;
-use super::read_charge::{ReadStorage, Site, charge_node_id_clone};
+use super::read_charge::{charge_node_id_clone, ReadStorage, Site};
 use super::term_view::NodeIdRead;
 use super::{BodyTerm, CheckedNodeId, CheckedPackageRefusalCode};
 use crate::checked_package::common::{
     Ids, ReferenceMember, ReferenceSite, ReferenceVisitor, Trail, ValidationFailure,
 };
 use ix_trace_rs::implements;
-use quire_canonical::{Limits, to_vec};
+use quire_canonical::{Limits, Reservation, ReservationDenied, Sink};
+use std::cell::{Cell, RefCell};
+
+struct OrderReservation<'a, 's> {
+    storage: &'a RefCell<&'s mut dyn ReadStorage>,
+    last_admitted: &'a Cell<usize>,
+    site: Site,
+}
+
+impl Reservation for OrderReservation<'_, '_> {
+    #[implements("FR-358-AC-13")]
+    fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
+        self.storage
+            .borrow_mut()
+            .reserve(bytes as u128, self.site)
+            .map_err(|_| ReservationDenied)?;
+        self.last_admitted.set(bytes);
+        Ok(())
+    }
+}
+
+struct OrderOutput<'a, 's> {
+    reservation: OrderReservation<'a, 's>,
+    bytes: Vec<u8>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_OUTPUT_ALLOCATION: Cell<bool> = const { Cell::new(false) };
+}
+
+impl Sink for OrderOutput<'_, '_> {
+    #[implements("FR-358-AC-12", "FR-358-AC-13")]
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), quire_canonical::Error> {
+        let needed = self.bytes.len().checked_add(bytes.len()).ok_or(
+            quire_canonical::Error::Allocation {
+                requested: usize::MAX,
+            },
+        )?;
+        if needed > self.bytes.capacity() {
+            let target = needed.max(self.bytes.capacity().saturating_mul(2)).max(4);
+            self.reservation
+                .reserve(target)
+                .map_err(|_| quire_canonical::Error::ReservationDenied { requested: target })?;
+            #[cfg(test)]
+            if FAIL_OUTPUT_ALLOCATION.with(|fail| fail.replace(false)) {
+                return Err(quire_canonical::Error::Allocation { requested: target });
+            }
+            self.bytes
+                .try_reserve_exact(target - self.bytes.len())
+                .map_err(|_| quire_canonical::Error::Allocation { requested: target })?;
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+#[implements("FR-358-AC-13", "FSpec-FR-330-AC-17")]
+fn encode_node_ref(
+    id: &CheckedNodeId,
+    sink: &mut dyn ReadStorage,
+    site: Site,
+    at: &Trail<'_>,
+) -> Result<Vec<u8>, ValidationFailure> {
+    let Ok(limit) = u64::try_from(node_ref_encoded_bound(id)) else {
+        return Err(sink.denial());
+    };
+    let storage = RefCell::new(sink);
+    let last_admitted = Cell::new(0);
+    let mut reservation = OrderReservation {
+        storage: &storage,
+        last_admitted: &last_admitted,
+        site,
+    };
+    let mut output = OrderOutput {
+        reservation: OrderReservation {
+            storage: &storage,
+            last_admitted: &last_admitted,
+            site,
+        },
+        bytes: Vec::new(),
+    };
+    match quire_canonical::encode_with_reservation(
+        &mut output,
+        id,
+        Limits::new(limit),
+        &mut reservation,
+    ) {
+        Ok(_) => Ok(output.bytes),
+        Err(quire_canonical::Error::ReservationDenied { .. }) => Err(storage.borrow().denial()),
+        Err(quire_canonical::Error::Allocation { .. }) => Err(ValidationFailure::HostAllocation(
+            super::CheckedPackageHostAllocationFailed {
+                stage: site.stage,
+                locus: site.locus(),
+                requested: u64::try_from(last_admitted.get()).unwrap_or(u64::MAX),
+                consumed: storage.borrow().read_storage_consumed(),
+            },
+        )),
+        Err(_) => Err(ValidationFailure::refused(
+            CheckedPackageRefusalCode::MalformedWire,
+            at.pointer(),
+        )),
+    }
+}
 
 fn node_ref_encoded_bound(id: &CheckedNodeId) -> u128 {
     let mut bytes = 128_u128.saturating_add((id.package.len() as u128).saturating_mul(6));
@@ -38,7 +141,7 @@ fn node_ref_encoded_bound(id: &CheckedNodeId) -> u128 {
 /// Validate the compact model-correspondence body and report its type-table
 /// references to graph admission. Storage for the table and usage bitmap is
 /// reserved before either allocation.
-#[implements("FSpec-FR-322-AC-553")]
+#[implements("FSpec-FR-322-AC-553", "FR-358-AC-12", "FR-358-AC-13")]
 pub(super) fn scan_body<'a, V: TermSource<'a>>(
     body: V,
     at: &Trail<'a>,
@@ -102,18 +205,12 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
                 entry_at.pointer(),
             ));
         };
-        let encoded_bound = node_ref_encoded_bound(&id);
-        let Ok(encoded_limit) = u64::try_from(encoded_bound) else {
-            return Err(sink.denial());
-        };
-        sink.reserve(
-            encoded_bound,
+        let encoded = encode_node_ref(
+            &id,
+            &mut *sink,
             ids.site.form("model_correspondence_node_ref_order"),
-        )
-        .map_err(|_| sink.denial())?;
-        let encoded = to_vec(&id, Limits::new(encoded_limit)).map_err(|_| {
-            ValidationFailure::refused(CheckedPackageRefusalCode::MalformedWire, entry_at.pointer())
-        })?;
+            &entry_at,
+        )?;
         if previous.as_ref().is_some_and(|prior| prior >= &encoded) {
             return Err(ValidationFailure::refused(
                 CheckedPackageRefusalCode::InvalidSemanticGraph,
@@ -235,4 +332,232 @@ fn charge_work(
 ) -> Result<(), ValidationFailure> {
     let mut pointer = || at.pointer();
     sink.charge_work(1, site, &mut pointer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::native_join_budget::{NativeJoinBudget, NativeJoinLocus, PackageReadStage};
+    use super::super::read_charge::Denied;
+    use super::super::{CheckedJson, PackageReadResource, TermNode};
+    use super::*;
+    use crate::checked_package::shared::JsonPointer;
+    use ix_trace_rs::trace;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    struct Requests {
+        budget: NativeJoinBudget,
+        blocks: [Option<(u128, NativeJoinLocus)>; 256],
+        count: usize,
+    }
+
+    impl ReadStorage for Requests {
+        fn read_storage_consumed(&self) -> u64 {
+            self.budget.read_storage_consumed()
+        }
+
+        fn reserve(&mut self, bytes: u128, site: Site) -> Result<(), Denied> {
+            if bytes != 0 {
+                let slot = self
+                    .blocks
+                    .get_mut(self.count)
+                    .expect("fixture request capacity");
+                *slot = Some((bytes, site.locus()));
+                self.count += 1;
+            }
+            self.budget.reserve(bytes, site)
+        }
+
+        fn charge_work(
+            &mut self,
+            work: u64,
+            site: Site,
+            at: &mut dyn FnMut() -> JsonPointer,
+        ) -> Result<(), ValidationFailure> {
+            self.budget.charge_work(work, site, at)
+        }
+
+        fn denial(&self) -> ValidationFailure {
+            self.budget.denial()
+        }
+
+        fn known_name(&self, text: &str) -> Option<Arc<str>> {
+            self.budget.known_name(text)
+        }
+    }
+
+    fn body() -> CheckedJson {
+        let id = |head: &str| {
+            json!({
+                "package": "pkg",
+                "path": [format!("{head}{}", "\\\"\u{10000}".repeat(32))],
+                "ordinal": 0
+            })
+        };
+        serde_json::from_value(json!({
+            "term": "model_correspondence",
+            "literal_types": [id("a"), id("b")],
+            "members": [{"type_ref": 0, "value": 1}, {"type_ref": 1, "value": "text"}]
+        }))
+        .unwrap()
+    }
+
+    fn run(body: &CheckedJson, limit: u64) -> (Result<u64, ValidationFailure>, u64, Requests) {
+        let mut requests = Requests {
+            budget: NativeJoinBudget::new(1_048_576, 0).with_read_storage_limit(limit),
+            blocks: [None; 256],
+            count: 0,
+        };
+        let site = Site::new(PackageReadStage::Graph, 7, "model_correspondence");
+        let mut result = None;
+        let measured = allocation_counter::measure(|| {
+            result = Some(scan_body(
+                TermNode::of(body),
+                &Trail::Base(&[]),
+                &mut |_, _, _, _, _| Ok(()),
+                Ids {
+                    sink: &mut requests,
+                    site,
+                    row: &[],
+                },
+            ));
+        });
+        (result.unwrap(), measured.bytes_total, requests)
+    }
+
+    #[test]
+    #[trace("TC-472", "FR-358-AC-12", "FR-358-AC-13")]
+    fn model_correspondence_storage_matches_allocator_requests() {
+        let body = body();
+        let (result, allocated, requests) = run(&body, 1_048_576);
+        result.unwrap();
+        assert_eq!(allocated, requests.budget.read_storage_consumed());
+        let required = requests.budget.read_storage_consumed();
+        assert!(run(&body, required).0.is_ok());
+        let mut admitted = 0_u128;
+        for (bytes, locus) in requests.blocks[..requests.count].iter().flatten() {
+            let limit = u64::try_from(admitted + bytes - 1).unwrap();
+            let (result, allocated, denied) = run(&body, limit);
+            let Err(ValidationFailure::Budget(stop)) = result else {
+                panic!("one short of an allocator request must remain a budget stop");
+            };
+            assert_eq!(stop.resource, PackageReadResource::ReadStorage);
+            assert_eq!(stop.amount, *bytes);
+            assert_eq!(denied.budget.first_unpaid_read_storage(), Some(*bytes));
+            assert_eq!(denied.budget.first_unpaid_locus(), Some(*locus));
+            assert_eq!(
+                u128::from(allocated),
+                admitted,
+                "denied block allocated at {locus:?}"
+            );
+            assert_eq!(u128::from(denied.budget.read_storage_consumed()), admitted);
+            admitted += bytes;
+        }
+        assert_eq!(admitted, u128::from(required));
+        assert_eq!(requests.budget.consumed().storage, 0);
+    }
+
+    #[test]
+    #[trace("TC-472", "FR-358-AC-12", "FSpec-FR-330-AC-17")]
+    fn model_correspondence_output_allocation_failure_is_distinct_from_denial() {
+        let body = body();
+        // Inject at the fallible output allocation boundary after admission;
+        // this does not simulate physical memory exhaustion.
+        FAIL_OUTPUT_ALLOCATION.with(|fail| fail.set(true));
+        let (result, allocated, requests) = run(&body, 1_048_576);
+        assert!(!FAIL_OUTPUT_ALLOCATION.with(Cell::get));
+        let Err(ValidationFailure::HostAllocation(
+            super::super::CheckedPackageHostAllocationFailed {
+                stage,
+                locus,
+                requested,
+                consumed,
+            },
+        )) = result
+        else {
+            panic!("an admitted allocation failure must remain a host failure");
+        };
+        assert_eq!(stage, PackageReadStage::Graph);
+        assert_eq!(
+            locus,
+            Site::new(
+                PackageReadStage::Graph,
+                7,
+                "model_correspondence_node_ref_order"
+            )
+            .locus()
+        );
+        assert_eq!(
+            requests.blocks[requests.count - 1],
+            Some((requested as u128, locus))
+        );
+        assert_eq!(
+            allocated + requested,
+            requests.budget.read_storage_consumed()
+        );
+        assert_eq!(consumed, requests.budget.read_storage_consumed());
+        assert_eq!(requests.budget.first_unpaid_read_storage(), None);
+        let failure = super::super::CheckedPackageHostAllocationFailed {
+            stage,
+            locus,
+            requested,
+            consumed,
+        };
+        assert_eq!(
+            super::super::contract_package::ContractRootViewError::from(
+                ValidationFailure::HostAllocation(failure)
+            ),
+            super::super::contract_package::ContractRootViewError::HostAllocationFailed(failure)
+        );
+    }
+
+    #[test]
+    #[trace("TC-472", "FR-358-AC-12", "FSpec-FR-322-AC-553")]
+    fn model_correspondence_preserves_canonical_byte_order_and_duplicates() {
+        for (indices, valid) in [([10, 2], true), ([2, 10], false), ([10, 10], false)] {
+            let ids = indices.map(|index| {
+                json!({
+                    "package": "pkg", "path": [{"node": index}], "ordinal": 0
+                })
+            });
+            let body: CheckedJson = serde_json::from_value(json!({
+                "term": "model_correspondence", "literal_types": ids,
+                "members": [{"type_ref": 0, "value": 1}, {"type_ref": 1, "value": 2}]
+            }))
+            .unwrap();
+            let result = run(&body, 1_048_576).0;
+            if valid {
+                result.unwrap();
+            } else {
+                let Err(ValidationFailure::Refused(refusal)) = result else {
+                    panic!("non-increasing canonical table accepted: {indices:?}");
+                };
+                assert_eq!(
+                    refusal.code,
+                    CheckedPackageRefusalCode::InvalidSemanticGraph
+                );
+                assert_eq!(refusal.primary_path().unwrap().as_str(), "/literal_types/1");
+            }
+        }
+
+        let id: CheckedNodeId = serde_json::from_value(json!({
+            "package": "pkg/\\\"\u{10000}",
+            "path": ["a\\\"\u{10000}", {"node": 10}], "ordinal": 0
+        }))
+        .unwrap();
+        let expected = quire_canonical::to_vec(&id, Limits::new(1_048_576)).unwrap();
+        let mut budget = NativeJoinBudget::new(1_048_576, 0).with_read_storage_limit(1_048_576);
+        let encoded = encode_node_ref(
+            &id,
+            &mut budget,
+            Site::new(
+                PackageReadStage::Graph,
+                7,
+                "model_correspondence_node_ref_order",
+            ),
+            &Trail::Base(&[]),
+        )
+        .unwrap();
+        assert_eq!(encoded, expected);
+    }
 }

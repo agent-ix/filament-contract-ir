@@ -6861,6 +6861,79 @@ per started 1024 bytes of a selected model document before it is read and the
 resolution cost model of FR-038-AC-144). No other stage charges work. A work
 denial is located as "Locating refusals and limits" states.
 
+#### Index preparation and consuming-use ownership
+
+The strict reader's general `GraphIndex` preparation SHALL preserve the
+validation-visit work tariff of FR-038-AC-508. Filling its node-position entries,
+initializing its walk-marker table and ordering those entries SHALL NOT add
+funded-SDK inspection-work charges to that tariff. Their actual allocation and
+comparison-scratch requests SHALL still be admitted to read storage before
+allocation under FR-358. This boundary applies to both budgeted and unbudgeted
+strict-read entries, whether or not the package has consuming roots. Root
+presence SHALL NOT select a different general-index tariff or waive required
+root coverage, body validation or another validator's existing work charge.
+
+Consuming-use admission has a separate validation owner. When that validator
+constructs its node view over an `N`-node graph, it SHALL charge `N` work units
+before collecting the view; when it later initializes the walk's active-stamp
+table, it SHALL charge `N` before that initialization. The original intervening
+root, name, source and ordering checks retain their own charges and order; the
+two setup charges are not one upfront `2N` charge. Each names
+`/checked_term_data/use_locations`, and each allocation is separately admitted
+to read storage before it occurs. The validator SHALL reuse the paid general
+index and one active-stamp table across its roots, charging the existing reset
+and traversal operations instead of reconstructing those tables per root.
+When no consuming-use rows or body-use names require this validator's graph
+and walk, that setup is not performed or charged. This is an operation-owner
+boundary, not a special tariff for a rootless strict read.
+
+After admission, a consuming-use cursor SHALL reuse the retained admitted root
+ranges and general index. Its own availability check, identity and root lookup,
+row, path-delta and completion operations keep their declared work charges; it
+SHALL NOT charge again for the admission graph or active-stamp setup it does not
+perform. Additive caller-funded SDK reads retain their original inspection,
+logical-ownership and allocation-reservation owners and first-denial rules.
+Neither a shared implementation nor reuse of `NativeJoinBudget` transfers
+those SDK tariffs into strict general-index preparation. Failed or abandoned
+operations retain their paid prefix, without refund or payment for an operation
+that was not reached.
+
+#### Worked setup and strict-read boundaries
+
+Prepare a general index from 200 distinct flat node keys, first in ascending
+order and then in reverse order. In each preparation, the work delta is zero,
+including with zero work available. The requested entry block and initialized
+marker block, and any merge or comparison-scratch block actually needed by the
+reverse-order preparation, still have to be paid from read storage before use.
+An exact read-storage allowance admits that same index; one byte short at an
+actual requested block denies that request before allocation. This preparation
+control establishes no claim that an entire 200-node package reads with zero
+work: its validation visits and any consuming-use admission are separate.
+
+For the one-node strict-read control, take a self-typed `scalar_type`/`text`
+declaration with an empty aggregate body, no dependencies or consuming-use
+names, one declaration occurrence and its one source-map region, with the
+other limits nonbinding. Its original validation work is:
+
+| Work in order | Amount | Refusal pointer if this charge is denied |
+| --- | ---: | --- |
+| Graph-node validation visit | 1 | `/semantic_graph/nodes/0/node_id` |
+| Empty aggregate body validation | 1 | `/semantic_graph/nodes/0/body` |
+| The node's semantic-type edge-existence check | 1 | `/semantic_graph/nodes/0` |
+| Parameter-index scan for binder-read validation | 1 | `/semantic_graph/nodes/0` |
+| Binder-read summary entry for the aggregate | 1 | `/semantic_graph/nodes/0` |
+| Binder-read summary completion for the aggregate | 1 | `/semantic_graph/nodes/0` |
+
+On a fresh budget this read therefore needs six work units. Zero work denies
+the first one-unit validation visit at the `node_id` pointer; exactly six
+admits; five denies the final one-unit validation visit at the node pointer,
+reporting attempted work six and retaining paid work five. General-index setup
+does not add two units or replace the first validation locus with the node
+pointer. A package that also requires consuming-use validation pays that
+validator's actual additional schedule, not a different strict-index tariff.
+On a previously consumed budget, each existing payment and the same ordered
+read delta remain cumulative; no new allowance or refund is introduced.
+
 **Read storage.** Every heap allocation and reallocation request the read
 makes, its own and those the shared reader and writer, the filament-walk walker
 and filament-exact make on its behalf, charges the budget's read-storage counter
@@ -7640,6 +7713,7 @@ the minimum the read uses.
 | FR-038-AC-506 | Diagnostics, OperationEffects and CheckedTermData stages. For a genuine package with diagnostics, operation-effect rows and checked-term data, a read-storage limit one below the cumulative read storage through each stage's last request refuses at it with that stage's locus, row index and form, and a work limit one below each stage's cumulative work refuses at its existing work charge point. | Test (TC-472) |
 | FR-038-AC-507 | Retained stage. For a genuine package with direct dependencies, a read-storage limit one below the read's full read-storage requirement refuses at the last retained request with locus `PackageRead(Retained, 0)` and no package; the direct-dependency vector, the closure index, the assembled typed semantic graph, the node index, each shared `Arc` of the admitted package, the admission binding and the result `Box` are each the denied request in one case, each reporting its stage-table form. A read-storage limit equal to the requirement admits. | Test (TC-472) |
 | FR-038-AC-508 | Every work charge of the V2 read is charged to the caller budget's work counter, at the same point, amount and order as the validation-visit rules of FR-038 already state, and no other stage charges work, except that reserved decimal parsing and GCD charge the conservative operand-size bounds stated under Work before those operations. Those bounds are no smaller than the former 32-bit-limb parse/GCD work; their exact totals and first attempted amounts replace the former arithmetic-specific totals only. Multiplication and all other validation work keep their existing amounts and order. For each TC-048 exact work fixture, the applicable total is the read's work delta and one below it refuses at that charge's original value and active work locus. | Test (TC-472) |
+| FR-038-AC-676 | General-index preparation over 200 ascending and 200 reverse-ordered distinct flat node keys consumes zero work, including under zero work allowance, while every actual entry, marker and scratch allocation is admitted to read storage before use. The worked one-node strict read keeps work six: zero denies its first one-unit visit at `/semantic_graph/nodes/0/node_id`, exactly six admits, and five denies the final one-unit visit at `/semantic_graph/nodes/0` with attempted work six and paid work five. Budgeted and unbudgeted entries retain each input's original validation schedule regardless of consuming-root presence; actual consuming-use node-view and active-stamp setup each pays its own `N` charge in its original order at `/checked_term_data/use_locations`, without per-root reconstruction or an invented general-index fee. A retained-root cursor pays its own declared lookup and row/path operations without repaying admission setup it does not perform. Exact and one-short work/read-storage controls preserve the actual first unpaid operation, locus, paid prefix and absence of a partial package or view. | Test |
 | FR-038-AC-509 | Strict grammar under the shared reader. Package bytes with invalid UTF-8, a byte order mark, an unescaped control character, an invalid escape, a lone surrogate escape, a number outside RFC 8259 grammar, a number with no finite double, or trailing content each refuse `malformed_wire` with no pointer; a repeated member refuses `duplicate_member` at the later member's pointer, including a name holding `~` or `/`; a canonical-grammar package whose bytes differ from its canonical encoding refuses `noncanonical_wire` with no pointer; an unknown member refuses `unknown_member` at it; an explicit `null` for an omitted optional member refuses `malformed_wire` at it. Precedence: invalid UTF-8 anywhere refuses first; a repeated member followed inside the same object by a truncation refuses `malformed_wire` with no pointer; a repeated member in an object closed before a later grammar fault refuses `duplicate_member`; every byte-stream fault precedes `noncanonical_wire`, which precedes `contract_version` and closed-schema checks. A test enumerates the FSpec adverse corpus read under FR-038-AC-112 and fails on any vector holding a repeated member together with a later grammar fault or invalid UTF-8 whose published expected outcome differs from this order. | Test (TC-472) |
 | FR-038-AC-510 | On a budgeted entry, a work denial whose diagnostic is affordable returns `BudgetIncomplete` with `denied` `Work` and its amount, the budget's configured work limit, cumulative work plus the denied amount, and the value's pointer; a read-storage denial likewise returns `BudgetIncomplete` with `denied` `ReadStorage`. When the diagnostic's own request is denied, or the denied request was a refusal diagnostic, the read returns `Exhausted` holding the original denied resource and amount, its configured bound (including zero), its `PackageRead` locus and the pending outcome class (refusal code or structural limit kind), and makes no further request. At a zero read-storage limit, a budgeted read is denied at its first read-storage request, and because the outcome of that denial owns no pointer, locus list or string its diagnostic needs no storage and costs nothing: it returns `BudgetIncomplete` with `denied` `ReadStorage`, `limit` zero and no pointer, observing no request beyond the denied one; it returns `Exhausted` only when the outcome's diagnostic itself needs storage the budget cannot pay (a refusal or `incomplete` outcome that owns a pointer). An input over the byte limit returns `Incomplete` with `Bytes`, no pointer and no request. The unbudgeted entries map a work denial one to one onto `CheckedPackageIncomplete` `Work` with `limits.work`, the same `consumed` and pointer, and never return a read-storage denial or `Exhausted`, including for the 100000-node chain and every adverse shape of AC-511. A read-storage denial while the package bytes are read comes at the point of the order "Reading" states. | Test (TC-472) |
 | FR-038-AC-511 | Whole-read accounting, including each read's owned catalog. A test binary whose global allocator counts, on the reading thread during the call, the size of each allocation request and the new size of each reallocation request reads, under an unlimited budget, an exact budget and each one-below budget of AC-497 through AC-507: every positive TC-048 fixture, the FSpec checked-package conformance packages this repository reads, and the adverse shapes — the 100000-node reference chain, a 10000-node flat graph, a node with 10000 dependencies, a 1 MiB string member, 10000 source-map entries, 10000 diagnostics with detail terms, 64 direct dependencies and two selected model documents of 512 KiB — together with one refused input per refusal code. For every read, non-refusal-diagnostic bytes requested during the call exceed the read-storage delta the budget admitted by at most 4096 bytes, a fixed bound that does not depend on input size. The bound holds for the shapes and names the tests exercise. Unpaid refusal-diagnostic bytes are checked against an independent 2048-byte bound at the final exact and one-below storage boundaries for the targeted FSpec cases OP-21, OP-40, TW-25 and the five population-as-* cases, after a single observer pass records every actual storage request; the test attributes the unpaid remainder on these semantic-refusal paths to the refusal diagnostic. The largest measured refusal-diagnostic remainder across these cases and boundaries is reported by the focused test. These fixed-size diagnostics do not justify adding single-site production charges. Two population-as-* refusals were measured at 70 KB and 187 KB of package and left the same unpaid bytes. This does not cover an unusually long name or pointer on an unpaid refusal path; any production charge for such a path requires evidence that unpaid bytes grow with input size. A package shape read at growing sizes (a reference chain from 50 to 3200 nodes and a string member from 1 KiB to 1 MiB) leaves no more unpaid memory at its largest size than at its smallest; no request is observed for a denied charge; and every request observed after a denial belongs to the charged outcome diagnostic. | Test (TC-472) |
@@ -7705,6 +7779,7 @@ the minimum the read uses.
 | FR-038-AC-672 | Consumes FSpec FR-322-AC-660. An admitted `component_composition` has a `composition_profile` member: `null` does not authorize any profile selection, and a closed `{authority, identity}` reference is admitted only with exactly one equal `lock.profile_selections` row of role `composition_profile`. A missing member or malformed reference refuses `malformed_wire`; a non-null reference with no equal row, a row of another role, or multiple equal rows refuses `invalid_package`/`operation-law-unselected` at `/semantic_graph/nodes/{n}/body/composition_profile`. | Test (TC-474; FSpec FR-322-AC-660) |
 | FR-038-AC-673 | The structural ranks of "Structural ranks" give equal keys one rank and order keys as `CheckedNodeId` order, on flat, deep, shared, independently built equal and mixed-segment key lists. Each of their reservations is charged at the calling check's site, with the full size of its block, before it is made. The build's request kinds occur in an order that is a subsequence of the per-graph structural order the reader used before (pointer table, entries, worklist, positions, in-order stack), and the build's cumulative read storage is at most that order's. For every read-storage limit from zero to the larger of the two totals, the build's first denial is the first request whose cumulative charge exceeds the limit, at the calling site, and no ranks are returned. A probe's reservations are outside that comparison (the earlier order's lookup requested nothing): each is charged at the calling site before it is made, an exact allowance admits the probe and one byte less refuses it at that site, and a probe matches the identity equal to it whether or not its operands share a listed key's storage. An operand that equals no listed key gives no ranks. A path segment's own `Ord` is the same segment order: names, index segments, operand slots, dependency positions, then nested keys, each kind by its members and a nested key by `CheckedNodeId` order. | Test (TC-472) |
 | FR-038-AC-674 | `CheckedPackageV2::structural_keys` borrows the already retained `Arc<CheckedNodeId>` slice in graph order. Repeated calls return the same slice; each entry is the same shared handle the package retains and borrows the same key as `structural_key_at` at that position. Accessing the slice allocates nothing and changes no handle's strong count. A caller can pass the slice to `HeldIn::NodeKey`, obtaining the same resolved ID and retained operand handles as `resolve_node_held`; that method retains AC-661's behavior. | Test |
+| FR-038-AC-675 | Consumes FSpec FR-322-AC-659. A `value`/`map_value` identity retains the selected map type followed by referenced key and value targets in source order, omitting literal operands. Admission compares the derived structural key of the node with the structural keys of those targets; graph-local index input through the public writer and strict reader therefore admits empty, literal, reference and mixed entries. Node-held wire ids still use operand slots through their holding row, document-held ids use graph indices, and nested node-id objects remain refused on the wire. A wrong map-type path operand, referenced target, target order or entry type refuses `invalid_semantic_graph` at the map value's `body`. Path inspection and target-key comparison prepay work and storage from the original read budget; exhaustion preserves its first unpaid locus and publishes no package. NodeKey and NodeIndex holder resolution retain AC-661 and AC-671. | Test (TC-048; FSpec FR-322-AC-659) |
 
 FR-038-AC-66 is retired and its ID is not reused (ADR-0056). It required that every
 application of operator class `case`, `temporal_formula` or `temporal_fairness` be
