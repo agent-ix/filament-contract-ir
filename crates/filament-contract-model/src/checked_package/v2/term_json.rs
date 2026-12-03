@@ -518,6 +518,10 @@ struct Storage<'x, 'm, 'b> {
 }
 
 impl ReadStorage for Storage<'_, '_, '_> {
+    fn read_storage_consumed(&self) -> u64 {
+        self.shared.meter.borrow().read_storage_consumed()
+    }
+
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
         ReadStorage::known_name(&**self.shared.meter.borrow(), text)
     }

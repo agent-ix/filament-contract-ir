@@ -717,6 +717,8 @@ pub enum ContractRootViewV1<'a> {
 /// A defensive failure if the admitted body walk can no longer be reproduced.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ContractRootViewError {
+    /// The host could not provide an admitted validation allocation.
+    HostAllocationFailed(super::CheckedPackageHostAllocationFailed),
     /// The shared body validator refused a reached node.
     Refused(Box<CheckedPackageRefusal>),
     /// The shared body validator reached its declared limit.
@@ -798,6 +800,7 @@ impl From<ValidationFailure> for ContractRootViewError {
             ValidationFailure::Refused(refusal) => Self::Refused(refusal),
             ValidationFailure::Incomplete(incomplete) => Self::Incomplete(incomplete),
             ValidationFailure::Budget(stop) => Self::Incomplete(stop.without_budget()),
+            ValidationFailure::HostAllocation(failure) => Self::HostAllocationFailed(failure),
         }
     }
 }
@@ -1070,6 +1073,8 @@ impl ContractPackageV1 {
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ContractPackageReadResult {
+    /// The host could not provide an admitted validation allocation.
+    HostAllocationFailed(super::CheckedPackageHostAllocationFailed),
     /// Fully admitted package.
     Admitted(Box<ContractPackageV1>),
     /// Located refusal.
@@ -1741,6 +1746,9 @@ impl ContractPackageWireV1 {
             }
             Err(ValidationFailure::Budget(stop)) => {
                 ContractPackageReadResult::Incomplete(stop.without_budget())
+            }
+            Err(ValidationFailure::HostAllocation(failure)) => {
+                ContractPackageReadResult::HostAllocationFailed(failure)
             }
         }
     }

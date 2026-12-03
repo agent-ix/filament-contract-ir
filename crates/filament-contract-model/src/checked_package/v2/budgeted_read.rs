@@ -11,7 +11,7 @@ use super::{
     PackageReadStage, ValidationFailure,
 };
 use crate::checked_package::common::{
-    JSON_NESTING_LIMIT, Step, Trail, exceeds, refuse_bytes_exceeded,
+    exceeds, refuse_bytes_exceeded, Step, Trail, JSON_NESTING_LIMIT,
 };
 use crate::checked_package::shared::{
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
@@ -459,8 +459,8 @@ impl CheckedPackageV2 {
     }
 }
 
-/// Builds the budgeted outcome of a stopped read, charging its owned
-/// diagnostic to the budget first.
+/// Builds the budgeted outcome of a stopped read, charging an owned
+/// diagnostic first. A host allocation failure carries no diagnostic.
 fn budgeted_outcome(
     stop: ValidationFailure,
     budget: &mut NativeJoinBudget,
@@ -507,6 +507,9 @@ fn budgeted_outcome(
             }
         }
         ValidationFailure::Budget(stop) => budget_denial(stop, budget),
+        ValidationFailure::HostAllocation(failure) => {
+            CheckedPackageV2BudgetedReadResult::HostAllocationFailed(failure)
+        }
     }
 }
 
@@ -1266,6 +1269,46 @@ mod canonical_verdict_tests {
                 if refusal.code == CheckedPackageRefusalCode::MalformedWire),
             "{refused:?}"
         );
+    }
+
+    #[trace("TC-472", "FR-358-AC-12", "FR-038-AC-614")]
+    #[test]
+    fn a_validator_host_failure_keeps_its_admitted_block_without_a_diagnostic() {
+        let mut budget = NativeJoinBudget::new(1024, 0).with_read_storage_limit(1024);
+        assert!(budget.charge_read_storage(96));
+        assert!(budget.charge_read_storage(512));
+        let locus = NativeJoinLocus {
+            source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 7),
+            form: "model_correspondence_node_ref_order",
+        };
+        let mut outcome = None;
+        let allocations = allocation_counter::measure(|| {
+            outcome = Some(budgeted_outcome(
+                ValidationFailure::HostAllocation(CheckedPackageHostAllocationFailed {
+                    stage: PackageReadStage::Graph,
+                    locus,
+                    requested: 512,
+                    consumed: budget.read_storage_consumed(),
+                }),
+                &mut budget,
+            ));
+        });
+        let Some(CheckedPackageV2BudgetedReadResult::HostAllocationFailed(failure)) = outcome
+        else {
+            panic!("expected host allocation failure");
+        };
+        assert_eq!(
+            failure,
+            CheckedPackageHostAllocationFailed {
+                stage: PackageReadStage::Graph,
+                locus,
+                requested: 512,
+                consumed: 608,
+            }
+        );
+        assert_eq!(allocations.bytes_total, 0);
+        assert_eq!(budget.read_storage_consumed(), 608);
+        assert_eq!(budget.first_unpaid_read_storage(), None);
     }
 }
 

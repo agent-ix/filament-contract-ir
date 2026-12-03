@@ -1652,6 +1652,7 @@ mod tests {
                     | crate::checked_package::common::ValidationFailure::Budget(_) => {
                         "incomplete".to_owned()
                     }
+                    other => panic!("unexpected term validation failure: {other:?}"),
                 })
         };
         for (term, place, expected) in [

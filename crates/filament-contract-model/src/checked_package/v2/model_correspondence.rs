@@ -13,10 +13,11 @@ use crate::checked_package::common::{
 };
 use ix_trace_rs::implements;
 use quire_canonical::{Limits, Reservation, ReservationDenied, Sink};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 struct OrderReservation<'a, 's> {
     storage: &'a RefCell<&'s mut dyn ReadStorage>,
+    last_admitted: &'a Cell<usize>,
     site: Site,
 }
 
@@ -26,13 +27,20 @@ impl Reservation for OrderReservation<'_, '_> {
         self.storage
             .borrow_mut()
             .reserve(bytes as u128, self.site)
-            .map_err(|_| ReservationDenied)
+            .map_err(|_| ReservationDenied)?;
+        self.last_admitted.set(bytes);
+        Ok(())
     }
 }
 
 struct OrderOutput<'a, 's> {
     reservation: OrderReservation<'a, 's>,
     bytes: Vec<u8>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_OUTPUT_ALLOCATION: Cell<bool> = const { Cell::new(false) };
 }
 
 impl Sink for OrderOutput<'_, '_> {
@@ -48,6 +56,10 @@ impl Sink for OrderOutput<'_, '_> {
             self.reservation
                 .reserve(target)
                 .map_err(|_| quire_canonical::Error::ReservationDenied { requested: target })?;
+            #[cfg(test)]
+            if FAIL_OUTPUT_ALLOCATION.with(|fail| fail.replace(false)) {
+                return Err(quire_canonical::Error::Allocation { requested: target });
+            }
             self.bytes
                 .try_reserve_exact(target - self.bytes.len())
                 .map_err(|_| quire_canonical::Error::Allocation { requested: target })?;
@@ -68,13 +80,16 @@ fn encode_node_ref(
         return Err(sink.denial());
     };
     let storage = RefCell::new(sink);
+    let last_admitted = Cell::new(0);
     let mut reservation = OrderReservation {
         storage: &storage,
+        last_admitted: &last_admitted,
         site,
     };
     let mut output = OrderOutput {
         reservation: OrderReservation {
             storage: &storage,
+            last_admitted: &last_admitted,
             site,
         },
         bytes: Vec::new(),
@@ -87,6 +102,14 @@ fn encode_node_ref(
     ) {
         Ok(_) => Ok(output.bytes),
         Err(quire_canonical::Error::ReservationDenied { .. }) => Err(storage.borrow().denial()),
+        Err(quire_canonical::Error::Allocation { .. }) => Err(ValidationFailure::HostAllocation(
+            super::CheckedPackageHostAllocationFailed {
+                stage: site.stage,
+                locus: site.locus(),
+                requested: u64::try_from(last_admitted.get()).unwrap_or(u64::MAX),
+                consumed: storage.borrow().read_storage_consumed(),
+            },
+        )),
         Err(_) => Err(ValidationFailure::refused(
             CheckedPackageRefusalCode::MalformedWire,
             at.pointer(),
@@ -329,6 +352,10 @@ mod tests {
     }
 
     impl ReadStorage for Requests {
+        fn read_storage_consumed(&self) -> u64 {
+            self.budget.read_storage_consumed()
+        }
+
         fn reserve(&mut self, bytes: u128, site: Site) -> Result<(), Denied> {
             if bytes != 0 {
                 let slot = self
@@ -428,6 +455,48 @@ mod tests {
         }
         assert_eq!(admitted, u128::from(required));
         assert_eq!(requests.budget.consumed().storage, 0);
+    }
+
+    #[test]
+    #[trace("TC-472", "FR-358-AC-12", "FSpec-FR-330-AC-17")]
+    fn model_correspondence_output_allocation_failure_is_distinct_from_denial() {
+        let body = body();
+        // Inject at the fallible output allocation boundary after admission;
+        // this does not simulate physical memory exhaustion.
+        FAIL_OUTPUT_ALLOCATION.with(|fail| fail.set(true));
+        let (result, allocated, requests) = run(&body, 1_048_576);
+        assert!(!FAIL_OUTPUT_ALLOCATION.with(Cell::get));
+        let Err(ValidationFailure::HostAllocation(
+            super::super::CheckedPackageHostAllocationFailed {
+                stage,
+                locus,
+                requested,
+                consumed,
+            },
+        )) = result
+        else {
+            panic!("an admitted allocation failure must remain a host failure");
+        };
+        assert_eq!(stage, PackageReadStage::Graph);
+        assert_eq!(
+            locus,
+            Site::new(
+                PackageReadStage::Graph,
+                7,
+                "model_correspondence_node_ref_order"
+            )
+            .locus()
+        );
+        assert_eq!(
+            requests.blocks[requests.count - 1],
+            Some((requested as u128, locus))
+        );
+        assert_eq!(
+            allocated + requested as u64,
+            requests.budget.read_storage_consumed()
+        );
+        assert_eq!(consumed, requests.budget.read_storage_consumed());
+        assert_eq!(requests.budget.first_unpaid_read_storage(), None);
     }
 
     #[test]

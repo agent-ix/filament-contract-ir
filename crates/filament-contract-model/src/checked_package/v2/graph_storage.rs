@@ -81,6 +81,10 @@ struct MeterSink<'a, 'b> {
 }
 
 impl ReadStorage for MeterSink<'_, '_> {
+    fn read_storage_consumed(&self) -> u64 {
+        ReadStorage::read_storage_consumed(&*self.meter)
+    }
+
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
         ReadStorage::known_name(&*self.meter, text)
     }

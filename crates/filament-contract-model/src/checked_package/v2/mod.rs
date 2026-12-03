@@ -1844,6 +1844,13 @@ enum WorkSource<'b> {
 }
 
 impl read_charge::ReadStorage for WorkMeter<'_> {
+    fn read_storage_consumed(&self) -> u64 {
+        match &self.source {
+            WorkSource::Own { .. } => 0,
+            WorkSource::Budget(budget) => budget.read_storage_consumed(),
+        }
+    }
+
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
         match &self.source {
             WorkSource::Own { .. } => None,

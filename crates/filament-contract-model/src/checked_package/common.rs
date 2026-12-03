@@ -34,6 +34,8 @@ pub(super) enum ValidationFailure {
     /// The caller's budget refused a charge; the budgeted entry builds the
     /// outcome, charging its diagnostic first.
     Budget(super::v2::BudgetStop),
+    /// An admitted block the host could not allocate, with no diagnostic.
+    HostAllocation(super::v2::CheckedPackageHostAllocationFailed),
 }
 
 impl ValidationFailure {
