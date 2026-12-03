@@ -1727,7 +1727,7 @@ fn map_value_package(operands: &[(bool, bool)]) -> (Value, usize) {
         {
             let literal = json!({"term":"literal", "type":ty, "value_kind":kind, "value":value});
             if referenced {
-                let target = json!({"package":name, "path":["value","literal",format!("map-entry-{entry}-{slot}")], "ordinal":0});
+                let target = json!({"package":name, "path":["value","literal",format!("map-entry-{}-{slot}", operands.len() - entry)], "ordinal":0});
                 let position = nodes.len();
                 nodes.push(json!({
                     "node_id":target, "schema_version":"filament.checked-semantic-graph/v2",
@@ -1840,6 +1840,12 @@ fn map_value_writer_reader_preserves_graph_local_targets_in_source_order() {
         let key = admitted
             .structural_key_at(position)
             .expect("structural key");
+        if operands.len() > 1 {
+            assert!(
+                key.path[3] > *key.path.last().expect("last referenced target"),
+                "source order differs from ascending target identity order"
+            );
+        }
         for (segment, expected_segment) in key.path.iter().skip(2).zip(expected.path.iter().skip(2))
         {
             let filament_contract_model::CheckedNodePathSegment::Index(target) = expected_segment
