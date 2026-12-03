@@ -10,7 +10,7 @@ use std::{
 
 use crate::support::cargo_graph::production_graph;
 use filament_contract_model::{CheckedNodeId, CheckedNodePathSegment, DiagnosticCode, Std001Code};
-use ix_trace_rs::trace;
+use ix_trace_rs::{implements, trace};
 use serde_json::{json, Value};
 use syn::{parse::Parser, punctuated::Punctuated, Token};
 
@@ -616,6 +616,7 @@ fn macro_static_public_names(definition: &str) -> BTreeSet<String> {
     names
 }
 
+#[implements("NFR-002-AC-1")]
 fn macro_items(
     item: &syn::ItemMacro,
     definitions: &BTreeMap<String, String>,
@@ -624,6 +625,46 @@ fn macro_items(
     let name = item.mac.path.segments.last().unwrap().ident.to_string();
     let first = out.len();
     match name.as_str() {
+        "consuming_use_slots" => {
+            struct Slot {
+                name: syn::Ident,
+                field: Option<syn::Ident>,
+            }
+            impl syn::parse::Parse for Slot {
+                fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+                    let _ = input.call(syn::Attribute::parse_outer)?;
+                    let name = input.parse()?;
+                    let field = if input.peek(syn::token::Brace) {
+                        let content;
+                        syn::braced!(content in input);
+                        let field = content.parse()?;
+                        if !content.is_empty() {
+                            return Err(content.error("one slot coordinate"));
+                        }
+                        Some(field)
+                    } else {
+                        None
+                    };
+                    Ok(Self { name, field })
+                }
+            }
+            let variants = Punctuated::<Slot, Token![,]>::parse_terminated
+                .parse2(item.mac.tokens.clone())
+                .expect("consuming-use slots must parse");
+            out.push(PublicName::item("", "CheckedUseLocationSlot"));
+            for variant in variants {
+                out.push(PublicName::item(
+                    "CheckedUseLocationSlot",
+                    variant.name.to_string(),
+                ));
+                if let Some(field) = variant.field {
+                    out.push(PublicName::item(
+                        "CheckedUseLocationSlot",
+                        field.to_string(),
+                    ));
+                }
+            }
+        }
         "diagnostic_codes" | "mapping_error_codes" | "certificate_members" => {
             let owner = match name.as_str() {
                 "diagnostic_codes" => "DiagnosticCode",
@@ -711,6 +752,7 @@ fn macro_items(
                     "source_selection_type",
                     "qualified_code_type",
                     "closed_vocabulary",
+                    "consuming_use_slots",
                 ];
                 let defined = item.ident.as_ref().expect("macro_rules name").to_string();
                 assert!(
@@ -1120,7 +1162,7 @@ fn exact_projection_public_surface_and_dependencies_remain_model_owned() {
     }
     let root = public_declarations(&parse_model_source(BRIDGE_ROOT, "IR root"));
     assert!(
-        matches!(root.as_slice(), [PublicDeclaration::Module(name)] if name == "kani"),
+        matches!(root.as_slice(), [PublicDeclaration::Module(kani), PublicDeclaration::Module(shared)] if kani == "kani" && shared == "shared_reference"),
         "root must not re-export the projection or FSL APIs"
     );
 
@@ -1575,9 +1617,16 @@ fn tc_456_retired_solver_code_is_rejected_without_an_allowlist() {
     }
 }
 
-#[trace("TC-456")]
+#[trace("TC-456", "NFR-002-AC-1")]
 #[test]
 fn tc_456_macro_body_cannot_add_an_uninventoried_public_member() {
+    let slots = source_items(&parse_model_source(
+        "consuming_use_slots! { Good, SolverRuntime { pointer_width }, }",
+        "consuming-slot control",
+    ));
+    assert!(slots.iter().any(|item| item.name == "SolverRuntime"));
+    assert!(slots.iter().any(|item| item.name == "pointer_width"));
+    assert!(!inventory_violations(&slots).is_empty());
     let source = parse_model_source(
         "macro_rules! identifier_type { ($name:ident) => { pub struct $name; impl $name { pub fn solver_escape() {} } } } identifier_type!(Safe);",
         "macro escape control",
@@ -1723,10 +1772,30 @@ fn tc_055_root_public_inventory_matches_fr_039() {
     let declarations = public_declarations(&root);
     assert_eq!(
         declarations.len(),
-        1,
-        "IR root must have one public declaration"
+        2,
+        "IR root must expose only its two documented boundaries"
     );
     assert!(matches!(&declarations[0], PublicDeclaration::Module(name) if name == "kani"));
+    assert!(
+        matches!(&declarations[1], PublicDeclaration::Module(name) if name == "shared_reference")
+    );
+    let shared = public_declarations(&parse_model_source(
+        include_str!("../../src/shared_reference.rs"),
+        "shared-reference boundary",
+    ))
+    .into_iter()
+    .map(|declaration| match declaration {
+        PublicDeclaration::Item(name) => name,
+        _ => panic!("shared-reference boundary must not re-export or add modules"),
+    })
+    .collect::<BTreeSet<_>>();
+    let expected_shared = FR_039
+        .lines()
+        .filter(|line| line.starts_with("| `shared_reference`"))
+        .flat_map(|line| quoted_names(line.split('|').nth(2).expect("public items column")))
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(shared, expected_shared, "shared-reference public inventory");
     let (table, _) = FR_039
         .split_once("### Public items")
         .expect("FR-039 public items")
@@ -1919,7 +1988,7 @@ fn tc_058_root_crate_exposes_only_its_kani_module() {
         .lines()
         .filter(|line| line.starts_with("pub "))
         .collect();
-    assert_eq!(public, ["pub mod kani;"]);
+    assert_eq!(public, ["pub mod kani;", "pub mod shared_reference;"]);
 }
 
 /// The public structural ID is a typed value with explicit package, path and

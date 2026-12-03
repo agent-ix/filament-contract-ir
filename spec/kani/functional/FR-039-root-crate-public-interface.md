@@ -23,6 +23,7 @@ name: ContractIrRootApi
 ownership: filament-contract-ir
 modules:
   - kani            # FR-029..FR-031 kani-bounded/1 profile boundary
+  - shared_reference # strict shared artifact/semantic-reference envelope boundary
 re_exports: [] # model items are imported from filament_contract_model (FR-019)
 invariants:
   - no public item is a filament_contract_model item under a second path
@@ -61,6 +62,13 @@ inputs, dispatch routes and typed `KaniOutcome`s. Nothing is FSL-typed: the
 | `kani` | constant `PROFILE`; types `KaniProfile`, `ProfileSelection`, `ProfileError`, `CapabilityDisposition`, `CapabilityEntry` | FR-029 |
 | `kani` | types `FiniteInput`, `FiniteObject`, `FiniteReference`, `PopulationCompleteness`, `ResourceBounds`, `ValidatedFiniteInput`, `KaniOutcome`, `KaniOutcomeKind`, `KaniCancellationSource`, `KaniOutcomeError` | FR-030, STD-001 |
 | `kani` | types `DispatchIndex`, `DispatchError`, `ModuleDescriptor`, `SemanticFamily` | FR-031 |
+| `shared_reference` | constant `SHARED_REFERENCE_WIRE_VERSION`; types `SharedReference`, `SharedReferenceErrorCode`, `SharedReferenceError`; functions `read_shared_reference`, `write_shared_reference` | shared-reference contract FR-014, FR-493, FR-494 |
+
+The shared-reference module owns envelope intake and output only. It names the
+model-owned artifact and semantic reference types without re-exporting them.
+Intake requires explicit supported features and wire versions and returns a
+typed error on an unsupported or invalid envelope. This adds no FSL replay or
+owner-model admission API.
 
 An item's own public fields, variants and inherent methods are part of the
 item and are not listed separately. This includes the nine public infallible

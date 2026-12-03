@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, fs, path::PathBuf, process::Command};
 
 #[cfg(feature = "conformance-cli")]
 use filament_contract_model::{run_corpus, FixtureStatus, RunnerErrorCode};
-use ix_trace_rs::trace;
+use ix_trace_rs::{implements, trace};
 use serde_json::{json, Value};
 #[cfg(feature = "conformance-cli")]
 use std::path::Path;
@@ -822,6 +822,7 @@ impl<'ast> Visit<'ast> for AdmissionSignature {
     }
 }
 
+#[implements("FR-028-AC-5")]
 fn admission_callback(signature: &syn::Signature) -> bool {
     // FR-019's DependencySource enumerates already-owned semantic dependencies;
     // it does not outsource validation or admit an owner value.
@@ -831,6 +832,16 @@ fn admission_callback(signature: &syn::Signature) -> bool {
     let mut surface = AdmissionSignature::default();
     surface.visit_signature(signature);
     surface.has_callback
+}
+
+/// Recognize the factory's closed, branded budget loan, not an arbitrary hook.
+#[implements("FR-028-AC-5")]
+fn funded_order_factory(signature: &syn::Signature) -> bool {
+    if signature.ident != "with_checked_node_order" {
+        return false;
+    }
+    let expected: syn::ItemFn = syn::parse_str("pub fn with_checked_node_order<'ids, B: CheckedTraversalBudget + ?Sized, R>(ids: &'ids [&'ids CheckedNodeId], budget: &mut B, locus: NativeJoinLocus, use_index: impl for<'order> FnOnce(CheckedNodeOrderIndex<'ids, 'order>, &mut B,) -> Result<R, CheckedNodeComparisonError<B::Error>>, ) -> Result<R, CheckedNodeComparisonError<B::Error>> {}").expect("specified funded-order signature");
+    *signature == expected.sig
 }
 
 fn checked_node_id(ty: &syn::Type) -> bool {
@@ -896,6 +907,15 @@ fn node_id_map_callback(signature: &syn::Signature) -> bool {
     matches!(&args.output, syn::ReturnType::Type(_, output) if optional_checked_node_id(output))
 }
 
+#[implements("FR-028-AC-5")]
+fn funded_reference_visitor(signature: &syn::Signature) -> bool {
+    if signature.ident != "visit_reference_targets_with_budget" {
+        return false;
+    }
+    let expected: syn::ItemFn = syn::parse_str("pub fn visit_reference_targets_with_budget<'a, B: CheckedTraversalBudget + ?Sized>(&'a self, budget: &mut B, locus: NativeJoinLocus, visitor: impl FnMut(&'a CheckedNodeId, &mut B) -> Result<(), B::Error>, ) -> Result<(), CheckedReferenceTraversalError<B::Error>> {}").expect("specified original-budget reference visitor");
+    *signature == expected.sig
+}
+
 #[derive(Default)]
 struct Boundary {
     violations: BTreeSet<String>,
@@ -932,7 +952,10 @@ impl<'ast> Visit<'ast> for Boundary {
     }
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        if matches!(item.vis, syn::Visibility::Public(_)) && admission_callback(&item.sig) {
+        if matches!(item.vis, syn::Visibility::Public(_))
+            && !funded_order_factory(&item.sig)
+            && admission_callback(&item.sig)
+        {
             self.violations
                 .insert(format!("public callback {}", item.sig.ident));
         }
@@ -943,8 +966,11 @@ impl<'ast> Visit<'ast> for Boundary {
             self.impl_owner.as_deref(),
             Some("CheckedSemanticNodeV2" | "CheckedTerm")
         ) && node_id_map_callback(&item.sig);
+        let is_funded_reference = self.impl_owner.as_deref() == Some("CheckedTerm")
+            && funded_reference_visitor(&item.sig);
         if matches!(item.vis, syn::Visibility::Public(_))
             && !is_typed_map
+            && !is_funded_reference
             && admission_callback(&item.sig)
         {
             self.violations
@@ -1053,8 +1079,12 @@ fn production_boundary_has_no_owner_mirrors_parsers_or_admission_escape_surface(
     let root = syn::parse_file(include_str!("../../src/lib.rs")).unwrap();
     for item in root.items {
         match item {
-            syn::Item::Mod(module) => assert_eq!(module.ident, "kani"),
-            _ => panic!("root must expose only its bounded-Kani module"),
+            syn::Item::Mod(module) => {
+                assert!(module.ident == "kani" || module.ident == "shared_reference")
+            }
+            _ => {
+                panic!("root must expose only its named bounded-Kani and shared-reference modules")
+            }
         }
     }
 }
@@ -1062,6 +1092,44 @@ fn production_boundary_has_no_owner_mirrors_parsers_or_admission_escape_surface(
 #[trace("TC-041", "FR-028-AC-5")]
 #[test]
 fn boundary_control_rejects_copied_owner_types_parsers_callbacks_and_trust_flags() {
+    let visitor = "impl CheckedTerm { pub fn visit_reference_targets_with_budget<'a, B: CheckedTraversalBudget + ?Sized>(&'a self, budget: &mut B, locus: NativeJoinLocus, visitor: impl FnMut(&'a CheckedNodeId, &mut B) -> Result<(), B::Error>, ) -> Result<(), CheckedReferenceTraversalError<B::Error>> {} }";
+    assert!(boundary(visitor).is_empty());
+    for source in [
+        visitor.replace("impl CheckedTerm", "impl Owner"),
+        visitor.replace("CheckedNodeId", "OwnerVerdict"),
+        visitor.replace("CheckedTraversalBudget", "ExternalValidator"),
+        visitor.replace("&mut B)", "&B)"),
+        visitor.replace("Result<(),", "Result<bool,"),
+    ] {
+        assert_ne!(
+            source, visitor,
+            "negative visitor control must mutate its shape"
+        );
+        assert!(
+            !boundary(&source).is_empty(),
+            "funded reference visitor escaped: {source}"
+        );
+    }
+    let factory = "pub fn with_checked_node_order<'ids, B: CheckedTraversalBudget + ?Sized, R>(ids: &'ids [&'ids CheckedNodeId], budget: &mut B, locus: NativeJoinLocus, use_index: impl for<'order> FnOnce(CheckedNodeOrderIndex<'ids, 'order>, &mut B,) -> Result<R, CheckedNodeComparisonError<B::Error>>, ) -> Result<R, CheckedNodeComparisonError<B::Error>> {}";
+    assert!(boundary(factory).is_empty());
+    for source in [
+        format!("impl Owner {{ {factory} }}"),
+        factory.replace("CheckedNodeId", "OwnerVerdict"),
+        factory.replace("CheckedTraversalBudget", "ExternalValidator"),
+        factory.replace("locus: NativeJoinLocus", "locus: impl Fn() -> bool"),
+        factory.replace("for<'order> ", ""),
+        factory.replace("&mut B,", "&B,"),
+        factory.replace("Result<R,", "Result<bool,"),
+    ] {
+        assert_ne!(
+            source, factory,
+            "negative ordering control must mutate its shape"
+        );
+        assert!(
+            !boundary(&source).is_empty(),
+            "funded-order shape escaped: {source}"
+        );
+    }
     assert!(boundary(
         "pub enum SourceInventoryOwner { Fsl } pub enum SourceInventoryScope { FslCheckedRequirementsAndPendingObligations }"
     )

@@ -11,6 +11,7 @@
 use ix_trace_rs::trace;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use syn::parse::Parser;
 use syn::visit::{self, Visit};
 
 /// Whether the type owns a vector or a slice anywhere in it.
@@ -76,11 +77,30 @@ fn pays_first(attributes: &[syn::Attribute]) -> bool {
 }
 
 fn test_only(attributes: &[syn::Attribute]) -> bool {
+    fn requires_test(meta: &syn::Meta) -> bool {
+        match meta {
+            syn::Meta::Path(path) => path.is_ident("test"),
+            syn::Meta::List(list) => {
+                let conditions =
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated
+                        .parse2(list.tokens.clone())
+                        .expect("cfg conditions");
+                if list.path.is_ident("all") {
+                    conditions.iter().any(requires_test)
+                } else if list.path.is_ident("any") {
+                    !conditions.is_empty() && conditions.iter().all(requires_test)
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
     attributes.iter().any(|attribute| {
         attribute.path().is_ident("cfg")
             && attribute
-                .parse_args::<syn::Ident>()
-                .is_ok_and(|condition| condition == "test")
+                .parse_args::<syn::Meta>()
+                .is_ok_and(|condition| requires_test(&condition))
     })
 }
 
@@ -126,13 +146,61 @@ impl<'ast> Visit<'ast> for Scan {
     }
 }
 
-fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(directory).expect("a source directory") {
-        let path = entry.expect("a directory entry").path();
-        if path.is_dir() {
-            rust_files(&path, files);
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            files.push(path);
+fn rust_files(path: &Path, files: &mut Vec<PathBuf>) {
+    let source = std::fs::read_to_string(path).expect("a source file");
+    let syntax = syn::parse_file(&source).expect("production source parses");
+    files.push(path.to_owned());
+    let directory = if path.file_stem().is_some_and(|stem| stem == "mod") {
+        path.parent().unwrap().to_owned()
+    } else {
+        path.with_extension("")
+    };
+    rust_modules(syntax.items, &directory, path.parent().unwrap(), files);
+}
+
+fn rust_modules(
+    items: Vec<syn::Item>,
+    directory: &Path,
+    explicit_directory: &Path,
+    files: &mut Vec<PathBuf>,
+) {
+    for item in items {
+        if let syn::Item::Mod(module) = item {
+            if test_only(&module.attrs) {
+                continue;
+            }
+            if let Some((_, items)) = module.content {
+                let directory = directory.join(module.ident.to_string());
+                rust_modules(items, &directory, &directory, files);
+                continue;
+            }
+            if let Some(attribute) = module
+                .attrs
+                .iter()
+                .find(|attribute| attribute.path().is_ident("path"))
+            {
+                let syn::Meta::NameValue(value) = &attribute.meta else {
+                    panic!("module path value")
+                };
+                let syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(value),
+                    ..
+                }) = &value.value
+                else {
+                    panic!("literal module path")
+                };
+                rust_files(&explicit_directory.join(value.value()), files);
+                continue;
+            }
+            let file = directory.join(format!("{}.rs", module.ident));
+            rust_files(
+                &if file.exists() {
+                    file
+                } else {
+                    directory.join(module.ident.to_string()).join("mod.rs")
+                },
+                files,
+            );
         }
     }
 }
@@ -141,7 +209,7 @@ fn unpaid_vector_members() -> BTreeSet<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("crates/filament-contract-model/src/checked_package");
     let mut files = Vec::new();
-    rust_files(&root, &mut files);
+    rust_files(&root.join("mod.rs"), &mut files);
     let mut found = BTreeSet::new();
     for path in files {
         let text = std::fs::read_to_string(&path).expect("a source file");
@@ -161,9 +229,9 @@ fn unpaid_vector_members() -> BTreeSet<String> {
 
 /// The members that decode as a plain vector: caller evidence, contract-package
 /// records, the operation catalog (read without a limit), the node-ID, term and
-/// refinement types the budgeted read decodes by hand, and the tagged enums serde
-/// buffers (`DomainKey`, `RequirementExtentWire`), whose buffering is itself
-/// uncharged. A vector member the budgeted decoder reads through serde belongs on
+/// refinement types the budgeted read decodes by hand, and the ordinary serde
+/// fallback enums in extent_decode. The funded document decoder streams those
+/// extents through exact_vec instead. A vector member the budgeted decoder reads through serde belongs on
 /// an `exact_` entry, not in this list.
 const PLAIN_VECTOR_MEMBERS: &[&str] = &[
     "evidence.rs CheckedExtensionGrammarSchema.productions",
@@ -205,8 +273,8 @@ const PLAIN_VECTOR_MEMBERS: &[&str] = &[
     "v2/refinement.rs RefinementObject.fields",
     "v2/refinement.rs RefinementStepTarget::Operation.arguments",
     "v2/refinement.rs RefinementStepTarget::ProtocolStep.arguments",
-    "v2/requirement_records.rs DomainKey::Node.path",
-    "v2/requirement_records.rs RequirementExtentWire::Unbounded.domains",
+    "v2/requirement_records/extent_decode.rs Wire::Node.path",
+    "v2/requirement_records/extent_decode.rs Wire::Unbounded.domains",
     "v2/typed_terms.rs CheckedTerm::AbstractionRelation.frames",
     "v2/typed_terms.rs CheckedTerm::AbstractionRelation.objects",
     "v2/typed_terms.rs CheckedTerm::AbstractionRelation.populations",
@@ -234,6 +302,40 @@ const PLAIN_VECTOR_MEMBERS: &[&str] = &[
     "v2/typed_terms.rs CheckedTerm::Refinement.populations",
     "v2/typed_terms.rs CheckedTerm::Refinement.steps",
 ];
+
+#[trace("TC-472", "FR-038-AC-499")]
+#[test]
+fn source_scan_excludes_external_test_modules_but_keeps_production_vectors() {
+    let root = std::env::temp_dir().join(format!("wire-vector-scan-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(
+        root.join("mod.rs"),
+        "#[cfg(any(test, feature = \"normal\"))] mod production; mod nested { mod child; } #[path = \"renamed.rs\"] mod redirected; #[cfg(all(test, feature = \"conformance\"))] mod tests;",
+    )
+    .unwrap();
+    let vector = "#[derive(Deserialize)] struct Wire { values: Vec<u32> }";
+    std::fs::write(root.join("production.rs"), vector).unwrap();
+    std::fs::create_dir(root.join("nested")).unwrap();
+    std::fs::write(root.join("nested/child.rs"), vector).unwrap();
+    std::fs::write(root.join("renamed.rs"), vector).unwrap();
+    std::fs::write(root.join("tests.rs"), vector).unwrap();
+    let mut files = Vec::new();
+    rust_files(&root.join("mod.rs"), &mut files);
+    let mut scan = Scan {
+        file: "production.rs".into(),
+        found: BTreeSet::new(),
+    };
+    scan.visit_file(&syn::parse_file(vector).unwrap());
+    assert_eq!(
+        scan.found,
+        BTreeSet::from(["production.rs Wire.values".to_owned()])
+    );
+    assert!(files.contains(&root.join("production.rs")));
+    assert!(files.contains(&root.join("nested/child.rs")));
+    assert!(files.contains(&root.join("renamed.rs")));
+    assert!(!files.contains(&root.join("tests.rs")));
+    std::fs::remove_dir_all(root).unwrap();
+}
 
 #[trace("TC-472", "FR-038-AC-499")]
 #[test]
