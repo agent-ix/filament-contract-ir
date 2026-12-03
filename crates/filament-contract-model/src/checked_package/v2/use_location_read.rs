@@ -4,6 +4,8 @@
 use super::use_location_walk::{self as walk, Charge, CheckedUseLocationLocus as Locus};
 use super::{
     CheckedKeyOrdinal, CheckedPackageV2, CheckedUseLocationRoot, CheckedUseSemanticLocation,
+    NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
+    PackageReadDeniedCharge, PackageReadResource, PackageReadStage,
 };
 use ix_trace_rs::implements;
 
@@ -29,6 +31,14 @@ pub enum CheckedUseLocationReadError {
         /// The first operation the caller could not pay for.
         locus: Locus,
     },
+    /// The original native caller budget refused this complete operation.
+    #[error("consuming-use reconstruction exhausted the native caller budget")]
+    NativeBudgetDenied {
+        /// Original resource and complete unpaid amount.
+        charge: PackageReadDeniedCharge,
+        /// Provider operation that could not be paid.
+        locus: Locus,
+    },
 }
 
 /// A factory failure together with the work successfully paid before it.
@@ -50,31 +60,121 @@ pub struct CheckedUseLocationRead<'a> {
     pub row: &'a CheckedUseSemanticLocation,
     /// Current independently captured semantic path.
     pub path: &'a [CheckedKeyOrdinal],
+    /// The original explicitly captured member pair for an interval slot.
+    /// Its source ordinal is provenance, not formula traversal order.
+    pub temporal_interval: Option<&'a crate::CheckedTemporalIntervalSource>,
 }
 
-struct Allowance {
-    limit: u64,
-    consumed: u64,
+enum Allowance<'a> {
+    Work {
+        limit: u64,
+        consumed: u64,
+    },
+    Native {
+        budget: &'a mut NativeJoinBudget,
+        before: u64,
+    },
 }
-impl Charge for Allowance {
+impl Allowance<'_> {
+    fn consumed(&self) -> u64 {
+        match self {
+            Self::Work { consumed, .. } => *consumed,
+            Self::Native { budget, before } => budget.consumed().work.saturating_sub(*before),
+        }
+    }
+}
+
+#[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
+fn native_locus(at: Locus) -> NativeJoinLocus {
+    let (source, form) = match at {
+        Locus::Root => (
+            NativeJoinLocusSource::PackageRead(PackageReadStage::CheckedTermData, 0),
+            "use_locations",
+        ),
+        Locus::Row(row) | Locus::Path(row) => (
+            NativeJoinLocusSource::PackageRead(PackageReadStage::CheckedTermData, row),
+            "use_locations",
+        ),
+        Locus::Node(node) => (NativeJoinLocusSource::GraphNode(node), "use_locations"),
+        Locus::Source(row) => (
+            NativeJoinLocusSource::PackageRead(PackageReadStage::SourceMap, row),
+            "temporal_intervals",
+        ),
+    };
+    NativeJoinLocus { source, form }
+}
+
+impl Charge for Allowance<'_> {
     type Error = CheckedUseLocationReadError;
     #[implements("FR-038-AC-659")]
     #[implements("FR-038-AC-660")]
+    #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn work(&mut self, locus: Locus, amount: u64) -> Result<(), Self::Error> {
-        let consumed = self.consumed.saturating_add(amount);
-        if consumed > self.limit {
-            return Err(CheckedUseLocationReadError::WorkExhausted {
-                limit: self.limit,
-                consumed,
-                locus,
-            });
+        match self {
+            Self::Native { budget, .. } => {
+                if let Some((resource, amount)) = budget.first_unpaid_resource() {
+                    return Err(CheckedUseLocationReadError::NativeBudgetDenied {
+                        charge: PackageReadDeniedCharge { resource, amount },
+                        locus,
+                    });
+                }
+                budget
+                    .accounted_charge(
+                        NativeJoinChargeKind::Work,
+                        u128::from(amount),
+                        native_locus(locus),
+                    )
+                    .map_err(|denied| CheckedUseLocationReadError::NativeBudgetDenied {
+                        charge: PackageReadDeniedCharge {
+                            resource: PackageReadResource::Work,
+                            amount: denied.amount,
+                        },
+                        locus,
+                    })
+            }
+            Self::Work { limit, consumed } => {
+                let attempted = consumed.saturating_add(amount);
+                if attempted > *limit {
+                    return Err(CheckedUseLocationReadError::WorkExhausted {
+                        limit: *limit,
+                        consumed: attempted,
+                        locus,
+                    });
+                }
+                *consumed = attempted;
+                Ok(())
+            }
         }
-        self.consumed = consumed;
-        Ok(())
     }
     #[implements("FR-038-AC-659")]
+    #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn storage(&mut self, locus: Locus, bytes: usize) -> Result<(), Self::Error> {
-        self.work(locus, walk::count(bytes))
+        match self {
+            Self::Work { .. } => self.work(locus, walk::count(bytes)),
+            Self::Native { budget, .. } => {
+                if let Some((resource, amount)) = budget.first_unpaid_resource() {
+                    return Err(CheckedUseLocationReadError::NativeBudgetDenied {
+                        charge: PackageReadDeniedCharge { resource, amount },
+                        locus,
+                    });
+                }
+                let previous = budget.active_locus();
+                budget.set_active_locus(Some(native_locus(locus)));
+                let admitted = budget.charge_read_storage(bytes as u128);
+                budget.set_active_locus(previous);
+                if admitted {
+                    Ok(())
+                } else {
+                    Err(CheckedUseLocationReadError::NativeBudgetDenied {
+                        charge: PackageReadDeniedCharge {
+                            resource: PackageReadResource::ReadStorage,
+                            amount: budget.first_unpaid_read_storage().unwrap_or(bytes as u128),
+                        },
+                        locus,
+                    })
+                }
+            }
+        }
     }
 }
 
@@ -84,8 +184,10 @@ pub struct CheckedUseLocations<'a> {
     next: usize,
     end: usize,
     path: Vec<CheckedKeyOrdinal>,
-    allowance: Allowance,
+    allowance: Allowance<'a>,
     finished: bool,
+    sources: &'a [crate::CheckedSourceMapEntry],
+    intervals: &'a [Option<(usize, usize)>],
 }
 
 impl CheckedPackageV2 {
@@ -119,10 +221,32 @@ impl CheckedPackageV2 {
         root: &CheckedUseLocationRoot,
         work_limit: u64,
     ) -> Result<CheckedUseLocations<'_>, CheckedUseLocationSetupError> {
-        let mut allowance = Allowance {
+        let allowance = Allowance::Work {
             limit: work_limit,
             consumed: 0,
         };
+        self.use_locations_from_allowance(root, allowance)
+    }
+
+    /// Lend exact consuming facts on the original native caller ledger.
+    /// Work and read-storage charges retain the caller's paid prefix, limits
+    /// and first denial. This method neither resumes nor replaces that ledger.
+    #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
+    pub fn use_locations_with_budget<'a>(
+        &'a self,
+        root: &CheckedUseLocationRoot,
+        budget: &'a mut NativeJoinBudget,
+    ) -> Result<CheckedUseLocations<'a>, CheckedUseLocationSetupError> {
+        let before = budget.consumed().work;
+        self.use_locations_from_allowance(root, Allowance::Native { budget, before })
+    }
+
+    #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
+    fn use_locations_from_allowance<'a>(
+        &'a self,
+        root: &CheckedUseLocationRoot,
+        mut allowance: Allowance<'a>,
+    ) -> Result<CheckedUseLocations<'a>, CheckedUseLocationSetupError> {
         let setup = (|| {
             allowance.work(Locus::Root, 1)?;
             let rows = self
@@ -171,10 +295,15 @@ impl CheckedPackageV2 {
                 path: Vec::new(),
                 allowance,
                 finished: false,
+                sources: &self.wire.source_map,
+                intervals: self
+                    .use_location_roots
+                    .as_ref()
+                    .map_or(&[], |retained| retained.intervals.as_slice()),
             }),
             Err(error) => Err(CheckedUseLocationSetupError {
                 error,
-                consumed_work: allowance.consumed,
+                consumed_work: allowance.consumed(),
             }),
         }
     }
@@ -185,12 +314,13 @@ impl CheckedUseLocations<'_> {
     #[implements("FR-038-AC-659")]
     #[implements("FR-038-AC-660")]
     pub fn consumed_work(&self) -> u64 {
-        self.allowance.consumed
+        self.allowance.consumed()
     }
 
     /// Lend the next exact row and rebuilt semantic path; errors fuse the cursor.
     #[implements("FR-038-AC-657")]
     #[implements("FR-038-AC-659")]
+    #[implements("FR-038-AC-678", "FSpec-FR-322-AC-662", "FSpec-FR-322-AC-666")]
     pub fn next_location(
         &mut self,
     ) -> Result<Option<CheckedUseLocationRead<'_>>, CheckedUseLocationReadError> {
@@ -198,10 +328,15 @@ impl CheckedUseLocations<'_> {
             return Ok(None);
         }
         match self.advance() {
-            Ok(Some(index)) => Ok(Some(CheckedUseLocationRead {
-                row: &self.rows[index],
-                path: &self.path,
-            })),
+            Ok(Some(index)) => {
+                Ok(Some(CheckedUseLocationRead {
+                    row: &self.rows[index],
+                    path: &self.path,
+                    temporal_interval: self.intervals.get(index).copied().flatten().and_then(
+                        |(j, k)| self.sources.get(j)?.temporal_intervals.as_ref()?.get(k),
+                    ),
+                }))
+            }
             Ok(None) => {
                 self.finished = true;
                 Ok(None)
@@ -215,6 +350,7 @@ impl CheckedUseLocations<'_> {
 
     #[implements("FR-038-AC-657")]
     #[implements("FR-038-AC-659")]
+    #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn advance(&mut self) -> Result<Option<usize>, CheckedUseLocationReadError> {
         if self.next == self.end {
             self.allowance.work(Locus::Root, 1)?;
@@ -229,6 +365,24 @@ impl CheckedUseLocations<'_> {
         if !super::use_locations::delta(&mut self.path, &row.location, index, &mut self.allowance)?
         {
             return Err(CheckedUseLocationReadError::MissingRow);
+        }
+        if matches!(
+            row.root.slot,
+            super::CheckedUseLocationSlot::TemporalInterval { .. }
+        ) {
+            self.allowance.work(Locus::Row(index), 3)?;
+            let (j, k) = self
+                .intervals
+                .get(index)
+                .copied()
+                .flatten()
+                .ok_or(CheckedUseLocationReadError::MissingRow)?;
+            self.allowance.work(Locus::Source(j), 2)?;
+            self.sources
+                .get(j)
+                .and_then(|entry| entry.temporal_intervals.as_ref())
+                .and_then(|pairs| pairs.get(k))
+                .ok_or(CheckedUseLocationReadError::MissingRow)?;
         }
         self.next += 1;
         Ok(Some(index))

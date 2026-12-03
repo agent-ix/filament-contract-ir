@@ -31,6 +31,7 @@ pub(in crate::checked_package) enum Error {
     Denied,
     Invalid,
     UnknownMember,
+    MissingMember(&'static str),
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -38,6 +39,7 @@ impl std::fmt::Display for Error {
             Self::Denied => "the read-storage budget refused a request",
             Self::Invalid => "the document value does not match its closed schema",
             Self::UnknownMember => "the closed schema has an unknown member",
+            Self::MissingMember(_) => "the closed schema is missing a required member",
         })
     }
 }
@@ -48,6 +50,9 @@ impl de::Error for Error {
     }
     fn unknown_field(_field: &str, _expected: &'static [&'static str]) -> Self {
         Self::UnknownMember
+    }
+    fn missing_field(field: &'static str) -> Self {
+        Self::MissingMember(field)
     }
 }
 
@@ -422,6 +427,7 @@ impl<'d> DecodeContext<'d> {
     }
 
     /// Materialize the first closed-schema fault after its diagnostic is paid.
+    #[implements("FR-038-AC-677", "FSpec-FR-322-AC-665")]
     pub(in crate::checked_package) fn schema_failure_with_classifier(
         &self,
         classify: impl FnOnce(
@@ -446,6 +452,23 @@ impl<'d> DecodeContext<'d> {
                 Segment::Index(i) => Step::Index(*i),
             };
             length += 1;
+        }
+        // The shared Deserialize type supplies the missing member. Preserve
+        // this exact interval-member locus without a second schema walker.
+        if matches!(
+            &steps[..length],
+            [
+                Step::Key("source_map"),
+                Step::Index(_),
+                Step::Key("temporal_intervals"),
+                ..
+            ]
+        ) && length < steps.len()
+        {
+            if let Some(Error::MissingMember(field)) = self.schema_error.get() {
+                steps[length] = Step::Key(field);
+                length += 1;
+            }
         }
         let code = if matches!(self.schema_error.get(), Some(Error::UnknownMember)) {
             CheckedPackageRefusalCode::UnknownMember

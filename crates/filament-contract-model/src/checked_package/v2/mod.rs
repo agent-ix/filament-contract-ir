@@ -150,6 +150,7 @@ mod structural;
 mod temporal;
 mod temporal_binding;
 mod temporal_clause_names;
+mod temporal_intervals;
 mod term_json;
 // The node views are consumed as each validator moves off `serde_json::Value`.
 #[allow(dead_code)]
@@ -2904,6 +2905,7 @@ struct ValidationArgs<'a> {
 }
 
 #[implements("FR-038-AC-657")]
+#[implements("FR-038-AC-677", "FSpec-FR-322-AC-665")]
 fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFailure> {
     let ValidationArgs {
         catalog,
@@ -2917,6 +2919,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         allow_unselected_law_definitions,
     } = args;
     check_package_header(wire, &mut WorkMeter::over(budget))?;
+    temporal_intervals::check_shape(wire, &mut WorkMeter::over(budget))?;
     type_invariants::check_shape(wire, &mut WorkMeter::over(budget))?;
     // The body grammar is strict wire validation: a body outside it refuses
     // here, before any identity is recomputed (FR-038-AC-116).
@@ -2967,6 +2970,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
     }
     identity::validate_equivalence_occurrences(wire, &kinds, &mut meter)?;
     extension::validate_source_regions(wire, &kinds, &mut meter)?;
+    temporal_intervals::validate_maps(wire, &kinds, &terms, &graph_index, &mut meter)?;
     validate_capabilities(wire, evidence, &mut meter)?;
 
     validate_diagnostics(wire, limits, &mut meter)?;

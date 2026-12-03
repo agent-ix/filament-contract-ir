@@ -358,3 +358,38 @@ fn tc495_typed_use_location_rows_round_trip_through_the_package_writer() {
         sidecar.use_locations
     );
 }
+
+#[test]
+#[trace(
+    "TC-495",
+    "FR-038-AC-677",
+    "FSpec-FR-322-AC-662",
+    "FSpec-FR-322-AC-665"
+)]
+fn tc495_authored_interval_pairs_round_trip_the_shared_writer_and_strict_reader() {
+    use filament_contract_model::{CheckedPackageReadLimits, CheckedPackageV2ReadResult};
+    let package = v2_all_families();
+    let data: CheckedTermDataV2 =
+        serde_json::from_value(package["checked_term_data"].clone()).unwrap();
+    let bytes = encode(&package, Some(&data), Limits::new(u64::MAX)).unwrap();
+    assert_eq!(bytes, canonical(&package));
+    let CheckedPackageV2ReadResult::Admitted(admitted) = crate::read_and_account(
+        &bytes,
+        CheckedPackageReadLimits::bounded(),
+        &crate::support::checked_package::evidence_for(&package),
+    ) else {
+        panic!("typed producer facts admit unchanged")
+    };
+    let captured: Vec<_> = admitted
+        .source_map()
+        .iter()
+        .flat_map(|entry| entry.temporal_intervals.iter().flatten())
+        .collect();
+    assert!(!captured.is_empty());
+    assert!(captured
+        .iter()
+        .all(|pair| pair.region != pair.operator_region));
+    let declared: Vec<CheckedSourceMapEntry> =
+        serde_json::from_value(package["source_map"].clone()).unwrap();
+    assert_eq!(admitted.source_map(), declared);
+}

@@ -6,7 +6,7 @@ use super::checked_term_data::{
     CheckedUseSemanticLocation,
 };
 use super::dispatch_projection::{conflicting, data_site, invalid};
-use super::stage_storage::{self, Path, Refusal};
+use super::stage_storage::{self, Path, Refusal, Site};
 use super::use_location_walk::{
     self as walk, Charge, CheckedUseLocationLocus as Locus, Graph, Node, Root, RootsError, Step,
     Walk,
@@ -27,6 +27,7 @@ pub(super) const MAX_SAFE: u64 = 9_007_199_254_740_991;
 #[derive(Debug, Default)]
 pub(super) struct Retained {
     pub(super) roots: Vec<RetainedRoot>,
+    pub(super) intervals: Vec<Option<(usize, usize)>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -93,12 +94,28 @@ pub(super) struct Admission<'a, 'b> {
 impl Charge for Admission<'_, '_> {
     type Error = ValidationFailure;
     #[implements("FR-038-AC-659")]
+    #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn work(&mut self, at: Locus, amount: u64) -> Result<(), Self::Error> {
-        stage_storage::work(self.meter, &data_site(0, locus(at)), amount)
+        stage_storage::work(self.meter, &admission_site(at), amount)
     }
     #[implements("FR-038-AC-659")]
+    #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn storage(&mut self, at: Locus, bytes: usize) -> Result<(), Self::Error> {
-        stage_storage::reserve(self.meter, &data_site(0, locus(at)), bytes)
+        stage_storage::reserve(self.meter, &admission_site(at), bytes)
+    }
+}
+#[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
+fn admission_site(at: Locus) -> Site<'static> {
+    match at {
+        Locus::Source(row) => super::temporal_intervals::source_site(row, locus(at)),
+        Locus::Row(row) | Locus::Path(row) => data_site(row, locus(at)),
+        Locus::Node(node) => Site::new(
+            super::PackageReadStage::Graph,
+            node,
+            "use_locations",
+            locus(at),
+        ),
+        Locus::Root => data_site(0, locus(at)),
     }
 }
 #[implements("FR-038-AC-659")]
@@ -168,6 +185,7 @@ fn malformed(meter: &mut WorkMeter, row: usize, at: Path<'static>) -> Validation
 }
 
 #[implements("FR-038-AC-656")]
+#[implements("FR-038-AC-677", "FSpec-FR-322-AC-662")]
 fn shape(
     rows: &[CheckedUseSemanticLocation],
     meter: &mut WorkMeter,
@@ -190,7 +208,8 @@ fn shape(
             | Slot::AggregatePredicate { formula_ordinal }
             | Slot::AggregateValue { formula_ordinal }
             | Slot::AggregateFilter { formula_ordinal }
-            | Slot::AggregateThreshold { formula_ordinal } => {
+            | Slot::AggregateThreshold { formula_ordinal }
+            | Slot::TemporalInterval { formula_ordinal } => {
                 Some((formula_ordinal, "formula_ordinal"))
             }
             Slot::Formula | Slot::ActivationGuard | Slot::StateCondition | Slot::HyperBody => None,
@@ -239,6 +258,7 @@ fn intake_beyond_safe_ordinal(text: &str) -> bool {
 #[implements("FR-038-AC-657")]
 #[implements("FR-038-AC-659")]
 #[implements("FR-358-AC-12")]
+#[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
 pub(super) fn delta<C: Charge>(
     path: &mut Vec<CheckedKeyOrdinal>,
     location: &CheckedUseLocation,
@@ -258,7 +278,6 @@ pub(super) fn delta<C: Charge>(
     for entry in &location.down {
         if let CheckedKeyOrdinal::BeyondSafe(text) = entry {
             cost.work(at, walk::count(text.len()))?;
-            cost.storage(at, text.len())?;
         }
     }
     if let (Some(first), Some(removed)) = (location.down.first(), path.get(keep)) {
@@ -276,7 +295,12 @@ pub(super) fn delta<C: Charge>(
         path.reserve_exact(capacity - path.len());
     }
     path.truncate(keep);
-    path.extend(location.down.iter().cloned());
+    for entry in &location.down {
+        if let CheckedKeyOrdinal::BeyondSafe(text) = entry {
+            cost.storage(at, text.len())?;
+        }
+        path.push(entry.clone());
+    }
     Ok(true)
 }
 
@@ -323,6 +347,7 @@ impl ResolvedRow {
 /// original indices. Canonical row order is still checked by validation;
 /// this scalar order neither selects roots nor repairs an invalid array.
 #[implements("FR-038-AC-657", "FR-038-AC-659", "FR-038-AC-663")]
+#[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
 fn expected_ordinals<C: Charge>(
     rows: &[CheckedUseSemanticLocation],
     resolved: &[ResolvedRow],
@@ -335,11 +360,11 @@ fn expected_ordinals<C: Charge>(
             .cmp(&resolved[b].count_key(&rows[b]))
             .then(a.cmp(&b)))
     })?;
+    cost.work(Locus::Root, walk::count(rows.len()))?;
     cost.storage(
         Locus::Root,
         rows.len().saturating_mul(std::mem::size_of::<u64>()),
     )?;
-    cost.work(Locus::Root, walk::count(rows.len()))?;
     let mut expected = vec![0; rows.len()];
     let mut previous = None;
     let mut first = 0;
@@ -395,6 +420,7 @@ fn find_root<C: Charge>(
 
 #[implements("FR-038-AC-657")]
 #[implements("FR-038-AC-659")]
+#[implements("FR-038-AC-677", "FSpec-FR-322-AC-665", "FSpec-FR-322-AC-666")]
 fn source_region<C: Charge>(
     entries: &[CheckedSourceMapEntry],
     index: &[(usize, usize)],
@@ -420,6 +446,17 @@ fn source_region<C: Charge>(
             Ordering::Less => low = mid + 1,
             Ordering::Greater => high = mid,
             Ordering::Equal => {
+                if matches!(row.root.slot, Slot::TemporalInterval { .. }) {
+                    if entry.temporal_intervals.is_none() {
+                        return Ok((true, true));
+                    }
+                    for pair in entry.temporal_intervals.iter().flatten() {
+                        if super::temporal_intervals::same(&pair.region, &row.region, at, cost)? {
+                            return Ok((true, true));
+                        }
+                    }
+                    return Ok((true, false));
+                }
                 for region in &entry.regions {
                     cost.work(at, 1)?;
                     cost.work(
@@ -440,6 +477,93 @@ fn source_region<C: Charge>(
     Ok((false, false))
 }
 
+/// Join the formula's exact expression occurrence and selected whole operator.
+#[implements("FR-038-AC-677", "FSpec-FR-322-AC-665", "FSpec-FR-322-AC-666")]
+fn selected_pair<C: Charge>(
+    entries: &[CheckedSourceMapEntry],
+    index: &[(usize, usize)],
+    application: Option<usize>,
+    formula: &CheckedUseSemanticLocation,
+    cost: &mut C,
+) -> Result<(Option<usize>, Option<usize>), C::Error> {
+    let Some(application) = application else {
+        return Ok((None, None));
+    };
+    let (mut low, mut high) = (0, index.len());
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let (position, original) = index[mid];
+        cost.work(Locus::Source(original), 3)?;
+        let entry = &entries[original];
+        match (position, &entry.role, entry.ordinal).cmp(&(
+            application,
+            &formula.occurrence.role,
+            formula.occurrence.ordinal,
+        )) {
+            Ordering::Less => low = mid + 1,
+            Ordering::Greater => high = mid,
+            Ordering::Equal => {
+                for (pair, captured) in entry.temporal_intervals.iter().flatten().enumerate() {
+                    if super::temporal_intervals::same(
+                        &captured.operator_region,
+                        &formula.region,
+                        Locus::Source(original),
+                        cost,
+                    )? {
+                        return Ok((Some(original), Some(pair)));
+                    }
+                }
+                return Ok((Some(original), None));
+            }
+        }
+    }
+    Ok((None, None))
+}
+
+/// Missing formula rows must not erase an authored member on the formula
+/// application reached by this root. This retains eligibility only; lending
+/// still requires the exact formula/use/member join.
+#[implements(
+    "FR-038-AC-677",
+    "FSpec-FR-322-AC-664",
+    "FSpec-FR-322-AC-665",
+    "FSpec-FR-322-AC-666"
+)]
+fn has_captured_interval<C: Charge>(
+    entries: &[CheckedSourceMapEntry],
+    index: &[(usize, usize)],
+    application: usize,
+    cost: &mut C,
+) -> Result<bool, C::Error> {
+    let (mut low, mut high) = (0, index.len());
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let (position, original) = index[mid];
+        cost.work(Locus::Source(original), 1)?;
+        if position < application {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    for &(position, original) in &index[low..] {
+        cost.work(Locus::Source(original), 3)?;
+        if position != application {
+            break;
+        }
+        let entry = &entries[original];
+        if entry.role == CheckedOccurrenceRole::Expression
+            && entry
+                .temporal_intervals
+                .as_ref()
+                .is_some_and(|pairs| !pairs.is_empty())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Admit only complete, explicit consuming-use associations.
 #[implements("FR-038-AC-657")]
 #[implements("FR-038-AC-658")]
@@ -447,6 +571,13 @@ fn source_region<C: Charge>(
 #[implements("FR-038-AC-662")]
 #[implements("FR-038-AC-663")]
 #[implements("FR-038-AC-664")]
+#[implements(
+    "FR-038-AC-677",
+    "FSpec-FR-322-AC-662",
+    "FSpec-FR-322-AC-664",
+    "FSpec-FR-322-AC-665",
+    "FSpec-FR-322-AC-666"
+)]
 pub(super) fn validate<Body>(
     wire: &CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],
@@ -512,11 +643,11 @@ pub(super) fn validate<Body>(
         cost.work(Locus::Root, 2)?;
         Ok((named[a].position, named[a].occurrence).cmp(&(named[b].position, named[b].occurrence)))
     })?;
+    cost.work(Locus::Root, walk::count(named.len()))?;
     cost.storage(
         Locus::Root,
         named.len().saturating_mul(std::mem::size_of::<Named<'_>>()),
     )?;
-    cost.work(Locus::Root, walk::count(named.len()))?;
     let named: Vec<_> = order.into_iter().map(|at| named[at]).collect();
     let mut source_positions = Vec::new();
     for (original, entry) in wire.source_map.iter().enumerate() {
@@ -537,16 +668,28 @@ pub(super) fn validate<Body>(
             .then(wire.source_map[a].role.cmp(&wire.source_map[b].role))
             .then(wire.source_map[a].ordinal.cmp(&wire.source_map[b].ordinal)))
     })?;
+    cost.work(Locus::Root, walk::count(source_positions.len()))?;
     cost.storage(
         Locus::Root,
         source_positions
             .len()
             .saturating_mul(std::mem::size_of::<(usize, usize)>()),
     )?;
-    cost.work(Locus::Root, walk::count(source_positions.len()))?;
     let sources: Vec<_> = order.into_iter().map(|at| source_positions[at]).collect();
+    let mut resolved = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        cost.work(Locus::Row(index), 1)?;
+        let owner = graph.find(&row.root.declaration, &mut cost)?;
+        let application = graph.find(&row.application, &mut cost)?;
+        walk::push(
+            &mut resolved,
+            ResolvedRow { owner, application },
+            Locus::Row(index),
+            &mut cost,
+        )?;
+    }
     let mut walking = Walk::empty(&graph, &mut cost)?;
-    let roots = match walk::roots(
+    let all_roots = match walk::roots(
         &graph,
         named.iter().filter(|name| name.eligible).map(|name| {
             (
@@ -563,13 +706,91 @@ pub(super) fn validate<Body>(
         Err(RootsError::Budget(error)) => return Err(error),
         Err(RootsError::Cycle(at)) => return Err(cycle(cost.meter, at)),
     };
+    let formula_order = walk::sort_indices(rows.len(), &mut cost, |a, b, cost| {
+        cost.work(Locus::Root, 4)?;
+        Ok((
+            resolved[a].owner,
+            rows[a].root.occurrence,
+            rows[a].root.slot,
+            rows[a].visit,
+        )
+            .cmp(&(
+                resolved[b].owner,
+                rows[b].root.occurrence,
+                rows[b].root.slot,
+                rows[b].visit,
+            )))
+    })?;
+    let mut roots = Vec::new();
+    let mut joins = Vec::new();
+    for root in all_roots {
+        let mut join = None;
+        if let Slot::TemporalInterval { formula_ordinal } = root.slot {
+            let key = (
+                Some(root.position),
+                root.occurrence,
+                Slot::Formula,
+                formula_ordinal,
+            );
+            let (mut low, mut high) = (0, formula_order.len());
+            while low < high {
+                cost.work(Locus::Root, 4)?;
+                let mid = low + (high - low) / 2;
+                let at = formula_order[mid];
+                let held = (
+                    resolved[at].owner,
+                    rows[at].root.occurrence,
+                    rows[at].root.slot,
+                    rows[at].visit,
+                );
+                if held < key {
+                    low = mid + 1
+                } else {
+                    high = mid
+                }
+            }
+            if let Some(&at) = formula_order.get(low) {
+                cost.work(Locus::Root, 4)?;
+                if (
+                    resolved[at].owner,
+                    rows[at].root.occurrence,
+                    rows[at].root.slot,
+                    rows[at].visit,
+                ) == key
+                {
+                    join = Some(at);
+                }
+            }
+            let required = super::temporal_intervals::interval(root.start) == Some(true);
+            let captured = if let Some(at) = join {
+                selected_pair(
+                    &wire.source_map,
+                    &sources,
+                    resolved[at].application,
+                    &rows[at],
+                    &mut cost,
+                )?
+                .1
+                .is_some()
+            } else if let walk::Mode::Interval(application) = root.mode {
+                has_captured_interval(&wire.source_map, &sources, application, &mut cost)?
+            } else {
+                false
+            };
+            if !required && !captured {
+                continue;
+            }
+        }
+        walk::push(&mut roots, root, Locus::Root, &mut cost)?;
+        walk::push(&mut joins, join, Locus::Root, &mut cost)?;
+    }
+    cost.work(Locus::Root, walk::count(roots.len()))?;
     cost.storage(
         Locus::Root,
         roots
             .len()
             .saturating_mul(std::mem::size_of::<RetainedRoot>()),
     )?;
-    cost.work(Locus::Root, walk::count(roots.len()))?;
     let mut retained: Vec<_> = roots
         .iter()
         .map(|root| RetainedRoot {
@@ -580,24 +801,20 @@ pub(super) fn validate<Body>(
             end: 0,
         })
         .collect();
+    cost.work(Locus::Root, walk::count(roots.len()))?;
     cost.storage(
         Locus::Root,
         roots.len().saturating_mul(std::mem::size_of::<bool>()),
     )?;
-    cost.work(Locus::Root, walk::count(roots.len()))?;
     let mut covered = vec![false; roots.len()];
-    let mut resolved = Vec::new();
-    for (index, row) in rows.iter().enumerate() {
-        cost.work(Locus::Row(index), 1)?;
-        let owner = graph.find(&row.root.declaration, &mut cost)?;
-        let application = graph.find(&row.application, &mut cost)?;
-        walk::push(
-            &mut resolved,
-            ResolvedRow { owner, application },
-            Locus::Row(index),
-            &mut cost,
-        )?;
-    }
+    cost.work(Locus::Root, walk::count(rows.len()))?;
+    cost.storage(
+        Locus::Root,
+        rows.len()
+            .saturating_mul(std::mem::size_of::<Option<(usize, usize)>>()),
+    )?;
+    let mut intervals: Vec<Option<(usize, usize)>> = vec![None; rows.len()];
+    let mut sites: Vec<(usize, u64, u64, usize, usize)> = Vec::new();
     let expected = expected_ordinals(rows, &resolved, &mut cost)?;
     let mut active: Option<(usize, State)> = None;
     let mut missing = false;
@@ -738,6 +955,89 @@ pub(super) fn validate<Body>(
         if reached != application {
             return Err(invalid(cost.meter, row_index, at.key("application")));
         }
+        if matches!(row.root.slot, Slot::TemporalInterval { .. }) {
+            if let Some(formula_index) = joins[root_index] {
+                let formula = &rows[formula_index];
+                cost.work(Locus::Row(row_index), 2)?;
+                if resolved[formula_index].application != Some(application) {
+                    return Err(invalid(cost.meter, row_index, at.key("application")));
+                }
+                if row.occurrence != formula.occurrence {
+                    return Err(invalid(cost.meter, row_index, at.key("occurrence")));
+                }
+                let (source, pair) = selected_pair(
+                    &wire.source_map,
+                    &sources,
+                    Some(application),
+                    formula,
+                    &mut cost,
+                )?;
+                if let Some(source) = source {
+                    let pair_at = Path::root()
+                        .key("source_map")
+                        .index(source)
+                        .key("temporal_intervals");
+                    let Some(pair) = pair else {
+                        return Err(super::temporal_intervals::invalid(
+                            cost.meter, source, pair_at,
+                        ));
+                    };
+                    let captured = &wire.source_map[source]
+                        .temporal_intervals
+                        .as_ref()
+                        .expect("selected pair exists")[pair];
+                    if !super::temporal_intervals::same(
+                        &captured.region,
+                        &row.region,
+                        Locus::Row(row_index),
+                        &mut cost,
+                    )? {
+                        return Err(invalid(cost.meter, row_index, at.key("region")));
+                    }
+                    cost.work(Locus::Source(source), 1)?;
+                    let source_ordinal = captured.source_ordinal;
+                    let key = (owner, row.root.occurrence, source_ordinal);
+                    let (mut low, mut high) = (0, sites.len());
+                    while low < high {
+                        cost.work(Locus::Row(row_index), 3)?;
+                        let mid = low + (high - low) / 2;
+                        let held = sites[mid];
+                        if (held.0, held.1, held.2) < key {
+                            low = mid + 1
+                        } else {
+                            high = mid
+                        }
+                    }
+                    cost.work(Locus::Row(row_index), 5)?;
+                    if let Some(held) = sites
+                        .get(low)
+                        .filter(|held| (held.0, held.1, held.2) == key)
+                    {
+                        if (held.3, held.4) != (source, pair) {
+                            return Err(super::temporal_intervals::invalid(
+                                cost.meter,
+                                source,
+                                pair_at.index(pair).key("source_ordinal"),
+                            ));
+                        }
+                    } else {
+                        cost.work(Locus::Row(row_index), walk::count(sites.len() - low))?;
+                        walk::push(
+                            &mut sites,
+                            (owner, row.root.occurrence, source_ordinal, source, pair),
+                            Locus::Row(row_index),
+                            &mut cost,
+                        )?;
+                        sites[low..].rotate_right(1);
+                    }
+                    intervals[row_index] = Some((source, pair));
+                } else {
+                    missing = true
+                }
+            } else {
+                missing = true
+            }
+        }
         cost.work(Locus::Row(row_index), 1)?;
         if row.term_ordinal != expected[row_index] {
             return Err(invalid(cost.meter, row_index, at.key("term_ordinal")));
@@ -782,15 +1082,16 @@ pub(super) fn validate<Body>(
         cost.work(Locus::Root, 3)?;
         Ok(retained[a].key().cmp(&retained[b].key()))
     })?;
+    cost.work(Locus::Root, walk::count(retained.len()))?;
     cost.storage(
         Locus::Root,
         retained
             .len()
             .saturating_mul(std::mem::size_of::<RetainedRoot>()),
     )?;
-    cost.work(Locus::Root, walk::count(retained.len()))?;
     Ok(Retained {
         roots: order.into_iter().map(|at| retained[at]).collect(),
+        intervals,
     })
 }
 
@@ -803,6 +1104,113 @@ mod count_tests {
     #[derive(Debug)]
     struct Original;
     static ORIGINAL: Original = Original;
+
+    #[trace("FR-038-AC-678", "FSpec-FR-322-AC-666")]
+    #[test]
+    fn interval_admission_native_denials_keep_nonzero_source_row_and_path_sites() {
+        use super::super::{
+            NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
+            PackageReadResource, PackageReadStage,
+        };
+        for (at, stage, index, form) in [
+            (
+                Locus::Source(7),
+                PackageReadStage::SourceMap,
+                7,
+                "source_map",
+            ),
+            (
+                Locus::Row(9),
+                PackageReadStage::CheckedTermData,
+                9,
+                "checked_term_data",
+            ),
+            (
+                Locus::Path(9),
+                PackageReadStage::CheckedTermData,
+                9,
+                "checked_term_data",
+            ),
+            (Locus::Node(5), PackageReadStage::Graph, 5, "use_locations"),
+            (
+                Locus::Root,
+                PackageReadStage::CheckedTermData,
+                0,
+                "checked_term_data",
+            ),
+        ] {
+            for storage in [false, true] {
+                for short in [false, true] {
+                    let mut budget = NativeJoinBudget::new(
+                        if storage {
+                            u64::MAX
+                        } else {
+                            14 - u64::from(short)
+                        },
+                        0,
+                    )
+                    .with_read_storage_limit(if storage {
+                        71 - u64::from(short)
+                    } else {
+                        u64::MAX
+                    });
+                    budget
+                        .accounted_charge(
+                            NativeJoinChargeKind::Work,
+                            11,
+                            NativeJoinLocus {
+                                source: NativeJoinLocusSource::Package,
+                                form: "caller prefix",
+                            },
+                        )
+                        .unwrap();
+                    assert!(budget.charge_read_storage(7));
+                    let result = {
+                        let mut meter = WorkMeter::over(&mut budget);
+                        let mut admission = Admission { meter: &mut meter };
+                        if storage {
+                            admission.storage(at, 64)
+                        } else {
+                            admission.work(at, 3)
+                        }
+                    };
+                    if short {
+                        let ValidationFailure::Budget(stop) = result.unwrap_err() else {
+                            panic!("original native budget denial")
+                        };
+                        assert_eq!(
+                            stop.resource,
+                            if storage {
+                                PackageReadResource::ReadStorage
+                            } else {
+                                PackageReadResource::Work
+                            }
+                        );
+                        assert_eq!(stop.amount, if storage { 64 } else { 3 });
+                        assert_eq!(
+                            budget.first_unpaid_locus(),
+                            Some(NativeJoinLocus {
+                                source: NativeJoinLocusSource::PackageRead(stage, index),
+                                form
+                            })
+                        );
+                        if storage {
+                            assert_eq!(budget.first_unpaid_read_storage(), Some(64));
+                        } else {
+                            assert_eq!(budget.consumed().work, 11);
+                        }
+                        assert!(budget.read_storage_consumed() >= 7);
+                    } else {
+                        result.unwrap();
+                        assert_eq!(budget.consumed().work, if storage { 11 } else { 14 });
+                        assert_eq!(budget.read_storage_consumed(), if storage { 71 } else { 7 });
+                        assert_eq!(budget.first_unpaid_locus(), None);
+                    }
+                    assert_eq!(budget.consumed().storage, 0);
+                }
+            }
+        }
+    }
 
     struct Paid {
         work: u128,
@@ -968,6 +1376,78 @@ mod count_tests {
             (rows.len() * (2 * std::mem::size_of::<usize>() + std::mem::size_of::<u64>())) as u128,
             "two original scalar sort buffers and one row-aligned ordinal buffer"
         );
+    }
+
+    #[trace("FR-038-AC-678", "FSpec-FR-322-AC-666")]
+    #[test]
+    fn every_count_work_cut_charges_only_storage_actually_requested() {
+        let rows = [row(0, Slot::Formula, 0, 0), row(0, Slot::Formula, 0, 1)];
+        let resolved = [ResolvedRow {
+            owner: Some(0),
+            application: Some(1),
+        }; 2];
+        let mut measured = Paid::unlimited();
+        expected_ordinals(&rows, &resolved, &mut measured).unwrap();
+        for allowance in 0..=measured.work {
+            let mut paid = Paid {
+                work_limit: allowance + 11,
+                work: 11,
+                storage: 7,
+                ..Paid::unlimited()
+            };
+            let mut result = None;
+            let allocated = allocation_counter::measure(|| {
+                result = Some(expected_ordinals(&rows, &resolved, &mut paid));
+            });
+            assert_eq!(
+                paid.storage - 7,
+                allocated.bytes_total as u128,
+                "work allowance {allowance}"
+            );
+            assert_eq!(result.unwrap().is_ok(), allowance == measured.work);
+        }
+    }
+
+    #[trace("FR-038-AC-678", "FSpec-FR-322-AC-666")]
+    #[test]
+    fn every_wide_path_cut_charges_only_storage_actually_requested() {
+        let location = CheckedUseLocation {
+            up: 0,
+            down: vec![
+                CheckedKeyOrdinal::Safe(1),
+                CheckedKeyOrdinal::BeyondSafe("9007199254740992".into()),
+                CheckedKeyOrdinal::BeyondSafe("184467440737095516160".into()),
+            ],
+        };
+        let mut measured = Paid::unlimited();
+        delta(&mut Vec::new(), &location, 0, &mut measured).unwrap();
+        for storage in [false, true] {
+            let maximum = if storage {
+                measured.storage
+            } else {
+                measured.work
+            };
+            for allowance in 0..=maximum {
+                let mut paid = Paid {
+                    work: 11,
+                    storage: 7,
+                    work_limit: if storage { u128::MAX } else { allowance + 11 },
+                    storage_limit: if storage { allowance + 7 } else { u128::MAX },
+                    ..Paid::unlimited()
+                };
+                let mut path = Vec::new();
+                let mut result = None;
+                let allocated = allocation_counter::measure(|| {
+                    result = Some(delta(&mut path, &location, 0, &mut paid));
+                });
+                assert_eq!(
+                    paid.storage - 7,
+                    allocated.bytes_total as u128,
+                    "storage={storage} allowance={allowance}"
+                );
+                assert_eq!(result.unwrap().is_ok(), allowance == maximum);
+            }
+        }
     }
 
     #[trace("FR-038-AC-659", "FR-358-AC-12")]

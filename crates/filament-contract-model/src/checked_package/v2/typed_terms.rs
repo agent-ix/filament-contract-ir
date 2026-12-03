@@ -503,7 +503,9 @@ impl CheckedApplicationOperationRecord {
                 Ok(id) if id.is_well_formed() => Ok(Some(id)),
                 Ok(_)
                 | Err(
-                    super::document_de::Error::Invalid | super::document_de::Error::UnknownMember,
+                    super::document_de::Error::Invalid
+                    | super::document_de::Error::UnknownMember
+                    | super::document_de::Error::MissingMember(_),
                 ) => Ok(None),
                 Err(error @ super::document_de::Error::Denied) => Err(error),
             }
