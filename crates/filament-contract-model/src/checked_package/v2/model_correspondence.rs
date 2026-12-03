@@ -21,6 +21,7 @@ struct OrderReservation<'a, 's> {
 }
 
 impl Reservation for OrderReservation<'_, '_> {
+    #[implements("FR-358-AC-13")]
     fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
         self.storage
             .borrow_mut()
@@ -35,6 +36,7 @@ struct OrderOutput<'a, 's> {
 }
 
 impl Sink for OrderOutput<'_, '_> {
+    #[implements("FR-358-AC-12", "FR-358-AC-13")]
     fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), quire_canonical::Error> {
         let needed = self.bytes.len().checked_add(bytes.len()).ok_or(
             quire_canonical::Error::Allocation {
@@ -55,6 +57,7 @@ impl Sink for OrderOutput<'_, '_> {
     }
 }
 
+#[implements("FR-358-AC-13")]
 fn encode_node_ref(
     id: &CheckedNodeId,
     sink: &mut dyn ReadStorage,
@@ -115,7 +118,7 @@ fn node_ref_encoded_bound(id: &CheckedNodeId) -> u128 {
 /// Validate the compact model-correspondence body and report its type-table
 /// references to graph admission. Storage for the table and usage bitmap is
 /// reserved before either allocation.
-#[implements("FSpec-FR-322-AC-553")]
+#[implements("FSpec-FR-322-AC-553", "FR-358-AC-12", "FR-358-AC-13")]
 pub(super) fn scan_body<'a, V: TermSource<'a>>(
     body: V,
     at: &Trail<'a>,
