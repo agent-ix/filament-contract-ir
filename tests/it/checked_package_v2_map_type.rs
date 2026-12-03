@@ -1693,3 +1693,266 @@ fn bounded_quantity_bound_arithmetic_is_charged_to_the_read_budget() {
     );
     assert_exact_and_one_short(&read, &requests);
 }
+
+/// A map value authored with graph-local indices, before operand-row encoding.
+fn map_value_package(operands: &[(bool, bool)]) -> (Value, usize) {
+    let (mut package, map_position) = map_package();
+    let map_type = package["semantic_graph"]["nodes"][map_position]["node_id"].clone();
+    let text_type = package["semantic_graph"]["nodes"][map_position - 2]["node_id"].clone();
+    let integer_type = package["semantic_graph"]["nodes"][map_position - 1]["node_id"].clone();
+    let name = package["name"].clone();
+    let nodes = package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes");
+    let mut entries = Vec::new();
+    let mut path = vec![
+        json!("value"),
+        json!("map_value"),
+        json!({"node":map_position}),
+    ];
+    let mut dependencies = Vec::new();
+    for (entry, &(key_ref, value_ref)) in operands.iter().enumerate() {
+        let mut pair = Vec::new();
+        for (slot, (referenced, ty, kind, value)) in [
+            (key_ref, &text_type, "text", json!(format!("key{entry}"))),
+            (
+                value_ref,
+                &integer_type,
+                "integer",
+                json!(entry.to_string()),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let literal = json!({"term":"literal", "type":ty, "value_kind":kind, "value":value});
+            if referenced {
+                let target = json!({"package":name, "path":["value","literal",format!("map-entry-{}-{slot}", operands.len() - entry)], "ordinal":0});
+                let position = nodes.len();
+                nodes.push(json!({
+                    "node_id":target, "schema_version":"filament.checked-semantic-graph/v2",
+                    "node_tag":"value", "semantic_form":"literal", "semantic_type":ty,
+                    "dependencies":[], "occurrences":[{"role":"expression","ordinal":0}], "body":literal
+                }));
+                path.push(json!({"node":position}));
+                dependencies.push(target.clone());
+                pair.push(json!({"term":"reference","target":target}));
+            } else {
+                pair.push(literal);
+            }
+        }
+        entries.push(json!({"term":"aggregate","members":pair}));
+    }
+    dependencies.sort_by_key(|id| serde_json::from_value::<CheckedNodeId>(id.clone()).expect("id"));
+    let position = nodes.len();
+    nodes.push(json!({
+        "node_id":{"package":name,"path":path,"ordinal":0},
+        "schema_version":"filament.checked-semantic-graph/v2", "node_tag":"value",
+        "semantic_form":"map_value", "semantic_type":map_type, "dependencies":dependencies,
+        "occurrences":[{"role":"expression","ordinal":0}],
+        "body":{"term":"aggregate","members":entries}
+    }));
+    settle(&mut package);
+    (package, position)
+}
+
+fn encode_map_value_package(package: &Value) -> Result<Vec<u8>, quire_canonical::Error> {
+    use filament_contract_model::{
+        encode_checked_package_v2, CheckedCapability, CheckedDiagnosticsV2, CheckedPackageLockV2,
+        CheckedPackageSidecarsRef, CheckedPackageSourceCorrespondenceRef, CheckedSemanticGraphV2,
+        CheckedSourceMapEntry,
+    };
+    let wire = crate::support::checked_package::wire_form(package);
+    let lock: CheckedPackageLockV2 = serde_json::from_value(wire["lock"].clone()).expect("lock");
+    let graph: CheckedSemanticGraphV2<Value> =
+        serde_json::from_value(wire["semantic_graph"].clone()).expect("graph");
+    let sources: Vec<CheckedSourceMapEntry> =
+        serde_json::from_value(wire["source_map"].clone()).expect("sources");
+    let capabilities: Vec<CheckedCapability> =
+        serde_json::from_value(wire["capability_report"].clone()).expect("capabilities");
+    let diagnostics: CheckedDiagnosticsV2 =
+        serde_json::from_value(wire["diagnostics"].clone()).expect("diagnostics");
+    let temporal_bindings: Option<Vec<filament_contract_model::TemporalBinding>> = wire
+        .get("temporal_bindings")
+        .map(|rows| serde_json::from_value(rows.clone()).expect("temporal bindings"));
+    let checked_term_data: Option<filament_contract_model::CheckedTermDataV2> = wire
+        .get("checked_term_data")
+        .map(|rows| serde_json::from_value(rows.clone()).expect("checked terms"));
+    let temporal_clause_names: Option<Vec<filament_contract_model::TemporalClauseName>> = wire
+        .get("temporal_clause_names")
+        .map(|rows| serde_json::from_value(rows.clone()).expect("temporal clause names"));
+    let claim_names: Option<Vec<filament_contract_model::ClaimNameRow>> = wire
+        .get("claim_names")
+        .map(|rows| serde_json::from_value(rows.clone()).expect("claim names"));
+    encode_checked_package_v2(
+        wire["name"].as_str().expect("name"),
+        &lock,
+        &graph,
+        CheckedPackageSourceCorrespondenceRef {
+            source_map: &sources,
+            refinement_step_rows: None,
+        },
+        CheckedPackageSidecarsRef {
+            temporal_clause_names: temporal_clause_names.as_deref(),
+            claim_names: claim_names.as_deref(),
+            operation_effects: None,
+            operation_bodies: None,
+            checked_term_data: checked_term_data.as_ref(),
+            temporal_bindings: temporal_bindings.as_deref(),
+            schedulability_claims: None,
+        },
+        &capabilities,
+        &diagnostics,
+        quire_canonical::Limits::new(u64::MAX),
+    )
+}
+
+#[trace("TC-048", "FR-038-AC-675")]
+#[test]
+fn map_value_writer_reader_preserves_graph_local_targets_in_source_order() {
+    for operands in [
+        vec![],
+        vec![(false, false)],
+        vec![(true, true)],
+        vec![(true, false), (false, true), (true, true)],
+    ] {
+        let (package, position) = map_value_package(&operands);
+        let expected: CheckedNodeId =
+            serde_json::from_value(package["semantic_graph"]["nodes"][position]["node_id"].clone())
+                .expect("map value id");
+        assert!(matches!(
+            expected.path[2],
+            filament_contract_model::CheckedNodePathSegment::Index(_)
+        ));
+        let bytes =
+            encode_map_value_package(&package).expect("typed writer accepts graph-local operands");
+        let wire: Value = serde_json::from_slice(&bytes).expect("wire");
+        assert_eq!(
+            wire["semantic_graph"]["nodes"][position]["node_id"]["path"][2],
+            json!({"operand":0})
+        );
+        let admitted = match crate::read_and_account(
+            &bytes,
+            CheckedPackageReadLimits::bounded(),
+            &evidence_for(&package),
+        ) {
+            CheckedPackageV2ReadResult::Admitted(package) => package,
+            other => panic!("map {operands:?} must admit: {other:?}"),
+        };
+        assert_eq!(admitted.resolved_graph().nodes[position].node_id, expected);
+        let key = admitted
+            .structural_key_at(position)
+            .expect("structural key");
+        if operands.len() > 1 {
+            assert!(
+                key.path[3] > *key.path.last().expect("last referenced target"),
+                "source order differs from ascending target identity order"
+            );
+        }
+        for (segment, expected_segment) in key.path.iter().skip(2).zip(expected.path.iter().skip(2))
+        {
+            let filament_contract_model::CheckedNodePathSegment::Index(target) = expected_segment
+            else {
+                panic!("graph index")
+            };
+            let filament_contract_model::CheckedNodePathSegment::Node(actual) = segment else {
+                panic!("derived node key")
+            };
+            assert_eq!(
+                actual.as_ref(),
+                admitted
+                    .structural_key_at(usize::try_from(*target).expect("target"))
+                    .expect("target key")
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(admitted.term(&expected).expect("map body")).expect("body JSON"),
+            package["semantic_graph"]["nodes"][position]["body"]
+        );
+        let second = filament_contract_model::encode_checked_package_v2(
+            admitted.name(),
+            admitted.lock(),
+            &admitted.graph().to_owned_wire(),
+            filament_contract_model::CheckedPackageSourceCorrespondenceRef {
+                source_map: admitted.source_map(),
+                refinement_step_rows: admitted.refinement_step_rows(),
+            },
+            filament_contract_model::CheckedPackageSidecarsRef {
+                temporal_clause_names: admitted.temporal_clause_names(),
+                claim_names: admitted.claim_names(),
+                operation_effects: None,
+                operation_bodies: None,
+                checked_term_data: admitted.checked_term_data(),
+                temporal_bindings: admitted.temporal_bindings(),
+                schedulability_claims: None,
+            },
+            admitted.capability_report(),
+            admitted.diagnostics(),
+            quire_canonical::Limits::new(u64::MAX),
+        )
+        .expect("write admitted package again");
+        assert_eq!(second, bytes);
+        assert!(matches!(
+            crate::read_and_account(
+                &second,
+                CheckedPackageReadLimits::bounded(),
+                &evidence_for(&package)
+            ),
+            CheckedPackageV2ReadResult::Admitted(_)
+        ));
+    }
+}
+
+#[trace("TC-048", "FR-038-AC-675")]
+#[test]
+fn map_value_writer_reader_refuses_wrong_target_order_type_and_nested_wire_ids() {
+    let (package, position) = map_value_package(&[(true, true), (true, true)]);
+    for mutation in 0..4 {
+        let mut wrong = package.clone();
+        let node = &mut wrong["semantic_graph"]["nodes"][position];
+        match mutation {
+            0 => node["node_id"]["path"]
+                .as_array_mut()
+                .expect("path")
+                .swap(3, 5),
+            1 => node["node_id"]["path"][3] = node["node_id"]["path"][4].clone(),
+            2 => node["node_id"]["path"][2] = node["node_id"]["path"][3].clone(),
+            3 => {
+                node["body"]["members"][0]["members"][1] =
+                    node["body"]["members"][0]["members"][0].clone()
+            }
+            _ => unreachable!(),
+        }
+        settle(&mut wrong);
+        let bytes = encode_map_value_package(&wrong).expect("schema-valid mutation writes");
+        let CheckedPackageV2ReadResult::Refused(refusal) = crate::read_and_account(
+            &bytes,
+            CheckedPackageReadLimits::bounded(),
+            &evidence_for(&wrong),
+        ) else {
+            panic!("mutation {mutation} admitted")
+        };
+        assert_eq!(
+            refusal.code,
+            CheckedPackageRefusalCode::InvalidSemanticGraph,
+            "mutation {mutation}: {refusal:?}"
+        );
+        assert_eq!(
+            refusal.loci[0].path.as_ref().map(ToString::to_string),
+            Some(format!("/semantic_graph/nodes/{position}/body")),
+            "mutation {mutation}"
+        );
+    }
+    let mut nested = package.clone();
+    nested["semantic_graph"]["nodes"][position]["node_id"]["path"][2] =
+        package["semantic_graph"]["nodes"][position]["semantic_type"].clone();
+    let nested_wire = crate::support::checked_package::wire_form(&nested);
+    let CheckedPackageV2ReadResult::Refused(refusal) = crate::read_and_account(
+        &serde_json::to_vec(&nested_wire).expect("malformed wire bytes"),
+        CheckedPackageReadLimits::bounded(),
+        &evidence_for(&package),
+    ) else {
+        panic!("strict reader must refuse nested node IDs");
+    };
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::MalformedWire);
+}
