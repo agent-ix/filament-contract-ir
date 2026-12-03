@@ -212,12 +212,16 @@ impl<'e> SuppliedDependencies<'e> {
                 .iter()
                 .map(|package| package.package.structural_keys.as_slice()),
         );
-        let order = meter
-            .structural_order(&lists)?
+        let ranks = meter
+            .structural_ranks(&lists)?
             .expect("reader rebuilt each key of every selected graph");
         let mut importer = meter.vec(importer_keys.len())?;
         for key in importer_keys {
-            importer.push(order.token(key).expect("reader rebuilt each importer key"));
+            importer.push(
+                ranks
+                    .rank_index(key)
+                    .expect("reader rebuilt each importer key"),
+            );
         }
         meter.charge(count(importer.len()), || {
             JsonPointer::root().key("semantic_graph").key("nodes")
@@ -227,8 +231,8 @@ impl<'e> SuppliedDependencies<'e> {
             let keys = &package.package.structural_keys;
             let mut positions = meter.vec(keys.len())?;
             for (position, key) in keys.iter().enumerate() {
-                let token = order
-                    .token(key)
+                let token = ranks
+                    .rank_index(key)
                     .expect("admitted dependency has rebuilt keys");
                 positions.push((token, position));
             }

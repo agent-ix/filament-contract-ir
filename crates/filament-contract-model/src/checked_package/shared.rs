@@ -704,7 +704,11 @@ pub struct CheckedArtifactLocator {
 }
 
 /// One segment of a checked node's structural path.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+///
+/// Segments order as FSpec FR-322 orders path components: names, then index
+/// segments, operand slots, dependency positions and nested keys, each kind by
+/// its own members and a nested key by [`CheckedNodeId`] order.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckedNodePathSegment {
     /// An authored or derived path spelling.
     Name(std::sync::Arc<str>),
@@ -1161,6 +1165,22 @@ impl PartialOrd for CheckedNodeId {
     }
 }
 
+/// The kind position of a nested operand key among path segment kinds.
+const NODE_SEGMENT_KIND: u8 = 4;
+
+/// The position of a segment's kind in FSpec FR-322's path component order:
+/// names, then index segments, operand slots, dependency positions and
+/// nested keys. Every structural order of segments reads its kinds here.
+fn segment_kind(segment: &CheckedNodePathSegment) -> u8 {
+    match segment {
+        CheckedNodePathSegment::Name(_) => 0,
+        CheckedNodePathSegment::Index(_) => 1,
+        CheckedNodePathSegment::Operand(_) => 2,
+        CheckedNodePathSegment::Dependency { .. } => 3,
+        CheckedNodePathSegment::Node(_) => NODE_SEGMENT_KIND,
+    }
+}
+
 /// The order of two path segments short of comparing nested operand keys:
 /// names, then index segments, operand slots, dependency positions and
 /// nested keys, each kind by its own members. Two nested keys compare equal
@@ -1170,15 +1190,8 @@ fn segment_order(
     right: &CheckedNodePathSegment,
 ) -> std::cmp::Ordering {
     use CheckedNodePathSegment as Segment;
-    let rank = |segment: &Segment| match segment {
-        Segment::Name(_) => 0,
-        Segment::Index(_) => 1,
-        Segment::Operand(_) => 2,
-        Segment::Dependency { .. } => 3,
-        Segment::Node(_) => 4,
-    };
-    rank(left)
-        .cmp(&rank(right))
+    segment_kind(left)
+        .cmp(&segment_kind(right))
         .then_with(|| match (left, right) {
             (Segment::Name(a), Segment::Name(b)) => a.cmp(b),
             (Segment::Index(a), Segment::Index(b)) | (Segment::Operand(a), Segment::Operand(b)) => {
@@ -1196,6 +1209,90 @@ fn segment_order(
             ) => a.cmp(b).then(x.cmp(y)),
             _ => std::cmp::Ordering::Equal,
         })
+}
+
+impl Ord for CheckedNodePathSegment {
+    /// [`segment_order`] for the kinds and their members; two nested keys
+    /// compare in [`CheckedNodeId`] order.
+    #[implements("FR-038-AC-673")]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (CheckedNodePathSegment::Node(a), CheckedNodePathSegment::Node(b)) => a.cmp(b),
+            _ => segment_order(self, other),
+        }
+    }
+}
+
+impl PartialOrd for CheckedNodePathSegment {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// The direct path segments of a [`CheckedNodeId`] as the shared rank table
+/// reads them.
+pub struct CheckedNodeSegments<'a> {
+    segments: std::slice::Iter<'a, CheckedNodePathSegment>,
+}
+
+impl<'a> Iterator for CheckedNodeSegments<'a> {
+    type Item = filament_exact::RankedSegment<'a, CheckedNodeId>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        use filament_exact::RankedSegment;
+        let segment = self.segments.next()?;
+        let kind = segment_kind(segment);
+        Some(match segment {
+            CheckedNodePathSegment::Name(text) => RankedSegment::Leaf {
+                kind,
+                text,
+                number: 0,
+            },
+            CheckedNodePathSegment::Index(number) | CheckedNodePathSegment::Operand(number) => {
+                RankedSegment::Leaf {
+                    kind,
+                    text: "",
+                    number: *number,
+                }
+            }
+            CheckedNodePathSegment::Dependency { package, node } => RankedSegment::Leaf {
+                kind,
+                text: package,
+                number: *node,
+            },
+            CheckedNodePathSegment::Node(child) => RankedSegment::Child(child),
+        })
+    }
+}
+
+/// A checked node ID orders in the shared rank table exactly as
+/// [`CheckedNodeId`]'s `Ord` does: package, then segments by
+/// [`segment_order`] with nested keys by rank, a proper prefix first, then
+/// ordinal. A node's sharing address is its own: a key held in an `Arc` is
+/// found by the `Arc`'s address.
+impl filament_exact::RankedNode for CheckedNodeId {
+    const CHILD_KIND: u8 = NODE_SEGMENT_KIND;
+
+    type Segments<'a> = CheckedNodeSegments<'a>;
+
+    fn package(&self) -> &str {
+        &self.package
+    }
+
+    fn ordinal(&self) -> u64 {
+        self.ordinal
+    }
+
+    #[implements("FR-038-AC-673")]
+    fn segments(&self) -> Self::Segments<'_> {
+        CheckedNodeSegments {
+            segments: self.path.iter(),
+        }
+    }
+
+    fn sharing_address(&self) -> *const () {
+        std::ptr::from_ref(self).cast()
+    }
 }
 
 /// A lookup key for a node ID of an importing document against a map keyed by
@@ -1863,13 +1960,17 @@ mod structural_node_identity_tests {
         JsonPointer, RefusalFields,
     };
 
-    /// Ranks of `keys` in `CheckedNodeId::cmp` order, from the charged
-    /// structural order under a budget that charges nothing.
+    /// Ranks of `keys` in `CheckedNodeId::cmp` order, from the shared rank
+    /// table with every request admitted.
     fn rank_checked_node_ids(keys: &[std::sync::Arc<CheckedNodeId>]) -> Vec<usize> {
-        let order = crate::checked_package::v2::StructuralOrder::build_unmetered(&[keys])
-            .expect("keys are their own operands");
+        let table = filament_exact::NodeRankTable::build(
+            keys.iter().map(|key| &**key),
+            keys.len(),
+            &mut |_| Ok::<(), ()>(()),
+        )
+        .expect("the table builds");
         keys.iter()
-            .map(|key| order.rank(key).expect("every key is in the order"))
+            .map(|key| table.rank_index(key).expect("every key is in the table"))
             .collect()
     }
 
@@ -2970,5 +3071,212 @@ mod dependency_segment_tests {
         // A key read without a dependency is the plain lookup.
         let plain = held(2);
         assert_eq!(map.get(&plain as &dyn NodeKeyProbe), Some(&12));
+    }
+}
+
+#[cfg(test)]
+mod structural_rank_order_tests {
+    use super::{segment_order, CheckedNodeId, CheckedNodePathSegment, NodeKeyProbe};
+    use filament_exact::NodeRankTable;
+    use ix_trace_rs::trace;
+    use std::cmp::Ordering;
+    use std::sync::Arc;
+
+    /// One segment of each kind, two members apart where a kind has members.
+    fn one_of_each_kind(operand: &Arc<CheckedNodeId>) -> Vec<CheckedNodePathSegment> {
+        vec![
+            CheckedNodePathSegment::Name("a".into()),
+            CheckedNodePathSegment::Name("b".into()),
+            CheckedNodePathSegment::Index(0),
+            CheckedNodePathSegment::Index(2),
+            CheckedNodePathSegment::Operand(0),
+            CheckedNodePathSegment::Operand(2),
+            CheckedNodePathSegment::Dependency {
+                package: "d".into(),
+                node: 0,
+            },
+            CheckedNodePathSegment::Dependency {
+                package: "d".into(),
+                node: 2,
+            },
+            CheckedNodePathSegment::Dependency {
+                package: "e".into(),
+                node: 0,
+            },
+            CheckedNodePathSegment::Node(Arc::clone(operand)),
+        ]
+    }
+
+    fn flat(name: &str) -> Arc<CheckedNodeId> {
+        Arc::new(CheckedNodeId {
+            package: "p".into(),
+            path: vec![CheckedNodePathSegment::Name(name.into())],
+            ordinal: 0,
+        })
+    }
+
+    /// A segment's `Ord` is the FR-322 segment order over every pair of
+    /// kinds and members: names, index segments, operand slots, dependency
+    /// positions, then nested keys by `CheckedNodeId` order.
+    #[test]
+    #[trace("TC-472", "FR-038-AC-673")]
+    fn segment_ord_follows_segment_order_over_all_kind_pairs() {
+        let operand = flat("x");
+        let segments = one_of_each_kind(&operand);
+        for left in &segments {
+            for right in &segments {
+                let expected = match (left, right) {
+                    (CheckedNodePathSegment::Node(a), CheckedNodePathSegment::Node(b)) => a.cmp(b),
+                    _ => segment_order(left, right),
+                };
+                assert_eq!(left.cmp(right), expected, "{left:?} against {right:?}");
+                assert_eq!(left.partial_cmp(right), Some(expected));
+                assert_eq!(left == right, expected == Ordering::Equal);
+            }
+        }
+        // Listed in kind order, the segments are ascending.
+        assert!(segments.windows(2).all(|pair| pair[0] < pair[1]));
+        let (low, high) = (flat("x"), flat("y"));
+        assert!(
+            CheckedNodePathSegment::Node(Arc::clone(&low))
+                < CheckedNodePathSegment::Node(Arc::clone(&high))
+        );
+    }
+
+    /// A small deterministic generator (a linear congruential sequence).
+    struct Sequence(u64);
+
+    impl Sequence {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) % bound
+        }
+    }
+
+    /// An independently built copy of `id`: equal, sharing no storage.
+    fn rebuilt(id: &CheckedNodeId) -> Arc<CheckedNodeId> {
+        let path = id
+            .path
+            .iter()
+            .map(|segment| match segment {
+                CheckedNodePathSegment::Node(operand) => {
+                    CheckedNodePathSegment::Node(rebuilt(operand))
+                }
+                other => other.clone(),
+            })
+            .collect();
+        Arc::new(CheckedNodeId {
+            package: id.package.clone(),
+            path,
+            ordinal: id.ordinal,
+        })
+    }
+
+    /// Keys over all five segment kinds, with operands shared between keys,
+    /// independently rebuilt operands and chains a few levels deep.
+    fn corpus(seed: u64) -> Vec<Arc<CheckedNodeId>> {
+        let mut sequence = Sequence(seed);
+        let mut keys: Vec<Arc<CheckedNodeId>> = Vec::new();
+        for _ in 0..160 {
+            let length = 1 + sequence.below(3);
+            let mut path = Vec::new();
+            for _ in 0..length {
+                let segment = match sequence.below(6) {
+                    0 => CheckedNodePathSegment::Name(
+                        ["a", "b", "ab"][sequence.below(3) as usize].into(),
+                    ),
+                    1 => CheckedNodePathSegment::Index(sequence.below(3)),
+                    2 => CheckedNodePathSegment::Operand(sequence.below(3)),
+                    3 => CheckedNodePathSegment::Dependency {
+                        package: ["d", "e"][sequence.below(2) as usize].into(),
+                        node: sequence.below(3),
+                    },
+                    _ if keys.is_empty() => CheckedNodePathSegment::Name("a".into()),
+                    choice => {
+                        // Lean towards recent keys, so chains grow deeper.
+                        let back = sequence.below(keys.len().min(8) as u64) as usize;
+                        let operand = &keys[keys.len() - 1 - back];
+                        if choice == 4 {
+                            CheckedNodePathSegment::Node(Arc::clone(operand))
+                        } else {
+                            CheckedNodePathSegment::Node(rebuilt(operand))
+                        }
+                    }
+                };
+                path.push(segment);
+            }
+            keys.push(Arc::new(CheckedNodeId {
+                package: ["p", "q"][sequence.below(2) as usize].into(),
+                path,
+                ordinal: sequence.below(2),
+            }));
+            if sequence.below(4) == 0 {
+                let copy = rebuilt(keys.last().expect("a key was pushed"));
+                keys.push(copy);
+            }
+        }
+        keys
+    }
+
+    /// The shared rank table orders checked node IDs as every structural
+    /// comparator that stays: `CheckedNodeId`'s `Ord`, the lookup order of a
+    /// probe with no foreign package, and on single-segment IDs the segment
+    /// `Ord`; equal ranks exactly for equal IDs.
+    #[test]
+    #[trace("TC-472", "FR-038-AC-673")]
+    fn shared_ranks_agree_with_every_structural_comparator() {
+        for seed in [1, 7, 42] {
+            let keys = corpus(seed);
+            let table =
+                NodeRankTable::build(keys.iter().map(|key| &**key), keys.len(), &mut |_| {
+                    Ok::<(), ()>(())
+                })
+                .expect("the table builds");
+            let ranks: Vec<usize> = keys
+                .iter()
+                .map(|key| table.rank_index(key).expect("a listed key is ranked"))
+                .collect();
+            for (a, left) in keys.iter().enumerate() {
+                for (b, right) in keys.iter().enumerate() {
+                    let by_rank = ranks[a].cmp(&ranks[b]);
+                    assert_eq!(
+                        by_rank,
+                        left.cmp(right),
+                        "seed {seed}: {left:?} against {right:?}"
+                    );
+                    let probe: (&dyn NodeKeyProbe, &dyn NodeKeyProbe) = (&**left, &**right);
+                    assert_eq!(by_rank, probe.0.cmp(probe.1));
+                    assert_eq!(by_rank == Ordering::Equal, left == right);
+                }
+            }
+        }
+        let operand = flat("x");
+        let singles: Vec<Arc<CheckedNodeId>> = one_of_each_kind(&operand)
+            .into_iter()
+            .map(|segment| {
+                Arc::new(CheckedNodeId {
+                    package: "p".into(),
+                    path: vec![segment],
+                    ordinal: 0,
+                })
+            })
+            .collect();
+        let table = NodeRankTable::build(
+            singles.iter().map(|key| &**key),
+            singles.len() + 1,
+            &mut |_| Ok::<(), ()>(()),
+        )
+        .expect("the table builds");
+        for left in &singles {
+            for right in &singles {
+                assert_eq!(
+                    table.rank_index(left).cmp(&table.rank_index(right)),
+                    left.path[0].cmp(&right.path[0])
+                );
+            }
+        }
     }
 }

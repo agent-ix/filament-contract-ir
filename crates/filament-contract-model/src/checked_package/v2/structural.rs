@@ -516,11 +516,12 @@ impl DependencyKeys {
 }
 
 /// One graph-wide ordering table for both present and absent dependency IDs,
-/// built once through the caller's budget by `StructuralOrder`. Missing IDs are
-/// still compared here; their body join owns the typed refusal.
+/// built once through the caller's budget as the shared structural ranks.
+/// Missing IDs are still compared here; their body join owns the typed
+/// refusal.
 struct DependencyKeyOrder<'k> {
     keys: &'k DependencyKeys,
-    order: Option<super::StructuralOrder<'k>>,
+    order: Option<filament_exact::NodeRankTable<'k, CheckedNodeId>>,
 }
 
 impl<'k> DependencyKeyOrder<'k> {
@@ -528,7 +529,7 @@ impl<'k> DependencyKeyOrder<'k> {
         let order = if keys.keys.is_empty() {
             None
         } else {
-            meter.structural_order(&[keys.keys.as_slice()])?
+            meter.structural_ranks(&[keys.keys.as_slice()])?
         };
         Ok(Self { keys, order })
     }
@@ -567,12 +568,12 @@ impl<'k> DependencyKeyOrder<'k> {
             let token = if let Some(&position) = index.get(raw) {
                 structural_keys
                     .get(position)
-                    .and_then(|key| order.token(key))
+                    .and_then(|key| order.rank_index(key))
             } else {
-                // An expected key outside the graph is found by its resolved
+                // An expected key outside the graph is ranked by its resolved
                 // ID; one that equals no listed key cannot match.
                 match resolve_unlisted_dependency(raw, structural_keys, meter)? {
-                    Some(resolved) => order.find(&resolved),
+                    Some(resolved) => meter.probe_rank(order, &resolved)?,
                     None => None,
                 }
             };
@@ -592,14 +593,14 @@ impl<'k> DependencyKeyOrder<'k> {
             let Some(key) = self.keys.key_of(id, index, structural_keys) else {
                 return Ok(false);
             };
-            let (Some(token), Some(rank)) = (order.token(key), order.rank(key)) else {
+            let Some(rank) = order.rank_index(key) else {
                 return Ok(false);
             };
             if previous_rank.is_some_and(|previous| previous >= rank) {
                 return Ok(false);
             }
             previous_rank = Some(rank);
-            actual_tokens.push(token);
+            actual_tokens.push(rank);
         }
         actual_tokens.sort_unstable();
         actual_tokens.dedup();
@@ -621,7 +622,7 @@ impl<'k> DependencyKeyOrder<'k> {
         let rank = |id: &CheckedNodeId| {
             self.keys
                 .key_of(id, index, structural_keys)
-                .and_then(|key| order.rank(key))
+                .and_then(|key| order.rank_index(key))
         };
         actual
             .windows(2)
@@ -1591,18 +1592,18 @@ pub(super) fn validate_selected_type_bounds(
             }
         }
     }
-    let order = meter
-        .structural_order(&[structural_keys, selected_keys.as_slice()])?
+    let ranks = meter
+        .structural_ranks(&[structural_keys, selected_keys.as_slice()])?
         .expect("reader-rebuilt keys and selected member keys contain only resolved operands");
-    // A token is at most the number of keys the order was built over.
+    // A rank is below the number of keys the ranks were built over.
     let mut index = meter.filled(structural_keys.len() + selected_keys.len(), None)?;
     for (position, key) in structural_keys.iter().enumerate() {
-        let token = order.token(key).expect("graph keys are in the order");
+        let token = ranks.rank_index(key).expect("graph keys are ranked");
         index[token] = Some(position);
     }
     let mut selected_tokens = meter.vec(selected.len())?;
     for key in selected_keys.iter().take(selected.len()) {
-        selected_tokens.push(order.token(key).expect("selected keys are in the order"));
+        selected_tokens.push(ranks.rank_index(key).expect("selected keys are ranked"));
     }
     for ((expected, id), token) in selected.into_iter().zip(selected_tokens) {
         let Some(&Some(position)) = index.get(token) else {
@@ -2967,7 +2968,7 @@ mod tests {
             crate::NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
         let mut order_meter = WorkMeter::over(&mut order_budget);
         let order = order_meter
-            .structural_order(&[&keys])
+            .structural_ranks(&[&keys])
             .expect("dependency order")
             .expect("structural keys");
         let map_position = nodes
@@ -2984,7 +2985,7 @@ mod tests {
                     .expect("dependency node");
                 (
                     dependency.clone(),
-                    order.rank(&keys[position]).expect("dependency rank"),
+                    order.rank_index(&keys[position]).expect("dependency rank"),
                 )
             })
             .collect();
@@ -3009,7 +3010,7 @@ mod tests {
                     .expect("dependency node");
                 (
                     dependency.clone(),
-                    order.rank(&keys[position]).expect("dependency rank"),
+                    order.rank_index(&keys[position]).expect("dependency rank"),
                 )
             })
             .collect();
@@ -3331,6 +3332,72 @@ mod tests {
         let (short, allocated, consumed) = run(charged - 1);
         assert_eq!(allocated, consumed);
         assert!(short.is_err());
+    }
+
+    /// An expected dependency outside the graph matches the listed one equal
+    /// to it even when its operand is built apart from the graph's keys: the
+    /// probe ranks it by value. The earlier order found operands by address
+    /// and reported no match here.
+    #[trace("TC-472", "FR-038-AC-673")]
+    #[test]
+    fn an_absent_dependency_with_an_independently_built_operand_matches_by_value() {
+        let base = CheckedNodeId {
+            package: "structural-test".into(),
+            path: vec![CheckedNodePathSegment::Name("base".into())],
+            ordinal: 0,
+        };
+        let structural = vec![std::sync::Arc::new(base.clone())];
+        let wire = [base.clone()];
+        let index = wire
+            .iter()
+            .enumerate()
+            .map(|(position, id)| (id, position))
+            .collect();
+        let over = |operand: std::sync::Arc<CheckedNodeId>| CheckedNodeId {
+            package: "structural-test".into(),
+            path: vec![
+                CheckedNodePathSegment::Name("over".into()),
+                CheckedNodePathSegment::Node(operand),
+            ],
+            ordinal: 0,
+        };
+        // Listed with the graph's own operand, expected with a copy of it.
+        let listed = over(std::sync::Arc::clone(&structural[0]));
+        let expected = over(std::sync::Arc::new(base.clone()));
+        let actual = [listed];
+        let mut meter = WorkMeter::new(u64::MAX);
+        let keys = DependencyKeys::new(
+            std::iter::once(actual.as_slice()),
+            &index,
+            &structural,
+            &mut meter,
+        )
+        .expect("keys build");
+        let order = DependencyKeyOrder::new(&keys, &mut meter).expect("order builds");
+        assert_eq!(
+            order
+                .matches(&actual, &[&expected], &index, &structural, &mut meter)
+                .ok(),
+            Some(true)
+        );
+        let other = CheckedNodeId {
+            package: "structural-test".into(),
+            path: vec![
+                CheckedNodePathSegment::Name("over".into()),
+                CheckedNodePathSegment::Node(std::sync::Arc::new(CheckedNodeId {
+                    package: "structural-test".into(),
+                    path: vec![CheckedNodePathSegment::Name("elsewhere".into())],
+                    ordinal: 0,
+                })),
+            ],
+            ordinal: 0,
+        };
+        assert_eq!(
+            order
+                .matches(&actual, &[&other], &index, &structural, &mut meter)
+                .ok(),
+            Some(false)
+        );
     }
 
     #[trace("TC-048", "FR-038-AC-380")]

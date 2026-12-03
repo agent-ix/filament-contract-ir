@@ -243,16 +243,43 @@ impl<'b> WorkMeter<'b> {
         });
     }
 
-    /// The structural order of every key of `lists`, charged to the caller's
+    /// The structural ranks of every key of `lists`, charged to the caller's
     /// budget at the site now charged (or unmetered under a meter with its
     /// own limit). `None` when an operand is not itself a listed key.
-    pub(super) fn structural_order<'k>(
+    #[implements("FR-038-AC-673")]
+    pub(super) fn structural_ranks<'k>(
         &mut self,
         lists: &[&'k [std::sync::Arc<CheckedNodeId>]],
-    ) -> Result<Option<super::StructuralOrder<'k>>, ValidationFailure> {
+    ) -> Result<Option<filament_exact::NodeRankTable<'k, CheckedNodeId>>, ValidationFailure> {
         match self.budget_and_site() {
-            Some((budget, site)) => super::StructuralOrder::build(lists, budget, site),
-            None => Ok(super::StructuralOrder::build_unmetered(lists)),
+            Some((budget, site)) => {
+                super::node_index::charged_structural_ranks(lists, budget, site)
+            }
+            None => Ok(super::node_index::unmetered_structural_ranks(lists)),
+        }
+    }
+
+    /// The rank in `ranks` of the identity equal to `id`, ranking the nodes of
+    /// `id` outside the table as a probe, charged like
+    /// [`Self::structural_ranks`]. `None` when no identity equals `id`.
+    #[implements("FR-038-AC-673")]
+    pub(super) fn probe_rank(
+        &mut self,
+        ranks: &filament_exact::NodeRankTable<'_, CheckedNodeId>,
+        id: &CheckedNodeId,
+    ) -> Result<Option<usize>, ValidationFailure> {
+        match self.budget_and_site() {
+            Some((budget, site)) => {
+                let probed = super::node_index::probe_rank(ranks, id, &mut |request| {
+                    super::read_charge::charge(budget, site, request.block() as u128)
+                });
+                probed.map_err(|error| super::node_index::rank_failure(error, budget))
+            }
+            None => Ok(super::node_index::probe_rank(ranks, id, &mut |_| {
+                Ok::<(), std::convert::Infallible>(())
+            })
+            .ok()
+            .flatten()),
         }
     }
 
@@ -827,15 +854,15 @@ impl<'g> GraphIndex<'g> {
         structural_keys: &[std::sync::Arc<CheckedNodeId>],
         meter: &mut WorkMeter,
     ) -> Result<Self, ValidationFailure> {
-        let order = meter.structural_order(&[structural_keys])?;
+        let table = meter.structural_ranks(&[structural_keys])?;
         // `None`: an operand is not itself a key, which leaves every
         // comparison of this graph on `CheckedNodeId::cmp`.
-        let Some(order) = order else {
+        let Some(table) = table else {
             return Ok(self);
         };
         let mut ranks = meter.vec(structural_keys.len())?;
         for key in structural_keys {
-            let Some(rank) = order.rank(key) else {
+            let Some(rank) = table.rank_index(key) else {
                 return Ok(self);
             };
             ranks.push(rank);
@@ -1335,10 +1362,14 @@ mod rank_tests {
     }
 
     fn ranks_of(keys: &[Arc<CheckedNodeId>]) -> Vec<usize> {
-        let order = crate::checked_package::v2::StructuralOrder::build_unmetered(&[keys])
-            .expect("graph keys rank");
+        let table = filament_exact::NodeRankTable::build(
+            keys.iter().map(|key| &**key),
+            keys.len(),
+            &mut |_| Ok::<(), ()>(()),
+        )
+        .expect("graph keys rank");
         keys.iter()
-            .map(|key| order.rank(key).expect("every key is in the order"))
+            .map(|key| table.rank_index(key).expect("every key is in the table"))
             .collect()
     }
 
@@ -1421,6 +1452,81 @@ mod rank_tests {
         assert!(ranked && !failed && spent > 0);
         assert!(run(spent).0, "the exact charge admits the ranks");
         assert!(run(spent - 1).1, "one byte fewer is refused");
+    }
+
+    /// A probe of the graph ranks is charged at the Graph site before each
+    /// request: its measured requirement admits, one byte less is refused at
+    /// that site with no rank, and an ID whose operand is built apart from
+    /// the table's still gets the rank of the key equal to it.
+    #[trace("TC-472", "FR-038-AC-673")]
+    #[test]
+    fn a_charged_probe_admits_exactly_and_is_refused_one_byte_short_at_the_graph_site() {
+        use crate::checked_package::v2::native_join_budget::{
+            NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
+        };
+        let leaf = Arc::new(CheckedNodeId {
+            package: "p".into(),
+            path: vec![Segment::Name("leaf".into())],
+            ordinal: 0,
+        });
+        let holder = Arc::new(CheckedNodeId {
+            package: "p".into(),
+            path: vec![Segment::Name("holder".into()), Segment::Node(Arc::clone(&leaf))],
+            ordinal: 0,
+        });
+        let keys = [leaf, Arc::clone(&holder)];
+        let table = filament_exact::NodeRankTable::build(
+            keys.iter().map(|key| &**key),
+            keys.len(),
+            &mut |_| Ok::<(), ()>(()),
+        )
+        .expect("the table builds");
+        // Equal to `holder`, sharing none of its storage.
+        let probe = CheckedNodeId {
+            package: "p".into(),
+            path: vec![
+                Segment::Name("holder".into()),
+                Segment::Node(Arc::new(CheckedNodeId {
+                    package: "p".into(),
+                    path: vec![Segment::Name("leaf".into())],
+                    ordinal: 0,
+                })),
+            ],
+            ordinal: 0,
+        };
+        let run = |limit: u64| {
+            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let rank = {
+                let mut meter = WorkMeter::over(&mut budget);
+                meter.at_node(3, "dependency_order");
+                meter.probe_rank(&table, &probe)
+            };
+            (rank, budget)
+        };
+        let (rank, measured) = run(u64::MAX);
+        assert_eq!(rank.ok(), Some(table.rank_index(&holder)));
+        let required = measured.read_storage_consumed();
+        assert!(required > 0, "a probe outside the table requests storage");
+        let (rank, exact) = run(required);
+        assert_eq!(rank.ok(), Some(table.rank_index(&holder)));
+        assert_eq!(exact.read_storage_consumed(), required);
+        let (rank, short) = run(required - 1);
+        assert!(rank.is_err(), "one byte short is refused");
+        assert_eq!(
+            short.first_unpaid_locus(),
+            Some(NativeJoinLocus {
+                source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 3),
+                form: "dependency_order",
+            })
+        );
+        // A member is ranked by its storage and requests nothing.
+        let (rank, member) = {
+            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(0);
+            let rank = WorkMeter::over(&mut budget).probe_rank(&table, &holder);
+            (rank, budget)
+        };
+        assert_eq!(rank.ok(), Some(table.rank_index(&holder)));
+        assert_eq!(member.read_storage_consumed(), 0);
     }
 
     /// A 16,000-level shared chain ranks with every child before its parent
