@@ -239,6 +239,9 @@ pub struct ProbabilisticConfidence {
 /// One admitted `claim`/`probabilistic_claim` node.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckedProbabilisticClaimNode {
+    /// The exact source-chosen temporal definition retained in the claim body.
+    /// Required for LongRun; older non-LongRun forms may omit it.
+    pub temporal_profile: Option<crate::checked_package::shared::CheckedArtifactRef>,
     /// The claim node.
     pub node: CheckedNodeId,
     /// The `model`/`model_root` node.
@@ -502,7 +505,23 @@ impl Reader<'_, '_, '_> {
         let over = value(body, 6);
         let activation = value(body, 7);
         let confidence = value(body, 8);
+        let temporal_profile = match body {
+            CheckedTerm::Aggregate {
+                temporal_profile: Some(profile),
+                ..
+            } => {
+                self.pay(
+                    profile
+                        .authority
+                        .len()
+                        .saturating_add(profile.identity.len()),
+                )?;
+                Some(profile.clone())
+            }
+            _ => None,
+        };
         Ok(CheckedProbabilisticClaimNode {
+            temporal_profile,
             node,
             subject: self.id(value(body, 0))?,
             scheduler,

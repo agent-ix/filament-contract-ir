@@ -205,7 +205,7 @@ fn claim(scheduler: Value, form: Value) -> Claim {
 
 impl Claim {
     fn body(&self) -> Value {
-        aggregate(vec![
+        let mut body = aggregate(vec![
             binding("subject", reference(id(&["model", "model_root"]))),
             binding("scheduler", self.scheduler.clone()),
             binding("reward", aggregate(self.reward.clone())),
@@ -215,7 +215,11 @@ impl Claim {
             binding("over", self.over.clone()),
             binding("activation", self.activation.clone()),
             binding("confidence", self.confidence.clone()),
-        ])
+        ]);
+        if self.form["members"][0]["value"]["value"] == "long_run_fraction" {
+            body["temporal_profile"] = profile_definition("filament.temporal.infinite-trace/v1");
+        }
+        body
     }
 }
 
@@ -459,6 +463,15 @@ fn package_over(claims: Vec<(&str, Value)>, nodes: bool) -> Value {
     }
     let mut rows = Vec::new();
     for (name, body) in claims {
+        if let Some(definition) = body.get("temporal_profile") {
+            let selection = json!({"role":"temporal_profile", "definition":definition});
+            let selections = value["lock"]["profile_selections"]
+                .as_array_mut()
+                .expect("selections");
+            if !selections.contains(&selection) {
+                selections.push(selection);
+            }
+        }
         let label = ["claim", "probabilistic_claim", name];
         let node = plain_node(&label, "claim", "probabilistic_claim", id(&label), body);
         rows.push(
@@ -2121,4 +2134,186 @@ fn tc495_probabilistic_formula_and_guard_roots_keep_the_claim_owner() {
         )
         .unwrap();
     assert!(guard.next_location().unwrap().is_none());
+}
+
+fn profile_definition(identity: &str) -> Value {
+    json!({"authority":"agent-ix", "identity":identity})
+}
+
+fn mixed_profiles(reverse: bool) -> Value {
+    let mut claim = extra(long_run("none")).body();
+    member(&mut claim, 5)["members"][3]["value"]["members"][1]["value"] = rational("9/10");
+    let mut other = extra(mean_of_fraction()).body();
+    other["temporal_profile"] =
+        profile_definition("filament.temporal.event-position.false-extension/v1");
+    let claims = if reverse {
+        vec![("Claim", claim), ("Other", other)]
+    } else {
+        vec![("Other", other), ("Claim", claim)]
+    };
+    package(claims)
+}
+
+#[trace("FR-377-AC-5", "FSpec-FR-640-AC-16", "FSpec-FR-322-AC-661")]
+#[test]
+fn longrun_profiles_are_canonical_per_claim_and_survive_emission() {
+    for reverse in [false, true] {
+        let value = mixed_profiles(reverse);
+        let package = admitted(&value);
+        let bytes = written(&package);
+        let emitted: Value = serde_json::from_slice(&bytes).expect("emission");
+        let again = admitted(&emitted);
+        assert_eq!(again.probabilistic_claims(), package.probabilistic_claims());
+        for (name, identity) in [
+            ("Claim", "filament.temporal.infinite-trace/v1"),
+            (
+                "Other",
+                "filament.temporal.event-position.false-extension/v1",
+            ),
+        ] {
+            let index = claim_at(&emitted, name);
+            let body = emitted["semantic_graph"]["nodes"][index]["body"].clone();
+            let typed_body: filament_contract_model::CheckedTerm =
+                serde_json::from_value(body.clone()).expect("shared claim term");
+            let canonical_body =
+                quire_canonical::to_vec(&typed_body, quire_canonical::Limits::new(1 << 20))
+                    .expect("canonical term visitation");
+            assert_eq!(
+                canonical_body,
+                canonical(&body),
+                "canonical term visitation includes the exact selected definition"
+            );
+            assert_eq!(
+                emitted["semantic_graph"]["nodes"][index]["body"]["temporal_profile"],
+                profile_definition(identity)
+            );
+            let typed = again
+                .probabilistic_claims()
+                .iter()
+                .find(|claim| serde_json::to_value(&claim.node).expect("id")["path"][2] == name)
+                .expect("typed claim");
+            let selected = typed
+                .temporal_profile
+                .as_ref()
+                .expect("selected definition");
+            assert_eq!(selected.authority.as_ref(), "agent-ix");
+            assert_eq!(selected.identity.as_ref(), identity);
+        }
+        let mut changed = value.clone();
+        let index = claim_at(&changed, "Claim");
+        changed["semantic_graph"]["nodes"][index]["body"]["temporal_profile"] =
+            profile_definition("filament.temporal.event-position.false-extension/v1");
+        refresh_identity(&mut changed);
+        assert_ne!(written(&admitted(&changed)), bytes, "selected definition contributes canonical material even with unchanged claim key and lock");
+    }
+}
+
+#[trace("FR-377-AC-5", "FSpec-FR-640-AC-16")]
+#[test]
+fn longrun_profile_tampering_keeps_typed_refusals_and_exact_loci() {
+    for mutation in [
+        "missing",
+        "foreign",
+        "wrong_role",
+        "malformed",
+        "empty_identity",
+    ] {
+        let mut value = mixed_profiles(false);
+        let index = claim_at(&value, "Claim");
+        let body = &mut value["semantic_graph"]["nodes"][index]["body"];
+        match mutation {
+            "missing" => {
+                body.as_object_mut()
+                    .expect("body")
+                    .remove("temporal_profile");
+            }
+            "foreign" => {
+                body["temporal_profile"]["authority"] = json!("foreign");
+            }
+            "wrong_role" => {
+                for row in value["lock"]["profile_selections"]
+                    .as_array_mut()
+                    .expect("rows")
+                {
+                    if row["definition"]
+                        == profile_definition("filament.temporal.infinite-trace/v1")
+                    {
+                        row["role"] = json!("protocol_profile");
+                    }
+                }
+            }
+            "malformed" => {
+                body["temporal_profile"] = json!({"identity":"bad"});
+            }
+            _ => {
+                body["temporal_profile"]["identity"] = json!("");
+            }
+        }
+        refresh_identity(&mut value);
+        let malformed = matches!(mutation, "malformed" | "empty_identity");
+        assert_refused(
+            &value,
+            "Claim",
+            if malformed {
+                CheckedPackageRefusalCode::MalformedWire
+            } else {
+                INVALID
+            },
+            if malformed {
+                None
+            } else {
+                Some(CheckedPackageRefusalCause::OperationLawUnselected)
+            },
+            if mutation == "empty_identity" {
+                "/body/temporal_profile/identity"
+            } else {
+                "/body/temporal_profile"
+            },
+        );
+    }
+}
+
+#[trace("FR-377-AC-5", "FR-038-AC-512")]
+#[test]
+fn longrun_selected_profiles_keep_exact_caller_work_and_storage_limits() {
+    use filament_contract_model::{CheckedPackageV2BudgetedReadResult, NativeJoinBudget};
+    let value = mixed_profiles(false);
+    let bytes = canonical(&value);
+    let evidence = evidence_with_document(&value, PACKAGE, &document());
+    let read = |budget: &mut NativeJoinBudget| {
+        CheckedPackageV2::read_with_budget(
+            &bytes,
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+            budget,
+        )
+    };
+    let mut measured = NativeJoinBudget::unlimited();
+    let CheckedPackageV2BudgetedReadResult::Admitted(expected) = read(&mut measured) else {
+        panic!("selected claims admit with sufficient budget");
+    };
+    let work = measured.consumed().work;
+    let storage = measured.read_storage_consumed();
+    let mut exact = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
+    let CheckedPackageV2BudgetedReadResult::Admitted(actual) = read(&mut exact) else {
+        panic!("exact selected-profile work/storage must admit");
+    };
+    assert_eq!(
+        actual.probabilistic_claims(),
+        expected.probabilistic_claims()
+    );
+    assert_eq!(exact.consumed().work, work);
+    assert_eq!(exact.read_storage_consumed(), storage);
+    for (work, storage) in [(work - 1, storage), (work, storage - 1)] {
+        let mut short = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
+        let result = read(&mut short);
+        assert!(
+            matches!(
+                result,
+                CheckedPackageV2BudgetedReadResult::BudgetIncomplete(_)
+                    | CheckedPackageV2BudgetedReadResult::Exhausted(_)
+            ),
+            "one-less caller allowance must stop without a partial package: {result:?}"
+        );
+    }
 }

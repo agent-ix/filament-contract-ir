@@ -216,7 +216,46 @@ impl<'j, 'a> Check<'j, 'a> {
         let rewards = self.rewards(meter, body, subject)?;
         self.exact_set(meter, body, 3, DISTRIBUTION, subject, "")?;
         self.exact_set(meter, body, 4, DELAY, subject, "")?;
-        self.statement(meter, body, subject, rewards)
+        self.statement(meter, body, subject, rewards)?;
+        self.profile(meter, body)
+    }
+
+    fn profile(&self, meter: &mut WorkMeter, body: &CheckedTerm) -> Result<(), ValidationFailure> {
+        let CheckedTerm::Aggregate {
+            temporal_profile, ..
+        } = body
+        else {
+            unreachable!("claim shape checked before profile")
+        };
+        let long_run = bound(body, 5)
+            .and_then(|form| bound(form, 0))
+            .and_then(text)
+            == Some("long_run_fraction");
+        if !long_run && temporal_profile.is_none() {
+            return Ok(());
+        }
+        let at = node_at(self.position).key("body").key("temporal_profile");
+        visit(meter, self.position, at)?;
+        let mut matches = 0;
+        if let Some(named) = temporal_profile {
+            for selection in &self.join.lock.profile_selections {
+                visit(meter, self.position, at)?;
+                if selection.role == super::super::CheckedSelectionRole::TemporalProfile
+                    && selection.definition == *named
+                {
+                    matches += 1;
+                }
+            }
+        }
+        if matches != 1 {
+            return Err(super::fail(
+                meter,
+                self.position,
+                at,
+                Cause::OperationLawUnselected,
+            ));
+        }
+        Ok(())
     }
 
     /// Rule 6, `subject`: a `reference` to a `model`/`model_root` node.
