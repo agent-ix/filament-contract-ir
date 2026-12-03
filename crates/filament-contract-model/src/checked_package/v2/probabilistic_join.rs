@@ -117,6 +117,7 @@ impl<'a> Operation<'a> {
 type Key<'a> = (u8, Option<&'a CheckedNodeId>, &'a str, &'a str);
 
 struct Join<'a> {
+    lock: &'a super::CheckedPackageLockV2,
     nodes: &'a [super::RawSemanticNodeV2],
     kinds: &'a [CheckedNodeKind],
     terms: &'a [CheckedTerm],
@@ -1333,6 +1334,7 @@ pub(super) fn validate(
     by_id.extend(0..nodes.len());
     by_id.sort_unstable_by(|&left, &right| nodes[left].node_id.cmp(&nodes[right].node_id));
     let join = Join {
+        lock: &wire.lock,
         nodes,
         kinds,
         terms,

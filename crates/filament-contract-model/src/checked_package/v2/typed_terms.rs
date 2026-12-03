@@ -2283,9 +2283,8 @@ pub enum CheckedTerm {
     Aggregate {
         /// Typed members in source order.
         members: Vec<CheckedTerm>,
-        /// The profile definition a finite-domain hyperproperty body names; carried
-        /// only by a hyperproperty node's own body aggregate (FR-322 "Hyper clause
-        /// rows"), absent everywhere else.
+        /// The source-chosen profile of a hyperproperty or probabilistic claim,
+        /// carried only by its root body aggregate.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         temporal_profile: Option<CheckedArtifactRef>,
     },
