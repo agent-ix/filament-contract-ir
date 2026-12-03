@@ -94,10 +94,12 @@ pub(super) struct Admission<'a, 'b> {
 impl Charge for Admission<'_, '_> {
     type Error = ValidationFailure;
     #[implements("FR-038-AC-659")]
+    #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn work(&mut self, at: Locus, amount: u64) -> Result<(), Self::Error> {
         stage_storage::work(self.meter, &admission_site(at), amount)
     }
     #[implements("FR-038-AC-659")]
+    #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn storage(&mut self, at: Locus, bytes: usize) -> Result<(), Self::Error> {
         stage_storage::reserve(self.meter, &admission_site(at), bytes)
     }
