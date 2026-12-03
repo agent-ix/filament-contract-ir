@@ -7,7 +7,7 @@ use super::super::{CheckedJson, ClaimForm, NativeJoinBudget};
 use super::*;
 use ix_trace_rs::trace;
 
-#[trace("FR-358-AC-12", "FR-358-AC-13", "FR-825-AC-9")]
+#[trace("FR-358-AC-12", "FR-358-AC-13", "FR-825-AC-8")]
 #[test]
 fn requirement_frame_uniqueness_uses_a_paid_index_and_keeps_the_first_duplicate() {
     let id = CheckedNodeId {
