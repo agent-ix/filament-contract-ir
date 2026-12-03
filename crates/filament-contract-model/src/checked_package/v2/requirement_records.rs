@@ -762,7 +762,7 @@ pub(super) fn validate(
         };
         let owner_at = node_at.key("body").key("members").index(0);
         let Some(&owner_position) = index
-            .get(&record.owner)
+            .get(record.owner)
             .filter(|&&owner| matches!(kinds[owner], CheckedNodeKind::Function(_)))
         else {
             return Err(refuse(
@@ -775,7 +775,7 @@ pub(super) fn validate(
         };
         let application_at = node_at.key("body").key("members").index(1);
         let Some(&application_position) = index
-            .get(&record.application)
+            .get(record.application)
             .filter(|&&application| matches!(kinds[application], CheckedNodeKind::Expression(_)))
         else {
             return Err(refuse(
@@ -860,7 +860,7 @@ pub(super) fn validate(
             ));
         }
         let bound_at = node_at.key("body").key("members").index(3);
-        let valid_bound = if let Some(&bound) = index.get(&record.result_bound) {
+        let valid_bound = if let Some(&bound) = index.get(record.result_bound) {
             is_type_kind(kinds[bound])
         } else {
             terms
@@ -1612,7 +1612,7 @@ fn validate_operation_contract_node(
             meter,
         ));
     };
-    let Some(&claim_position) = index.get(&claim) else {
+    let Some(&claim_position) = index.get(claim) else {
         return Err(refuse(
             position,
             node_at.key("body").key("members").index(0),
@@ -1799,7 +1799,7 @@ fn operand_slot_for_term(
         }
         _ => {
             let target = reference_ref(term)?;
-            operand_slot_for_id(&target, row, nodes, index, evidence)
+            operand_slot_for_id(target, row, nodes, index, evidence)
         }
     }
 }
@@ -2225,7 +2225,7 @@ fn walk_owner_expression<'a>(
                     {
                         let guard = reference_ref(&arguments[0]);
                         let Some((guard, occurrence)) = guard.and_then(|guard| {
-                            let position = index.get(&guard)?;
+                            let position = index.get(guard)?;
                             let ordinal = nodes[*position]
                                 .occurrences
                                 .iter()
@@ -2248,7 +2248,7 @@ fn walk_owner_expression<'a>(
                         };
                         let then_frame = derived_frame_id(
                             terminal,
-                            &guard,
+                            guard,
                             occurrence,
                             true,
                             index,
@@ -2260,7 +2260,7 @@ fn walk_owner_expression<'a>(
                         )?;
                         let else_frame = derived_frame_id(
                             terminal,
-                            &guard,
+                            guard,
                             occurrence,
                             false,
                             index,
@@ -2302,7 +2302,7 @@ fn walk_owner_expression<'a>(
                         let holds = identity != Some("filament.op.boolean.or");
                         let guard = reference_ref(&arguments[0]);
                         let right_frame = guard.and_then(|guard| {
-                            let position = index.get(&guard)?;
+                            let position = index.get(guard)?;
                             let occurrence = nodes[*position]
                                 .occurrences
                                 .iter()
@@ -2316,7 +2316,7 @@ fn walk_owner_expression<'a>(
                         let right_terminal = if let Some((guard, occurrence)) = right_frame {
                             derived_frame_id(
                                 terminal,
-                                &guard,
+                                guard,
                                 occurrence,
                                 holds,
                                 index,
@@ -2470,17 +2470,17 @@ fn record_binding_shape(term: &CheckedTerm) -> bool {
 fn record_body_failure_path<'a>(term: &CheckedTerm, node_at: Path<'a>) -> Path<'a> {
     let member_path = |member| node_at.key("body").key("members").index(member);
     for (member, valid) in [
-        (0, binding(term, 0).and_then(reference).is_some()),
-        (1, binding(term, 1).and_then(reference).is_some()),
+        (0, binding(term, 0).and_then(reference_ref).is_some()),
+        (1, binding(term, 1).and_then(reference_ref).is_some()),
         (2, binding(term, 2).and_then(integer).is_some()),
-        (3, binding(term, 3).and_then(reference).is_some()),
+        (3, binding(term, 3).and_then(reference_ref).is_some()),
         (
             4,
             binding(term, 4).is_some_and(|conversion| match conversion {
                 CheckedTerm::Aggregate { members, .. } if members.is_empty() => true,
                 CheckedTerm::Aggregate { members, .. } if members.len() == 2 => {
                     named_value(&members[0], "narrow")
-                        .and_then(reference)
+                        .and_then(reference_ref)
                         .is_some()
                         && named_value(&members[1], "occurrence")
                             .and_then(integer)
@@ -2501,7 +2501,7 @@ fn record_body_failure_path<'a>(term: &CheckedTerm, node_at: Path<'a>) -> Path<'
             };
             members.len() != 3
                 || named_value(&members[0], "guard")
-                    .and_then(reference)
+                    .and_then(reference_ref)
                     .is_none()
         }) {
             return member_path(5)
