@@ -371,6 +371,7 @@ pub(super) fn decode_borrowed_wire(
 /// the one final diagnostic. The decoder supplies at most TRACKED_DEPTH steps;
 /// the longest refinement appends the two steps `path` and its bad segment.
 #[ix_trace_rs::string_edge]
+#[implements("FR-038-AC-677", "FSpec-FR-322-AC-665")]
 fn classify_wire_fault(
     document: &Document,
     mut code: CheckedPackageRefusalCode,
@@ -568,6 +569,7 @@ fn missing_probabilistic_occurrence(document: &Document, at: &[Step<'_>]) -> boo
 /// Closed consuming-use records name a missing member rather than their parent.
 #[ix_trace_rs::string_edge]
 #[implements("FR-038-AC-656")]
+#[implements("FR-038-AC-677", "FSpec-FR-322-AC-665")]
 fn missing_use_location_field(document: &Document, at: &[Step<'_>]) -> Option<&'static str> {
     let prefix = [Step::Key("checked_term_data"), Step::Key("use_locations")];
     if !at.starts_with(&prefix) || !matches!(at.get(2), Some(Step::Index(_))) {

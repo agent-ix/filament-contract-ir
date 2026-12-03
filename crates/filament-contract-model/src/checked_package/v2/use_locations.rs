@@ -169,6 +169,7 @@ fn malformed(meter: &mut WorkMeter, row: usize, at: Path<'static>) -> Validation
 }
 
 #[implements("FR-038-AC-656")]
+#[implements("FR-038-AC-677", "FSpec-FR-322-AC-662")]
 fn shape(
     rows: &[CheckedUseSemanticLocation],
     meter: &mut WorkMeter,
@@ -241,6 +242,7 @@ fn intake_beyond_safe_ordinal(text: &str) -> bool {
 #[implements("FR-038-AC-657")]
 #[implements("FR-038-AC-659")]
 #[implements("FR-358-AC-12")]
+#[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
 pub(super) fn delta<C: Charge>(
     path: &mut Vec<CheckedKeyOrdinal>,
     location: &CheckedUseLocation,
@@ -329,6 +331,7 @@ impl ResolvedRow {
 /// original indices. Canonical row order is still checked by validation;
 /// this scalar order neither selects roots nor repairs an invalid array.
 #[implements("FR-038-AC-657", "FR-038-AC-659", "FR-038-AC-663")]
+#[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
 fn expected_ordinals<C: Charge>(
     rows: &[CheckedUseSemanticLocation],
     resolved: &[ResolvedRow],
@@ -401,6 +404,7 @@ fn find_root<C: Charge>(
 
 #[implements("FR-038-AC-657")]
 #[implements("FR-038-AC-659")]
+#[implements("FR-038-AC-677", "FSpec-FR-322-AC-665", "FSpec-FR-322-AC-666")]
 fn source_region<C: Charge>(
     entries: &[CheckedSourceMapEntry],
     index: &[(usize, usize)],
@@ -458,6 +462,7 @@ fn source_region<C: Charge>(
 }
 
 /// Join the formula's exact expression occurrence and selected whole operator.
+#[implements("FR-038-AC-677", "FSpec-FR-322-AC-665", "FSpec-FR-322-AC-666")]
 fn selected_pair<C: Charge>(
     entries: &[CheckedSourceMapEntry],
     index: &[(usize, usize)],
@@ -506,6 +511,13 @@ fn selected_pair<C: Charge>(
 #[implements("FR-038-AC-662")]
 #[implements("FR-038-AC-663")]
 #[implements("FR-038-AC-664")]
+#[implements(
+    "FR-038-AC-677",
+    "FSpec-FR-322-AC-662",
+    "FSpec-FR-322-AC-664",
+    "FSpec-FR-322-AC-665",
+    "FSpec-FR-322-AC-666"
+)]
 pub(super) fn validate<Body>(
     wire: &CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],

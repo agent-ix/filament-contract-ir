@@ -2905,6 +2905,7 @@ struct ValidationArgs<'a> {
 }
 
 #[implements("FR-038-AC-657")]
+#[implements("FR-038-AC-677", "FSpec-FR-322-AC-665")]
 fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFailure> {
     let ValidationArgs {
         catalog,

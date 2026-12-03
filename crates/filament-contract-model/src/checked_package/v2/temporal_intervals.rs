@@ -10,7 +10,9 @@ use super::{
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedSourceRegion;
+use ix_trace_rs::implements;
 
+#[implements("FR-038-AC-677", "FSpec-FR-322-AC-665", "FSpec-FR-322-AC-666")]
 pub(super) fn check_shape<Body>(
     wire: &CheckedPackageWireV2<Body>,
     meter: &mut WorkMeter,
@@ -67,6 +69,7 @@ pub(super) fn check_shape<Body>(
 }
 
 /// Whether this admitted temporal operator has an interval, and whether it is nonnull.
+#[implements("FR-038-AC-677", "FSpec-FR-322-AC-662")]
 pub(super) fn interval(term: &CheckedTerm) -> Option<bool> {
     let CheckedTerm::Application { operation, .. } = term else {
         return None;
@@ -80,6 +83,7 @@ pub(super) fn interval(term: &CheckedTerm) -> Option<bool> {
         .map(|value| !value.is_null())
 }
 
+#[implements("FR-038-AC-677", "FSpec-FR-322-AC-665", "FSpec-FR-322-AC-666")]
 pub(super) fn same<C: Charge>(
     a: &CheckedSourceRegion,
     b: &CheckedSourceRegion,
@@ -97,6 +101,7 @@ pub(super) fn same<C: Charge>(
     Ok(a == b)
 }
 
+#[implements("FR-038-AC-677", "FSpec-FR-322-AC-665", "FSpec-FR-322-AC-666")]
 pub(super) fn validate_maps<Body>(
     wire: &CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],

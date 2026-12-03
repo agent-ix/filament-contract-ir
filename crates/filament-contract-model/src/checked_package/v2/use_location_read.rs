@@ -84,6 +84,7 @@ impl Allowance<'_> {
     }
 }
 
+#[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
 fn native_locus(at: Locus) -> NativeJoinLocus {
     let (source, form) = match at {
         Locus::Root => (
@@ -107,6 +108,7 @@ impl Charge for Allowance<'_> {
     type Error = CheckedUseLocationReadError;
     #[implements("FR-038-AC-659")]
     #[implements("FR-038-AC-660")]
+    #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn work(&mut self, locus: Locus, amount: u64) -> Result<(), Self::Error> {
         match self {
             Self::Native { budget, .. } => {
@@ -145,6 +147,7 @@ impl Charge for Allowance<'_> {
         }
     }
     #[implements("FR-038-AC-659")]
+    #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn storage(&mut self, locus: Locus, bytes: usize) -> Result<(), Self::Error> {
         match self {
             Self::Work { .. } => self.work(locus, walk::count(bytes)),
@@ -228,6 +231,7 @@ impl CheckedPackageV2 {
     /// Lend exact consuming facts on the original native caller ledger.
     /// Work and read-storage charges retain the caller's paid prefix, limits
     /// and first denial. This method neither resumes nor replaces that ledger.
+    #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     pub fn use_locations_with_budget<'a>(
         &'a self,
         root: &CheckedUseLocationRoot,
@@ -237,6 +241,7 @@ impl CheckedPackageV2 {
         self.use_locations_from_allowance(root, Allowance::Native { budget, before })
     }
 
+    #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn use_locations_from_allowance<'a>(
         &'a self,
         root: &CheckedUseLocationRoot,
@@ -315,6 +320,7 @@ impl CheckedUseLocations<'_> {
     /// Lend the next exact row and rebuilt semantic path; errors fuse the cursor.
     #[implements("FR-038-AC-657")]
     #[implements("FR-038-AC-659")]
+    #[implements("FR-038-AC-678", "FSpec-FR-322-AC-662", "FSpec-FR-322-AC-666")]
     pub fn next_location(
         &mut self,
     ) -> Result<Option<CheckedUseLocationRead<'_>>, CheckedUseLocationReadError> {
@@ -344,6 +350,7 @@ impl CheckedUseLocations<'_> {
 
     #[implements("FR-038-AC-657")]
     #[implements("FR-038-AC-659")]
+    #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn advance(&mut self) -> Result<Option<usize>, CheckedUseLocationReadError> {
         if self.next == self.end {
             self.allowance.work(Locus::Root, 1)?;

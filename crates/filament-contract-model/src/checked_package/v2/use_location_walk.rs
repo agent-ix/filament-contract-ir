@@ -309,6 +309,7 @@ impl<'a> Walk<'a> {
     /// Start another root without clearing a graph-sized active table. Stamps
     /// belong only to the current path; completed shared edges are revisited.
     #[implements("FR-038-AC-663")]
+    #[implements("FR-038-AC-677", "FSpec-FR-322-AC-662", "FSpec-FR-322-AC-666")]
     pub(super) fn reset<C: Charge>(
         &mut self,
         start: &'a CheckedTerm,
@@ -335,6 +336,7 @@ impl<'a> Walk<'a> {
 
     #[implements("FR-038-AC-658")]
     #[implements("FR-038-AC-659")]
+    #[implements("FR-038-AC-677", "FSpec-FR-322-AC-662", "FSpec-FR-322-AC-666")]
     pub(super) fn next<C: Charge>(
         &mut self,
         graph: &Graph<'a>,
@@ -478,6 +480,12 @@ impl<E> From<E> for RootsError<E> {
 /// already-admitted claim names and whole declaration regions.
 #[implements("FR-038-AC-658")]
 #[implements("FR-038-AC-659")]
+#[implements(
+    "FR-038-AC-677",
+    "FSpec-FR-322-AC-662",
+    "FSpec-FR-322-AC-664",
+    "FSpec-FR-322-AC-666"
+)]
 pub(super) fn roots<'a, C: Charge>(
     graph: &Graph<'a>,
     names: impl Iterator<Item = (&'a CheckedNodeId, u64, &'a CheckedSourceRegion, usize)>,

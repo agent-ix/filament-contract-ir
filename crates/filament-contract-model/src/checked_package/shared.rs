@@ -2355,6 +2355,8 @@ pub struct CheckedSourceRegion {
 
 /// An explicitly captured authored interval associated with one whole operator.
 /// This provenance is outside semantic structural identity.
+#[implements("FSpec-FR-322-AC-662")]
+#[implements("FR-038-AC-677")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, FixedShape)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedTemporalIntervalSource {
@@ -2389,6 +2391,7 @@ pub struct CheckedSourceMapEntry {
 }
 
 impl Encode for CheckedSourceMapEntry {
+    #[implements("FR-038-AC-677", "FSpec-FR-322-AC-662")]
     fn encode_into<S: Sink + ?Sized>(
         &self,
         writer: &mut Writer<'_, S>,

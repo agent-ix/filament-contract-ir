@@ -427,6 +427,7 @@ impl<'d> DecodeContext<'d> {
     }
 
     /// Materialize the first closed-schema fault after its diagnostic is paid.
+    #[implements("FR-038-AC-677", "FSpec-FR-322-AC-665")]
     pub(in crate::checked_package) fn schema_failure_with_classifier(
         &self,
         classify: impl FnOnce(

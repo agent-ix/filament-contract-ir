@@ -55,6 +55,7 @@ macro_rules! consuming_use_slots {
         /// The closed consuming-slot vocabulary, in canonical slot-kind order.
         #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, FixedShape)]
         #[serde(tag = "kind", rename_all = "snake_case")]
+        #[implements("FR-038-AC-677", "FSpec-FR-322-AC-662")]
         pub enum CheckedUseLocationSlot {
             $( $(#[$doc])* $variant $( {
                 /// Zero-based stored slot or formula visit coordinate.
@@ -185,6 +186,7 @@ consuming_use_slots! {
 
 impl<'de> Deserialize<'de> for CheckedUseLocationSlot {
     #[implements("FR-038-AC-656")]
+    #[implements("FR-038-AC-677", "FSpec-FR-322-AC-662")]
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_newtype_struct(
             super::document_de::CLOSED_ENUM_TOKEN,
