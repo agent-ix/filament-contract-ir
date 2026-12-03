@@ -1464,6 +1464,9 @@ pub(super) mod tests {
                 budget.read_storage_consumed(),
                 "{member}: unpaid allocation at allowance {limit}"
             );
+            if limit < required {
+                assert!(matches!(&outcome, Err(ValidationFailure::Budget(_))), "{member}: denial at allowance {limit} retains its typed budget outcome: {outcome:?}");
+            }
             assert_eq!(outcome.is_ok(), limit == required, "{member}: {limit}");
         }
     }

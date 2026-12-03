@@ -3,7 +3,13 @@
 
 //! Checks the projected record identity against its retained path without constructing a copy.
 
-use super::*;
+use super::{
+    binding, domain_kind_wire, named_value, occurrence_role_wire, operand_slot_for_id,
+    operand_slot_for_term, read_operation_contract_join, record_views, CheckedNodePathSegment,
+    CheckedOperandEntry, CheckedTerm, DomainKey, GraphIndex, RawSemanticNodeV2,
+    RequirementExtentWire,
+};
+use ix_trace_rs::implements;
 
 pub(super) struct PathCheck<'a> {
     path: &'a [CheckedNodePathSegment],
@@ -63,6 +69,7 @@ pub(super) fn decimal_matches(text: &str, expected: u64) -> bool {
 }
 
 #[implements("FR-358-AC-12", "FR-358-AC-13")]
+#[allow(clippy::too_many_arguments)] // separate admitted graph tables and the retained path
 pub(super) fn prefix<'a>(
     holder: usize,
     term: &CheckedTerm,
