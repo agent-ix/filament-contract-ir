@@ -9,6 +9,9 @@ use super::{CheckedJson, CheckedLiteralRead, CheckedLiteralValue, CheckedTerm, L
 use filament_exact::{
     Integer, IntegerParseError, IntegerReserveError, Reservation, ReservationDenied,
 };
+use quire_canonical::{
+    Reservation as CanonicalReservation, ReservationDenied as CanonicalReservationDenied,
+};
 use ix_trace_rs::implements;
 use std::convert::Infallible;
 use std::mem::size_of;
@@ -57,6 +60,7 @@ trait Cost {
     fn work(&mut self, units: usize) -> Result<(), Self::Error>;
     fn integer(&mut self, text: &str) -> Result<Option<Integer>, Self::Error>;
     fn bytes(&mut self, text: &str) -> Result<Option<Vec<u8>>, Self::Error>;
+    fn json_object(&mut self, text: &str) -> Result<bool, Self::Error>;
     fn text(&mut self, parts: &[&str]) -> Result<String, Self::Error>;
 }
 
@@ -77,6 +81,9 @@ impl Cost for Legacy {
         let mut bytes = Vec::with_capacity(text.len() / 2);
         Ok(decode_lower_hex(text, &mut bytes).then_some(bytes))
     }
+    fn json_object(&mut self, text: &str) -> Result<bool, Self::Error> {
+        Ok(is_canonical_json_text(text))
+    }
     fn text(&mut self, parts: &[&str]) -> Result<String, Self::Error> {
         Ok(parts.concat())
     }
@@ -85,6 +92,19 @@ impl Cost for Legacy {
 struct Funded<'a, B: CheckedTraversalBudget + ?Sized> {
     budget: &'a mut B,
     locus: NativeJoinLocus,
+    failure: Option<B::Error>,
+}
+
+impl<B: CheckedTraversalBudget + ?Sized> CanonicalReservation for Funded<'_, B> {
+    fn reserve(&mut self, bytes: usize) -> Result<(), CanonicalReservationDenied> {
+        if self.failure.is_some() {
+            return Err(CanonicalReservationDenied);
+        }
+        traversal_budget::reserve(self.budget, bytes, self.locus).map_err(|error| {
+            self.failure = Some(error);
+            CanonicalReservationDenied
+        })
+    }
 }
 
 struct Limbs<'a, B: CheckedTraversalBudget + ?Sized> {
@@ -171,6 +191,42 @@ impl<B: CheckedTraversalBudget + ?Sized> Cost for Funded<'_, B> {
         Ok(Some(bytes))
     }
 
+    fn json_object(&mut self, text: &str) -> Result<bool, Self::Error> {
+        let max_input_bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        let document = match quire_canonical::read_with_reservation(
+            text.as_bytes(),
+            max_input_bytes,
+            self,
+        ) {
+            Ok(document) => document,
+            Err(quire_canonical::ReadError::Allocation { requested }) => {
+                return Err(CheckedLiteralReadError::Buffer { requested });
+            }
+            Err(_) => {
+                return match self.failure.take() {
+                    Some(error) => Err(CheckedLiteralReadError::Budget(error)),
+                    None => Ok(false),
+                };
+            }
+        };
+        let mut sink = ComparingSink::new(text.as_bytes());
+        match quire_canonical::encode_in_order_with_reservation(
+            &mut sink,
+            &document,
+            quire_canonical::Limits::new(max_input_bytes),
+            self,
+        ) {
+            Ok(_) => Ok(sink.agrees && sink.at == text.len()),
+            Err(quire_canonical::Error::Allocation { requested }) => {
+                Err(CheckedLiteralReadError::Buffer { requested })
+            }
+            Err(_) => match self.failure.take() {
+                Some(error) => Err(CheckedLiteralReadError::Budget(error)),
+                None => Ok(false),
+            },
+        }
+    }
+
     #[implements("FR-038-AC-668", "FR-038-AC-669")]
     fn text(&mut self, parts: &[&str]) -> Result<String, Self::Error> {
         let len = parts
@@ -227,6 +283,33 @@ fn decode_lower_hex(text: &str, output: &mut Vec<u8>) -> bool {
 fn is_canonical_json_text(text: &str) -> bool {
     let max_input_bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
     super::CheckedJson::from_canonical_bytes(text.as_bytes(), max_input_bytes).is_ok()
+}
+
+struct ComparingSink<'a> {
+    expected: &'a [u8],
+    at: usize,
+    agrees: bool,
+}
+
+impl<'a> ComparingSink<'a> {
+    fn new(expected: &'a [u8]) -> Self {
+        Self {
+            expected,
+            at: 0,
+            agrees: true,
+        }
+    }
+}
+
+impl quire_canonical::Sink for ComparingSink<'_> {
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), quire_canonical::Error> {
+        let end = self.at.saturating_add(bytes.len());
+        if self.expected.get(self.at..end) != Some(bytes) {
+            self.agrees = false;
+        }
+        self.at = end;
+        Ok(())
+    }
 }
 
 #[implements("FR-038-AC-668")]
@@ -312,7 +395,7 @@ fn decode<'a, C: Cost>(
         LiteralKind::JsonObject => {
             let text = present!(value.as_str());
             cost.work(text.len())?;
-            if !is_canonical_json_text(text) {
+            if !cost.json_object(text)? {
                 return Ok(None);
             }
             CheckedLiteralValue::JsonObject(text)
@@ -342,7 +425,11 @@ impl CheckedTerm {
         budget: &mut B,
         locus: NativeJoinLocus,
     ) -> Result<Option<CheckedLiteralRead<'_>>, CheckedLiteralReadError<B::Error>> {
-        let mut cost = Funded { budget, locus };
+        let mut cost = Funded {
+            budget,
+            locus,
+            failure: None,
+        };
         cost.work(1)?;
         let Self::Literal {
             type_id,
@@ -372,7 +459,11 @@ impl CheckedTerm {
         budget: &mut B,
         locus: NativeJoinLocus,
     ) -> Result<Option<CheckedLiteralRead<'_>>, CheckedLiteralReadError<B::Error>> {
-        let mut cost = Funded { budget, locus };
+        let mut cost = Funded {
+            budget,
+            locus,
+            failure: None,
+        };
         cost.work(1)?;
         let Self::ModelCorrespondence {
             literal_types,

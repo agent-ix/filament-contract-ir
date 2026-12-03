@@ -312,6 +312,41 @@ fn funded_literal_reservation_denial_returns_original_error_and_paid_prefix() {
     }
 }
 
+#[trace(
+    "FR-038-AC-668",
+    "FR-038-AC-669",
+    "FR-358-AC-2",
+    "FR-358-AC-3",
+    "FSpec-TC-1231"
+)]
+#[test]
+fn funded_json_object_validation_uses_original_reservations() {
+    let term = literal(LiteralKind::JsonObject, json!(r#"{"a":[1,true,null]}"#));
+    let mut measured = Ledger::unlimited();
+    assert!(term
+        .literal_read_with_budget(&mut measured, locus())
+        .unwrap()
+        .is_some());
+    assert!(measured.events.iter().any(|event| matches!(
+        event,
+        CheckedTraversalCharge::AllocationReservation { .. }
+    )));
+
+    for (index, event) in measured.events.iter().enumerate() {
+        let mut denied = Ledger::unlimited();
+        denied.deny_at = Some(index);
+        let error = term
+            .literal_read_with_budget(&mut denied, locus())
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            CheckedLiteralReadError::Budget(original) if std::ptr::eq(original, &ORIGINAL)
+        ));
+        assert_eq!(denied.denied, Some(*event));
+        assert_eq!(denied.events, measured.events[..index]);
+    }
+}
+
 #[trace("FR-038-AC-668", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
 #[test]
 fn funded_literal_native_adapter_preserves_original_cancellation_and_counters() {

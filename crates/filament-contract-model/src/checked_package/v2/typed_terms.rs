@@ -3342,7 +3342,7 @@ impl CheckedTerm {
     }
 
     /// Construct a Bytes literal whose wire payload is lowercase hexadecimal.
-    #[implements("FSpec-FR-091-AC-56")]
+    #[implements("FR-019-AC-5", "FSpec-FR-091-AC-56")]
     pub fn literal_bytes(type_id: CheckedNodeId, lowercase_hex: impl Into<Box<str>>) -> Self {
         Self::Literal {
             type_id,
@@ -3352,7 +3352,7 @@ impl CheckedTerm {
     }
 
     /// Construct a JsonObject literal whose wire payload is canonical JCS text.
-    #[implements("FSpec-FR-091-AC-56")]
+    #[implements("FR-019-AC-5", "FSpec-FR-091-AC-56")]
     pub fn literal_json_object(
         type_id: CheckedNodeId,
         canonical_json: impl Into<Box<str>>,
