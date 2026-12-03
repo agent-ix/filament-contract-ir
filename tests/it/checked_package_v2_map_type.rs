@@ -1778,6 +1778,12 @@ fn encode_map_value_package(package: &Value) -> Result<Vec<u8>, quire_canonical:
     let checked_term_data: Option<filament_contract_model::CheckedTermDataV2> = wire
         .get("checked_term_data")
         .map(|rows| serde_json::from_value(rows.clone()).expect("checked terms"));
+    let temporal_clause_names: Option<Vec<filament_contract_model::TemporalClauseName>> = wire
+        .get("temporal_clause_names")
+        .map(|rows| serde_json::from_value(rows.clone()).expect("temporal clause names"));
+    let claim_names: Option<Vec<filament_contract_model::ClaimNameRow>> = wire
+        .get("claim_names")
+        .map(|rows| serde_json::from_value(rows.clone()).expect("claim names"));
     encode_checked_package_v2(
         wire["name"].as_str().expect("name"),
         &lock,
@@ -1787,8 +1793,8 @@ fn encode_map_value_package(package: &Value) -> Result<Vec<u8>, quire_canonical:
             refinement_step_rows: None,
         },
         CheckedPackageSidecarsRef {
-            temporal_clause_names: None,
-            claim_names: None,
+            temporal_clause_names: temporal_clause_names.as_deref(),
+            claim_names: claim_names.as_deref(),
             operation_effects: None,
             operation_bodies: None,
             checked_term_data: checked_term_data.as_ref(),
