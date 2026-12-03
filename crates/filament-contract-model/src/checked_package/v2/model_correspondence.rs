@@ -492,11 +492,23 @@ mod tests {
             Some((requested as u128, locus))
         );
         assert_eq!(
-            allocated + requested as u64,
+            allocated + requested,
             requests.budget.read_storage_consumed()
         );
         assert_eq!(consumed, requests.budget.read_storage_consumed());
         assert_eq!(requests.budget.first_unpaid_read_storage(), None);
+        let failure = super::super::CheckedPackageHostAllocationFailed {
+            stage,
+            locus,
+            requested,
+            consumed,
+        };
+        assert_eq!(
+            super::super::contract_package::ContractRootViewError::from(
+                ValidationFailure::HostAllocation(failure)
+            ),
+            super::super::contract_package::ContractRootViewError::HostAllocationFailed(failure)
+        );
     }
 
     #[test]
