@@ -1488,6 +1488,34 @@ fn tc495_interval_authored_pair_survives_normalized_unbounded_semantics() {
         .unwrap()
         .temporal_interval
         .is_some());
+    let mut missing_formula = value.clone();
+    missing_formula["checked_term_data"]["use_locations"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| !(row["root"]["slot"]["kind"] == "formula" && row["visit"] == 0));
+    refusal(
+        &missing_formula,
+        Code::InvalidPackage,
+        Some(Cause::InvalidValue),
+        "/checked_term_data/use_locations",
+    );
+    let later = interval_row(&missing_formula);
+    let wrong_visit = mutate(&missing_formula, later, |row| row["visit"] = json!(1));
+    refusal(
+        &wrong_visit,
+        Code::InvalidPackage,
+        Some(Cause::InvalidValue),
+        &format!("/checked_term_data/use_locations/{later}/visit"),
+    );
+    let wrong_term = mutate(&missing_formula, later, |row| {
+        row["term_ordinal"] = json!(1)
+    });
+    refusal(
+        &wrong_term,
+        Code::InvalidPackage,
+        Some(Cause::InvalidValue),
+        &format!("/checked_term_data/use_locations/{later}/term_ordinal"),
+    );
 }
 
 #[test]

@@ -6,7 +6,7 @@ use super::checked_term_data::{
     CheckedUseSemanticLocation,
 };
 use super::dispatch_projection::{conflicting, data_site, invalid};
-use super::stage_storage::{self, Path, Refusal};
+use super::stage_storage::{self, Path, Refusal, Site};
 use super::use_location_walk::{
     self as walk, Charge, CheckedUseLocationLocus as Locus, Graph, Node, Root, RootsError, Step,
     Walk,
@@ -95,11 +95,25 @@ impl Charge for Admission<'_, '_> {
     type Error = ValidationFailure;
     #[implements("FR-038-AC-659")]
     fn work(&mut self, at: Locus, amount: u64) -> Result<(), Self::Error> {
-        stage_storage::work(self.meter, &data_site(0, locus(at)), amount)
+        stage_storage::work(self.meter, &admission_site(at), amount)
     }
     #[implements("FR-038-AC-659")]
     fn storage(&mut self, at: Locus, bytes: usize) -> Result<(), Self::Error> {
-        stage_storage::reserve(self.meter, &data_site(0, locus(at)), bytes)
+        stage_storage::reserve(self.meter, &admission_site(at), bytes)
+    }
+}
+#[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
+fn admission_site(at: Locus) -> Site<'static> {
+    match at {
+        Locus::Source(row) => super::temporal_intervals::source_site(row, locus(at)),
+        Locus::Row(row) | Locus::Path(row) => data_site(row, locus(at)),
+        Locus::Node(node) => Site::new(
+            super::PackageReadStage::Graph,
+            node,
+            "use_locations",
+            locus(at),
+        ),
+        Locus::Root => data_site(0, locus(at)),
     }
 }
 #[implements("FR-038-AC-659")]
@@ -504,6 +518,50 @@ fn selected_pair<C: Charge>(
     Ok((None, None))
 }
 
+/// Missing formula rows must not erase an authored member on the formula
+/// application reached by this root. This retains eligibility only; lending
+/// still requires the exact formula/use/member join.
+#[implements(
+    "FR-038-AC-677",
+    "FSpec-FR-322-AC-664",
+    "FSpec-FR-322-AC-665",
+    "FSpec-FR-322-AC-666"
+)]
+fn has_captured_interval<C: Charge>(
+    entries: &[CheckedSourceMapEntry],
+    index: &[(usize, usize)],
+    application: usize,
+    cost: &mut C,
+) -> Result<bool, C::Error> {
+    let (mut low, mut high) = (0, index.len());
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let (position, original) = index[mid];
+        cost.work(Locus::Source(original), 1)?;
+        if position < application {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    for &(position, original) in &index[low..] {
+        cost.work(Locus::Source(original), 3)?;
+        if position != application {
+            break;
+        }
+        let entry = &entries[original];
+        if entry.role == CheckedOccurrenceRole::Expression
+            && entry
+                .temporal_intervals
+                .as_ref()
+                .is_some_and(|pairs| !pairs.is_empty())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Admit only complete, explicit consuming-use associations.
 #[implements("FR-038-AC-657")]
 #[implements("FR-038-AC-658")]
@@ -712,6 +770,8 @@ pub(super) fn validate<Body>(
                 )?
                 .1
                 .is_some()
+            } else if let walk::Mode::Interval(application) = root.mode {
+                has_captured_interval(&wire.source_map, &sources, application, &mut cost)?
             } else {
                 false
             };
@@ -916,7 +976,9 @@ pub(super) fn validate<Body>(
                         .index(source)
                         .key("temporal_intervals");
                     let Some(pair) = pair else {
-                        return Err(invalid(cost.meter, row_index, pair_at));
+                        return Err(super::temporal_intervals::invalid(
+                            cost.meter, source, pair_at,
+                        ));
                     };
                     let captured = &wire.source_map[source]
                         .temporal_intervals
@@ -950,9 +1012,9 @@ pub(super) fn validate<Body>(
                         .filter(|held| (held.0, held.1, held.2) == key)
                     {
                         if (held.3, held.4) != (source, pair) {
-                            return Err(invalid(
+                            return Err(super::temporal_intervals::invalid(
                                 cost.meter,
-                                row_index,
+                                source,
                                 pair_at.index(pair).key("source_ordinal"),
                             ));
                         }
@@ -1040,6 +1102,113 @@ mod count_tests {
     #[derive(Debug)]
     struct Original;
     static ORIGINAL: Original = Original;
+
+    #[trace("FR-038-AC-678", "FSpec-FR-322-AC-666")]
+    #[test]
+    fn interval_admission_native_denials_keep_nonzero_source_row_and_path_sites() {
+        use super::super::{
+            NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
+            PackageReadResource, PackageReadStage,
+        };
+        for (at, stage, index, form) in [
+            (
+                Locus::Source(7),
+                PackageReadStage::SourceMap,
+                7,
+                "source_map",
+            ),
+            (
+                Locus::Row(9),
+                PackageReadStage::CheckedTermData,
+                9,
+                "checked_term_data",
+            ),
+            (
+                Locus::Path(9),
+                PackageReadStage::CheckedTermData,
+                9,
+                "checked_term_data",
+            ),
+            (Locus::Node(5), PackageReadStage::Graph, 5, "use_locations"),
+            (
+                Locus::Root,
+                PackageReadStage::CheckedTermData,
+                0,
+                "checked_term_data",
+            ),
+        ] {
+            for storage in [false, true] {
+                for short in [false, true] {
+                    let mut budget = NativeJoinBudget::new(
+                        if storage {
+                            u64::MAX
+                        } else {
+                            14 - u64::from(short)
+                        },
+                        0,
+                    )
+                    .with_read_storage_limit(if storage {
+                        71 - u64::from(short)
+                    } else {
+                        u64::MAX
+                    });
+                    budget
+                        .accounted_charge(
+                            NativeJoinChargeKind::Work,
+                            11,
+                            NativeJoinLocus {
+                                source: NativeJoinLocusSource::Package,
+                                form: "caller prefix",
+                            },
+                        )
+                        .unwrap();
+                    assert!(budget.charge_read_storage(7));
+                    let result = {
+                        let mut meter = WorkMeter::over(&mut budget);
+                        let mut admission = Admission { meter: &mut meter };
+                        if storage {
+                            admission.storage(at, 64)
+                        } else {
+                            admission.work(at, 3)
+                        }
+                    };
+                    if short {
+                        let ValidationFailure::Budget(stop) = result.unwrap_err() else {
+                            panic!("original native budget denial")
+                        };
+                        assert_eq!(
+                            stop.resource,
+                            if storage {
+                                PackageReadResource::ReadStorage
+                            } else {
+                                PackageReadResource::Work
+                            }
+                        );
+                        assert_eq!(stop.amount, if storage { 64 } else { 3 });
+                        assert_eq!(
+                            budget.first_unpaid_locus(),
+                            Some(NativeJoinLocus {
+                                source: NativeJoinLocusSource::PackageRead(stage, index),
+                                form
+                            })
+                        );
+                        if storage {
+                            assert_eq!(budget.first_unpaid_read_storage(), Some(64));
+                        } else {
+                            assert_eq!(budget.consumed().work, 11);
+                        }
+                        assert!(budget.read_storage_consumed() >= 7);
+                    } else {
+                        result.unwrap();
+                        assert_eq!(budget.consumed().work, if storage { 11 } else { 14 });
+                        assert_eq!(budget.read_storage_consumed(), if storage { 71 } else { 7 });
+                        assert_eq!(budget.first_unpaid_locus(), None);
+                    }
+                    assert_eq!(budget.consumed().storage, 0);
+                }
+            }
+        }
+    }
 
     struct Paid {
         work: u128,
