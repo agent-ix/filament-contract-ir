@@ -725,6 +725,19 @@ fn assert_fspec_literal_read(term: &CheckedTerm, wire: &Value) {
         | CheckedLiteralValue::String(actual)
         | CheckedLiteralValue::Uuid(actual)
         | CheckedLiteralValue::Enum(actual) => assert_eq!(actual, value.as_str().unwrap()),
+        CheckedLiteralValue::Bytes(actual) => {
+            let text = value.as_str().expect("Bytes hexadecimal wire text");
+            let expected: Vec<u8> = text
+                .as_bytes()
+                .chunks_exact(2)
+                .map(|pair| {
+                    u8::from_str_radix(std::str::from_utf8(pair).expect("ASCII hex"), 16)
+                        .expect("valid hex")
+                })
+                .collect();
+            assert_eq!(actual, expected);
+        }
+        CheckedLiteralValue::JsonObject(actual) => assert_eq!(actual, value.as_str().unwrap()),
         CheckedLiteralValue::Reference(actual) => assert_eq!(actual, value.as_str().unwrap()),
         CheckedLiteralValue::Timestamp(actual) => {
             assert_eq!(actual.to_string(), value.as_str().unwrap())

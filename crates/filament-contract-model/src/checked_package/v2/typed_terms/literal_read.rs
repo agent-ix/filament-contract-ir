@@ -56,6 +56,7 @@ trait Cost {
     type Error;
     fn work(&mut self, units: usize) -> Result<(), Self::Error>;
     fn integer(&mut self, text: &str) -> Result<Option<Integer>, Self::Error>;
+    fn bytes(&mut self, text: &str) -> Result<Option<Vec<u8>>, Self::Error>;
     fn text(&mut self, parts: &[&str]) -> Result<String, Self::Error>;
 }
 
@@ -67,6 +68,14 @@ impl Cost for Legacy {
     }
     fn integer(&mut self, text: &str) -> Result<Option<Integer>, Self::Error> {
         Ok(text.parse().ok())
+    }
+    #[implements("FR-038-AC-668", "FR-038-AC-669", "FSpec-FR-091-AC-56")]
+    fn bytes(&mut self, text: &str) -> Result<Option<Vec<u8>>, Self::Error> {
+        if !is_lower_hex(text) {
+            return Ok(None);
+        }
+        let mut bytes = Vec::with_capacity(text.len() / 2);
+        Ok(decode_lower_hex(text, &mut bytes).then_some(bytes))
     }
     fn text(&mut self, parts: &[&str]) -> Result<String, Self::Error> {
         Ok(parts.concat())
@@ -137,6 +146,31 @@ impl<B: CheckedTraversalBudget + ?Sized> Cost for Funded<'_, B> {
         }
     }
 
+    fn bytes(&mut self, text: &str) -> Result<Option<Vec<u8>>, Self::Error> {
+        self.work(text.len())?;
+        if !is_lower_hex(text) {
+            return Ok(None);
+        }
+        let len = text.len() / 2;
+        let owned =
+            size_of::<Vec<u8>>()
+                .checked_add(len)
+                .ok_or(CheckedLiteralReadError::Buffer {
+                    requested: usize::MAX,
+                })?;
+        traversal_budget::own(self.budget, 1_u128 + len as u128, owned as u128, self.locus)
+            .map_err(CheckedLiteralReadError::Budget)?;
+        traversal_budget::reserve(self.budget, len, self.locus)
+            .map_err(CheckedLiteralReadError::Budget)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| CheckedLiteralReadError::Buffer { requested: len })?;
+        let decoded = decode_lower_hex(text, &mut bytes);
+        debug_assert!(decoded, "canonical lowercase hex validated before decoding");
+        Ok(Some(bytes))
+    }
+
     #[implements("FR-038-AC-668", "FR-038-AC-669")]
     fn text(&mut self, parts: &[&str]) -> Result<String, Self::Error> {
         let len = parts
@@ -163,6 +197,36 @@ impl<B: CheckedTraversalBudget + ?Sized> Cost for Funded<'_, B> {
         }
         Ok(text)
     }
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
+fn is_lower_hex(text: &str) -> bool {
+    text.len() % 2 == 0 && text.bytes().all(|byte| hex_nibble(byte).is_some())
+}
+
+fn decode_lower_hex(text: &str, output: &mut Vec<u8>) -> bool {
+    if !is_lower_hex(text) {
+        return false;
+    }
+    for pair in text.as_bytes().chunks_exact(2) {
+        let (Some(high), Some(low)) = (hex_nibble(pair[0]), hex_nibble(pair[1])) else {
+            return false;
+        };
+        output.push((high << 4) | low);
+    }
+    true
+}
+
+fn is_canonical_json_text(text: &str) -> bool {
+    let max_input_bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    super::CheckedJson::from_canonical_bytes(text.as_bytes(), max_input_bytes).is_ok()
 }
 
 #[implements("FR-038-AC-668")]
@@ -241,6 +305,18 @@ fn decode<'a, C: Cost>(
         }
         LiteralKind::Text => CheckedLiteralValue::Text(present!(value.as_str())),
         LiteralKind::String => CheckedLiteralValue::String(present!(value.as_str())),
+        LiteralKind::Bytes => {
+            let text = present!(value.as_str());
+            CheckedLiteralValue::Bytes(present!(cost.bytes(text)?))
+        }
+        LiteralKind::JsonObject => {
+            let text = present!(value.as_str());
+            cost.work(text.len())?;
+            if !is_canonical_json_text(text) {
+                return Ok(None);
+            }
+            CheckedLiteralValue::JsonObject(text)
+        }
         LiteralKind::Uuid => CheckedLiteralValue::Uuid(present!(value.as_str())),
         LiteralKind::Timestamp => {
             let text = present!(value.as_str());
@@ -256,8 +332,9 @@ fn decode<'a, C: Cost>(
 
 impl CheckedTerm {
     /// Read the existing native literal carrier under the original caller's
-    /// work, ownership, reservation and cancellation admission. Text stays
-    /// borrowed; numbers can be moved directly from the returned value.
+    /// work, ownership, reservation and cancellation admission. Text and
+    /// canonical JsonObject text stay borrowed; Bytes owns its decoded octets.
+    /// Numbers can be moved directly from the returned value.
     /// Another term or a malformed directly decoded literal returns `Ok(None)`.
     #[implements("FR-038-AC-668", "FR-038-AC-669")]
     pub fn literal_read_with_budget<B: CheckedTraversalBudget + ?Sized>(
