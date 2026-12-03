@@ -62,6 +62,7 @@ pub(super) fn decimal_matches(text: &str, expected: u64) -> bool {
         && text.parse::<u64>() == Ok(expected)
 }
 
+#[implements("FR-358-AC-12", "FR-358-AC-13")]
 pub(super) fn prefix<'a>(
     holder: usize,
     term: &CheckedTerm,
@@ -145,6 +146,7 @@ pub(super) fn prefix<'a>(
     Some(path)
 }
 
+#[implements("FR-358-AC-12", "FR-358-AC-13")]
 pub(super) fn identity_matches(
     holder: usize,
     term: &CheckedTerm,

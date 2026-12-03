@@ -667,6 +667,7 @@ impl<'c, 'd> ValueDe<'c, 'd> {
 impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
     type Error = Error;
 
+    #[implements("FR-358-AC-12", "FR-358-AC-13")]
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         let context = self.context;
         let outcome = match self.node.node() {
@@ -755,6 +756,7 @@ impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
     }
 
     #[ix_trace_rs::string_edge]
+    #[implements("FR-358-AC-12", "FR-358-AC-13")]
     fn deserialize_newtype_struct<V: Visitor<'de>>(
         self,
         name: &'static str,
@@ -1033,6 +1035,7 @@ struct ClosedEnum<'c, 'd> {
 impl<'c, 'de> de::EnumAccess<'de> for ClosedEnum<'c, 'de> {
     type Error = Error;
     type Variant = ClosedFields<'c, 'de>;
+    #[implements("FR-358-AC-12", "FR-358-AC-13")]
     fn variant_seed<V: DeserializeSeed<'de>>(
         self,
         seed: V,
@@ -1084,6 +1087,7 @@ impl<'c, 'de> de::VariantAccess<'de> for ClosedFields<'c, 'de> {
 }
 impl<'c, 'de> de::Deserializer<'de> for ClosedFields<'c, 'de> {
     type Error = Error;
+    #[implements("FR-358-AC-12", "FR-358-AC-13")]
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         let Node::Object(members) = self.parent.node.node() else {
             return Err(Error::Invalid);
@@ -1214,6 +1218,7 @@ impl<'de, 'c> MapAccess<'de> for Mapping<'c, 'de> {
     type Error = Error;
 
     #[ix_trace_rs::string_edge]
+    #[implements("FR-358-AC-12", "FR-358-AC-13")]
     fn next_key_seed<K: DeserializeSeed<'de>>(
         &mut self,
         seed: K,

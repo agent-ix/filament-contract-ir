@@ -43,6 +43,7 @@ pub(super) struct ValueRecord<'a> {
     pub objects: References<'a>,
 }
 
+#[implements("FR-358-AC-12", "FR-358-AC-13")]
 pub(super) fn value_record(term: &CheckedTerm) -> Option<ValueRecord<'_>> {
     let owner = reference_ref(binding(term, 0)?)?;
     let application = reference_ref(binding(term, 1)?)?;
@@ -132,6 +133,7 @@ pub(super) struct OperationRecord<'a> {
     pub populations: Populations<'a>,
 }
 
+#[implements("FR-358-AC-12", "FR-358-AC-13")]
 pub(super) fn operation_record(term: &CheckedTerm) -> Option<OperationRecord<'_>> {
     let result_bound = reference_ref(binding(term, 2)?)?;
     let invariant = boolean(binding(term, 3)?)?;
@@ -148,6 +150,7 @@ pub(super) fn operation_record(term: &CheckedTerm) -> Option<OperationRecord<'_>
     })
 }
 
+#[implements("FR-358-AC-12", "FR-358-AC-13")]
 pub(super) fn reference_ref(term: &CheckedTerm) -> Option<&CheckedNodeId> {
     match term {
         CheckedTerm::Reference { target } => Some(target),

@@ -6,10 +6,12 @@
 use super::{DomainKey, RequirementDomain, RequirementExtentWire};
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::v2::document_de;
+use ix_trace_rs::implements;
 use serde::de::{EnumAccess, VariantAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 impl<'de> Deserialize<'de> for DomainKey {
+    #[implements("FR-358-AC-12", "FR-358-AC-13")]
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         // Ordinary serde deserializers retain their original tagged decode.
         #[derive(Deserialize)]
@@ -50,6 +52,7 @@ impl<'de> Deserialize<'de> for DomainKey {
                     },
                 })
             }
+            #[implements("FR-358-AC-12", "FR-358-AC-13")]
             fn visit_enum<A: EnumAccess<'de>>(self, record: A) -> Result<Self::Value, A::Error> {
                 let (tag, fields) = record.variant::<Tag>()?;
                 match tag {
@@ -88,6 +91,7 @@ impl<'de> Deserialize<'de> for DomainKey {
 }
 
 impl<'de> Deserialize<'de> for RequirementExtentWire {
+    #[implements("FR-358-AC-12", "FR-358-AC-13")]
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         #[serde(tag = "classification", deny_unknown_fields)]
@@ -118,6 +122,7 @@ impl<'de> Deserialize<'de> for RequirementExtentWire {
                     Wire::Unbounded { domains } => RequirementExtentWire::Unbounded { domains },
                 })
             }
+            #[implements("FR-358-AC-12", "FR-358-AC-13")]
             fn visit_enum<A: EnumAccess<'de>>(self, record: A) -> Result<Self::Value, A::Error> {
                 let (tag, fields) = record.variant::<Tag>()?;
                 match tag {

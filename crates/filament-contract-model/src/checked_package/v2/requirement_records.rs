@@ -549,6 +549,7 @@ fn sort_by_structural_key(
 /// ordinals: by owner key, then row index, then record key, as indices into
 /// `named_records`. Row indices are distinct, so the order is strict and
 /// total and the record-key step never decides.
+#[implements("FR-358-AC-12", "FR-358-AC-13")]
 fn named_record_order(
     named_records: &[(usize, usize, impl std::borrow::Borrow<CheckedNodeId>)],
     index: &GraphIndex<'_>,
@@ -629,6 +630,7 @@ fn refuse(
 }
 
 #[allow(clippy::too_many_arguments)] // each argument is a separate admitted table the row checks join
+#[implements("FR-358-AC-12", "FR-358-AC-13")]
 pub(super) fn validate(
     rows: Option<&[RequirementItemWireRow]>,
     path_condition_frames: Option<&[PathConditionFrameWire]>,
@@ -1350,6 +1352,7 @@ fn refuse_unused_frame(used: &[bool], meter: &mut WorkMeter) -> Result<(), Valid
     ))
 }
 
+#[implements("FR-358-AC-12", "FR-358-AC-13")]
 fn validate_frames(
     frames: Option<&[PathConditionFrameWire]>,
     nodes: &[RawSemanticNodeV2],
@@ -1501,6 +1504,7 @@ fn is_type_kind(kind: CheckedNodeKind) -> bool {
     )
 }
 
+#[implements("FR-358-AC-12", "FR-358-AC-13")]
 fn validate_operation_contract_node(
     position: usize,
     nodes: &[RawSemanticNodeV2],
@@ -1765,6 +1769,7 @@ fn operation_contract_binding_shape(term: &CheckedTerm) -> bool {
         })
 }
 
+#[implements("FR-358-AC-12", "FR-358-AC-13")]
 fn operand_slot_for_term(
     term: &CheckedTerm,
     row: &[CheckedOperandEntry],
@@ -1827,6 +1832,7 @@ fn operand_slot_for_id(
     None
 }
 
+#[implements("FR-358-AC-12", "FR-358-AC-13")]
 fn read_operation_contract_join(
     term: &CheckedTerm,
 ) -> Option<(&CheckedNodeId, super::CheckedOccurrence)> {
@@ -2121,6 +2127,7 @@ fn derive_package_path_conditions(
 }
 
 #[allow(clippy::too_many_arguments)] // the walk state is charged and reused across owner bodies
+#[implements("FR-358-AC-12", "FR-358-AC-13")]
 fn walk_owner_expression<'a>(
     root: usize,
     owner: usize,
@@ -2459,6 +2466,7 @@ fn record_binding_shape(term: &CheckedTerm) -> bool {
         })
 }
 
+#[implements("FR-358-AC-12", "FR-358-AC-13")]
 fn record_body_failure_path<'a>(term: &CheckedTerm, node_at: Path<'a>) -> Path<'a> {
     let member_path = |member| node_at.key("body").key("members").index(member);
     for (member, valid) in [
@@ -2849,6 +2857,7 @@ fn record_terminal_frame(term: &CheckedTerm) -> Option<PathConditionFrameId> {
     ))
 }
 
+#[implements("FR-376-AC-1")]
 fn read_record(node: CheckedNodeId, term: &CheckedTerm) -> Option<ValueValidityRecord> {
     let record = record_views::value_record(term)?;
     Some(ValueValidityRecord {
@@ -2864,6 +2873,7 @@ fn read_record(node: CheckedNodeId, term: &CheckedTerm) -> Option<ValueValidityR
     })
 }
 
+#[implements("FR-376-AC-1")]
 fn read_operation_contract_record(
     node: CheckedNodeId,
     term: &CheckedTerm,
@@ -2887,6 +2897,7 @@ fn read_operation_contract_record(
     })
 }
 
+#[implements("FR-358-AC-12", "FR-358-AC-13")]
 fn identity_path_terminal_matches(
     node: &CheckedNodeId,
     frame: Option<PathConditionFrameId>,
