@@ -647,6 +647,11 @@ impl CheckedPackageV2 {
                         incomplete: stop.clone().without_budget(),
                     };
                 }
+                // Production facts retain only successful admission's term
+                // counts. Failed body facts are internal test fixtures.
+                Err(ValidationFailure::HostAllocation(_)) => {
+                    unreachable!("a host allocation failure cannot be an admitted lowering fact")
+                }
             };
             let edges = u64::try_from(fact.successors.len()).unwrap_or(u64::MAX);
             work = work.saturating_add(terms).saturating_add(edges);
