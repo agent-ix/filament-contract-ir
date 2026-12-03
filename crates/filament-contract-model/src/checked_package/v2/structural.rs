@@ -873,7 +873,7 @@ pub(super) fn validate_structural_nodes_with_keys(
                     }
                     if !well_typed
                         || !map_value_path_matches(
-                            &node.node_id,
+                            position,
                             &path_targets,
                             index,
                             structural_keys,
@@ -2257,12 +2257,31 @@ pub(super) fn typed_union_value_body(
 /// source-ordered key/value target pairs.
 #[implements("FR-322-AC-659")]
 fn map_value_path_matches(
-    id: &CheckedNodeId,
+    position: usize,
     targets: &[&CheckedNodeId],
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     meter: &mut WorkMeter,
 ) -> Result<bool, ValidationFailure> {
+    use crate::checked_package::shared::NodeComparisonEvent;
+
+    let site = Site::new(
+        PackageReadStage::Graph,
+        position,
+        "value",
+        Path::root()
+            .key("semantic_graph")
+            .key("nodes")
+            .index(position)
+            .key("body"),
+    );
+    stage_storage::work(meter, &site, 1)?;
+    // Raw node ids retain graph indices; only the retained structural key
+    // has node operands, shared with the target keys below.
+    let Some(id) = structural_keys.get(position) else {
+        return Ok(false);
+    };
+    stage_storage::work(meter, &site, 3)?;
     let path = id.path.as_slice();
     if path.len() != targets.len().saturating_add(2)
         || !matches!(path.first(), Some(CheckedNodePathSegment::Name(name)) if name.as_ref() == "value")
@@ -2270,17 +2289,31 @@ fn map_value_path_matches(
     {
         return Ok(false);
     }
+    let compare = |left: &CheckedNodeId, right: &CheckedNodeId, meter: &mut WorkMeter| {
+        left.cmp_metered(right, &mut |event| match event {
+            NodeComparisonEvent::Work(work) => {
+                stage_storage::work(meter, &site, u64::try_from(work).unwrap_or(u64::MAX))
+            }
+            NodeComparisonEvent::Reserve(bytes) => meter.reserve(bytes),
+            NodeComparisonEvent::Store(_) => Ok(()),
+        })
+    };
     for (segment, target) in path[2..].iter().zip(targets) {
+        stage_storage::work(meter, &site, 1)?;
         let CheckedNodePathSegment::Node(actual) = segment else {
             return Ok(false);
         };
-        let Some(position) = index.get(target) else {
+        stage_storage::work(meter, &site, 1)?;
+        let Some(position) =
+            index.find_using(target, |_, left, right| compare(left, right, meter))?
+        else {
             return Ok(false);
         };
-        let Some(expected) = structural_keys.get(*position) else {
+        stage_storage::work(meter, &site, 1)?;
+        let Some(expected) = structural_keys.get(position) else {
             return Ok(false);
         };
-        if meter.compare_ids(actual, expected)? != Ordering::Equal {
+        if compare(actual, expected, meter)? != Ordering::Equal {
             return Ok(false);
         }
     }
@@ -2643,6 +2676,89 @@ mod tests {
                     CheckedPackageRefusalCode::InvalidSemanticGraph
                 ))
             );
+        }
+    }
+
+    #[trace("FR-038-AC-675")]
+    #[test]
+    fn map_value_path_matching_prepays_keys_comparisons_and_first_unpaid_locus() {
+        use crate::{NativeJoinBudget, NativeJoinLocusSource, PackageReadStage};
+        use std::sync::Arc;
+
+        let leaf = CheckedNodeId {
+            package: "fixture".into(),
+            path: vec![CheckedNodePathSegment::Name("scalar_type".into())],
+            ordinal: 0,
+        };
+        let map_type = CheckedNodeId {
+            package: "fixture".into(),
+            path: vec![
+                CheckedNodePathSegment::Name("composite_type".into()),
+                CheckedNodePathSegment::Index(0),
+            ],
+            ordinal: 0,
+        };
+        let map_value = CheckedNodeId {
+            package: "fixture".into(),
+            path: vec![
+                CheckedNodePathSegment::Name("value".into()),
+                CheckedNodePathSegment::Name("map_value".into()),
+                CheckedNodePathSegment::Index(1),
+            ],
+            ordinal: 0,
+        };
+        let leaf_key = Arc::new(leaf.clone());
+        let mut map_key = map_type.clone();
+        map_key.path[1] = CheckedNodePathSegment::Node(leaf_key.clone());
+        let map_key = Arc::new(map_key);
+        let mut value_key = map_value.clone();
+        value_key.path[2] = CheckedNodePathSegment::Node(map_key.clone());
+        let keys = vec![leaf_key, map_key, Arc::new(value_key)];
+        let index: GraphIndex<'_> = [&leaf, &map_type, &map_value]
+            .into_iter()
+            .enumerate()
+            .map(|(position, id)| (id, position))
+            .collect();
+        let run = |budget: &mut NativeJoinBudget| {
+            let mut meter = WorkMeter::over(budget);
+            meter.at_node(2, "value");
+            map_value_path_matches(2, &[&map_type], &index, &keys, &mut meter)
+        };
+        let mut unlimited = NativeJoinBudget::unlimited();
+        assert!(run(&mut unlimited).expect("valid map path"));
+        let work = unlimited.consumed().work;
+        assert!(
+            work > 7,
+            "target index and nested key comparisons are charged"
+        );
+        let mut exact = NativeJoinBudget::new(work, u64::MAX).with_read_storage_limit(u64::MAX);
+        assert!(run(&mut exact).expect("exact work admits"));
+        assert_eq!(exact.consumed().work, work);
+        for limit in [0, 1, 3, work - 1] {
+            let mut short =
+                NativeJoinBudget::new(limit, u64::MAX).with_read_storage_limit(u64::MAX);
+            let Err(ValidationFailure::Budget(stop)) = run(&mut short) else {
+                panic!("unpaid path access or comparison must stop at {limit}");
+            };
+            assert_eq!(
+                stop.resource,
+                super::super::budgeted_read::PackageReadResource::Work
+            );
+            assert_eq!(
+                stop.path.as_ref().map(ToString::to_string).as_deref(),
+                Some("/semantic_graph/nodes/2/body")
+            );
+            let locus = short.first_unpaid_locus().expect("original unpaid locus");
+            assert_eq!(
+                locus.source,
+                NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 2)
+            );
+            assert_eq!(locus.form, "value");
+            assert_eq!(
+                short.first_unpaid().expect("original unpaid charge").amount,
+                stop.amount
+            );
+            assert!(short.consumed().work <= limit);
         }
     }
 
