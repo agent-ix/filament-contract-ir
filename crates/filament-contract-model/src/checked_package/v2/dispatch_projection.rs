@@ -189,8 +189,7 @@ pub(super) fn validate_checked_term_data<Body>(
     terms: &[CheckedTerm],
     models: &RetainedModels,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
-    graph_index: &super::graph_storage::GraphIndex<'_>,
-    source_map_index: &super::source_map::ValidatedSources<'_>,
+    indexes: super::use_locations::AdmissionIndexes<'_, '_>,
     own_claim_rows: &[bool],
     meter: &mut WorkMeter,
 ) -> Result<super::use_locations::Retained, ValidationFailure> {
@@ -460,8 +459,7 @@ pub(super) fn validate_checked_term_data<Body>(
         terms,
         data.use_locations.as_deref().unwrap_or_default(),
         structural_keys,
-        graph_index,
-        source_map_index,
+        indexes,
         own_claim_rows,
         meter,
     )
@@ -720,6 +718,10 @@ mod metadata_tests {
             &mut WorkMeter::new(u64::MAX),
         )
         .expect("the sidecar fixture's source occurrences are valid");
+        let indexes = super::super::use_locations::AdmissionIndexes {
+            graph: &graph_index,
+            sources: &source_map_index,
+        };
         let run = |data: &CheckedTermDataV2, limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
             let mut result = None;
@@ -731,8 +733,7 @@ mod metadata_tests {
                     &terms,
                     &models,
                     &structural_keys,
-                    &graph_index,
-                    &source_map_index,
+                    indexes,
                     &[],
                     &mut WorkMeter::over(&mut budget),
                 ));

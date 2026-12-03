@@ -234,7 +234,7 @@ mod tests {
         let entry =
             |node_id: &CheckedNodeId, occurrence: &CheckedOccurrence| CheckedSourceMapEntry {
                 node_id: node_id.clone(),
-                role: occurrence.role,
+                role: occurrence.role.clone(),
                 ordinal: occurrence.ordinal,
                 regions: vec![CheckedSourceRegion {
                     source: sources[0].clone(),

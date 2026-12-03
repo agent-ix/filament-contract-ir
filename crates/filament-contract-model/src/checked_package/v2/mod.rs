@@ -3004,6 +3004,10 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         evidence,
         &mut meter,
     )?;
+    let use_indexes = use_locations::AdmissionIndexes {
+        graph: &graph_index,
+        sources: &source_map_index,
+    };
     let use_locations = if let Some(data) = wire.checked_term_data.as_ref() {
         dispatch_projection::validate_checked_term_data(
             data,
@@ -3012,8 +3016,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &terms,
             &models,
             &structural_keys,
-            &graph_index,
-            &source_map_index,
+            use_indexes,
             &own_claim_rows,
             &mut meter,
         )?
@@ -3026,8 +3029,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &terms,
             &[],
             &structural_keys,
-            &graph_index,
-            &source_map_index,
+            use_indexes,
             &own_claim_rows,
             &mut meter,
         )?

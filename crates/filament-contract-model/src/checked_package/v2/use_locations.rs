@@ -429,6 +429,13 @@ fn source_region<C: Charge>(
     Ok((true, false))
 }
 
+/// The original graph and source-occurrence indexes paid by this read.
+#[derive(Clone, Copy)]
+pub(super) struct AdmissionIndexes<'read, 'wire> {
+    pub(super) graph: &'read super::graph_storage::GraphIndex<'wire>,
+    pub(super) sources: &'read super::source_map::ValidatedSources<'wire>,
+}
+
 /// Admit only complete, explicit consuming-use associations.
 #[implements("FR-038-AC-657")]
 #[implements("FR-038-AC-658")]
@@ -442,8 +449,7 @@ pub(super) fn validate<Body>(
     terms: &[CheckedTerm],
     rows: &[CheckedUseSemanticLocation],
     keys: &[std::sync::Arc<CheckedNodeId>],
-    graph_index: &super::graph_storage::GraphIndex<'_>,
-    source_map_index: &super::source_map::ValidatedSources<'_>,
+    indexes: AdmissionIndexes<'_, '_>,
     own_claim_rows: &[bool],
     meter: &mut WorkMeter,
 ) -> Result<Retained, ValidationFailure> {
@@ -477,7 +483,7 @@ pub(super) fn validate<Body>(
                 kind: *kind,
                 term,
             }),
-        graph_index,
+        indexes.graph,
         &mut cost,
     )?;
     let mut named = Vec::new();
@@ -636,7 +642,7 @@ pub(super) fn validate<Body>(
             return Err(invalid(cost.meter, row_index, at.key("application")));
         }
         let (occurrence, region) =
-            source_region(&wire.source_map, source_map_index, row, &mut cost)?;
+            source_region(&wire.source_map, indexes.sources, row, &mut cost)?;
         if !occurrence {
             return Err(invalid(cost.meter, row_index, at.key("occurrence")));
         }
