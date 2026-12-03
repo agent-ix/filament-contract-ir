@@ -2353,6 +2353,19 @@ pub struct CheckedSourceRegion {
     pub end: u64,
 }
 
+/// An explicitly captured authored interval associated with one whole operator.
+/// This provenance is outside semantic structural identity.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, FixedShape)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedTemporalIntervalSource {
+    /// Exact selected whole-operator region in this occurrence's ordinary regions.
+    pub operator_region: CheckedSourceRegion,
+    /// Entire authored interval, in original-source coordinates.
+    pub region: CheckedSourceRegion,
+    /// Original source formula arena ordinal, before lowering or sharing.
+    pub source_ordinal: u64,
+}
+
 /// Exact source correspondence for one node occurrence.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2366,6 +2379,13 @@ pub struct CheckedSourceMapEntry {
     /// One or more half-open source regions.
     #[serde(deserialize_with = "crate::checked_package::v2::exact_vec")]
     pub regions: Vec<CheckedSourceRegion>,
+    /// Explicit authored interval captures; absent when none were captured.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::checked_package::v2::document_de::exact_nonnull_optional_vec"
+    )]
+    pub temporal_intervals: Option<Vec<CheckedTemporalIntervalSource>>,
 }
 
 impl Encode for CheckedSourceMapEntry {
@@ -2382,6 +2402,10 @@ impl Encode for CheckedSourceMapEntry {
         writer.integer(i128::from(self.ordinal))?;
         writer.name("regions")?;
         writer.serialize(&self.regions)?;
+        if let Some(intervals) = &self.temporal_intervals {
+            writer.name("temporal_intervals")?;
+            writer.serialize(intervals)?;
+        }
         writer.end_object()
     }
 }

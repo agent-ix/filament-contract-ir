@@ -432,6 +432,7 @@ mod source_index_tests {
                     role: CheckedOccurrenceRole::Type,
                     ordinal: number as u64,
                     regions: Vec::new(),
+                    temporal_intervals: None,
                 })
                 .collect();
             source_probe::reset();

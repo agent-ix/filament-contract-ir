@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Synthetic source facts for shared strict-reader fixture builders.
 
-use super::{CheckedNodeId, structural_fixture_id_in_graph};
-use serde_json::{Value, json};
+use super::{structural_fixture_id_in_graph, CheckedNodeId};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
 fn binding<'a>(term: &'a Value, name: &str) -> Option<&'a Value> {
@@ -101,10 +101,11 @@ pub(super) fn retain_generated_expression_sources(package: &mut Value) {
     // constructor appends. A later settle maps the first occurrence only,
     // even when a graph edit removes the root that originally reached it.
     let mut retained = Vec::new();
-    for node in package["semantic_graph"]["nodes"]
+    for (position, node) in package["semantic_graph"]["nodes"]
         .as_array()
         .into_iter()
         .flatten()
+        .enumerate()
     {
         if node["occurrences"]
             != json!([{"role":"generated","ordinal":0},{"role":"expression","ordinal":0}])
@@ -126,6 +127,16 @@ pub(super) fn retain_generated_expression_sources(package: &mut Value) {
         }) {
             let mut entry = template.clone();
             entry["role"] = json!("expression");
+            if node["node_tag"] == "temporal"
+                && node["semantic_form"] == "formula"
+                && node["body"]["operation"]["member"]["kind"] == "temporal_interval"
+                && !node["body"]["operation"]["member"]["interval"].is_null()
+            {
+                let operator = entry["regions"][0].clone();
+                let mut region = operator.clone();
+                region["end"] = json!(region["start"].as_u64().unwrap() + 1);
+                entry["temporal_intervals"] = json!([{"operator_region":operator,"region":region,"source_ordinal":position*1000}]);
+            }
             retained.push(entry);
         }
     }
@@ -304,7 +315,23 @@ pub fn rebuild_use_locations(package: &mut Value) {
                     })
                 })
                 .cloned()
-                .unwrap_or_else(|| owner.clone());
+                .unwrap_or_else(|| {
+                    if node["node_tag"] == "temporal"
+                        && node["semantic_form"] == "formula"
+                        && node["body"]["operation"]["member"]["kind"] == "temporal_interval"
+                        && !node["body"]["operation"]["member"]["interval"].is_null()
+                    {
+                        if let Some(entry) = package["source_map"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|entry| entry["node_id"] == node["node_id"])
+                        {
+                            return entry["regions"][0].clone();
+                        }
+                    }
+                    owner.clone()
+                });
             let count = counts
                 .entry((at, occurrence["ordinal"].as_u64().unwrap()))
                 .or_insert(0_u64);
@@ -331,6 +358,10 @@ pub fn rebuild_use_locations(package: &mut Value) {
                 .unwrap()
                 .push(occurrence.clone());
         }
+        let interval_site = node["node_tag"] == "temporal"
+            && node["semantic_form"] == "formula"
+            && node["body"]["operation"]["member"]["kind"] == "temporal_interval"
+            && !node["body"]["operation"]["member"]["interval"].is_null();
         let id = node["node_id"].clone();
         if let Some(entry) = package["source_map"]
             .as_array_mut()
@@ -346,10 +377,50 @@ pub fn rebuild_use_locations(package: &mut Value) {
                 entry["regions"].as_array_mut().unwrap().push(region);
             }
         } else {
-            package["source_map"].as_array_mut().unwrap().push(json!({"node_id":id,"role":occurrence["role"],"ordinal":occurrence["ordinal"],"regions":[region]}));
+            let mut entry = json!({"node_id":id,"role":occurrence["role"],"ordinal":occurrence["ordinal"],"regions":[region]});
+            if interval_site {
+                let mut member = region.clone();
+                member["end"] = json!(member["start"].as_u64().unwrap() + 1);
+                entry["temporal_intervals"] =
+                    json!([{"operator_region":region,"region":member,"source_ordinal":at*1000}]);
+            }
+            package["source_map"].as_array_mut().unwrap().push(entry);
         }
         let _ = (table, name_index);
     }
+    let mut interval_rows = Vec::new();
+    for formula in rows
+        .iter()
+        .filter(|row| row["root"]["slot"]["kind"] == "formula")
+    {
+        let entry = package["source_map"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| {
+                entry["node_id"] == formula["application"]
+                    && entry["role"] == formula["occurrence"]["role"]
+                    && entry["ordinal"] == formula["occurrence"]["ordinal"]
+            });
+        let pair = entry
+            .and_then(|entry| entry["temporal_intervals"].as_array())
+            .and_then(|pairs| {
+                pairs
+                    .iter()
+                    .find(|pair| pair["operator_region"] == formula["region"])
+            });
+        if let Some(pair) = pair {
+            let mut row = formula.clone();
+            row["root"]["slot"] =
+                json!({"kind":"temporal_interval","formula_ordinal":formula["visit"]});
+            row["visit"] = json!(0);
+            row["term_ordinal"] = json!(0);
+            row["region"] = pair["region"].clone();
+            row["location"] = json!({"up":0,"down":[]});
+            interval_rows.push(row);
+        }
+    }
+    rows.extend(interval_rows);
     let ids: Vec<_> = package["semantic_graph"]["nodes"]
         .as_array()
         .unwrap()
@@ -368,6 +439,7 @@ pub fn rebuild_use_locations(package: &mut Value) {
         "state_condition",
         "hyper_match",
         "hyper_body",
+        "temporal_interval",
     ];
     rows.sort_by_cached_key(|row| {
         let key: CheckedNodeId = structural_fixture_id_in_graph(

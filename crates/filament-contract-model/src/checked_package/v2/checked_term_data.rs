@@ -179,6 +179,8 @@ consuming_use_slots! {
     HyperMatch { index },
     /// Finite hyper body consuming slot.
     HyperBody,
+    /// Authored temporal interval at one formula visit.
+    TemporalInterval { formula_ordinal },
 }
 
 impl<'de> Deserialize<'de> for CheckedUseLocationSlot {

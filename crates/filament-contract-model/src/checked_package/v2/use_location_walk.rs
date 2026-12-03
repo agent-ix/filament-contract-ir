@@ -252,6 +252,7 @@ pub(super) fn expression_term<C: Charge>(
 pub(super) enum Mode {
     Formula,
     Expression,
+    Interval(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -325,7 +326,11 @@ impl<'a> Walk<'a> {
             self.epoch = 1;
         }
         self.mode = mode;
-        push(&mut self.pending, Task::Term(start), at, cost)
+        let first = match mode {
+            Mode::Interval(position) => Task::Enter(position),
+            Mode::Formula | Mode::Expression => Task::Term(start),
+        };
+        push(&mut self.pending, first, at, cost)
     }
 
     #[implements("FR-038-AC-658")]
@@ -356,10 +361,12 @@ impl<'a> Walk<'a> {
                             node.kind == CheckedNodeKind::Temporal(TemporalForm::Formula)
                         }
                         Mode::Expression => expression_term(node.kind, node.term, at, cost)?,
+                        Mode::Interval(_) => true,
                     };
-                    let stop = self.mode == Mode::Formula
-                        && (operation(node.term, "filament.op.temporal.holds", cost)?
-                            || operation(node.term, "filament.op.temporal.aggregate", cost)?);
+                    let stop = matches!(self.mode, Mode::Interval(_))
+                        || self.mode == Mode::Formula
+                            && (operation(node.term, "filament.op.temporal.holds", cost)?
+                                || operation(node.term, "filament.op.temporal.aggregate", cost)?);
                     if !stop {
                         push(&mut self.pending, Task::Term(node.term), at, cost)?;
                     }
@@ -381,6 +388,7 @@ impl<'a> Walk<'a> {
                                         kind == CheckedNodeKind::Temporal(TemporalForm::Formula)
                                     }
                                     Mode::Expression => is_walk_node(kind),
+                                    Mode::Interval(_) => false,
                                 };
                                 if follows {
                                     push(
@@ -657,6 +665,23 @@ pub(super) fn roots<'a, C: Charge>(
                     Step::Node(at) => at,
                 };
                 let term = graph.nodes[position].term;
+                if super::temporal_intervals::interval(term).is_some() {
+                    push(
+                        &mut roots,
+                        Root {
+                            position: owner_position,
+                            occurrence,
+                            slot: Slot::TemporalInterval {
+                                formula_ordinal: ordinal,
+                            },
+                            region,
+                            start: term,
+                            mode: Mode::Interval(position),
+                        },
+                        CheckedUseLocationLocus::Root,
+                        cost,
+                    )?;
+                }
                 if operation(term, "filament.op.temporal.holds", cost)? {
                     if let Some(start) = arguments(term).first() {
                         push(

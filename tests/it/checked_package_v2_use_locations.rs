@@ -450,6 +450,7 @@ fn tc495_closed_slot_and_row_grammar_rejects_missing_extra_and_unsafe_members() 
         CheckedUseLocationSlot::StateCondition,
         CheckedUseLocationSlot::HyperMatch { index: 0 },
         CheckedUseLocationSlot::HyperBody,
+        CheckedUseLocationSlot::TemporalInterval { formula_ordinal: 0 },
     ];
     for slot in slots {
         let encoded = serde_json::to_value(slot).unwrap();
@@ -969,4 +970,601 @@ fn tc495_two_claim_occurrences_keep_their_separate_selected_expression_facts() {
         }
         assert_eq!(selected, expected);
     }
+}
+
+fn interval_row(value: &Value) -> usize {
+    rows(value)
+        .iter()
+        .position(|row| row["root"]["slot"]["kind"] == "temporal_interval")
+        .expect("authored interval row")
+}
+fn interval_source(value: &Value, row: usize) -> usize {
+    value["source_map"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|entry| {
+            entry["node_id"] == rows(value)[row]["application"]
+                && entry["role"] == rows(value)[row]["occurrence"]["role"]
+                && entry["ordinal"] == rows(value)[row]["occurrence"]["ordinal"]
+        })
+        .unwrap()
+}
+
+#[test]
+#[trace(
+    "TC-495",
+    "FR-038-AC-677",
+    "FR-038-AC-678",
+    "FSpec-FR-322-AC-662",
+    "FSpec-FR-322-AC-664",
+    "FSpec-FR-322-AC-666"
+)]
+fn tc495_interval_lends_original_pair_outside_identity_with_exact_and_one_short_work() {
+    let value = v2_all_families();
+    let i = interval_row(&value);
+    let j = interval_source(&value, i);
+    let root: CheckedUseLocationRoot =
+        serde_json::from_value(rows(&value)[i]["root"].clone()).unwrap();
+    let package = admitted(&value);
+    let mut cursor = package.use_locations(&root, u64::MAX).unwrap();
+    let setup = cursor.consumed_work();
+    let view = cursor.next_location().unwrap().unwrap();
+    let pair = view
+        .temporal_interval
+        .expect("explicit pair is lent")
+        .clone();
+    assert_eq!(view.row.region, pair.region);
+    assert_ne!(pair.region, pair.operator_region);
+    assert_eq!(
+        serde_json::to_value(&pair).unwrap(),
+        value["source_map"][j]["temporal_intervals"][0]
+    );
+    assert!(view.path.is_empty());
+    let paid = cursor.consumed_work();
+    let mut exact = package.use_locations(&root, paid).unwrap();
+    assert_eq!(
+        exact
+            .next_location()
+            .unwrap()
+            .unwrap()
+            .temporal_interval
+            .unwrap()
+            .source_ordinal,
+        pair.source_ordinal
+    );
+    let mut short = package.use_locations(&root, paid - 1).unwrap();
+    assert!(matches!(
+        short.next_location(),
+        Err(CheckedUseLocationReadError::WorkExhausted { .. })
+    ));
+    assert!(short.consumed_work() >= setup);
+    assert!(short.next_location().unwrap().is_none());
+    drop(short);
+    let mut retry = package.use_locations(&root, paid).unwrap();
+    assert_eq!(
+        retry.next_location().unwrap().unwrap().row.region,
+        pair.region
+    );
+    let mut changed = value.clone();
+    changed["source_map"][j]["temporal_intervals"][0]["source_ordinal"] = json!(777);
+    let changed_package = admitted(&changed);
+    assert_eq!(package.structural_keys(), changed_package.structural_keys());
+    assert_eq!(value["package_id"], changed["package_id"]);
+}
+
+#[test]
+#[trace("TC-495", "FR-038-AC-677", "FSpec-FR-322-AC-665")]
+fn tc495_interval_member_maps_and_rows_refuse_at_the_published_native_loci() {
+    let value = v2_all_families();
+    let i = interval_row(&value);
+    let j = interval_source(&value, i);
+    let row_path = format!("/checked_term_data/use_locations/{i}");
+    let map_path = format!("/source_map/{j}/temporal_intervals");
+    let invalid = |value: &Value, path: &str| {
+        refusal(value, Code::InvalidPackage, Some(Cause::InvalidValue), path)
+    };
+    let mut missing = value.clone();
+    missing["checked_term_data"]["use_locations"]
+        .as_array_mut()
+        .unwrap()
+        .remove(i);
+    invalid(&missing, "/checked_term_data/use_locations");
+    let mut no_pair = value.clone();
+    no_pair["source_map"][j]
+        .as_object_mut()
+        .unwrap()
+        .remove("temporal_intervals");
+    invalid(&no_pair, &map_path);
+    let operator = value["source_map"][j]["temporal_intervals"][0]["operator_region"].clone();
+    invalid(
+        &mutate(&value, i, |row| row["region"] = operator.clone()),
+        &format!("{row_path}/region"),
+    );
+    invalid(
+        &mutate(&value, i, |row| row["visit"] = json!(1)),
+        &format!("{row_path}/visit"),
+    );
+    invalid(
+        &mutate(&value, i, |row| {
+            row["root"]["slot"]["formula_ordinal"] = json!(999)
+        }),
+        &format!("{row_path}/root/slot"),
+    );
+    let mut equal = value.clone();
+    equal["source_map"][j]["temporal_intervals"][0]["region"] = operator;
+    invalid(&equal, &format!("{map_path}/0/region"));
+    let mut duplicate = value.clone();
+    duplicate["source_map"][j]["temporal_intervals"]
+        .as_array_mut()
+        .unwrap()
+        .push(value["source_map"][j]["temporal_intervals"][0].clone());
+    refusal(
+        &duplicate,
+        Code::InvalidPackage,
+        Some(Cause::ConflictingDefinition),
+        &format!("{map_path}/1"),
+    );
+    let mut nonmember = value.clone();
+    nonmember["source_map"][j]["temporal_intervals"][0]["operator_region"]["end"] = json!(99999);
+    invalid(&nonmember, &format!("{map_path}/0/operator_region"));
+    let mut foreign = value.clone();
+    foreign["source_map"][j]["temporal_intervals"][0]["region"]["source"]["identity"] =
+        json!("another-source");
+    invalid(&foreign, &format!("{map_path}/0/region"));
+    let mut ineligible = value.clone();
+    let other = ineligible["source_map"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|entry| entry["role"] != "expression")
+        .unwrap();
+    ineligible["source_map"][other]["temporal_intervals"] =
+        value["source_map"][j]["temporal_intervals"].clone();
+    invalid(
+        &ineligible,
+        &format!("/source_map/{other}/temporal_intervals"),
+    );
+    let mut unsafe_ordinal = value.clone();
+    unsafe_ordinal["source_map"][j]["temporal_intervals"][0]["source_ordinal"] =
+        json!(9_007_199_254_740_992_u64);
+    refusal(
+        &unsafe_ordinal,
+        Code::MalformedWire,
+        None,
+        &format!("{map_path}/0/source_ordinal"),
+    );
+    let mut absent = value.clone();
+    absent["source_map"][j]["temporal_intervals"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("source_ordinal");
+    refusal(
+        &absent,
+        Code::MalformedWire,
+        None,
+        &format!("{map_path}/0/source_ordinal"),
+    );
+    for field in ["operator_region", "region"] {
+        let mut missing = value.clone();
+        missing["source_map"][j]["temporal_intervals"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        refusal(
+            &missing,
+            Code::MalformedWire,
+            None,
+            &format!("{map_path}/0/{field}"),
+        );
+    }
+    let mut extra = value.clone();
+    extra["source_map"][j]["temporal_intervals"][0]["extra"] = json!(true);
+    refusal(
+        &extra,
+        Code::MalformedWire,
+        None,
+        &format!("{map_path}/0/extra"),
+    );
+    for ordinal in [json!(-1), json!(9_007_199_254_740_992_u64)] {
+        let mut malformed = nonmember.clone();
+        malformed["source_map"][j]["temporal_intervals"][0]["source_ordinal"] = ordinal;
+        refusal(
+            &malformed,
+            Code::MalformedWire,
+            None,
+            &format!("{map_path}/0/source_ordinal"),
+        );
+    }
+    for array in [Value::Null, json!([])] {
+        let mut malformed = value.clone();
+        malformed["source_map"][j]["temporal_intervals"] = array;
+        refusal(&malformed, Code::MalformedWire, None, &map_path);
+    }
+    let missing_coordinate = mutate(&value, i, |row| {
+        row["root"]["slot"]
+            .as_object_mut()
+            .unwrap()
+            .remove("formula_ordinal");
+    });
+    refusal(
+        &missing_coordinate,
+        Code::MalformedWire,
+        None,
+        &format!("{row_path}/root/slot/formula_ordinal"),
+    );
+    let extra_coordinate = mutate(&value, i, |row| row["root"]["slot"]["index"] = json!(0));
+    refusal(
+        &extra_coordinate,
+        Code::MalformedWire,
+        None,
+        &format!("{row_path}/root/slot/index"),
+    );
+}
+
+#[test]
+#[trace("TC-495", "FR-038-AC-678", "FSpec-FR-322-AC-666")]
+fn tc495_interval_native_ledger_preserves_read_prefix_and_denies_work_or_path_storage() {
+    use filament_contract_model::{
+        CheckedPackageV2BudgetedReadResult as Result, NativeJoinBudget, PackageReadResource,
+    };
+    let mut value = v2_all_families();
+    let i = interval_row(&value);
+    value["checked_term_data"]["use_locations"][i]["location"] =
+        json!({"up":0,"down":[7,"9007199254740992"]});
+    let root: CheckedUseLocationRoot =
+        serde_json::from_value(rows(&value)[i]["root"].clone()).unwrap();
+    let bytes = canonical(&value);
+    let evidence = evidence_for(&value);
+    let read = |budget: &mut NativeJoinBudget| {
+        let Result::Admitted(package) = CheckedPackageV2::read_with_budget(
+            &bytes,
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+            budget,
+        ) else {
+            panic!("prefix read must admit")
+        };
+        package
+    };
+    let mut measured = NativeJoinBudget::unlimited();
+    let package = read(&mut measured);
+    let prefix_work = measured.consumed().work;
+    let prefix_storage = measured.read_storage_consumed();
+    let pair = {
+        let mut cursor = package
+            .use_locations_with_budget(&root, &mut measured)
+            .unwrap();
+        let view = cursor.next_location().unwrap().unwrap();
+        assert_eq!(view.path.len(), 2);
+        view.temporal_interval.unwrap().clone()
+    };
+    let total_work = measured.consumed().work;
+    let total_storage = measured.read_storage_consumed();
+    assert!(prefix_work > 0 && prefix_storage > 0);
+    assert!(total_work > prefix_work && total_storage > prefix_storage);
+    for (work, storage, expected) in [
+        (total_work, total_storage, None),
+        (
+            total_work - 1,
+            total_storage,
+            Some(PackageReadResource::Work),
+        ),
+        (
+            total_work,
+            total_storage - 1,
+            Some(PackageReadResource::ReadStorage),
+        ),
+    ] {
+        let mut budget = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
+        let package = read(&mut budget);
+        assert_eq!(
+            (budget.consumed().work, budget.read_storage_consumed()),
+            (prefix_work, prefix_storage)
+        );
+        let mut cursor = package
+            .use_locations_with_budget(&root, &mut budget)
+            .unwrap();
+        match expected {
+            None => assert_eq!(
+                cursor.next_location().unwrap().unwrap().temporal_interval,
+                Some(&pair)
+            ),
+            Some(resource) => {
+                let Err(CheckedUseLocationReadError::NativeBudgetDenied { charge, .. }) =
+                    cursor.next_location()
+                else {
+                    panic!("one-short native allowance exposes no interval")
+                };
+                assert_eq!(charge.resource, resource);
+                assert!(cursor.next_location().unwrap().is_none());
+            }
+        }
+        drop(cursor);
+        if expected.is_some() {
+            assert!(budget.first_unpaid_locus().is_some())
+        } else {
+            assert_eq!(
+                (budget.consumed().work, budget.read_storage_consumed()),
+                (total_work, total_storage)
+            )
+        }
+    }
+    let mut retry = NativeJoinBudget::new(total_work, 0).with_read_storage_limit(total_storage);
+    let mut cursor = package
+        .use_locations_with_budget(&root, &mut retry)
+        .unwrap();
+    assert_eq!(
+        cursor.next_location().unwrap().unwrap().temporal_interval,
+        Some(&pair)
+    );
+}
+
+fn shared_intervals() -> Value {
+    let mut value = v2_all_families();
+    let nodes = value["semantic_graph"]["nodes"].as_array_mut().unwrap();
+    let outer = nodes
+        .iter()
+        .position(|node| node["body"]["operation"]["identity"] == "filament.op.temporal.eventually")
+        .unwrap();
+    let mut child = crate::checked_package_v2_temporal::node_with_key(
+        "authored-shared-interval",
+        "temporal",
+        "formula",
+        nodes[outer]["body"].clone(),
+    );
+    child["semantic_type"] = nodes[outer]["semantic_type"].clone();
+    child["occurrences"] = json!([{"role":"expression","ordinal":0}]);
+    let target = child["node_id"].clone();
+    nodes[outer]["body"]["operation"]["identity"] = json!("filament.op.temporal.and");
+    nodes[outer]["body"]["operation"]["member"] = Value::Null;
+    nodes[outer]["body"]["arguments"] =
+        json!([{"term":"reference","target":target},{"term":"reference","target":target}]);
+    nodes.push(child);
+    settle(&mut value);
+    value
+}
+
+#[test]
+#[trace(
+    "TC-495",
+    "FR-038-AC-677",
+    "FSpec-FR-322-AC-664",
+    "FSpec-FR-322-AC-665"
+)]
+fn tc495_interval_repeated_reaches_retain_site_ordinals_and_distinct_sites_cannot_reuse_them() {
+    let mut value = shared_intervals();
+    let interval_rows: Vec<_> = rows(&value)
+        .iter()
+        .enumerate()
+        .filter_map(|(i, row)| (row["root"]["slot"]["kind"] == "temporal_interval").then_some(i))
+        .collect();
+    assert_eq!(interval_rows.len(), 2);
+    let i = interval_rows[0];
+    let j = interval_source(&value, i);
+    let package = admitted(&value);
+    let mut got = Vec::new();
+    for &i in &interval_rows {
+        let root = serde_json::from_value(rows(&value)[i]["root"].clone()).unwrap();
+        let mut cursor = package.use_locations(&root, u64::MAX).unwrap();
+        got.push(
+            cursor
+                .next_location()
+                .unwrap()
+                .unwrap()
+                .temporal_interval
+                .unwrap()
+                .source_ordinal,
+        );
+    }
+    assert_eq!(got[0], got[1], "a repeated reach retains one captured site");
+    let source = value["lock"]["sources"][0].clone();
+    let operators = [
+        json!({"source":source,"start":100,"end":110}),
+        json!({"source":source,"start":120,"end":130}),
+    ];
+    let members = [
+        json!({"source":source,"start":101,"end":105}),
+        json!({"source":source,"start":121,"end":125}),
+    ];
+    value["source_map"][j]["regions"] = json!(operators);
+    value["source_map"][j]["temporal_intervals"] = json!([
+        {"operator_region":operators[0],"region":members[0],"source_ordinal":42},
+        {"operator_region":operators[1],"region":members[1],"source_ordinal":17}
+    ]);
+    for name in value["temporal_clause_names"].as_array_mut().unwrap() {
+        name["declaration_region"] = json!({"source":source,"start":0,"end":200});
+    }
+    let target = rows(&value)[i]["application"].clone();
+    let mut reach = 0;
+    for row in value["checked_term_data"]["use_locations"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if row["root"]["slot"]["kind"] == "formula" && row["application"] == target {
+            row["region"] = operators[reach].clone();
+            reach += 1;
+        }
+    }
+    for (reach, &i) in interval_rows.iter().enumerate() {
+        value["checked_term_data"]["use_locations"][i]["region"] = members[reach].clone();
+    }
+    let distinct = admitted(&value);
+    let mut descending = value.clone();
+    descending["source_map"][j]["temporal_intervals"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    refusal(
+        &descending,
+        Code::InvalidPackage,
+        Some(Cause::InvalidValue),
+        &format!("/source_map/{j}/temporal_intervals/1"),
+    );
+    for (reach, &i) in interval_rows.iter().enumerate() {
+        let root = serde_json::from_value(rows(&value)[i]["root"].clone()).unwrap();
+        let mut cursor = distinct.use_locations(&root, u64::MAX).unwrap();
+        assert_eq!(
+            cursor
+                .next_location()
+                .unwrap()
+                .unwrap()
+                .temporal_interval
+                .unwrap()
+                .source_ordinal,
+            [42, 17][reach]
+        );
+    }
+    value["source_map"][j]["temporal_intervals"][1]["source_ordinal"] = json!(42);
+    refusal(
+        &value,
+        Code::InvalidPackage,
+        Some(Cause::InvalidValue),
+        &format!("/source_map/{j}/temporal_intervals/1/source_ordinal"),
+    );
+}
+
+#[test]
+#[trace(
+    "TC-495",
+    "FR-038-AC-677",
+    "FSpec-FR-322-AC-664",
+    "FSpec-FR-322-AC-665"
+)]
+fn tc495_interval_authored_pair_survives_normalized_unbounded_semantics() {
+    let mut value = v2_all_families();
+    crate::checked_package_v2_temporal::select_profile(
+        &mut value,
+        crate::checked_package_v2_temporal::INFINITE,
+    );
+    let i = interval_row(&value);
+    let j = interval_source(&value, i);
+    let mut capture = value["source_map"][j]["temporal_intervals"][0].clone();
+    let outer = value["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| node["body"]["operation"]["identity"] == "filament.op.temporal.eventually")
+        .unwrap();
+    outer["body"]["operation"]["member"]["interval"] = Value::Null;
+    settle(&mut value);
+    assert!(!rows(&value)
+        .iter()
+        .any(|row| row["root"]["slot"]["kind"] == "temporal_interval"));
+    let formula = rows(&value)
+        .iter()
+        .find(|row| row["root"]["slot"]["kind"] == "formula" && row["visit"] == 0)
+        .unwrap()
+        .clone();
+    let j = interval_source(
+        &value,
+        rows(&value).iter().position(|row| row == &formula).unwrap(),
+    );
+    capture["operator_region"] = formula["region"].clone();
+    capture["operator_region"]["end"] = json!(formula["region"]["end"].as_u64().unwrap() + 1);
+    value["source_map"][j]["regions"] = json!([capture["operator_region"]]);
+    capture["region"] = formula["region"].clone();
+    value["source_map"][j]["temporal_intervals"] = json!([capture]);
+    for name in value["temporal_clause_names"].as_array_mut().unwrap() {
+        name["declaration_region"]["end"] = capture["operator_region"]["end"].clone();
+    }
+    for row in value["checked_term_data"]["use_locations"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if row == &formula {
+            row["region"] = capture["operator_region"].clone()
+        }
+    }
+    rebuild_use_locations(&mut value);
+    let package = admitted(&value);
+    let i = interval_row(&value);
+    let root = serde_json::from_value(rows(&value)[i]["root"].clone()).unwrap();
+    assert!(package
+        .use_locations(&root, u64::MAX)
+        .unwrap()
+        .next_location()
+        .unwrap()
+        .unwrap()
+        .temporal_interval
+        .is_some());
+}
+
+#[test]
+#[trace("TC-495", "FR-038-AC-677", "FSpec-FR-322-AC-665")]
+fn tc495_interval_joins_exact_formula_application_and_expression_occurrence() {
+    let mut value = shared_intervals();
+    let child = value["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["body"]["operation"]["identity"] == "filament.op.temporal.eventually")
+        .unwrap()
+        .clone();
+    let mut body = child["body"].clone();
+    body["operation"]["member"]["interval"]["upper"] = json!("4");
+    let mut second = crate::checked_package_v2_temporal::node_with_key(
+        "second-authored-interval",
+        "temporal",
+        "formula",
+        body,
+    );
+    second["semantic_type"] = child["semantic_type"].clone();
+    second["occurrences"] = json!([{"role":"expression","ordinal":0}]);
+    let id = second["node_id"].clone();
+    let nodes = value["semantic_graph"]["nodes"].as_array_mut().unwrap();
+    nodes
+        .iter_mut()
+        .find(|node| node["body"]["operation"]["identity"] == "filament.op.temporal.and")
+        .unwrap()["body"]["arguments"][1] = json!({"term":"reference","target":id});
+    nodes.push(second);
+    settle(&mut value);
+    admitted(&value);
+    let indices: Vec<_> = rows(&value)
+        .iter()
+        .enumerate()
+        .filter_map(|(i, row)| (row["root"]["slot"]["kind"] == "temporal_interval").then_some(i))
+        .collect();
+    let (first, second) = (indices[0], indices[1]);
+    assert_ne!(
+        rows(&value)[first]["application"],
+        rows(&value)[second]["application"]
+    );
+    let wrong = mutate(&value, first, |row| {
+        for field in ["application", "occurrence", "region"] {
+            row[field] = rows(&value)[second][field].clone();
+        }
+    });
+    refusal(
+        &wrong,
+        Code::InvalidPackage,
+        Some(Cause::InvalidValue),
+        &format!("/checked_term_data/use_locations/{first}/application"),
+    );
+    let mut other_occurrence = value.clone();
+    let application = rows(&value)[first]["application"].clone();
+    other_occurrence["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| node["node_id"] == application)
+        .unwrap()["occurrences"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"role":"expression","ordinal":1}));
+    let j = interval_source(&value, first);
+    let mut entry = value["source_map"][j].clone();
+    entry["ordinal"] = json!(1);
+    other_occurrence["source_map"]
+        .as_array_mut()
+        .unwrap()
+        .push(entry);
+    other_occurrence["checked_term_data"]["use_locations"][first]["occurrence"]["ordinal"] =
+        json!(1);
+    refusal(
+        &other_occurrence,
+        Code::InvalidPackage,
+        Some(Cause::InvalidValue),
+        &format!("/checked_term_data/use_locations/{first}/occurrence"),
+    );
 }

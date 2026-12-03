@@ -422,6 +422,9 @@ fn classify_wire_fault(
     }
     if code == UnknownMember {
         match original {
+            [Step::Key("source_map"), Step::Index(_), Step::Key("temporal_intervals"), ..] => {
+                code = MalformedWire
+            }
             [Step::Key(
                 "temporal_clause_names"
                 | "claim_names"
@@ -584,6 +587,7 @@ fn missing_use_location_field(document: &Document, at: &[Step<'_>]) -> Option<&'
         [Step::Key("root")] => &["declaration", "occurrence", "slot"],
         [Step::Key("root"), Step::Key("slot")] => {
             match value.get("kind").and_then(TermNode::as_str) {
+                Some("temporal_interval") if value.get("index").is_some() => return Some("index"),
                 None => &["kind"],
                 Some("capture" | "hyper_match") => &["index"],
                 Some(
@@ -591,7 +595,8 @@ fn missing_use_location_field(document: &Document, at: &[Step<'_>]) -> Option<&'
                     | "aggregate_predicate"
                     | "aggregate_value"
                     | "aggregate_filter"
-                    | "aggregate_threshold",
+                    | "aggregate_threshold"
+                    | "temporal_interval",
                 ) => &["formula_ordinal"],
                 _ => &[],
             }
