@@ -8,8 +8,8 @@
 
 use std::sync::Arc;
 
-use num_bigint::BigInt;
 use ix_trace_rs::implements;
+use num_bigint::BigInt;
 
 use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
 use super::probabilistic_join::{bound, members, target, text};

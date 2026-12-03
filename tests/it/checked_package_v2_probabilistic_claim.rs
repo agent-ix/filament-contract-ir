@@ -2144,6 +2144,8 @@ fn mixed_profiles(reverse: bool) -> Value {
     let mut claim = extra(long_run("none")).body();
     member(&mut claim, 5)["members"][3]["value"]["members"][1]["value"] = rational("9/10");
     let mut other = extra(mean_of_fraction()).body();
+    member(&mut other, 5)["members"][1]["value"]["members"][2]["value"] = integer("2");
+    member(&mut other, 5)["members"][2]["value"]["members"][1]["value"] = rational("1/10");
     other["temporal_profile"] =
         profile_definition("filament.temporal.event-position.false-extension/v1");
     let claims = if reverse {
