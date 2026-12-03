@@ -86,6 +86,9 @@ const SEQUENCE_TOKEN: &str = "$quire::Sequence";
 /// A closed internally tagged record decoded without serde content buffering.
 pub(in crate::checked_package) const CLOSED_ENUM_TOKEN: &str = "$quire::ClosedEnum";
 
+pub(super) const DOMAIN_KEY_TOKEN: &str = "$quire::DomainKey";
+pub(super) const REQUIREMENT_EXTENT_TOKEN: &str = "$quire::RequirementExtent";
+
 thread_local! {
     static BOX_BYTES: Cell<usize> = const { Cell::new(0) };
     static ELEMENT_BYTES: Cell<usize> = const { Cell::new(0) };
@@ -724,7 +727,7 @@ impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
                     parent: self,
                     path_slots,
                     name: "",
-                    skip_kind: false,
+                    skip_tag: None,
                 })
             }
         };
@@ -757,13 +760,38 @@ impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
         name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Error> {
-        if name == CLOSED_ENUM_TOKEN {
+        let tag_name = match name {
+            CLOSED_ENUM_TOKEN => Some("kind"),
+            DOMAIN_KEY_TOKEN => Some("type"),
+            REQUIREMENT_EXTENT_TOKEN => Some("classification"),
+            _ => None,
+        };
+        if let Some(tag_name) = tag_name {
             let node = super::TermNode::from_ref(self.node);
             let tag = node
-                .get("kind")
+                .get(tag_name)
                 .and_then(super::TermNode::as_str)
                 .ok_or(Error::Invalid)?;
-            return visitor.visit_enum(ClosedEnum { parent: self, tag });
+            let context = self.context;
+            let original_path = *context.path.borrow();
+            let previous_error = context.schema_error.get();
+            let decoded = visitor.visit_enum(ClosedEnum {
+                parent: self,
+                tag,
+                tag_name,
+            });
+            if name != CLOSED_ENUM_TOKEN {
+                if let Err(error) = &decoded {
+                    context.record_error(error);
+                    // The original tagged decoder reported schema failures at
+                    // the buffered enum, while resource denials keep their
+                    // actual first unpaid request's locus.
+                    if !matches!(error, Error::Denied) && previous_error.is_none() {
+                        *context.schema_at.borrow_mut() = Some(original_path);
+                    }
+                }
+            }
+            return decoded;
         }
         if name == super::typed_terms::OPERATION_TOKEN {
             let context = self.context;
@@ -1000,6 +1028,7 @@ impl<'de, 'c> SeqAccess<'de> for Sequence<'c, 'de> {
 struct ClosedEnum<'c, 'd> {
     parent: ValueDe<'c, 'd>,
     tag: &'d str,
+    tag_name: &'static str,
 }
 impl<'c, 'de> de::EnumAccess<'de> for ClosedEnum<'c, 'de> {
     type Error = Error;
@@ -1008,7 +1037,7 @@ impl<'c, 'de> de::EnumAccess<'de> for ClosedEnum<'c, 'de> {
         self,
         seed: V,
     ) -> Result<(V::Value, Self::Variant), Error> {
-        self.parent.context.push(Segment::Key("kind"));
+        self.parent.context.push(Segment::Key(self.tag_name));
         let tag = seed.deserialize(serde::de::value::BorrowedStrDeserializer::<Error>::new(
             self.tag,
         ));
@@ -1021,12 +1050,14 @@ impl<'c, 'de> de::EnumAccess<'de> for ClosedEnum<'c, 'de> {
             tag,
             ClosedFields {
                 parent: self.parent,
+                tag_name: self.tag_name,
             },
         ))
     }
 }
 struct ClosedFields<'c, 'd> {
     parent: ValueDe<'c, 'd>,
+    tag_name: &'static str,
 }
 impl<'c, 'de> de::VariantAccess<'de> for ClosedFields<'c, 'de> {
     type Error = Error;
@@ -1063,7 +1094,7 @@ impl<'c, 'de> de::Deserializer<'de> for ClosedFields<'c, 'de> {
             parent: self.parent,
             path_slots: false,
             name: "",
-            skip_kind: true,
+            skip_tag: Some(self.tag_name),
         })
     }
     serde::forward_to_deserialize_any! {bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map struct enum identifier ignored_any}
@@ -1076,7 +1107,7 @@ struct Mapping<'c, 'd> {
     /// This object is a node ID read through an operand row: its `path`
     /// resolves operand slots.
     path_slots: bool,
-    skip_kind: bool,
+    skip_tag: Option<&'static str>,
     /// The name of the member whose value is next.
     name: &'d str,
 }
@@ -1190,7 +1221,7 @@ impl<'de, 'c> MapAccess<'de> for Mapping<'c, 'de> {
         let Some((name, value)) = self
             .members
             .by_ref()
-            .find(|(name, _)| !(self.skip_kind && *name == "kind"))
+            .find(|(name, _)| self.skip_tag != Some(*name))
         else {
             return Ok(None);
         };

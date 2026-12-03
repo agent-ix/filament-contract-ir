@@ -7,6 +7,138 @@ use super::super::{CheckedJson, ClaimForm, NativeJoinBudget};
 use super::*;
 use ix_trace_rs::trace;
 
+#[trace("FR-358-AC-12", "FR-358-AC-13", "FR-825-AC-9")]
+#[test]
+fn requirement_frame_uniqueness_uses_a_paid_index_and_keeps_the_first_duplicate() {
+    let id = CheckedNodeId {
+        package: "p".into(),
+        path: vec![CheckedNodePathSegment::Name("guard".into())],
+        ordinal: 0,
+    };
+    let occurrence = CheckedOccurrence {
+        role: CheckedOccurrenceRole::Expression,
+        ordinal: 0,
+    };
+    let nodes = [RawSemanticNodeV2 {
+        node_id: id.clone(),
+        schema_version: "filament.checked-semantic-graph/v2".into(),
+        node_tag: "value".into(),
+        semantic_form: "parameter".into(),
+        semantic_type: id.clone(),
+        dependencies: Vec::new(),
+        occurrences: vec![occurrence.clone()],
+        recursion_group: None,
+        declaration: None,
+        owner: None,
+        owner_model: None,
+        check_mode: None,
+        body: CheckedJson::from_serializable(&serde_json::json!({})).expect("body"),
+    }];
+    let mut guard_nodes = nodes.to_vec();
+    let type_id = CheckedNodeId {
+        package: "p".into(),
+        path: vec![CheckedNodePathSegment::Name("boolean".into())],
+        ordinal: 0,
+    };
+    guard_nodes[0].semantic_type = type_id.clone();
+    let guard_index = [(&id, 0), (&type_id, 1)].into_iter().collect();
+    let kinds = [
+        CheckedNodeKind::Value(ValueForm::Parameter),
+        CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean),
+    ];
+    let frame = PathConditionFrameWire {
+        parent: None,
+        guard: PathConditionGuardWire {
+            node: id.clone(),
+            occurrence,
+        },
+        holds: true,
+    };
+    let frames = [frame.clone(), frame];
+    for repeated in [false, true] {
+        let frames = &frames[..if repeated { 2 } else { 1 }];
+        let mut budget = NativeJoinBudget::unlimited();
+        let mut outcome = None;
+        let measured = allocation_counter::measure(|| {
+            outcome = Some(validate_frames(
+                Some(frames),
+                &guard_nodes,
+                &kinds,
+                &guard_index,
+                &mut WorkMeter::over(&mut budget),
+            ));
+        });
+        assert_eq!(measured.bytes_total, budget.read_storage_consumed());
+        let outcome = outcome.expect("validation ran");
+        if repeated {
+            let Err(ValidationFailure::Refused(refusal)) = outcome else {
+                panic!("duplicate must refuse")
+            };
+            assert_eq!(refusal.cause, Some(Cause::ConflictingDefinition));
+            assert_eq!(
+                refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+                Some("/path_condition_frames/1")
+            );
+        } else {
+            assert!(outcome.is_ok());
+        }
+    }
+}
+
+#[trace("FR-358-AC-12", "FR-358-AC-13")]
+#[test]
+fn requirement_record_inspection_borrows_ids_lists_and_numeric_path_segments() {
+    let id = serde_json::json!({"package":"p", "path":["type", {"node":0}], "ordinal":0});
+    let reference = || serde_json::json!({"term":"reference", "target":id});
+    let aggregate = |members: Vec<serde_json::Value>| serde_json::json!({"term":"aggregate", "members":members});
+    let binding = |name: &str, value: serde_json::Value| serde_json::json!({"term":"binding", "name":name, "value":value});
+    let integer = |value: u64| serde_json::json!({"term":"literal", "type":id, "value_kind":"integer", "value":value});
+    let operation: CheckedTerm = serde_json::from_value(aggregate(vec![
+        binding("claim", reference()),
+        binding("occurrence", aggregate(vec![
+            binding("role", serde_json::json!({"term":"literal", "type":id, "value_kind":"string", "value":"claim"})),
+            binding("ordinal", integer(2)),
+        ])),
+        binding("result_bound", reference()),
+        binding("invariant", serde_json::json!({"term":"literal", "type":id, "value_kind":"boolean", "value":true})),
+        binding("operation", reference()),
+        binding("model_objects", aggregate(vec![reference()])),
+        binding("populations", aggregate(vec![aggregate(vec![
+            binding("member_type", reference()), binding("ordinal", integer(3)), binding("maximum", integer(8)),
+        ])])),
+    ])).expect("operation contract");
+    let value: CheckedTerm = serde_json::from_value(aggregate(vec![
+        binding("owner", reference()),
+        binding("application", reference()),
+        binding("occurrence", integer(1)),
+        binding("result_bound", reference()),
+        binding("conversion", aggregate(vec![])),
+        binding("path_condition", aggregate(vec![])),
+        binding("extent_roots", aggregate(vec![reference()])),
+        binding("objects", aggregate(vec![reference()])),
+    ]))
+    .expect("value-validity record");
+    let mut visited = 0;
+    let measured = allocation_counter::measure(|| {
+        let record = record_views::operation_record(&operation).expect("operation projection");
+        assert!(record.operation.is_some());
+        visited += record.model_objects.iter().count() + record.populations.iter().count();
+        let record = record_views::value_record(&value).expect("value projection");
+        visited += record.extent_roots.iter().count() + record.objects.iter().count();
+        assert!(path_check::decimal_matches(
+            "18446744073709551615",
+            u64::MAX
+        ));
+        assert!(!path_check::decimal_matches("00", 0));
+        assert!(!path_check::decimal_matches("+1", 1));
+    });
+    assert_eq!(visited, 4);
+    assert_eq!(
+        measured.bytes_total, 0,
+        "validation projections never own copies"
+    );
+}
+
 #[trace("FR-358-AC-12", "FR-358-AC-13")]
 #[test]
 fn requirement_validation_indexes_are_paid_before_the_first_invalid_record() {

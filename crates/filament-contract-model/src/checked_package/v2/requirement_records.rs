@@ -19,7 +19,8 @@ use crate::checked_package::shared::{
 use ix_trace_rs::implements;
 use quire_canonical::{Encode, Error, FixedShape, Sink, Writer};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+
+mod extent_decode;
 
 #[cfg(test)]
 mod extent_decode_tests;
@@ -94,7 +95,7 @@ pub enum DomainKind {
 }
 
 /// The typed identity of one domain contributing to an unbounded request.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum DomainKey {
     /// A type domain rooted at a graph node.
@@ -149,7 +150,7 @@ pub enum RequirementExtent {
 }
 
 /// The JSON representation of a requirement extent.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "classification", deny_unknown_fields)]
 pub(super) enum RequirementExtentWire {
     #[serde(rename = "bounded")]
@@ -549,7 +550,7 @@ fn sort_by_structural_key(
 /// `named_records`. Row indices are distinct, so the order is strict and
 /// total and the record-key step never decides.
 fn named_record_order(
-    named_records: &[(usize, usize, CheckedNodeId)],
+    named_records: &[(usize, usize, impl std::borrow::Borrow<CheckedNodeId>)],
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     meter: &mut WorkMeter,
@@ -559,8 +560,14 @@ fn named_record_order(
     sort_charged(&mut order, meter, |left, right, meter| {
         let (left_row, left, left_owner) = &named_records[left];
         let (right_row, right, right_owner) = &named_records[right];
-        let left_owner_position = index.get(left_owner).copied().unwrap_or(usize::MAX);
-        let right_owner_position = index.get(right_owner).copied().unwrap_or(usize::MAX);
+        let left_owner_position = index
+            .get(left_owner.borrow())
+            .copied()
+            .unwrap_or(usize::MAX);
+        let right_owner_position = index
+            .get(right_owner.borrow())
+            .copied()
+            .unwrap_or(usize::MAX);
         let order = key_order(
             index,
             structural_keys,
@@ -605,6 +612,10 @@ mod order_tests;
 #[cfg(test)]
 mod storage_tests;
 
+mod path_check;
+mod record_views;
+use record_views::reference_ref;
+
 fn refuse(
     index: usize,
     at: Path<'_>,
@@ -633,10 +644,8 @@ pub(super) fn validate(
 ) -> Result<(), ValidationFailure> {
     validate_frames(path_condition_frames, nodes, kinds, index, meter)?;
     let frame_index = path_condition_frame_index(path_condition_frames, index, meter)?;
-    let mut records: Vec<usize> = kinds
-        .iter()
-        .enumerate()
-        .filter_map(|(position, kind)| {
+    let record_positions = || {
+        kinds.iter().enumerate().filter_map(|(position, kind)| {
             matches!(
                 kind,
                 CheckedNodeKind::Claim(
@@ -645,15 +654,17 @@ pub(super) fn validate(
             )
             .then_some(position)
         })
-        .collect();
+    };
+    let mut records = meter.vec(record_positions().count())?;
+    records.extend(record_positions());
     sort_by_structural_key(&mut records, index, structural_keys, meter)?;
-    let operation_records: Vec<usize> = records
-        .iter()
-        .copied()
-        .filter(|&position| {
+    let operation_positions = || {
+        records.iter().copied().filter(|&position| {
             kinds[position] == CheckedNodeKind::Claim(super::ClaimForm::OperationContract)
         })
-        .collect();
+    };
+    let mut operation_records = meter.vec(operation_positions().count())?;
+    operation_records.extend(operation_positions());
     let mut owner_paths: Option<Vec<DerivedPath>> = None;
     let mut used_frames =
         meter.vec(path_condition_frames.map_or(0, <[PathConditionFrameWire]>::len))?;
@@ -734,10 +745,7 @@ pub(super) fn validate(
                 ));
             }
         }
-        let Some(record) = terms
-            .get(position)
-            .and_then(|term| read_record(node.node_id.clone(), term))
-        else {
+        let Some(record) = terms.get(position).and_then(record_views::value_record) else {
             let at = terms.get(position).map_or_else(
                 || node_at.key("body"),
                 |term| record_body_failure_path(term, node_at),
@@ -841,9 +849,7 @@ pub(super) fn validate(
                 meter,
             ));
         }
-        if identity_path_terminal(&node.node_id)
-            != record.path_condition_frame.map(|id| id.0.to_string())
-        {
+        if !identity_path_terminal_matches(&node.node_id, record.path_condition_frame) {
             let at = node_at.key("node_id");
             return Err(stage_storage::refuse(
                 meter,
@@ -881,8 +887,8 @@ pub(super) fn validate(
                     terms.get(narrow_position),
                     Some(CheckedTerm::Application { operation, arguments, .. })
                         if operation.identity() == Some("filament.op.numeric.narrow")
-                            && operation.member_key("declaration") == Some(&record.result_bound)
-                            && arguments.iter().any(|argument| reference(argument).as_ref() == Some(&record.application))
+                            && operation.member_key("declaration") == Some(record.result_bound)
+                            && arguments.iter().any(|argument| reference_ref(argument) == Some(record.application))
                 );
                 wraps_application
                     && nodes[narrow_position].occurrences.iter().any(|occurrence| {
@@ -900,10 +906,7 @@ pub(super) fn validate(
                 ));
             }
         }
-        for (member, ids) in [
-            (6, record.extent_roots.as_slice()),
-            (7, record.objects.as_slice()),
-        ] {
+        for (member, ids) in [(6, record.extent_roots), (7, record.objects)] {
             let mut previous_id: Option<&CheckedNodeId> = None;
             for (entry, id) in ids.iter().enumerate() {
                 let at = node_at
@@ -971,7 +974,7 @@ pub(super) fn validate(
         ));
     }
     let mut previous: Option<RowKey<'_>> = None;
-    let mut named_records: Vec<(usize, usize, CheckedNodeId)> = Vec::new();
+    let mut named_records: Vec<(usize, usize, &CheckedNodeId)> = Vec::new();
     let mut named_operation_records = Vec::new();
     for (row_index, row) in rows.iter().enumerate() {
         let at = root().index(row_index);
@@ -1058,7 +1061,7 @@ pub(super) fn validate(
             }
             let Some(record) = terms
                 .get(record_position)
-                .and_then(|term| read_record(record_id.clone(), term))
+                .and_then(record_views::value_record)
             else {
                 return Err(refuse(
                     row_index,
@@ -1068,7 +1071,7 @@ pub(super) fn validate(
                     meter,
                 ));
             };
-            if record.application != row.claim.node
+            if record.application != &row.claim.node
                 || row.claim.occurrence.role != CheckedOccurrenceRole::Expression
                 || record.occurrence != row.claim.occurrence.ordinal
             {
@@ -1096,7 +1099,10 @@ pub(super) fn validate(
                     }
                 }
             }
-            named_records.push((row_index, record_position, record.owner));
+            meter.push(
+                &mut named_records,
+                (row_index, record_position, record.owner),
+            )?;
         } else if row.kind == CapabilityKind::OperationContract {
             let Some(record_id) = row.record.as_ref() else {
                 return Err(refuse(
@@ -1138,7 +1144,7 @@ pub(super) fn validate(
                     meter,
                 ));
             };
-            if claim != row.claim.node || occurrence != row.claim.occurrence {
+            if claim != &row.claim.node || occurrence != row.claim.occurrence {
                 return Err(refuse(
                     row_index,
                     at.key("record"),
@@ -1147,7 +1153,7 @@ pub(super) fn validate(
                     meter,
                 ));
             }
-            let Some(expected_path) = operation_contract_identity_path(
+            let Some(identity_matches) = path_check::identity_matches(
                 record_position,
                 &terms[record_position],
                 &row.extent,
@@ -1164,7 +1170,7 @@ pub(super) fn validate(
                     meter,
                 ));
             };
-            if nodes[record_position].node_id.path != expected_path {
+            if !identity_matches {
                 return Err(refuse(
                     row_index,
                     at.key("extent"),
@@ -1201,7 +1207,7 @@ pub(super) fn validate(
                     meter,
                 ));
             }
-            named_operation_records.push(record_position);
+            meter.push(&mut named_operation_records, record_position)?;
         } else if row.record.is_some() {
             return Err(refuse(
                 row_index,
@@ -1231,10 +1237,16 @@ pub(super) fn validate(
         }
         previous = Some(key);
     }
-    let mut named_record_positions: Vec<usize> = named_records
-        .iter()
-        .map(|(_, record_position, _)| *record_position)
-        .collect();
+    let mut named_record_positions = meter.vec(
+        named_records
+            .len()
+            .saturating_add(named_operation_records.len()),
+    )?;
+    named_record_positions.extend(
+        named_records
+            .iter()
+            .map(|(_, record_position, _)| *record_position),
+    );
     named_record_positions.extend(named_operation_records.iter().copied());
     named_record_positions.sort_unstable();
     named_record_positions.dedup();
@@ -1269,13 +1281,13 @@ pub(super) fn validate(
         }
     }
     let order = named_record_order(&named_records, index, structural_keys, meter)?;
-    let mut previous_owner: Option<CheckedNodeId> = None;
+    let mut previous_owner: Option<&CheckedNodeId> = None;
     let mut owner_ordinal = 0_u64;
     for at in order {
         let (_, record_position, owner) = &named_records[at];
         let record_position = *record_position;
-        if previous_owner.as_ref() != Some(owner) {
-            previous_owner = Some(owner.clone());
+        if previous_owner != Some(*owner) {
+            previous_owner = Some(*owner);
             owner_ordinal = 0;
         }
         if nodes[record_position].occurrences[0].ordinal != owner_ordinal {
@@ -1364,7 +1376,7 @@ fn validate_frames(
             .because(Cause::InvalidValue),
         ));
     }
-    let mut seen = BTreeSet::new();
+    let mut seen = Vec::new();
     for (frame_index, frame) in frames.iter().enumerate() {
         let at = Path::root().key("path_condition_frames").index(frame_index);
         stage_storage::work(
@@ -1448,12 +1460,13 @@ fn validate_frames(
                 Refusal::new(Code::InvalidPackage, pointer).because(Cause::InvalidValue),
             ));
         }
-        if !seen.insert((
+        let key = (
             frame.parent,
-            frame.guard.node.clone(),
+            guard_position,
             frame.guard.occurrence.ordinal,
             frame.holds,
-        )) {
+        );
+        let Err(insert_at) = seen.binary_search(&key) else {
             return Err(stage_storage::refuse(
                 meter,
                 &Site::new(
@@ -1464,7 +1477,17 @@ fn validate_frames(
                 ),
                 Refusal::new(Code::InvalidPackage, at).because(Cause::ConflictingDefinition),
             ));
+        };
+        if seen.is_empty() {
+            let seen_site = Site::new(
+                PackageReadStage::Graph,
+                frame_index,
+                "path_condition_frames",
+                at,
+            );
+            seen = stage_storage::vec(meter, &seen_site, frames.len())?;
         }
+        seen.insert(insert_at, key);
     }
     Ok(())
 }
@@ -1535,7 +1558,7 @@ fn validate_operation_contract_node(
             meter,
         ));
     }
-    let Some(record) = read_operation_contract_record(node.node_id.clone(), term) else {
+    let Some(record) = record_views::operation_record(term) else {
         return Err(refuse(
             position,
             node_at.key("body"),
@@ -1544,7 +1567,7 @@ fn validate_operation_contract_node(
             meter,
         ));
     };
-    let Some(path_prefix) = operation_contract_identity_prefix(
+    let Some(path_prefix) = path_check::prefix(
         position,
         term,
         &record,
@@ -1552,6 +1575,7 @@ fn validate_operation_contract_node(
         operand_rows,
         index,
         evidence,
+        &node.node_id.path,
     ) else {
         return Err(refuse(
             position,
@@ -1561,9 +1585,9 @@ fn validate_operation_contract_node(
             meter,
         ));
     };
-    if node.node_id.path.get(..path_prefix.len()) != Some(path_prefix.as_slice())
+    if !path_prefix.matches
         || !matches!(
-            node.node_id.path.get(path_prefix.len()),
+            node.node_id.path.get(path_prefix.position),
             Some(CheckedNodePathSegment::Name(segment)) if segment.as_ref() == "extent"
         )
     {
@@ -1700,7 +1724,7 @@ fn validate_operation_contract_node(
                     evidence,
                 )
             });
-        let key = (&population.member_type, population.ordinal);
+        let key = (population.member_type, population.ordinal);
         if !valid || previous_population.is_some_and(|previous| previous >= key) {
             return Err(refuse(
                 position,
@@ -1741,158 +1765,6 @@ fn operation_contract_binding_shape(term: &CheckedTerm) -> bool {
         })
 }
 
-fn operation_contract_identity_prefix(
-    holder: usize,
-    term: &CheckedTerm,
-    record: &OperationContractRecord,
-    nodes: &[RawSemanticNodeV2],
-    operand_rows: &[Vec<CheckedOperandEntry>],
-    index: &GraphIndex<'_>,
-    evidence: &super::CheckedPackageEvidence,
-) -> Option<Vec<CheckedNodePathSegment>> {
-    let row = operand_rows.get(holder)?;
-    let mut path = vec![path_name("claim"), path_name("operation_contract")];
-    path.push(path_operand(
-        operand_slot_for_term(binding(term, 0)?, row, nodes, index, evidence)?,
-        row,
-    )?);
-    let (_, occurrence) = read_operation_contract_join(term)?;
-    path.push(path_name(occurrence_role_wire(&occurrence.role)));
-    path.push(path_number(occurrence.ordinal));
-    path.push(path_name("bound"));
-    path.push(path_operand(
-        operand_slot_for_term(binding(term, 2)?, row, nodes, index, evidence)?,
-        row,
-    )?);
-    path.push(path_name("invariant"));
-    path.push(path_name(if record.invariant { "true" } else { "false" }));
-    path.push(path_name("operation"));
-    if record.operation.is_some() {
-        path.push(path_operand(
-            operand_slot_for_term(binding(term, 4)?, row, nodes, index, evidence)?,
-            row,
-        )?);
-    } else {
-        path.push(path_name("none"));
-    }
-    path.push(path_name("objects"));
-    path.push(path_number(u64::try_from(record.model_objects.len()).ok()?));
-    let CheckedTerm::Aggregate {
-        members: object_terms,
-        ..
-    } = binding(term, 5)?
-    else {
-        return None;
-    };
-    if object_terms.len() != record.model_objects.len() {
-        return None;
-    }
-    for object in object_terms {
-        path.push(path_operand(
-            operand_slot_for_term(object, row, nodes, index, evidence)?,
-            row,
-        )?);
-    }
-    path.push(path_name("populations"));
-    path.push(path_number(u64::try_from(record.populations.len()).ok()?));
-    let CheckedTerm::Aggregate {
-        members: population_terms,
-        ..
-    } = binding(term, 6)?
-    else {
-        return None;
-    };
-    if population_terms.len() != record.populations.len() {
-        return None;
-    }
-    for (population_term, population) in population_terms.iter().zip(&record.populations) {
-        let CheckedTerm::Aggregate { members, .. } = population_term else {
-            return None;
-        };
-        path.push(path_name("population"));
-        path.push(path_operand(
-            operand_slot_for_term(
-                named_value(members.first()?, "member_type")?,
-                row,
-                nodes,
-                index,
-                evidence,
-            )?,
-            row,
-        )?);
-        path.push(path_number(population.ordinal));
-        path.push(match population.maximum {
-            Some(maximum) => path_number(maximum),
-            None => path_name("none"),
-        });
-    }
-    Some(path)
-}
-
-fn operation_contract_identity_path(
-    holder: usize,
-    term: &CheckedTerm,
-    extent: &RequirementExtentWire,
-    nodes: &[RawSemanticNodeV2],
-    operand_rows: &[Vec<CheckedOperandEntry>],
-    index: &GraphIndex<'_>,
-    evidence: &super::CheckedPackageEvidence,
-) -> Option<Vec<CheckedNodePathSegment>> {
-    let record = read_operation_contract_record(nodes.get(holder)?.node_id.clone(), term)?;
-    let mut path = operation_contract_identity_prefix(
-        holder,
-        term,
-        &record,
-        nodes,
-        operand_rows,
-        index,
-        evidence,
-    )?;
-    path.push(path_name("extent"));
-    match extent {
-        RequirementExtentWire::Bounded => path.push(path_name("bounded")),
-        RequirementExtentWire::Unbounded { domains } => {
-            path.push(path_name("unbounded"));
-            path.push(path_number(u64::try_from(domains.len()).ok()?));
-            let row = operand_rows.get(holder)?;
-            for entry in domains {
-                match &entry.domain {
-                    DomainKey::Node {
-                        node,
-                        path: indices,
-                    } => {
-                        path.push(path_name("node"));
-                        path.push(path_operand(
-                            operand_slot_for_id(node, row, nodes, index, evidence)?,
-                            row,
-                        )?);
-                        path.push(path_number(u64::try_from(indices.len()).ok()?));
-                        path.extend(
-                            indices
-                                .iter()
-                                .copied()
-                                .map(|value| path_number(u64::from(value))),
-                        );
-                    }
-                    DomainKey::Population {
-                        member_type,
-                        ordinal,
-                    } => {
-                        path.push(path_name("population"));
-                        path.push(path_operand(
-                            operand_slot_for_id(member_type, row, nodes, index, evidence)?,
-                            row,
-                        )?);
-                        path.push(path_number(u64::from(*ordinal)));
-                    }
-                }
-                path.push(path_name(domain_kind_wire(entry.kind)));
-            }
-        }
-    }
-    Some(path)
-}
-
 fn operand_slot_for_term(
     term: &CheckedTerm,
     row: &[CheckedOperandEntry],
@@ -1921,7 +1793,7 @@ fn operand_slot_for_term(
                 .and_then(|slot| u64::try_from(slot).ok())
         }
         _ => {
-            let target = reference(term)?;
+            let target = reference_ref(term)?;
             operand_slot_for_id(&target, row, nodes, index, evidence)
         }
     }
@@ -1955,28 +1827,10 @@ fn operand_slot_for_id(
     None
 }
 
-fn path_name(value: impl Into<Box<str>>) -> CheckedNodePathSegment {
-    CheckedNodePathSegment::Name(std::sync::Arc::from(value.into()))
-}
-
-fn path_operand(slot: u64, row: &[CheckedOperandEntry]) -> Option<CheckedNodePathSegment> {
-    match row.get(usize::try_from(slot).ok()?)? {
-        CheckedOperandEntry::Node(position) => Some(CheckedNodePathSegment::Index(*position)),
-        CheckedOperandEntry::Dependency(operand) => Some(CheckedNodePathSegment::Dependency {
-            package: operand.package.clone(),
-            node: operand.node,
-        }),
-    }
-}
-
-fn path_number(value: u64) -> CheckedNodePathSegment {
-    path_name(value.to_string().into_boxed_str())
-}
-
 fn read_operation_contract_join(
     term: &CheckedTerm,
-) -> Option<(CheckedNodeId, super::CheckedOccurrence)> {
-    let claim = reference(binding(term, 0)?)?;
+) -> Option<(&CheckedNodeId, super::CheckedOccurrence)> {
+    let claim = reference_ref(binding(term, 0)?)?;
     let CheckedTerm::Aggregate { members, .. } = binding(term, 1)? else {
         return None;
     };
@@ -2362,7 +2216,7 @@ fn walk_owner_expression<'a>(
                     let identity = operation.identity();
                     if derive && identity == Some("filament.op.control.if") && arguments.len() == 3
                     {
-                        let guard = reference(&arguments[0]);
+                        let guard = reference_ref(&arguments[0]);
                         let Some((guard, occurrence)) = guard.and_then(|guard| {
                             let position = index.get(&guard)?;
                             let ordinal = nodes[*position]
@@ -2439,7 +2293,7 @@ fn walk_owner_expression<'a>(
                         && arguments.len() == 2
                     {
                         let holds = identity != Some("filament.op.boolean.or");
-                        let guard = reference(&arguments[0]);
+                        let guard = reference_ref(&arguments[0]);
                         let right_frame = guard.and_then(|guard| {
                             let position = index.get(&guard)?;
                             let occurrence = nodes[*position]
@@ -2654,7 +2508,7 @@ fn record_body_failure_path<'a>(term: &CheckedTerm, node_at: Path<'a>) -> Path<'
         if let Some(CheckedTerm::Aggregate { members, .. }) = binding(term, member) {
             if let Some(entry_index) = members
                 .iter()
-                .position(|entry| reference(member_value(entry).unwrap_or(entry)).is_none())
+                .position(|entry| reference_ref(member_value(entry).unwrap_or(entry)).is_none())
             {
                 return member_path(member)
                     .key("value")
@@ -2996,34 +2850,17 @@ fn record_terminal_frame(term: &CheckedTerm) -> Option<PathConditionFrameId> {
 }
 
 fn read_record(node: CheckedNodeId, term: &CheckedTerm) -> Option<ValueValidityRecord> {
-    let owner = reference(binding(term, 0)?)?;
-    let application = reference(binding(term, 1)?)?;
-    let occurrence = integer(binding(term, 2)?)?;
-    let result_bound = reference(binding(term, 3)?)?;
-    let conversion_term = binding(term, 4)?;
-    let conversion = match conversion_term {
-        CheckedTerm::Aggregate { members, .. } if members.is_empty() => None,
-        CheckedTerm::Aggregate { members, .. } if members.len() == 2 => Some((
-            reference(named_value(&members[0], "narrow")?)?,
-            integer(named_value(&members[1], "occurrence")?)?,
-        )),
-        _ => return None,
-    };
-    let path_condition_frame = match path_condition_members(term)? {
-        [] => None,
-        [_] => Some(record_terminal_frame(term)?),
-        _ => return None,
-    };
+    let record = record_views::value_record(term)?;
     Some(ValueValidityRecord {
         node,
-        owner,
-        application,
-        occurrence,
-        result_bound,
-        conversion,
-        path_condition_frame,
-        extent_roots: references(binding(term, 6)?)?,
-        objects: references(binding(term, 7)?)?,
+        owner: record.owner.clone(),
+        application: record.application.clone(),
+        occurrence: record.occurrence,
+        result_bound: record.result_bound.clone(),
+        conversion: record.conversion.map(|(id, ordinal)| (id.clone(), ordinal)),
+        path_condition_frame: record.path_condition_frame,
+        extent_roots: record.extent_roots.iter().cloned().collect(),
+        objects: record.objects.iter().cloned().collect(),
     })
 }
 
@@ -3031,68 +2868,49 @@ fn read_operation_contract_record(
     node: CheckedNodeId,
     term: &CheckedTerm,
 ) -> Option<OperationContractRecord> {
-    let result_bound = reference(binding(term, 2)?)?;
-    let invariant = boolean(binding(term, 3)?)?;
-    let operation = match binding(term, 4)? {
-        CheckedTerm::Aggregate { members, .. } if members.is_empty() => None,
-        term => Some(reference(term)?),
-    };
-    let model_objects = references(binding(term, 5)?)?;
-    let CheckedTerm::Aggregate {
-        members: population_terms,
-        ..
-    } = binding(term, 6)?
-    else {
-        return None;
-    };
-    let mut populations = Vec::with_capacity(population_terms.len());
-    for population_term in population_terms {
-        let CheckedTerm::Aggregate { members, .. } = population_term else {
-            return None;
-        };
-        const POPULATION_NAMES: [&str; 3] = ["member_type", "ordinal", "maximum"];
-        if members.len() != POPULATION_NAMES.len()
-            || !members.iter().zip(POPULATION_NAMES).all(|(member, expected)| {
-                matches!(member, CheckedTerm::Binding { name, .. }
-                    if matches!(name.kind(), super::CheckedBindingNameKind::Other(actual) if actual == expected))
-            })
-        {
-            return None;
-        }
-        let member_type = reference(named_value(members.first()?, "member_type")?)?;
-        let ordinal = integer(named_value(members.get(1)?, "ordinal")?)?;
-        let maximum = match named_value(members.get(2)?, "maximum")? {
-            CheckedTerm::Aggregate { members, .. } if members.is_empty() => None,
-            term => Some(integer(term)?),
-        };
-        populations.push(OperationPopulation {
-            member_type,
-            ordinal,
-            maximum,
-        });
-    }
+    let record = record_views::operation_record(term)?;
     Some(OperationContractRecord {
         node,
-        result_bound,
-        invariant,
-        operation,
-        model_objects,
-        populations,
+        result_bound: record.result_bound.clone(),
+        invariant: record.invariant,
+        operation: record.operation.cloned(),
+        model_objects: record.model_objects.iter().cloned().collect(),
+        populations: record
+            .populations
+            .iter()
+            .map(|population| OperationPopulation {
+                member_type: population.member_type.clone(),
+                ordinal: population.ordinal,
+                maximum: population.maximum,
+            })
+            .collect(),
     })
 }
 
-fn identity_path_terminal(node: &CheckedNodeId) -> Option<String> {
+fn identity_path_terminal_matches(
+    node: &CheckedNodeId,
+    frame: Option<PathConditionFrameId>,
+) -> bool {
     let mut path = node.path.iter();
-    while let Some(segment) = path.next() {
-        if matches!(segment, super::CheckedNodePathSegment::Name(name) if name.as_ref() == "path_condition")
+    let terminal = loop {
+        let Some(segment) = path.next() else {
+            break None;
+        };
+        if matches!(segment, CheckedNodePathSegment::Name(name) if name.as_ref() == "path_condition")
         {
-            return match path.next()? {
-                super::CheckedNodePathSegment::Name(value) => Some(value.to_string()),
+            break match path.next() {
+                Some(CheckedNodePathSegment::Name(value)) => Some(value.as_ref()),
                 _ => None,
             };
         }
+    };
+    match (terminal, frame) {
+        (None, None) => true,
+        (Some(text), Some(frame)) => {
+            u64::try_from(frame.0).is_ok_and(|ordinal| path_check::decimal_matches(text, ordinal))
+        }
+        _ => false,
     }
-    None
 }
 
 fn binding(term: &CheckedTerm, index: usize) -> Option<&CheckedTerm> {
@@ -3117,6 +2935,7 @@ fn named_value<'a>(term: &'a CheckedTerm, expected: &str) -> Option<&'a CheckedT
         .then_some(value)
 }
 
+#[cfg(test)]
 fn reference(term: &CheckedTerm) -> Option<CheckedNodeId> {
     match term {
         CheckedTerm::Reference { target } => Some(target.clone()),
@@ -3179,19 +2998,12 @@ fn boolean(term: &CheckedTerm) -> Option<bool> {
     }
 }
 
-fn references(term: &CheckedTerm) -> Option<Vec<CheckedNodeId>> {
-    let CheckedTerm::Aggregate { members, .. } = term else {
-        return None;
-    };
-    members.iter().map(reference).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        CapabilityKind, DomainKey, DomainKind, PathConditionFrame, PathConditionFrameId,
-        PathConditionView, RequirementExtent, RequirementExtentWire, RequirementItemRow,
-        RequirementItemWireRow, ValueValidityRecord, first_unnamed_position,
+        first_unnamed_position, CapabilityKind, DomainKey, DomainKind, PathConditionFrame,
+        PathConditionFrameId, PathConditionView, RequirementExtent, RequirementExtentWire,
+        RequirementItemRow, RequirementItemWireRow, ValueValidityRecord,
     };
     use crate::checked_package::shared::{
         CheckedNodeId, CheckedNodePathSegment, CheckedOperandEntry,
@@ -3427,7 +3239,7 @@ mod tests {
     #[test]
     fn recursive_owner_body_walk_terminates_within_a_small_budget() {
         use super::super::stage_storage::{Path, Site};
-        use super::{OwnerWalkTask, walk_owner_expression};
+        use super::{walk_owner_expression, OwnerWalkTask};
         use crate::checked_package::shared::{CheckedOccurrence, CheckedOccurrenceRole};
         use crate::checked_package::v2::{
             CheckedJson, GraphIndex, NativeJoinBudget, PackageReadStage, RawSemanticNodeV2,
@@ -3532,7 +3344,7 @@ mod tests {
     #[test]
     fn shared_node_without_a_cycle_is_walked_in_full_each_time() {
         use super::super::stage_storage::{Path, Site};
-        use super::{OwnerWalkTask, walk_owner_expression};
+        use super::{walk_owner_expression, OwnerWalkTask};
         use crate::checked_package::shared::{CheckedOccurrence, CheckedOccurrenceRole};
         use crate::checked_package::v2::{
             CheckedJson, GraphIndex, NativeJoinBudget, PackageReadStage, RawSemanticNodeV2,
