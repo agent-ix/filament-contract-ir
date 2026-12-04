@@ -3,12 +3,12 @@
 
 //! Reached model and unit facts for the selected monitor graph walk.
 
-use super::CheckedMonitorPlanRef;
 use super::selected_closure_walk::RuntimeWalkError;
+use super::CheckedMonitorPlanRef;
 use crate::checked_package::v2::model_enum_witness::RuntimeEnumError;
 use crate::checked_package::v2::model_members::{DeclarationForm, MemberType};
 use crate::checked_package::v2::native_join_budget::{
-    NativeReadDenied, read_charge, read_node_storage, read_node_work,
+    read_charge, read_node_storage, read_node_work, NativeReadDenied,
 };
 use crate::checked_package::v2::native_join_storage as storage;
 use crate::checked_package::v2::{
@@ -1610,19 +1610,15 @@ mod tests {
             assert_eq!(closure.tick_unit_dimension(), &dimension, "model={model}");
             let types = closure.model_types();
             if model {
-                assert!(
-                    types
-                        .model_units()
-                        .iter()
-                        .any(|unit| unit.structural_node == tick)
-                );
+                assert!(types
+                    .model_units()
+                    .iter()
+                    .any(|unit| unit.structural_node == tick));
             } else {
-                assert!(
-                    types
-                        .units()
-                        .iter()
-                        .any(|unit| unit.structural_node == tick)
-                );
+                assert!(types
+                    .units()
+                    .iter()
+                    .any(|unit| unit.structural_node == tick));
             }
             assert!(
                 types
@@ -1681,11 +1677,9 @@ mod tests {
                 (spent.work, spent.storage - 1),
             ] {
                 let rows = parts.view(&authority);
-                assert!(
-                    plan_for(&package)
-                        .project_selected_type_closure(rows, &mut NativeJoinBudget::new(w, s))
-                        .is_err()
-                );
+                assert!(plan_for(&package)
+                    .project_selected_type_closure(rows, &mut NativeJoinBudget::new(w, s))
+                    .is_err());
             }
         }
     }
@@ -1753,14 +1747,14 @@ mod tests {
         );
         assert_eq!(
             layout.occurrence(),
-            quire_canonical::to_vec(
+            filament_canonical::to_vec(
                 package
                     .source_map()
                     .iter()
                     .find(|entry| entry.node_id == *plan.clause()
                         && entry.role == crate::CheckedOccurrenceRole::Claim)
                     .unwrap(),
-                quire_canonical::Limits::new(u64::MAX)
+                filament_canonical::Limits::new(u64::MAX)
             )
             .unwrap()
         );
@@ -1868,7 +1862,8 @@ mod tests {
         };
         assert_eq!(
             text.as_bytes(),
-            quire_canonical::to_vec(&checked, quire_canonical::Limits::new(u64::MAX)).unwrap()
+            filament_canonical::to_vec(&checked, filament_canonical::Limits::new(u64::MAX))
+                .unwrap()
         );
     }
 
@@ -1967,13 +1962,12 @@ mod tests {
             (spent.work - 1, spent.storage),
             (spent.work, spent.storage - 1),
         ] {
-            assert!(
-                plan.project_selected_type_closure(
+            assert!(plan
+                .project_selected_type_closure(
                     parts.view(&authority),
                     &mut NativeJoinBudget::new(work, storage)
                 )
-                .is_err()
-            );
+                .is_err());
         }
     }
 
@@ -2101,14 +2095,12 @@ mod tests {
             (spent.work - 1, spent.storage),
             (spent.work, spent.storage - 1),
         ] {
-            assert!(
-                super::super::layout_context::declared_name(
-                    &package,
-                    timed_root,
-                    &mut NativeJoinBudget::new(work, storage)
-                )
-                .is_err()
-            );
+            assert!(super::super::layout_context::declared_name(
+                &package,
+                timed_root,
+                &mut NativeJoinBudget::new(work, storage)
+            )
+            .is_err());
         }
     }
 
@@ -2576,10 +2568,8 @@ mod tests {
                     Some(CheckedNodeKind::CompositeType(super::super::CompositeTypeForm::Map)),
                     None,
                 ) => {
-                    let [
-                        CheckedTerm::Binding { value: key, .. },
-                        CheckedTerm::Binding { value, .. },
-                    ] = members.as_slice()
+                    let [CheckedTerm::Binding { value: key, .. }, CheckedTerm::Binding { value, .. }] =
+                        members.as_slice()
                     else {
                         panic!("map operands");
                     };
@@ -3805,12 +3795,10 @@ mod tests {
         fixture_support::rebuild_complete_source_map(&mut emitted);
         fixture_support::refresh_identity(&mut emitted);
         let extra = admit_wire(&emitted, &document);
-        assert!(
-            extra
-                .models
-                .selected_declaration_entry(&selected_node(&extra, original))
-                .is_some()
-        );
+        assert!(extra
+            .models
+            .selected_declaration_entry(&selected_node(&extra, original))
+            .is_some());
         let (declarations, fields, units) = producer_rows(&baseline);
         let read = |package: &CheckedPackageV2, budget: &mut NativeJoinBudget| {
             package
@@ -4132,12 +4120,10 @@ mod tests {
             let closure = plan
                 .project_selected_type_closure(rows.view(), &mut budget)
                 .expect("unreached malformed map does not refuse");
-            assert!(
-                !closure
-                    .identities()
-                    .source_collection_rows()
-                    .any(|row| row.structural_node == rows.collections[0].structural_node)
-            );
+            assert!(!closure
+                .identities()
+                .source_collection_rows()
+                .any(|row| row.structural_node == rows.collections[0].structural_node));
             let mut rows = Rows::new(&package);
             let key = rows.reached_map().key_node.clone();
             let unary = rows

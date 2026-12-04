@@ -4,9 +4,9 @@ title: "Bind conformance results to declared verification targets"
 type: Plan
 status: active
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/issues/44
+  - target: ix://agent-ix/filament-contract-ir/issues/44
     type: references
-  - target: ix://agent-ix/quire-contract-ir/TASK-016
+  - target: ix://agent-ix/filament-contract-ir/TASK-016
     type: contains
 ---
 

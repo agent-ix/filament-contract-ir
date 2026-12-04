@@ -22,7 +22,7 @@ impl Scratch {
     fn new() -> Self {
         let serial = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
-            "quire-default-mapping-{}-{serial}",
+            "filament-default-mapping-{}-{serial}",
             std::process::id()
         ));
         fs::create_dir(&root).expect("unique consumer directory");

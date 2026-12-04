@@ -11,7 +11,7 @@ use std::{
     },
 };
 
-use quire_canonical::{Encode, Error as CanonicalError, FixedShape, Limits, Sink, Writer};
+use filament_canonical::{Encode, Error as CanonicalError, FixedShape, Limits, Sink, Writer};
 use serde::{Serialize, Serializer};
 
 use crate::{
@@ -23,7 +23,7 @@ use crate::{
 pub const OUTPUT_MAPPING_REVISION: &str = "1-draft.1";
 
 /// Serialize a `u64` as its decimal string, so a value past 2^53 reaches
-/// `quire-canonical` as a string rather than an integer it would refuse.
+/// `filament-canonical` as a string rather than an integer it would refuse.
 fn serialize_decimal<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.collect_str(value)
 }
@@ -1824,7 +1824,7 @@ pub fn assemble_output_package(
         records: &records,
         limits: request.limits(),
     };
-    package_material_bytes(&material, request.limits(), quire_canonical::to_vec)?;
+    package_material_bytes(&material, request.limits(), filament_canonical::to_vec)?;
     control.check_cancelled("package.complete")?;
 
     Ok(GeneratedOutputPackage {
@@ -2121,7 +2121,7 @@ impl AdmittedMappingRequest {
             },
         };
         let canonical =
-            request_material_bytes(&request_material, &limits, quire_canonical::to_vec)?;
+            request_material_bytes(&request_material, &limits, filament_canonical::to_vec)?;
         let request_bytes = u64::try_from(canonical.len()).map_err(|_| {
             MappingRequestError::new(
                 MappingRequestErrorCode::ArithmeticOverflow,
@@ -2458,7 +2458,7 @@ fn build_mapping_record(
         observation_adequacy: candidate.observation_adequacy.as_ref(),
         protocol_adequacy: candidate.protocol_adequacy.as_ref(),
     };
-    record_material_bytes(&material, request.limits(), quire_canonical::to_vec)?;
+    record_material_bytes(&material, request.limits(), filament_canonical::to_vec)?;
     Ok(OutputMappingRecord {
         source,
         source_state: candidate.source_state,
@@ -2505,13 +2505,13 @@ struct RequestResourceShape {
 }
 
 /// The request material step: the canonical bytes of the request material
-/// under `limits.maximum_request_bytes`. The steps take `quire_canonical::to_vec`
+/// under `limits.maximum_request_bytes`. The steps take `filament_canonical::to_vec`
 /// as `encode` so a test can observe the ceiling it is handed; production
 /// passes that function itself.
 fn request_material_bytes<'m>(
     material: &RequestMaterial<'m>,
     limits: &MappingLimits,
-    encode: impl FnOnce(&RequestMaterial<'m>, Limits) -> Result<Vec<u8>, quire_canonical::Error>,
+    encode: impl FnOnce(&RequestMaterial<'m>, Limits) -> Result<Vec<u8>, filament_canonical::Error>,
 ) -> Result<Vec<u8>, MappingRequestError> {
     material_bytes(material, limits, "request", encode)
 }
@@ -2523,7 +2523,7 @@ fn package_material_bytes<'m>(
     encode: impl FnOnce(
         &GeneratedOutputPackageMaterial<'m>,
         Limits,
-    ) -> Result<Vec<u8>, quire_canonical::Error>,
+    ) -> Result<Vec<u8>, filament_canonical::Error>,
 ) -> Result<Vec<u8>, MappingRequestError> {
     material_bytes(material, limits, "package", encode)
 }
@@ -2532,7 +2532,10 @@ fn package_material_bytes<'m>(
 fn record_material_bytes<'m>(
     material: &MappingRecordMaterial<'m>,
     limits: &MappingLimits,
-    encode: impl FnOnce(&MappingRecordMaterial<'m>, Limits) -> Result<Vec<u8>, quire_canonical::Error>,
+    encode: impl FnOnce(
+        &MappingRecordMaterial<'m>,
+        Limits,
+    ) -> Result<Vec<u8>, filament_canonical::Error>,
 ) -> Result<Vec<u8>, MappingRequestError> {
     material_bytes(material, limits, "record", encode)
 }
@@ -2543,7 +2546,7 @@ fn material_bytes<T>(
     material: &T,
     limits: &MappingLimits,
     path: &'static str,
-    encode: impl FnOnce(&T, Limits) -> Result<Vec<u8>, quire_canonical::Error>,
+    encode: impl FnOnce(&T, Limits) -> Result<Vec<u8>, filament_canonical::Error>,
 ) -> Result<Vec<u8>, MappingRequestError> {
     encode(material, Limits::new(limits.maximum_request_bytes))
         .map_err(|error| material_refusal(&error, path))
@@ -2553,10 +2556,10 @@ fn material_bytes<T>(
 /// canonical byte limit is `request_limit_exceeded`; every other encoder
 /// error, including the fixed object-buffer bound and an integer past 2^53,
 /// is a failed canonicalization step, `allocation_failed` (STD-003).
-fn material_refusal(error: &quire_canonical::Error, path: &'static str) -> MappingRequestError {
+fn material_refusal(error: &filament_canonical::Error, path: &'static str) -> MappingRequestError {
     match error {
-        quire_canonical::Error::Limit(exceeded)
-            if exceeded.kind == quire_canonical::LimitKind::CanonicalBytes =>
+        filament_canonical::Error::Limit(exceeded)
+            if exceeded.kind == filament_canonical::LimitKind::CanonicalBytes =>
         {
             MappingRequestError::new(
                 MappingRequestErrorCode::RequestLimitExceeded,
@@ -2723,7 +2726,7 @@ mod tests {
         ceiling: u64,
     ) -> Result<Vec<u8>, super::MappingRequestError> {
         request_bytes_with(maximum_emitted_bytes, ceiling, |material, limits| {
-            quire_canonical::to_vec(material, limits)
+            filament_canonical::to_vec(material, limits)
         })
     }
 
@@ -2732,8 +2735,8 @@ mod tests {
         ceiling: u64,
         encode: impl FnOnce(
             &RequestMaterial<'_>,
-            quire_canonical::Limits,
-        ) -> Result<Vec<u8>, quire_canonical::Error>,
+            filament_canonical::Limits,
+        ) -> Result<Vec<u8>, filament_canonical::Error>,
     ) -> Result<Vec<u8>, super::MappingRequestError> {
         let native = NativeSourceSelection::new("filament.native/v1", "rev-native")
             .expect("native selection");
@@ -2847,7 +2850,7 @@ mod tests {
 
     fn record_bytes(byte_offset: u64, ceiling: u64) -> Result<Vec<u8>, super::MappingRequestError> {
         record_bytes_with(byte_offset, ceiling, |material, limits| {
-            quire_canonical::to_vec(material, limits)
+            filament_canonical::to_vec(material, limits)
         })
     }
 
@@ -2856,8 +2859,8 @@ mod tests {
         ceiling: u64,
         encode: impl FnOnce(
             &MappingRecordMaterial<'_>,
-            quire_canonical::Limits,
-        ) -> Result<Vec<u8>, quire_canonical::Error>,
+            filament_canonical::Limits,
+        ) -> Result<Vec<u8>, filament_canonical::Error>,
     ) -> Result<Vec<u8>, super::MappingRequestError> {
         let dependencies = [MappingDependencyRef::new(
             MappingDependencyKind::Semantic,
@@ -2980,7 +2983,7 @@ mod tests {
     #[trace("TC-043", "FR-034-AC-6")]
     #[test]
     fn tc_043_only_the_canonical_byte_limit_is_the_request_limit_refusal() {
-        use quire_canonical::{Error, LimitExceeded, LimitKind};
+        use filament_canonical::{Error, LimitExceeded, LimitKind};
         let limit = |kind| {
             Error::Limit(LimitExceeded {
                 kind,
@@ -3024,7 +3027,7 @@ mod tests {
             let seen = Cell::new(None);
             request_bytes_with(1, ceiling, |material, limits| {
                 seen.set(Some(limits.max_bytes()));
-                quire_canonical::to_vec(material, limits)
+                filament_canonical::to_vec(material, limits)
             })
             .expect("request encodes under its limit");
             assert_eq!(seen.get(), Some(ceiling), "request step");
@@ -3032,7 +3035,7 @@ mod tests {
             let seen = Cell::new(None);
             record_bytes_with(40, ceiling, |material, limits| {
                 seen.set(Some(limits.max_bytes()));
-                quire_canonical::to_vec(material, limits)
+                filament_canonical::to_vec(material, limits)
             })
             .expect("record encodes under its limit");
             assert_eq!(seen.get(), Some(ceiling), "record step");
@@ -3040,7 +3043,7 @@ mod tests {
             let seen = Cell::new(None);
             package_bytes_with(ceiling, |material, limits| {
                 seen.set(Some(limits.max_bytes()));
-                quire_canonical::to_vec(material, limits)
+                filament_canonical::to_vec(material, limits)
             })
             .expect("package encodes under its limit");
             assert_eq!(seen.get(), Some(ceiling), "package step");
@@ -3049,7 +3052,7 @@ mod tests {
 
     fn package_bytes(ceiling: u64) -> Result<Vec<u8>, super::MappingRequestError> {
         package_bytes_with(ceiling, |material, limits| {
-            quire_canonical::to_vec(material, limits)
+            filament_canonical::to_vec(material, limits)
         })
     }
 
@@ -3057,8 +3060,8 @@ mod tests {
         ceiling: u64,
         encode: impl FnOnce(
             &GeneratedOutputPackageMaterial<'_>,
-            quire_canonical::Limits,
-        ) -> Result<Vec<u8>, quire_canonical::Error>,
+            filament_canonical::Limits,
+        ) -> Result<Vec<u8>, filament_canonical::Error>,
     ) -> Result<Vec<u8>, super::MappingRequestError> {
         let generator = OutputGeneratorIdentity::new("agent-ix/filament-contract-ir")
             .expect("generator identity");

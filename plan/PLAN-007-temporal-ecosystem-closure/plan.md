@@ -4,9 +4,9 @@ title: "Close the temporal ecosystem and export its bounded model"
 type: Plan
 status: complete
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/FR-027
+  - target: ix://agent-ix/filament-contract-ir/FR-027
     type: references
-  - target: ix://agent-ix/quire-contract-ir/issues/74
+  - target: ix://agent-ix/filament-contract-ir/issues/74
     type: references
   - target: ix://agent-ix/tl-syntax/Task-011
     type: references

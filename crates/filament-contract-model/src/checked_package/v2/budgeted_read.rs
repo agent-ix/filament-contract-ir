@@ -17,8 +17,8 @@ use crate::checked_package::shared::{
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageRefusalCode, JsonPointer,
 };
+use filament_canonical::{Document, ReadError, Reservation, ReservationDenied};
 use ix_trace_rs::{implements, trace};
-use quire_canonical::{Document, ReadError, Reservation, ReservationDenied};
 
 /// Inputs to the test-only strict read against a pre-read catalog result.
 #[cfg(test)]
@@ -662,8 +662,8 @@ struct ComparingSink<'a> {
     agrees: bool,
 }
 
-impl quire_canonical::Sink for ComparingSink<'_> {
-    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), quire_canonical::Error> {
+impl filament_canonical::Sink for ComparingSink<'_> {
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), filament_canonical::Error> {
         let end = self.at.checked_add(bytes.len());
         if end.and_then(|end| self.original.get(self.at..end)) != Some(bytes) {
             self.agrees = false;
@@ -682,11 +682,11 @@ struct PackageDocument<'d> {
     found: &'d std::cell::Cell<Option<NoncanonicalValue>>,
 }
 
-impl quire_canonical::Encode for PackageDocument<'_> {
-    fn encode_into<S: quire_canonical::Sink + ?Sized>(
+impl filament_canonical::Encode for PackageDocument<'_> {
+    fn encode_into<S: filament_canonical::Sink + ?Sized>(
         &self,
-        writer: &mut quire_canonical::Writer<'_, S>,
-    ) -> Result<(), quire_canonical::Error> {
+        writer: &mut filament_canonical::Writer<'_, S>,
+    ) -> Result<(), filament_canonical::Error> {
         let mut found = None;
         let encoded =
             super::checked_json::encode_node_noting(self.document.root(), writer, &mut found);
@@ -715,11 +715,11 @@ enum CanonicalVerdict {
 /// received exactly the input. A resource failure of the encoder is never a
 /// statement about the package's bytes.
 fn canonical_verdict(
-    encoded: Result<u64, quire_canonical::Error>,
+    encoded: Result<u64, filament_canonical::Error>,
     found: Option<NoncanonicalValue>,
     sink_matched: bool,
 ) -> CanonicalVerdict {
-    use quire_canonical::{Error, LimitKind};
+    use filament_canonical::{Error, LimitKind};
     match encoded {
         Ok(_) if sink_matched => CanonicalVerdict::Canonical,
         // A byte differs, or the canonical text is shorter or longer.
@@ -731,7 +731,7 @@ fn canonical_verdict(
         Err(Error::Limit(limit)) if limit.kind == LimitKind::CanonicalBytes => {
             CanonicalVerdict::Noncanonical
         }
-        // FR-038: a document `quire-canonical` refuses to encode refuses
+        // FR-038: a document `filament-canonical` refuses to encode refuses
         // `noncanonical_wire`. These are values with no RFC 8785 spelling.
         Err(
             Error::IntegerMagnitudeAboveMaximum(_)
@@ -758,11 +758,11 @@ fn canonical_verdict(
             | Error::Internal { .. }
             | Error::Serialize(_),
         ) => CanonicalVerdict::Noncanonical,
-        // `quire_canonical::Error` is `#[non_exhaustive]`, and the read has no
+        // `filament_canonical::Error` is `#[non_exhaustive]`, and the read has no
         // internal-fault outcome. Every variant of the pinned version is
         // matched above, so this arm is reached only by a variant a later
         // version adds, which must be classified here when the dependency
-        // moves; until then it is FR-038's "a document quire-canonical
+        // moves; until then it is FR-038's "a document filament-canonical
         // refuses to encode refuses noncanonical_wire".
         Err(_) => CanonicalVerdict::Noncanonical,
     }
@@ -937,7 +937,8 @@ pub(in crate::checked_package) fn read_envelope(
     }
     at_stage(budget, PackageReadStage::Envelope, "package_bytes");
     let mut reservation = RecordingReservation::new(budget);
-    let read = quire_canonical::read_exact_with_reservation(bytes, limits.bytes, &mut reservation);
+    let read =
+        filament_canonical::read_exact_with_reservation(bytes, limits.bytes, &mut reservation);
     let admitted = reservation.last_admitted;
     let document = match read {
         Ok(document) => document,
@@ -964,13 +965,13 @@ pub(in crate::checked_package) fn read_envelope(
     };
     let found = std::cell::Cell::new(None);
     let mut reservation = RecordingReservation::new(budget);
-    let encoded = quire_canonical::encode_in_order_with_reservation(
+    let encoded = filament_canonical::encode_in_order_with_reservation(
         &mut sink,
         &PackageDocument {
             document: &document,
             found: &found,
         },
-        quire_canonical::Limits::new(limits.bytes),
+        filament_canonical::Limits::new(limits.bytes),
         &mut reservation,
     );
     let admitted = reservation.last_admitted;
@@ -999,25 +1000,25 @@ pub(in crate::checked_package) fn read_envelope(
 /// One fixed-stack frame over the charged document's existing child iterators.
 enum ShapeChildren<'d> {
     Array {
-        items: quire_canonical::Items<'d>,
+        items: filament_canonical::Items<'d>,
         next_index: usize,
     },
-    Object(quire_canonical::Members<'d>),
+    Object(filament_canonical::Members<'d>),
 }
 
 impl<'d> ShapeChildren<'d> {
-    fn for_node(node: quire_canonical::NodeRef<'d>) -> Option<Self> {
+    fn for_node(node: filament_canonical::NodeRef<'d>) -> Option<Self> {
         match node.node() {
-            quire_canonical::Node::Array(items) => Some(Self::Array {
+            filament_canonical::Node::Array(items) => Some(Self::Array {
                 items,
                 next_index: 0,
             }),
-            quire_canonical::Node::Object(members) => Some(Self::Object(members)),
+            filament_canonical::Node::Object(members) => Some(Self::Object(members)),
             _ => None,
         }
     }
 
-    fn next(&mut self) -> Option<(quire_canonical::NodeRef<'d>, Step<'d>)> {
+    fn next(&mut self) -> Option<(filament_canonical::NodeRef<'d>, Step<'d>)> {
         match self {
             Self::Array { items, next_index } => {
                 let child = items.next()?;
@@ -1098,7 +1099,7 @@ fn prepaid_bytes_refusal(
 #[cfg(test)]
 mod canonical_verdict_tests {
     use super::*;
-    use quire_canonical::{Error, LimitExceeded, LimitKind, ProtocolViolation};
+    use filament_canonical::{Error, LimitExceeded, LimitKind, ProtocolViolation};
 
     fn limit(kind: LimitKind) -> Error {
         Error::Limit(LimitExceeded {
@@ -1196,20 +1197,20 @@ mod canonical_verdict_tests {
             ),
             (br#"{"a":1}"#.as_slice(), None),
         ] {
-            let document = quire_canonical::read(bytes, 64).expect("read");
+            let document = filament_canonical::read(bytes, 64).expect("read");
             let found = std::cell::Cell::new(None);
             let mut sink = ComparingSink {
                 original: bytes,
                 at: 0,
                 agrees: true,
             };
-            let _ = quire_canonical::encode(
+            let _ = filament_canonical::encode(
                 &mut sink,
                 &PackageDocument {
                     document: &document,
                     found: &found,
                 },
-                quire_canonical::Limits::new(64),
+                filament_canonical::Limits::new(64),
             );
             assert_eq!(found.get(), expected, "{bytes:?}");
         }
@@ -1263,7 +1264,7 @@ mod canonical_verdict_tests {
                 consumed: 608,
             }
         );
-        let malformed = quire_canonical::read(b"{", 16).expect_err("malformed");
+        let malformed = filament_canonical::read(b"{", 16).expect_err("malformed");
         let refused = envelope_failure(malformed, limits, 1, 0, &mut budget);
         assert!(
             matches!(&refused, EnvelopeStop::Failure(ValidationFailure::Refused(refusal))

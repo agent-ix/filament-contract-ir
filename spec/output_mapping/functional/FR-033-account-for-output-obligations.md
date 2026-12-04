@@ -48,7 +48,7 @@ repairing, or approximating its disposition.
   regions, source-fact state, and separately qualified observation/protocol
   adequacy references as typed record content.
 - The record constructor shall canonicalize that record material only to meter it
-  through `quire-canonical` under the request's `maximum_request_bytes`: the
+  through `filament-canonical` under the request's `maximum_request_bytes`: the
   material is mapper-supplied (dependencies, conditions, causes, regions and
   adequacy references), so it is bounded by the request's own limit and not
   encoded without a ceiling. Material over it refuses `request_limit_exceeded`

@@ -2,7 +2,7 @@
 //! The body-term views over the retained package document: the node API the
 //! strict read's validators call instead of reading a `serde_json::Value`.
 //!
-//! A [`TermNode`] is one value of the shared `quire_canonical::Document`
+//! A [`TermNode`] is one value of the shared `filament_canonical::Document`
 //! (a node body, a diagnostic detail, any term below them). Reading it
 //! allocates nothing: members and elements are the reader's own storage, so
 //! the only requests are the owned values a caller builds from it, each of
@@ -27,8 +27,8 @@ use super::{
 use crate::checked_package::common::{TermField, TermTag, ValidationFailure};
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::identity::ExecutionPoint;
+use filament_canonical::{Document, Items, Members, Node, NodeRef};
 use ix_trace_rs::implements;
-use quire_canonical::{Document, Items, Members, Node, NodeRef};
 use serde::Deserialize;
 use serde_json::error::Category;
 use std::sync::Arc;

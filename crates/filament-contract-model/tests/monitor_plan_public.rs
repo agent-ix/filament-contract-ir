@@ -339,7 +339,7 @@ fn default_feature_consumer_reads_an_actual_admitted_monitor_plan() {
         },
         package.capability_report(),
         package.diagnostics(),
-        quire_canonical::Limits::new(1 << 20),
+        filament_canonical::Limits::new(1 << 20),
     )
     .unwrap();
     assert_eq!(bytes, fixture_support::canonical(&wire));

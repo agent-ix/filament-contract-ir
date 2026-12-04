@@ -12,7 +12,7 @@ use super::{
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedPackageRefusalCause, CheckedPackageRefusalCode};
-use quire_canonical::{Encode, Error, FixedShape, Sink, Writer};
+use filament_canonical::{Encode, Error, FixedShape, Sink, Writer};
 use serde::{Deserialize, Serialize};
 
 /// An exact number in a fixed-sample clock configuration.
@@ -1539,7 +1539,7 @@ mod closed_record_storage_tests {
             br#"{"epoch":{"decimal":"0","kind":"integer"},"kind":"fixed_sample","period":{"denominator":"2","kind":"rational","numerator":"1"},"unit":"s"}"#.as_slice(),
         ] {
             let expected: ClockConfiguration = serde_json::from_slice(bytes).unwrap();
-            let document=Arc::new(quire_canonical::read(bytes,u64::MAX).unwrap());
+            let document=Arc::new(filament_canonical::read(bytes,u64::MAX).unwrap());
             let run=|limit| {
                 let mut budget=super::super::NativeJoinBudget::new(u64::MAX,0).with_read_storage_limit(limit);
                 let mut result=None;
@@ -1605,11 +1605,9 @@ mod timed_clock_tests {
         };
         let with: TemporalBinding = serde_json::from_str(&row(r#","trace":"s""#)).unwrap();
         assert_eq!(with.trace.as_deref(), Some("s"));
-        assert!(
-            serde_json::to_string(&with)
-                .unwrap()
-                .ends_with(r#","trace":"s"}"#)
-        );
+        assert!(serde_json::to_string(&with)
+            .unwrap()
+            .ends_with(r#","trace":"s"}"#));
         let without: TemporalBinding = serde_json::from_str(&row("")).unwrap();
         assert_eq!(without.trace, None);
         assert!(!serde_json::to_string(&without).unwrap().contains("trace"));

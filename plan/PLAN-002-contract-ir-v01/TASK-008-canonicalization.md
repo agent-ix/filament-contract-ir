@@ -6,9 +6,9 @@ status: done
 track: A
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/issues/9
+  - target: ix://agent-ix/filament-contract-ir/issues/9
     type: references
-  - target: ix://agent-ix/quire-contract-ir/TASK-007
+  - target: ix://agent-ix/filament-contract-ir/TASK-007
     type: depends_on
 ---
 # TASK-008: Implement canonicalization, versions, and orphan coverage

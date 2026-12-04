@@ -88,7 +88,7 @@ type comes from IR (AD-001 Replay ownership; FR-039 "Items FSL owns"), and no FS
 | --- | --- | --- | --- |
 | IR model to FSL | no | `tests/it/cycle_free_model.rs:206-249,251-323` checks the resolved model production graph for forbidden names, `fsl-` prefixes and named repository sources, including indirect normal and build edges; `deny.toml:31-44` rejects unlisted Git sources | the model test excludes dev edges, and no FSL crate-name ban covers a path or registry dev edge |
 | IR root to FSL | no | `tests/it/cycle_free_model.rs:379-404` checks every direct root dependency kind by FSL name/prefix and repository source; `deny.toml:31-44` rejects unlisted Git sources | none for the declared root edge |
-| FSL to the model crate | yes | FSL ADR-011 section 6.1 lists it as an external edge of layer 4 beside `quire-canonical` (`fsl-package/Cargo.toml` comment); FSL TC-390 pins that layer's other workspace edges | none |
+| FSL to the model crate | yes | FSL ADR-011 section 6.1 lists it as an external edge of layer 4 beside `filament-canonical` (`fsl-package/Cargo.toml` comment); FSL TC-390 pins that layer's other workspace edges | none |
 | FSL to the IR root crate | no | FSL's root and `fsl-package` manifests use `filament-contract-model` as the local key and selected package | none; R3-Q1's naming cleanup landed |
 | IR to codegen, IR to runtime | no | `deny.toml` `[bans]` denies both crate names, including path and registry edges; `[sources]` `unknown-git = "deny"` also rejects git edges to either repository. `tc_041` names both crates for model and root checks (D-2). | none |
 | any cycle among FSL, IR, runtime, codegen | no | FSL's `arch-lint direction` (FB-05, FB-11) over local checkouts, run on request and not part of FSL's `make ci` (FSL `Makefile`, `arch-lint-direction`) | runs only when someone supplies the clones |
@@ -113,7 +113,7 @@ Four decisions govern the seam. None adds a layer between the repositories.
   authored-contract items are not frozen by name here because they retire under FSL ADR-011 M-6c.
 - B. A seam item changes in the order of AD-006 decision D: the consumer first gains what it needs, then IR removes the old item. IR does not widen a type to fit an emission
   (AD-004 precedence) and does not keep a second shape for FSL's convenience.
-- C. One canonical byte encoder: IR and FSL use `quire-canonical` for
+- C. One canonical byte encoder: IR and FSL use `filament-canonical` for
   the V2 wire. Neither implements a second canonical encoder, and neither
   derives product identities or known-answer seals from those bytes. IR's
   `serde_json::Value` encoding remains iterative through that crate.
@@ -167,15 +167,15 @@ What is measured today, what is open and with whom, and what is routed.
   and would close a cycle if IR depended on it. Git edges to FSL, codegen or runtime also fail
   `[sources]` `unknown-git = "deny"` (IR-346, AD-007).
 - One encoder: FSL's ADR-013 section 2 and its `arch-lint canonical-encoder` forbid a second
-  canonical encoder beside `quire-canonical`, and the one-encoder rule binds IR (decision C).
+  canonical encoder beside `filament-canonical`, and the one-encoder rule binds IR (decision C).
   This bullet once listed IR's own encoders; corrected in IR-346 (AD-007): on IR `main` the
   symbols `digest_json`, `CanonicalWriter` and `canonical_envelope_bytes` no longer occur in
   `src/` or `crates/`, because IR-274's code changes removed them. FSL states (not re-measured
   here) that the serde_json form diverges from RFC 8785 on integers above 2^53, floats, negative
   zero and key order under `preserve_order`; IR's own `serde_json` features do not enable
-  `preserve_order` (`Cargo.toml`). QVC already depends on `quire-canonical`
+  `preserve_order` (`Cargo.toml`). QVC already depends on `filament-canonical`
   (QVC `5070338d`, `Cargo.toml:37`): its public `jcs_canonicalize` delegates
-  to `quire_canonical::to_vec` (`src/lib.rs:616-623`), while QVC owns the
+  to `filament_canonical::to_vec` (`src/lib.rs:616-623`), while QVC owns the
   verification-facing `jcs_equal` and `jcs_sha256` wrappers over those bytes
   (`src/lib.rs:629-644`; QVC FR-001:13-15,25-37,54-79). There is one
   canonical encoder implementation and no unresolved migration of QVC onto it.

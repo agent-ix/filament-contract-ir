@@ -377,6 +377,7 @@ use super::shared::{
     CheckedSourceRef, CheckedSourceRegion, ForeignNodeKey, JsonPointer,
 };
 use super::terms::TermSource;
+use filament_canonical::FixedShape;
 use lock_tables::{
     checked_unit_refs, no_unit_refs, resolve_model_durations, selected_model_roots,
     validate_dependency_clock_selections, validate_dependency_selections,
@@ -386,7 +387,6 @@ use model_fields::{build_field_tables, DeclarationIndex, RetainedModels};
 use model_members::{
     admit_selection, Budget, DomainModel, ModelOwners, SelectionFailure, UnitRefs,
 };
-use quire_canonical::FixedShape;
 use serde::{Deserialize, Deserializer, Serialize};
 #[cfg(test)]
 use serde_json::Value;
@@ -1292,7 +1292,7 @@ macro_rules! checked_package_envelope {
             type_invariant_forms: Option<I>,
         }
 
-        impl<Body: quire_canonical::Encode> quire_canonical::Encode for CheckedPackageEnvelope<
+        impl<Body: filament_canonical::Encode> filament_canonical::Encode for CheckedPackageEnvelope<
             &str,
             &str,
             &CheckedPackageLockV2,
@@ -1313,10 +1313,10 @@ macro_rules! checked_package_envelope {
             &CheckedDiagnosticsV2,
             &[ProtocolCorrelationRow],
         > {
-            fn encode_into<T: quire_canonical::Sink + ?Sized>(
+            fn encode_into<T: filament_canonical::Sink + ?Sized>(
                 &self,
-                writer: &mut quire_canonical::Writer<'_, T>,
-            ) -> Result<(), quire_canonical::Error> {
+                writer: &mut filament_canonical::Writer<'_, T>,
+            ) -> Result<(), filament_canonical::Error> {
                 writer.begin_object()?;
                 $(encode_envelope_field!(writer, stringify!($name), self.$name, $encoding);)+
                 encode_envelope_field!(writer, "refinement_step_rows", self.refinement_step_rows, optional_elements);
@@ -1432,7 +1432,7 @@ pub struct CheckedPackageSidecarsRef<'a> {
 /// caller's byte limits. The supplied name is the package's identity. An
 /// absent checked-term, temporal, schedulability, operation-effect or
 /// operation-body sidecar is omitted.
-pub fn encode_checked_package_v2<Body: quire_canonical::Encode>(
+pub fn encode_checked_package_v2<Body: filament_canonical::Encode>(
     name: &str,
     lock: &CheckedPackageLockV2,
     semantic_graph: &CheckedSemanticGraphV2<Body>,
@@ -1440,8 +1440,8 @@ pub fn encode_checked_package_v2<Body: quire_canonical::Encode>(
     sidecars: CheckedPackageSidecarsRef<'_>,
     capability_report: &[CheckedCapability],
     diagnostics: &CheckedDiagnosticsV2,
-    limits: quire_canonical::Limits,
-) -> Result<Vec<u8>, quire_canonical::Error> {
+    limits: filament_canonical::Limits,
+) -> Result<Vec<u8>, filament_canonical::Error> {
     encode_checked_package_v2_with_requirement_items(
         name,
         lock,
@@ -1457,7 +1457,7 @@ pub fn encode_checked_package_v2<Body: quire_canonical::Encode>(
 
 /// Canonically encodes a complete V2 envelope with shared value-validity path frames.
 #[allow(clippy::too_many_arguments)]
-pub fn encode_checked_package_v2_with_path_condition_frames<Body: quire_canonical::Encode>(
+pub fn encode_checked_package_v2_with_path_condition_frames<Body: filament_canonical::Encode>(
     name: &str,
     lock: &CheckedPackageLockV2,
     semantic_graph: &CheckedSemanticGraphV2<Body>,
@@ -1468,8 +1468,8 @@ pub fn encode_checked_package_v2_with_path_condition_frames<Body: quire_canonica
     path_condition_frames: Option<&[PathConditionFrame]>,
     capability_report: &[CheckedCapability],
     diagnostics: &CheckedDiagnosticsV2,
-    limits: quire_canonical::Limits,
-) -> Result<Vec<u8>, quire_canonical::Error> {
+    limits: filament_canonical::Limits,
+) -> Result<Vec<u8>, filament_canonical::Error> {
     encode_checked_package_v2_with_type_invariant_forms(
         name,
         lock,
@@ -1490,7 +1490,7 @@ pub fn encode_checked_package_v2_with_path_condition_frames<Body: quire_canonica
 /// existing carriers. Absence and complete emptiness remain distinct.
 #[allow(clippy::too_many_arguments)]
 #[implements("FR-379-AC-1")]
-pub fn encode_checked_package_v2_with_type_invariant_forms<Body: quire_canonical::Encode>(
+pub fn encode_checked_package_v2_with_type_invariant_forms<Body: filament_canonical::Encode>(
     name: &str,
     lock: &CheckedPackageLockV2,
     semantic_graph: &CheckedSemanticGraphV2<Body>,
@@ -1502,8 +1502,8 @@ pub fn encode_checked_package_v2_with_type_invariant_forms<Body: quire_canonical
     type_invariant_forms: Option<&[TypeInvariantFormRow]>,
     capability_report: &[CheckedCapability],
     diagnostics: &CheckedDiagnosticsV2,
-    limits: quire_canonical::Limits,
-) -> Result<Vec<u8>, quire_canonical::Error> {
+    limits: filament_canonical::Limits,
+) -> Result<Vec<u8>, filament_canonical::Error> {
     if semantic_graph.nodes.iter().any(|node| {
         [&node.node_id, &node.semantic_type]
             .into_iter()
@@ -1514,7 +1514,7 @@ pub fn encode_checked_package_v2_with_type_invariant_forms<Body: quire_canonical
                     .any(|segment| matches!(segment, CheckedNodePathSegment::Node(_)))
             })
     }) {
-        return Err(quire_canonical::Error::Internal {
+        return Err(filament_canonical::Error::Internal {
             invariant: "checked-package V2 paths require graph-local operand indices",
         });
     }
@@ -1539,9 +1539,9 @@ pub fn encode_checked_package_v2_with_type_invariant_forms<Body: quire_canonical
         capability_report,
         diagnostics,
     };
-    let bytes = quire_canonical::to_vec(&envelope, limits)?;
+    let bytes = filament_canonical::to_vec(&envelope, limits)?;
     if node_index::contains_inline_node_path(&bytes) {
-        return Err(quire_canonical::Error::Internal {
+        return Err(filament_canonical::Error::Internal {
             invariant: "checked-package V2 paths cannot embed node IDs",
         });
     }
@@ -1550,7 +1550,7 @@ pub fn encode_checked_package_v2_with_type_invariant_forms<Body: quire_canonical
 
 /// Canonically encodes a complete checked-package V2 envelope with requirement rows.
 #[allow(clippy::too_many_arguments)] // Requirement rows are an independent optional envelope sidecar.
-pub fn encode_checked_package_v2_with_requirement_items<Body: quire_canonical::Encode>(
+pub fn encode_checked_package_v2_with_requirement_items<Body: filament_canonical::Encode>(
     name: &str,
     lock: &CheckedPackageLockV2,
     semantic_graph: &CheckedSemanticGraphV2<Body>,
@@ -1559,8 +1559,8 @@ pub fn encode_checked_package_v2_with_requirement_items<Body: quire_canonical::E
     requirement_items: Option<&[RequirementItemRow]>,
     capability_report: &[CheckedCapability],
     diagnostics: &CheckedDiagnosticsV2,
-    limits: quire_canonical::Limits,
-) -> Result<Vec<u8>, quire_canonical::Error> {
+    limits: filament_canonical::Limits,
+) -> Result<Vec<u8>, filament_canonical::Error> {
     encode_checked_package_v2_with_protocol_correlation_occurrences(
         name,
         lock,
@@ -1583,7 +1583,7 @@ pub fn encode_checked_package_v2_with_requirement_items<Body: quire_canonical::E
 /// where `Some(&[])` writes an empty one.
 #[allow(clippy::too_many_arguments)] // Each sidecar is an independent optional envelope member.
 pub fn encode_checked_package_v2_with_protocol_correlation_occurrences<
-    Body: quire_canonical::Encode,
+    Body: filament_canonical::Encode,
 >(
     name: &str,
     lock: &CheckedPackageLockV2,
@@ -1594,8 +1594,8 @@ pub fn encode_checked_package_v2_with_protocol_correlation_occurrences<
     protocol_correlation_occurrences: Option<&[ProtocolCorrelationRow]>,
     capability_report: &[CheckedCapability],
     diagnostics: &CheckedDiagnosticsV2,
-    limits: quire_canonical::Limits,
-) -> Result<Vec<u8>, quire_canonical::Error> {
+    limits: filament_canonical::Limits,
+) -> Result<Vec<u8>, filament_canonical::Error> {
     encode_checked_package_v2_with_path_condition_frames(
         name,
         lock,
@@ -1681,7 +1681,7 @@ pub struct CheckedPackageV2 {
     /// types and the relationship records.
     models: Arc<RetainedModels>,
     /// Complete admitted selected JSON values are content, not derived caches.
-    selected_documents: Arc<Vec<Arc<quire_canonical::Document>>>,
+    selected_documents: Arc<Vec<Arc<filament_canonical::Document>>>,
     /// Direct admitted edges; their recursively derived closure is not copied.
     direct_dependencies: Vec<std::sync::Arc<CheckedPackageV2>>,
     /// Exact identities reachable through the direct edges, shared with children.
@@ -1699,7 +1699,7 @@ struct AdmissionBuffers {
     models: Arc<RetainedModels>,
     node_index: Arc<PositionIndex>,
     source_index: Arc<PositionIndex>,
-    selected_documents: Arc<Vec<Arc<quire_canonical::Document>>>,
+    selected_documents: Arc<Vec<Arc<filament_canonical::Document>>>,
 }
 
 /// Opaque capability issued by one admitted V2 read.
@@ -2044,7 +2044,7 @@ const DEPENDENCY_SELECTION_MEMBERS: [&str; 1] = ["identity"];
 /// required member keeps the decoder's `unknown_member` at the extra member.
 fn classify_dependency_entry_shape(
     failure: ValidationFailure,
-    document: &quire_canonical::Document,
+    document: &filament_canonical::Document,
 ) -> ValidationFailure {
     classify_dependency_entry_shape_with(failure, |path| term_at_pointer(document, path))
 }
@@ -2091,7 +2091,7 @@ fn classify_dependency_entry_shape_with<'d>(
 }
 
 fn term_at_pointer<'d>(
-    document: &'d quire_canonical::Document,
+    document: &'d filament_canonical::Document,
     pointer: &JsonPointer,
 ) -> Option<TermNode<'d>> {
     let mut current = TermNode::from_ref(document.root());
@@ -2166,7 +2166,7 @@ impl CheckedPackageV2 {
     #[implements("FR-038-AC-651")]
     fn admit_document(
         catalog: operation_catalog::CatalogRef,
-        document: quire_canonical::Document,
+        document: filament_canonical::Document,
         limits: CheckedPackageReadLimits,
         evidence: &CheckedPackageEvidence,
         budget: &mut NativeJoinBudget,
@@ -2188,7 +2188,7 @@ impl CheckedPackageV2 {
 
     fn admit_named_document(
         catalog: operation_catalog::CatalogRef,
-        document: quire_canonical::Document,
+        document: filament_canonical::Document,
         limits: CheckedPackageReadLimits,
         evidence: &CheckedPackageEvidence,
         budget: &mut NativeJoinBudget,
@@ -2871,7 +2871,7 @@ struct ValidatedPackage {
     monitor_plan_index: Vec<monitor_plan::Plan>,
     terms: Vec<CheckedTerm>,
     models: RetainedModels,
-    selected_documents: Vec<Arc<quire_canonical::Document>>,
+    selected_documents: Vec<Arc<filament_canonical::Document>>,
     lowering_facts: Vec<lower::LoweringNodeFacts>,
     structural_keys: Vec<std::sync::Arc<CheckedNodeId>>,
     use_locations: use_locations::Retained,
@@ -2897,7 +2897,7 @@ struct ValidationArgs<'a> {
     catalog: &'a operation_catalog::OperationCatalog,
     wire: &'a RawCheckedPackageWireV2,
     bodies: &'a [CheckedJson],
-    document: &'a quire_canonical::Document,
+    document: &'a filament_canonical::Document,
     limits: CheckedPackageReadLimits,
     evidence: &'a CheckedPackageEvidence,
     budget: &'a mut NativeJoinBudget,
@@ -3091,7 +3091,7 @@ fn require_probabilistic_sidecar(
 /// in lock order, and each selected dependency's supplied package.
 struct LockAdmission<'a> {
     models: Vec<DomainModel>,
-    documents: Vec<Arc<quire_canonical::Document>>,
+    documents: Vec<Arc<filament_canonical::Document>>,
     dependencies: SuppliedDependencies<'a>,
 }
 
@@ -3184,7 +3184,7 @@ fn validate_domain_packages(
     meter: &mut WorkMeter,
     bytes: u64,
     unit_refs: &UnitRefs,
-) -> Result<(Vec<DomainModel>, Vec<Arc<quire_canonical::Document>>), ValidationFailure> {
+) -> Result<(Vec<DomainModel>, Vec<Arc<filament_canonical::Document>>), ValidationFailure> {
     let row = |root: usize| node_pointer(root).key("owner");
     let at = |root: usize, member: &str| row(root).key(member);
     let site = stage_storage::Site::new(
@@ -4386,23 +4386,23 @@ fn selected_body_document(
     body: &CheckedTerm,
     position: usize,
     meter: &mut WorkMeter,
-) -> Result<quire_canonical::Document, ValidationFailure> {
+) -> Result<filament_canonical::Document, ValidationFailure> {
     struct Paid<'p, 'm> {
         meter: &'p mut WorkMeter<'m>,
         site: read_charge::Site,
         denied: bool,
     }
-    impl quire_canonical::Reservation for Paid<'_, '_> {
-        fn reserve(&mut self, bytes: usize) -> Result<(), quire_canonical::ReservationDenied> {
+    impl filament_canonical::Reservation for Paid<'_, '_> {
+        fn reserve(&mut self, bytes: usize) -> Result<(), filament_canonical::ReservationDenied> {
             read_charge::ReadStorage::reserve(self.meter, bytes as u128, self.site).map_err(|_| {
                 self.denied = true;
-                quire_canonical::ReservationDenied
+                filament_canonical::ReservationDenied
             })
         }
     }
     struct Count(usize);
-    impl quire_canonical::Sink for Count {
-        fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), quire_canonical::Error> {
+    impl filament_canonical::Sink for Count {
+        fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), filament_canonical::Error> {
             self.0 = self.0.saturating_add(bytes.len());
             Ok(())
         }
@@ -4412,7 +4412,7 @@ fn selected_body_document(
         site: read_charge::Site::new(PackageReadStage::Graph, position, "import_body"),
         denied: false,
     };
-    let limits = quire_canonical::Limits::new(u64::MAX);
+    let limits = filament_canonical::Limits::new(u64::MAX);
     let stop = |paid: &Paid<'_, '_>| {
         if paid.denied {
             read_charge::ReadStorage::denial(paid.meter)
@@ -4424,17 +4424,17 @@ fn selected_body_document(
         }
     };
     let mut count = Count(0);
-    if quire_canonical::encode_with_reservation(&mut count, body, limits, &mut paid).is_err() {
+    if filament_canonical::encode_with_reservation(&mut count, body, limits, &mut paid).is_err() {
         return Err(stop(&paid));
     }
-    if quire_canonical::Reservation::reserve(&mut paid, count.0).is_err() {
+    if filament_canonical::Reservation::reserve(&mut paid, count.0).is_err() {
         return Err(stop(&paid));
     }
     let mut held = Vec::with_capacity(count.0);
-    if quire_canonical::encode_with_reservation(&mut held, body, limits, &mut paid).is_err() {
+    if filament_canonical::encode_with_reservation(&mut held, body, limits, &mut paid).is_err() {
         return Err(stop(&paid));
     }
-    quire_canonical::read_exact_with_reservation(&held, u64::MAX, &mut paid)
+    filament_canonical::read_exact_with_reservation(&held, u64::MAX, &mut paid)
         .map_err(|_| stop(&paid))
 }
 
@@ -7001,7 +7001,7 @@ mod tests {
                 rows.as_deref(),
                 &wire.capability_report,
                 &wire.diagnostics,
-                quire_canonical::Limits::new(u64::MAX),
+                filament_canonical::Limits::new(u64::MAX),
             )
             .expect("canonical envelope");
             let written: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
@@ -7158,7 +7158,7 @@ mod tests {
                 },
                 &wire.capability_report,
                 &wire.diagnostics,
-                quire_canonical::Limits::new(u64::MAX),
+                filament_canonical::Limits::new(u64::MAX),
             )
             .expect("canonical envelope");
             let owned_bytes = serde_json::to_vec(&serde_json::to_value(&wire).expect("wire value"))
@@ -7230,7 +7230,7 @@ mod tests {
                 },
                 &wire.capability_report,
                 &wire.diagnostics,
-                quire_canonical::Limits::new(u64::MAX),
+                filament_canonical::Limits::new(u64::MAX),
             )
             .expect("producer rows encode unchanged");
             let expected =
@@ -7243,7 +7243,7 @@ mod tests {
                 .is_none_or(|rows| !rows.is_empty())
             {
                 let document =
-                    std::sync::Arc::new(quire_canonical::read(&bytes, u64::MAX).expect("reads"));
+                    std::sync::Arc::new(filament_canonical::read(&bytes, u64::MAX).expect("reads"));
                 let (decoded, _) = super::intake::decode_borrowed_wire(
                     &document,
                     &mut super::NativeJoinBudget::unlimited(),
@@ -7280,7 +7280,7 @@ mod tests {
 
         let (expected, actual) = std::thread::Builder::new()
             .stack_size(256 * 1024)
-            .spawn(move || -> Result<_, quire_canonical::Error> {
+            .spawn(move || -> Result<_, filament_canonical::Error> {
                 const DEEP: usize = 100_000;
                 // The typed private wire supplies every envelope field. Build
                 // its JSON value while bodies are shallow, then place deep
@@ -7299,20 +7299,22 @@ mod tests {
                     value_kind: super::LiteralKind::Integer,
                     value: {
                         let mut deep = nested(DEEP);
-                        let bytes =
-                            quire_canonical::to_vec(&deep, quire_canonical::Limits::new(u64::MAX))
-                                .expect("deep canonical bytes");
+                        let bytes = filament_canonical::to_vec(
+                            &deep,
+                            filament_canonical::Limits::new(u64::MAX),
+                        )
+                        .expect("deep canonical bytes");
                         let held = super::CheckedJson::from_canonical_bytes(&bytes, u64::MAX)
                             .expect("a deep value");
-                        quire_canonical::drop_value(std::mem::take(&mut deep));
+                        filament_canonical::drop_value(std::mem::take(&mut deep));
                         held
                     },
                 };
 
                 let result = (|| {
                     let ceiling = 1_000_000;
-                    let limits = quire_canonical::Limits::new(ceiling);
-                    let expected = quire_canonical::to_vec(&private_wire_value, limits)?;
+                    let limits = filament_canonical::Limits::new(ceiling);
+                    let expected = filament_canonical::to_vec(&private_wire_value, limits)?;
                     let actual = super::encode_checked_package_v2(
                         &wire.name,
                         &wire.lock,
@@ -7337,7 +7339,7 @@ mod tests {
                     Ok((expected, actual))
                 })();
 
-                quire_canonical::drop_value(std::mem::take(&mut private_wire_value));
+                filament_canonical::drop_value(std::mem::take(&mut private_wire_value));
                 result
             })
             .expect("small-stack thread spawns")
@@ -7954,7 +7956,7 @@ mod header_fault_storage_tests {
         let mut value = fixture::v2_all_families();
         value["name"] = serde_json::json!("");
         let bytes = fixture::canonical(&value);
-        let document = Arc::new(quire_canonical::read(&bytes, u64::MAX).unwrap());
+        let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
         let mut setup = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
         let (mut wire, _) = intake::decode_borrowed_wire(&document, &mut setup).unwrap();
 
@@ -8065,7 +8067,7 @@ mod imported_body_document_tests {
         };
         let handle = |value: &Value| {
             let bytes = serde_json::to_vec(value).expect("body bytes");
-            let document = quire_canonical::read(&bytes, u64::MAX).expect("body document");
+            let document = filament_canonical::read(&bytes, u64::MAX).expect("body document");
             let root = document.root().id();
             CheckedJson::new(Arc::new(document), root)
         };

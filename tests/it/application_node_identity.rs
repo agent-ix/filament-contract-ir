@@ -3,6 +3,7 @@
 
 //! External construction and admission of structural checked-package identities.
 
+use filament_canonical::Limits;
 use filament_contract_model::{
     encode_checked_package_v2, CheckedArtifactRef, CheckedDiagnosticsV2, CheckedNodeId,
     CheckedNodePathSegment, CheckedPackageEvidence, CheckedPackageLockV2, CheckedPackageReadLimits,
@@ -10,7 +11,6 @@ use filament_contract_model::{
     CheckedSemanticGraphV2, CheckedSourceMapEntry,
 };
 use ix_trace_rs::trace;
-use quire_canonical::Limits;
 use serde_json::{json, Value};
 
 fn structural_id() -> CheckedNodeId {
@@ -79,7 +79,7 @@ fn encode(
     source_map: &[CheckedSourceMapEntry],
     diagnostics: &CheckedDiagnosticsV2,
     limit: u64,
-) -> Result<Vec<u8>, quire_canonical::Error> {
+) -> Result<Vec<u8>, filament_canonical::Error> {
     encode_checked_package_v2(
         "example",
         lock,
@@ -141,8 +141,8 @@ fn structural_envelope_has_an_exact_canonical_byte_boundary() {
     );
     assert!(matches!(
         encode(&lock, &graph, &source_map, &diagnostics, length - 1),
-        Err(quire_canonical::Error::Limit(refusal))
-            if refusal.kind == quire_canonical::LimitKind::CanonicalBytes
+        Err(filament_canonical::Error::Limit(refusal))
+            if refusal.kind == filament_canonical::LimitKind::CanonicalBytes
     ));
 }
 

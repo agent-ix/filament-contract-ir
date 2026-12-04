@@ -28,8 +28,8 @@ use crate::checked_package::shared::{
     CheckedArtifactRef, CheckedCapability, CheckedNodeId, CheckedOccurrence, CheckedOperandEntry,
     CheckedSourceMapEntry, CheckedSourceRegion,
 };
+use filament_canonical::Document;
 use ix_trace_rs::implements;
-use quire_canonical::Document;
 use serde::{Deserialize, Deserializer};
 use std::sync::Arc;
 
@@ -935,7 +935,7 @@ mod ordinal_locus_tests {
         let bytes = format!(
             "{{\"semantic_graph\":{{\"nodes\":[{{\"body\":{deep},\"node_id\":{{\"package\":\"p\",\"path\":[\"x\"],\"ordinal\":0}}}}]}}}}"
         );
-        let document = quire_canonical::read(bytes.as_bytes(), u64::MAX).expect("document");
+        let document = filament_canonical::read(bytes.as_bytes(), u64::MAX).expect("document");
         let pointer = [
             Step::Key("semantic_graph"),
             Step::Key("nodes"),
@@ -952,7 +952,7 @@ mod ordinal_locus_tests {
     #[test]
     fn source_lookup_handles_escaped_member_and_string_contents() {
         let bytes = br#"{"a/b":{"~name":["quoted \" { [ }",{"node":3}]}}"#;
-        let document = quire_canonical::read(bytes, u64::MAX).expect("document");
+        let document = filament_canonical::read(bytes, u64::MAX).expect("document");
         let pointer = [
             Step::Key("a/b"),
             Step::Key("~name"),
@@ -977,7 +977,7 @@ mod ordinal_locus_tests {
             let bytes = format!(
                 "{{\"semantic_graph\":{{\"nodes\":[null,{{\"node_id\":{{\"package\":\"p\",\"path\":[\"x\"],\"ordinal\":{ordinal}}}}}]}}}}"
             );
-            let document = quire_canonical::read(bytes.as_bytes(), u64::MAX).expect("document");
+            let document = filament_canonical::read(bytes.as_bytes(), u64::MAX).expect("document");
             assert_eq!(
                 invalid_node_id_suffix(&document, &node),
                 Some((Step::Key("ordinal"), None))
@@ -985,7 +985,7 @@ mod ordinal_locus_tests {
         }
 
         let nested = br#"{"semantic_graph":{"nodes":[null,{"node_id":{"package":"p","path":[{"package":"p","path":["x"],"ordinal":1.5}],"ordinal":0}}]}}"#;
-        let document = quire_canonical::read(nested, u64::MAX).expect("document");
+        let document = filament_canonical::read(nested, u64::MAX).expect("document");
         assert_eq!(
             invalid_node_id_suffix(&document, &node),
             Some((Step::Key("path"), Some(Step::Index(0))))
@@ -999,7 +999,7 @@ mod ordinal_locus_tests {
             Step::Key("dependencies"),
             Step::Index(0),
         ];
-        let document = quire_canonical::read(dependency, u64::MAX).expect("document");
+        let document = filament_canonical::read(dependency, u64::MAX).expect("document");
         assert_eq!(
             invalid_node_id_suffix(&document, &reference),
             Some((Step::Key("ordinal"), None))
@@ -1019,7 +1019,7 @@ mod lossless_budget_tests {
     fn lossless_intake_borrows_healthy_paths_and_prepays_first_fault() {
         let value = fixture::v2_all_families();
         let bytes = fixture::canonical(&value);
-        let document = Arc::new(quire_canonical::read(&bytes, u64::MAX).unwrap());
+        let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
         let mut decode_budget =
             NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
         let (mut wire, _bodies) = decode_borrowed_wire(&document, &mut decode_budget).unwrap();
@@ -1158,7 +1158,7 @@ mod schema_policy_tests {
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-511")]
     #[test]
     fn schema_policy_prepays_only_the_final_classified_path() {
-        let empty = quire_canonical::read(b"{}", u64::MAX).unwrap();
+        let empty = filament_canonical::read(b"{}", u64::MAX).unwrap();
         for (code, steps, expected_code, expected_path) in [
             (
                 UnknownMember,
@@ -1235,10 +1235,10 @@ mod schema_policy_tests {
             verify(&empty, code, &steps, expected_code, expected_path);
         }
         let id =
-            quire_canonical::read(br#"{"package":"p","path":[false],"ordinal":1.5}"#, u64::MAX)
+            filament_canonical::read(br#"{"package":"p","path":[false],"ordinal":1.5}"#, u64::MAX)
                 .unwrap();
         verify(&id, MalformedWire, &[], MalformedWire, "/ordinal");
-        let clock = quire_canonical::read(br#"{"temporal_bindings":[{"clock":{"kind":"event_position","sequence_authority":false}}]}"#, u64::MAX).unwrap();
+        let clock = filament_canonical::read(br#"{"temporal_bindings":[{"clock":{"kind":"event_position","sequence_authority":false}}]}"#, u64::MAX).unwrap();
         verify(
             &clock,
             MalformedWire,
@@ -1250,7 +1250,7 @@ mod schema_policy_tests {
             MalformedWire,
             "/temporal_bindings/0/clock/sequence_authority",
         );
-        let row = quire_canonical::read(
+        let row = filament_canonical::read(
             br#"{"checked_term_data":{"probabilistic_claims":[{"declaration":null}]}}"#,
             u64::MAX,
         )
@@ -1271,7 +1271,7 @@ mod schema_policy_tests {
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
     fn owner_schema_classification_pays_only_the_final_owner_path() {
-        let document = quire_canonical::read(br#"{"semantic_graph":{"nodes":[{"owner":{"package":"p","path":[false],"ordinal":0}}]}}"#, u64::MAX).unwrap();
+        let document = filament_canonical::read(br#"{"semantic_graph":{"nodes":[{"owner":{"package":"p","path":[false],"ordinal":0}}]}}"#, u64::MAX).unwrap();
         for member in ["owner", "owner_model"] {
             let steps = [
                 Step::Key("semantic_graph"),
@@ -1323,12 +1323,12 @@ mod schema_policy_tests {
         for _ in 0..depth {
             bytes = format!(r#"{{"a/~é":{bytes}}}"#);
         }
-        let document = quire_canonical::read(bytes.as_bytes(), u64::MAX).unwrap();
+        let document = filament_canonical::read(bytes.as_bytes(), u64::MAX).unwrap();
         let steps = vec![Step::Key("a/~é"); depth];
         let expected = format!("{}/path/0", "/a~1~0é".repeat(depth));
         verify(&document, MalformedWire, &steps, MalformedWire, &expected);
         let deep = format!("{}false{}", "[".repeat(120), "]".repeat(120));
-        let document = quire_canonical::read(deep.as_bytes(), u64::MAX).unwrap();
+        let document = filament_canonical::read(deep.as_bytes(), u64::MAX).unwrap();
         let steps = vec![Step::Index(0); depth];
         verify(
             &document,
@@ -1346,7 +1346,7 @@ mod schema_policy_tests {
         let mut wire = fixture::v2_all_families();
         wire["temporal_clause_names"] = serde_json::json!([{"unknown":false}]);
         let bytes = fixture::canonical(&wire);
-        let document = Arc::new(quire_canonical::read(&bytes, u64::MAX).unwrap());
+        let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
         let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
         let mut result = None;
         let measured = allocation_counter::measure(|| {
@@ -1377,7 +1377,7 @@ mod schema_policy_tests {
             ),
             (
                 "revision",
-                serde_json::json!({"namespace":"quire-draft","value":"1"}),
+                serde_json::json!({"namespace":"filament-draft","value":"1"}),
             ),
         ] {
             let mut wire = base.clone();

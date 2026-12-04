@@ -919,7 +919,7 @@ fn hundred_thousand_node_position_remap_preserves_admitted_references() {
         },
         original.capability_report(),
         original.diagnostics(),
-        quire_canonical::Limits::new(u64::MAX),
+        filament_canonical::Limits::new(u64::MAX),
     )
     .expect("rewritten draft encodes");
     let rewritten = match CheckedPackageV2::read(&encoded, limits, &evidence) {
@@ -997,7 +997,7 @@ fn mapped_duplicate_is_refused_by_the_package_reader() {
         },
         admitted.capability_report(),
         admitted.diagnostics(),
-        quire_canonical::Limits::new(u64::MAX),
+        filament_canonical::Limits::new(u64::MAX),
     )
     .expect("draft package encodes");
     let CheckedPackageV2ReadResult::Refused(refusal) = CheckedPackageV2::read(

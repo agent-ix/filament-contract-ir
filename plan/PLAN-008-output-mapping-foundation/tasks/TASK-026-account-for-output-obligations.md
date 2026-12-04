@@ -6,11 +6,11 @@ status: done
 track: H
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/TASK-025
+  - target: ix://agent-ix/filament-contract-ir/TASK-025
     type: depends_on
-  - target: ix://agent-ix/quire-contract-ir/FR-033
+  - target: ix://agent-ix/filament-contract-ir/FR-033
     type: references
-  - target: ix://agent-ix/quire-contract-ir/TC-043
+  - target: ix://agent-ix/filament-contract-ir/TC-043
     type: verifies
 ---
 # TASK-026: Account for every mapped obligation

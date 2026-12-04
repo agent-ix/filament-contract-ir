@@ -227,7 +227,7 @@ fn default_feature_consumer_borrows_admitted_clock_rows() {
         },
         package.capability_report(),
         package.diagnostics(),
-        quire_canonical::Limits::new(1 << 24),
+        filament_canonical::Limits::new(1 << 24),
     )
     .expect("typed external writer");
     let CheckedPackageV2ReadResult::Admitted(reread) =

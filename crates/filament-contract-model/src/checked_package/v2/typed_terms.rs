@@ -25,9 +25,9 @@ use super::{
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedArtifactRef, CheckedNodeId, CheckedNodePathSegment};
 use crate::identity::ExecutionPoint;
+use filament_canonical::{Encode, Error, FixedShape, Sink, Writer};
 use filament_exact::Integer;
 use ix_trace_rs::implements;
-use quire_canonical::{Encode, Error, FixedShape, Sink, Writer};
 #[cfg(test)]
 use serde::de::DeserializeOwned;
 use serde::ser::{SerializeMap, SerializeSeq};
@@ -100,12 +100,12 @@ pub(super) struct CheckedOperationMemberIds {
 /// IDs decoded with the operation's operand row. Other fields remain exact.
 #[derive(Clone, Copy)]
 struct MemberProjection<'a> {
-    node: quire_canonical::NodeRef<'a>,
+    node: filament_canonical::NodeRef<'a>,
     ids: &'a CheckedOperationMemberIds,
     scope: MemberScope,
     /// Replacements keyed by the document slot they replace, so equal old
     /// IDs in different slots each take their own replacement.
-    remapped: Option<&'a [(quire_canonical::NodeId, CheckedNodeId)]>,
+    remapped: Option<&'a [(filament_canonical::NodeId, CheckedNodeId)]>,
 }
 #[derive(Clone, Copy)]
 enum MemberScope {
@@ -114,7 +114,7 @@ enum MemberScope {
     Raw,
 }
 impl<'a> MemberProjection<'a> {
-    fn mapped(&self, slot: quire_canonical::NodeId, id: &'a CheckedNodeId) -> &'a CheckedNodeId {
+    fn mapped(&self, slot: filament_canonical::NodeId, id: &'a CheckedNodeId) -> &'a CheckedNodeId {
         self.remapped
             .and_then(|rows| {
                 rows.iter()
@@ -137,7 +137,7 @@ impl<'a> MemberProjection<'a> {
         }
     }
     #[ix_trace_rs::string_edge]
-    fn child(self, name: &str, node: quire_canonical::NodeRef<'a>) -> Self {
+    fn child(self, name: &str, node: filament_canonical::NodeRef<'a>) -> Self {
         Self {
             node,
             ids: self.ids,
@@ -161,7 +161,7 @@ impl Serialize for MemberProjection<'_> {
         if matches!(self.scope, MemberScope::Raw) && self.remapped.is_none() {
             return super::checked_json::serialize_node(self.node, serializer);
         }
-        let quire_canonical::Node::Object(members) = self.node.node() else {
+        let filament_canonical::Node::Object(members) = self.node.node() else {
             return super::checked_json::serialize_node(self.node, serializer);
         };
         let mut map = serializer.serialize_map(Some(members.len()))?;
@@ -180,7 +180,7 @@ impl Encode for MemberProjection<'_> {
         if matches!(self.scope, MemberScope::Raw) {
             return super::checked_json::encode_node(self.node, writer);
         }
-        let quire_canonical::Node::Object(members) = self.node.node() else {
+        let filament_canonical::Node::Object(members) = self.node.node() else {
             return super::checked_json::encode_node(self.node, writer);
         };
         writer.begin_object()?;
@@ -228,7 +228,7 @@ impl<'a, 'b> MemberPairs<'a, 'b> {
     }
 }
 fn projected_members_equal(left: MemberProjection<'_>, right: MemberProjection<'_>) -> bool {
-    use quire_canonical::Node;
+    use filament_canonical::Node;
     let mut pending = MemberPairs::new();
     pending.push((left, right));
     while let Some((left, right)) = pending.pop() {
@@ -673,7 +673,7 @@ pub(super) fn point_from_node(
 }
 
 /// The document deserializer offers a typed record with its charged point.
-pub(super) const OPERATION_TOKEN: &str = "$quire::ApplicationOperation";
+pub(super) const OPERATION_TOKEN: &str = "$filament::ApplicationOperation";
 thread_local! {
     static OFFERED_OPERATION: std::cell::RefCell<Option<CheckedApplicationOperation>> = const { std::cell::RefCell::new(None) };
 }
@@ -1289,8 +1289,8 @@ impl CheckedOperationMember {
             meter: &mut super::WorkMeter,
         ) -> Result<Option<Integer>, ValidationFailure> {
             let text = match value.node_ref().node() {
-                quire_canonical::Node::String(text) => text,
-                quire_canonical::Node::Number(number) => number.text(),
+                filament_canonical::Node::String(text) => text,
+                filament_canonical::Node::Number(number) => number.text(),
                 _ => return Ok(None),
             };
             meter.exact_integer(text)
@@ -2555,9 +2555,9 @@ impl Serialize for RemapNode<'_> {
             }
         }
         match self.node.node_ref().node() {
-            quire_canonical::Node::Null => serializer.serialize_unit(),
-            quire_canonical::Node::Bool(value) => serializer.serialize_bool(value),
-            quire_canonical::Node::Number(number) => {
+            filament_canonical::Node::Null => serializer.serialize_unit(),
+            filament_canonical::Node::Bool(value) => serializer.serialize_bool(value),
+            filament_canonical::Node::Number(number) => {
                 if let Ok(value) = number.text().parse::<i64>() {
                     serializer.serialize_i64(value)
                 } else if let Ok(value) = number.text().parse::<u64>() {
@@ -2566,8 +2566,8 @@ impl Serialize for RemapNode<'_> {
                     serializer.serialize_f64(number.value())
                 }
             }
-            quire_canonical::Node::String(value) => serializer.serialize_str(value),
-            quire_canonical::Node::Array(_) => {
+            filament_canonical::Node::String(value) => serializer.serialize_str(value),
+            filament_canonical::Node::Array(_) => {
                 let items = self.node.items().expect("array node has items");
                 let mut sequence = serializer.serialize_seq(None)?;
                 for node in items {
@@ -2578,7 +2578,7 @@ impl Serialize for RemapNode<'_> {
                 }
                 sequence.end()
             }
-            quire_canonical::Node::Object(_) => {
+            filament_canonical::Node::Object(_) => {
                 let members = self.node.members().expect("object node has members");
                 let mut map = serializer.serialize_map(None)?;
                 for (name, node) in members {
@@ -2628,12 +2628,12 @@ fn map_operation_ids(
         match node.node.node() {
             // The stack pops last-in first, so push children reversed to
             // call `map` in document order.
-            quire_canonical::Node::Array(items) => {
+            filament_canonical::Node::Array(items) => {
                 let start = pending.len();
                 pending.extend(items.map(|item| (node.child("", item), None)));
                 pending[start..].reverse();
             }
-            quire_canonical::Node::Object(members) => {
+            filament_canonical::Node::Object(members) => {
                 let start = pending.len();
                 pending
                     .extend(members.map(|(name, value)| (node.child(name, value), node.id(name))));
@@ -2669,7 +2669,7 @@ fn map_operation_ids(
     let slot_new = |path: &[&str]| -> Option<&CheckedNodeId> {
         let mut node = member_handle.node();
         for step in path {
-            let quire_canonical::Node::Object(mut members) = node.node() else {
+            let filament_canonical::Node::Object(mut members) = node.node() else {
                 return None;
             };
             node = members.find(|(name, _)| name == step)?.1;
@@ -4570,11 +4570,11 @@ mod tests {
         ];
 
         for (term, expected_wire, expected_value) in cases {
-            let encoded = quire_canonical::to_vec(&term, quire_canonical::Limits::new(512))
+            let encoded = filament_canonical::to_vec(&term, filament_canonical::Limits::new(512))
                 .expect("encode typed literal");
             assert_eq!(
                 encoded,
-                quire_canonical::to_vec(&expected_wire, quire_canonical::Limits::new(512))
+                filament_canonical::to_vec(&expected_wire, filament_canonical::Limits::new(512))
                     .expect("encode expected wire")
             );
             let decoded: CheckedTerm = serde_json::from_slice(&encoded).expect("decode literal");
@@ -4620,7 +4620,7 @@ mod tests {
             value: borrowed_value.as_str(),
         };
         assert_eq!(
-            quire_canonical::to_vec(&borrowed, quire_canonical::Limits::new(256))
+            filament_canonical::to_vec(&borrowed, filament_canonical::Limits::new(256))
                 .expect("encode borrowed compact member"),
             br#"{"type_ref":7,"value":"literal"}"#
         );
@@ -4630,7 +4630,7 @@ mod tests {
             value: serde_json::from_str("\"literal\"").expect("checked JSON value"),
         };
         assert_eq!(
-            quire_canonical::to_vec(&owned, quire_canonical::Limits::new(256))
+            filament_canonical::to_vec(&owned, filament_canonical::Limits::new(256))
                 .expect("encode checked member"),
             br#"{"type_ref":7,"value":"literal"}"#
         );
@@ -4958,9 +4958,9 @@ mod tests {
         CheckedOperationViews, CheckedTerm, ExecutionPoint, TermConversionCause,
     };
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment};
+    use filament_canonical::{to_vec, Limits};
     use filament_exact::Integer;
     use ix_trace_rs::trace;
-    use quire_canonical::{to_vec, Limits};
     use serde_json::Value;
     use serde_json::{error::Category, json};
 
@@ -5912,8 +5912,9 @@ mod member_projection_tests {
             expected
         );
         assert_eq!(
-            quire_canonical::to_vec(&wire, quire_canonical::Limits::new(4096)).expect("encode"),
-            quire_canonical::to_vec(&indexed, quire_canonical::Limits::new(4096))
+            filament_canonical::to_vec(&wire, filament_canonical::Limits::new(4096))
+                .expect("encode"),
+            filament_canonical::to_vec(&indexed, filament_canonical::Limits::new(4096))
                 .expect("encode indexed")
         );
         let other = operation(serde_json::json!({"node":3}));

@@ -3,7 +3,7 @@
 
 //! The number of a selected document's JSON view.
 
-use quire_canonical::Number;
+use filament_canonical::Number;
 
 /// The numeric value used by the selected document's existing JSON view.
 pub(super) fn json_number(number: Number<'_>) -> Option<serde_json::Number> {

@@ -165,7 +165,7 @@ which the package and expression operations both accept) and its expectation
 carries `invalid_wire_format`,
 as FR-013 states for every v1 loader. Every canonical file of the corpus whose
 object holds one of the eight members (47 of the 75 canonical files and 59 of
-the 99 inputs at the time of writing) is re-recorded with `quire-canonical`'s
+the 99 inputs at the time of writing) is re-recorded with `filament-canonical`'s
 bytes (FR-016), and the corpus holds no earlier number spelling of them.
 
 The runner reads every referenced file before emitting its first result, then

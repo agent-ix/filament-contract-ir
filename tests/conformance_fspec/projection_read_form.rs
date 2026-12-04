@@ -162,7 +162,7 @@ fn published_model_field_read_forms_survive_admission_and_round_trip() {
                     },
                     package.capability_report(),
                     package.diagnostics(),
-                    quire_canonical::Limits::new(u64::MAX),
+                    filament_canonical::Limits::new(u64::MAX),
                 )
                 .expect("encode admitted package");
                 let encoded: Value = serde_json::from_slice(&encoded).expect("encoded JSON");

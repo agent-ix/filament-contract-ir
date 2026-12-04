@@ -71,7 +71,7 @@ one target profile, and explicit aggregate limits before mapper dispatch.
 - The coordinator shall reject zero, exceeded, or arithmetically overflowing
   limits before mapper dispatch whenever the nonempty request cannot fit.
 - The coordinator shall canonicalize the request material through
-  `quire-canonical` with `maximum_request_bytes` as the encoder's ceiling,
+  `filament-canonical` with `maximum_request_bytes` as the encoder's ceiling,
   never encoding without a ceiling and comparing lengths afterwards.
 - The coordinator shall admit canonical request material of exactly
   `maximum_request_bytes` and refuse material one byte over with

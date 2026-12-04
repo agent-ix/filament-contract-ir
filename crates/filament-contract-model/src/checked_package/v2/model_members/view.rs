@@ -8,7 +8,7 @@
 //! (member by name, string, boolean, integer, list, members) and owns
 //! nothing, so reading a declaration builds no `serde_json::Value`.
 
-use quire_canonical::{Document, Items, Members, Node, NodeRef};
+use filament_canonical::{Document, Items, Members, Node, NodeRef};
 
 /// One value of a document.
 #[derive(Clone, Copy)]

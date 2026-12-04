@@ -331,18 +331,18 @@ pub(super) fn read_value<T>(
         ));
     }
     let value = strict_parse(bytes)?;
-    require_canonical_bytes(bytes, &value, limits.bytes)?;
+    refilament_canonical_bytes(bytes, &value, limits.bytes)?;
     admit(value)
 }
 
-/// Requires `bytes` to be `quire-canonical`'s RFC 8785 bytes for `value`, the
+/// Requires `bytes` to be `filament-canonical`'s RFC 8785 bytes for `value`, the
 /// document they hold, under a byte ceiling of `ceiling`. The value is written
-/// through `quire-canonical`'s writer from an explicit heap stack, so the
+/// through `filament-canonical`'s writer from an explicit heap stack, so the
 /// check does not recurse over it. A document whose bytes differ, and one
-/// `quire-canonical` refuses to encode (an integer past 2^53, a canonical text
+/// `filament-canonical` refuses to encode (an integer past 2^53, a canonical text
 /// past the ceiling) refuse `noncanonical_wire`, with no pointer.
 #[cfg(test)]
-fn require_canonical_bytes(
+fn refilament_canonical_bytes(
     bytes: &[u8],
     value: &Value,
     ceiling: u64,
@@ -355,7 +355,7 @@ fn require_canonical_bytes(
             CheckedPackageRefusalCode::NoncanonicalWire,
         ));
     }
-    match quire_canonical::to_vec(value, quire_canonical::Limits::new(ceiling)) {
+    match filament_canonical::to_vec(value, filament_canonical::Limits::new(ceiling)) {
         Ok(canonical) if canonical.as_slice() == bytes => Ok(()),
         _ => Err(ValidationFailure::refused_bytes(
             CheckedPackageRefusalCode::NoncanonicalWire,
@@ -387,7 +387,7 @@ pub(super) fn read_typed_prefix(
             pointer,
         ));
     }
-    require_canonical_tokens(bytes)
+    refilament_canonical_tokens(bytes)
 }
 
 /// The byte-limit refusal: `incomplete` for `bytes`, charged before any value
@@ -403,8 +403,8 @@ struct TokenSink<'a> {
     agrees: bool,
 }
 
-impl quire_canonical::Sink for TokenSink<'_> {
-    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), quire_canonical::Error> {
+impl filament_canonical::Sink for TokenSink<'_> {
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), filament_canonical::Error> {
         let end = self.at.checked_add(bytes.len());
         if end.and_then(|end| self.original.get(self.at..end)) != Some(bytes) {
             self.agrees = false;
@@ -420,10 +420,10 @@ fn canonical_token(value: &Value, original: &[u8]) -> bool {
         at: 0,
         agrees: true,
     };
-    quire_canonical::encode(
+    filament_canonical::encode(
         &mut sink,
         value,
-        quire_canonical::Limits::new(u64::try_from(original.len()).unwrap_or(u64::MAX)),
+        filament_canonical::Limits::new(u64::try_from(original.len()).unwrap_or(u64::MAX)),
     )
     .is_ok()
         && sink.agrees
@@ -437,9 +437,9 @@ enum CanonicalOpen {
 
 /// The strict scan has already proved syntax and duplicate-member validity.
 /// This second, allocation-bounded scan checks the ordering of object members
-/// and compares each scalar spelling with `quire-canonical`'s own spelling.
+/// and compares each scalar spelling with `filament-canonical`'s own spelling.
 #[ix_trace_rs::string_edge]
-fn require_canonical_tokens(input: &[u8]) -> Result<(), ValidationFailure> {
+fn refilament_canonical_tokens(input: &[u8]) -> Result<(), ValidationFailure> {
     let noncanonical =
         || ValidationFailure::refused_bytes(CheckedPackageRefusalCode::NoncanonicalWire);
     let mut scan = Scan {
@@ -584,7 +584,7 @@ pub(super) fn canonical_value(
 /// budget's read storage, with the same member-fault pointers.
 #[cfg(test)]
 pub(super) fn decode_closed_document<'d, T: Deserialize<'d>>(
-    document: &'d std::sync::Arc<quire_canonical::Document>,
+    document: &'d std::sync::Arc<filament_canonical::Document>,
     budget: &mut crate::checked_package::v2::NativeJoinBudget,
 ) -> Result<T, ValidationFailure> {
     decode_closed_document_with_classifier(
@@ -597,7 +597,7 @@ pub(super) fn decode_closed_document<'d, T: Deserialize<'d>>(
 /// Classify the decoder's borrowed first fault before its one prepaid
 /// diagnostic is materialized. The policy must use the actual caller meter.
 pub(super) fn decode_closed_document_with_classifier<'d, T: Deserialize<'d>>(
-    document: &'d std::sync::Arc<quire_canonical::Document>,
+    document: &'d std::sync::Arc<filament_canonical::Document>,
     budget: &mut crate::checked_package::v2::NativeJoinBudget,
     classify: impl FnOnce(
         CheckedPackageRefusalCode,
@@ -1453,7 +1453,7 @@ fn require_array<'a, V: TermSource<'a>>(
 /// error as `malformed_wire` with no pointer. For input whose depth no caller
 /// limit has charged. Test-only: the reader parses a package through
 /// `strict_parse`, and a selected model document is read once by
-/// `quire-canonical`.
+/// `filament-canonical`.
 #[cfg(test)]
 pub(super) fn strict_json_value(input: &[u8]) -> Result<Value, ValidationFailure> {
     let duplicate = RefCell::new(None);
@@ -2038,7 +2038,7 @@ mod tests {
                         ids,
                     )
                 });
-                quire_canonical::drop_value(term);
+                filament_canonical::drop_value(term);
                 (work, reported)
             })
             .expect("spawns")
@@ -2329,7 +2329,7 @@ mod term_fault_storage_tests {
                 CheckedPackageRefusalCode::MalformedWire,
             ),
         ] {
-            let document = quire_canonical::read(bytes, u64::MAX).unwrap();
+            let document = filament_canonical::read(bytes, u64::MAX).unwrap();
             let steps = [
                 Step::Key("semantic_graph"),
                 Step::Key("nodes"),

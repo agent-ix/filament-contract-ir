@@ -290,17 +290,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "filament-canonical"
+version = "0.3.3"
+source = "git+https://github.com/agent-ix/quire-canonical?rev=6f636b267b6795ca5fa0a035f68b0cd95d30e029#6f636b267b6795ca5fa0a035f68b0cd95d30e029"
+dependencies = [
+ "filament-canonical-derive",
+ "ryu-js",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "filament-canonical-derive"
+version = "0.3.0"
+source = "git+https://github.com/agent-ix/quire-canonical?rev=6f636b267b6795ca5fa0a035f68b0cd95d30e029#6f636b267b6795ca5fa0a035f68b0cd95d30e029"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
 name = "filament-contract-ir"
 version = "0.1.5"
 dependencies = [
  "allocation-counter",
+ "filament-canonical",
  "filament-contract-model",
  "filament-exact",
  "filament-verification-contracts",
  "ix-cli-kit",
  "ix-trace-rs",
  "jsonschema 0.17.1",
- "quire-canonical",
  "quire-rs",
  "serde",
  "serde_json",
@@ -314,6 +337,7 @@ name = "filament-contract-model"
 version = "0.1.2"
 dependencies = [
  "allocation-counter",
+ "filament-canonical",
  "filament-exact",
  "filament-semantic-value",
  "filament-verification-contracts",
@@ -323,7 +347,6 @@ dependencies = [
  "num-bigint",
  "num-integer",
  "num-traits",
- "quire-canonical",
  "serde",
  "serde_json",
  "serde_path_to_error",

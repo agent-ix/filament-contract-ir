@@ -15,7 +15,7 @@ use crate::checked_package::shared::{
     CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageRefusalCause as Cause,
     CheckedPackageRefusalCode as Code,
 };
-use quire_canonical::{Encode, Error, Sink, Writer};
+use filament_canonical::{Encode, Error, Sink, Writer};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
@@ -2012,33 +2012,27 @@ mod tests {
         assert_eq!(allocated, 0);
         let mut meter = WorkMeter::new(u64::MAX);
         let at = Site::new(PackageReadStage::Graph, 0, "claim", Path::root());
-        assert!(
-            !rational_parts_are_canonical(
-                "170141183460469231731687303715884105728",
-                "2",
-                &mut meter,
-                at
-            )
-            .expect("exact gcd")
-        );
-        assert!(
-            rational_parts_are_canonical(
-                "170141183460469231731687303715884105729",
-                "2",
-                &mut meter,
-                at
-            )
-            .expect("exact gcd")
-        );
-        assert!(
-            rational_parts_are_canonical(
-                "-170141183460469231731687303715884105729",
-                "1",
-                &mut meter,
-                at
-            )
-            .expect("signed exact integer")
-        );
+        assert!(!rational_parts_are_canonical(
+            "170141183460469231731687303715884105728",
+            "2",
+            &mut meter,
+            at
+        )
+        .expect("exact gcd"));
+        assert!(rational_parts_are_canonical(
+            "170141183460469231731687303715884105729",
+            "2",
+            &mut meter,
+            at
+        )
+        .expect("exact gcd"));
+        assert!(rational_parts_are_canonical(
+            "-170141183460469231731687303715884105729",
+            "1",
+            &mut meter,
+            at
+        )
+        .expect("signed exact integer"));
     }
     #[trace("TC-472", "FR-038-AC-510")]
     #[test]

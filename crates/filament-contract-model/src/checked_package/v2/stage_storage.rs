@@ -23,9 +23,9 @@ use super::native_join_budget::{
 use super::{WorkMeter, WorkSource};
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
-    CheckedNodeId, CheckedNodePathSegment, CheckedPackageIncomplete, CheckedPackageLimit,
-    CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
-    CheckedPackageRefusalLocation, JsonPointer, push_index, push_key,
+    push_index, push_key, CheckedNodeId, CheckedNodePathSegment, CheckedPackageIncomplete,
+    CheckedPackageLimit, CheckedPackageRefusal, CheckedPackageRefusalCause,
+    CheckedPackageRefusalCode, CheckedPackageRefusalLocation, JsonPointer,
 };
 use std::mem::size_of;
 
@@ -61,12 +61,9 @@ impl<'a> Path<'a> {
     /// or parsing an owned diagnostic pointer.
     pub(super) fn graph_node_index(&self) -> Option<usize> {
         match self.steps() {
-            [
-                Step::Key("semantic_graph"),
-                Step::Key("nodes"),
-                Step::Index(index),
-                ..,
-            ] => Some(*index),
+            [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(index), ..] => {
+                Some(*index)
+            }
             _ => None,
         }
     }
@@ -478,13 +475,13 @@ impl<'a, 'm, 'b> WriterCharges<'a, 'm, 'b> {
     }
 }
 
-impl quire_canonical::Reservation for WriterCharges<'_, '_, '_> {
-    fn reserve(&mut self, bytes: usize) -> Result<(), quire_canonical::ReservationDenied> {
+impl filament_canonical::Reservation for WriterCharges<'_, '_, '_> {
+    fn reserve(&mut self, bytes: usize) -> Result<(), filament_canonical::ReservationDenied> {
         match reserve(self.meter, &self.site, bytes) {
             Ok(()) => Ok(()),
             Err(failure) => {
                 self.failure = Some(failure);
-                Err(quire_canonical::ReservationDenied)
+                Err(filament_canonical::ReservationDenied)
             }
         }
     }
@@ -494,8 +491,8 @@ impl quire_canonical::Reservation for WriterCharges<'_, '_, '_> {
 #[derive(Default)]
 pub(super) struct CountingSink(pub(super) usize);
 
-impl quire_canonical::Sink for CountingSink {
-    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), quire_canonical::Error> {
+impl filament_canonical::Sink for CountingSink {
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), filament_canonical::Error> {
         self.0 = self.0.saturating_add(bytes.len());
         Ok(())
     }
@@ -769,10 +766,10 @@ mod tests {
     use super::*;
     use crate::checked_package::evidence::CheckedPackageEvidence;
     use crate::checked_package::v2::{
-        CheckedNodeKind, ExtensionForm, RawCheckedPackageWireV2, ValueForm, test_support::node_id,
+        test_support::node_id, CheckedNodeKind, ExtensionForm, RawCheckedPackageWireV2, ValueForm,
     };
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn wire(report: &[&str], required: &[&str]) -> RawCheckedPackageWireV2 {
         let definition = json!({"authority": "test", "identity": "stage"});
@@ -915,10 +912,12 @@ mod tests {
             (3 * size_of::<(&str, usize, super::super::CheckedCapabilityDisposition)>()) as u64;
         let mut exact = budget(table);
         let mut meter = WorkMeter::over(&mut exact);
-        assert!(
-            super::super::validate_capabilities(&wire, &CheckedPackageEvidence::new(), &mut meter)
-                .is_ok()
-        );
+        assert!(super::super::validate_capabilities(
+            &wire,
+            &CheckedPackageEvidence::new(),
+            &mut meter
+        )
+        .is_ok());
         let mut short = budget(table - 1);
         let mut meter = WorkMeter::over(&mut short);
         let stop =

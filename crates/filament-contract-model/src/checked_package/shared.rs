@@ -5,8 +5,8 @@
 //! source/occurrence records that the current reader and its lowering
 //! pipeline both use unchanged.
 
+use filament_canonical::{Encode, Error as CanonicalError, FixedShape, Sink, Writer};
 use ix_trace_rs::implements;
-use quire_canonical::{Encode, Error as CanonicalError, FixedShape, Sink, Writer};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -2047,14 +2047,14 @@ mod structural_node_identity_tests {
         charged: usize,
     }
 
-    impl quire_canonical::Reservation for Provision {
-        fn reserve(&mut self, bytes: usize) -> Result<(), quire_canonical::ReservationDenied> {
+    impl filament_canonical::Reservation for Provision {
+        fn reserve(&mut self, bytes: usize) -> Result<(), filament_canonical::ReservationDenied> {
             match self.charged.checked_add(bytes) {
                 Some(total) if total <= self.limit => {
                     self.charged = total;
                     Ok(())
                 }
-                _ => Err(quire_canonical::ReservationDenied),
+                _ => Err(filament_canonical::ReservationDenied),
             }
         }
     }
@@ -2080,14 +2080,18 @@ mod structural_node_identity_tests {
             ],
             ordinal: 1,
         };
-        let limits = quire_canonical::Limits::new(1 << 20);
-        let unmetered = quire_canonical::to_vec(&id, limits).expect("unmetered encode");
+        let limits = filament_canonical::Limits::new(1 << 20);
+        let unmetered = filament_canonical::to_vec(&id, limits).expect("unmetered encode");
 
         let encode = |limit: usize| {
             let mut bytes = Vec::new();
             let mut provision = Provision { limit, charged: 0 };
-            let outcome =
-                quire_canonical::encode_with_reservation(&mut bytes, &id, limits, &mut provision);
+            let outcome = filament_canonical::encode_with_reservation(
+                &mut bytes,
+                &id,
+                limits,
+                &mut provision,
+            );
             (outcome, bytes, provision.charged)
         };
         let (outcome, bytes, needed) = encode(usize::MAX);
@@ -2103,7 +2107,7 @@ mod structural_node_identity_tests {
             assert!(
                 matches!(
                     outcome,
-                    Err(quire_canonical::Error::ReservationDenied { .. })
+                    Err(filament_canonical::Error::ReservationDenied { .. })
                 ),
                 "limit {limit}: {outcome:?}"
             );
@@ -2150,7 +2154,7 @@ mod structural_node_identity_tests {
                 {"package":"example","path":["A"],"ordinal":0}
             ],"ordinal":0})
         );
-        let canonical = quire_canonical::to_vec(&nested, quire_canonical::Limits::new(4096))
+        let canonical = filament_canonical::to_vec(&nested, filament_canonical::Limits::new(4096))
             .expect("encode nested structural id");
         let encoded: serde_json::Value =
             serde_json::from_slice(&canonical).expect("decode encoded structural id");
@@ -2270,7 +2274,7 @@ mod structural_node_identity_tests {
         assert!(id.is_well_formed());
         let copy = id.clone();
         assert_eq!(id.cmp(&copy), std::cmp::Ordering::Equal);
-        let canonical = quire_canonical::to_vec(&id, quire_canonical::Limits::new(1 << 20))
+        let canonical = filament_canonical::to_vec(&id, filament_canonical::Limits::new(1 << 20))
             .expect("encode rebuilt structural id");
         assert!(canonical.len() > 100_000);
         // The ordinary drop path also has to consume no native recursion.

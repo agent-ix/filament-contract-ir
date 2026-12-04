@@ -171,7 +171,7 @@ fn selected_root_roundtrips_through_public_typed_writer_and_reader() {
         },
         first.capability_report(),
         first.diagnostics(),
-        quire_canonical::Limits::new(16 * 1024 * 1024),
+        filament_canonical::Limits::new(16 * 1024 * 1024),
     )
     .expect("typed writer");
     let second = match CheckedPackageV2::read(

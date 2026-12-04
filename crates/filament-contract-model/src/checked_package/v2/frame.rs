@@ -40,11 +40,11 @@
 //! its order key refuses as `invalid_semantic_graph` at the frame body,
 //! located at the frame node. The first frame carrying a defect is reported.
 
-use super::PackageReadStage;
 use super::graph_storage::GraphIndex;
 use super::identity::is_identifier;
 use super::model_members::{MemberKind, ModelOwners, ModelRefusal};
 use super::stage_storage::{self, Path, Refusal, Site};
+use super::PackageReadStage;
 use super::{
     BodyTerm, CheckedFieldScope, CheckedFrameModification, CheckedNodeKind, CheckedScopedDeletion,
     CheckedTerm, FrameEntryKind, ModelForm, RawSemanticNodeV2 as CheckedSemanticNodeV2,
@@ -1100,11 +1100,9 @@ mod document_storage_tests {
             required as usize,
             3 * std::mem::size_of::<(&CheckedNodeId, &str, FieldScope, usize)>()
         );
-        assert!(
-            measured_semantics(&nodes, &kinds, &bodies, required)
-                .0
-                .is_ok()
-        );
+        assert!(measured_semantics(&nodes, &kinds, &bodies, required)
+            .0
+            .is_ok());
         let (result, allocated, budget) = measured_semantics(&nodes, &kinds, &bodies, required - 1);
         assert!(matches!(result, Err(ValidationFailure::Budget(_))));
         assert_eq!(allocated, budget.read_storage_consumed());

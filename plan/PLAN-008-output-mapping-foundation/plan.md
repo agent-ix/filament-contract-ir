@@ -4,13 +4,13 @@ title: "Implement the target-neutral output-mapping foundation"
 type: Plan
 status: done
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/FR-032
+  - target: ix://agent-ix/filament-contract-ir/FR-032
     type: references
-  - target: ix://agent-ix/quire-contract-ir/FR-033
+  - target: ix://agent-ix/filament-contract-ir/FR-033
     type: references
-  - target: ix://agent-ix/quire-contract-ir/FR-034
+  - target: ix://agent-ix/filament-contract-ir/FR-034
     type: references
-  - target: ix://agent-ix/quire-contract-ir/issues/95
+  - target: ix://agent-ix/filament-contract-ir/issues/95
     type: references
 ---
 # PLAN-008: Implement the target-neutral output-mapping foundation
@@ -50,7 +50,7 @@ relationships:
 
 `BoundPackage`, `BoundClause`, `ClauseRef`, `SourceSpan`, `DependencyIdentity`,
 `CanonicalDigest`, checked arithmetic, and deterministic serialization remain in
-`quire-contract-model`. Target mappers add correspondence rules behind the common
+`filament-contract-model`. Target mappers add correspondence rules behind the common
 trait; they do not own request, loss, package, or identity semantics.
 
 ### Cross-cutting constraints
@@ -63,8 +63,8 @@ locale, network, or foreign runtime.
 
 ### The seams
 
-Add one `output_mapping` module to `quire-contract-model` and re-export it through
-the existing crate root and `quire-contract-ir` compatibility facade. The module
+Add one `output_mapping` module to `filament-contract-model` and re-export it through
+the existing crate root and `filament-contract-ir` compatibility facade. The module
 consumes the existing strict `BoundPackage`; later target modules implement the
 bounded mapper trait without importing one another. TC-043 uses a deterministic
 test mapper and public constructors only.

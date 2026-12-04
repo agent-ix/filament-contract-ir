@@ -147,7 +147,7 @@ fn row(root: &PlanRoot) -> progress::AssociationRow {
 fn caps() -> PlanAuthorityValidationCaps {
     PlanAuthorityValidationCaps {
         read: LIMITS,
-        order: quire_canonical::Limits::new(1 << 20),
+        order: filament_canonical::Limits::new(1 << 20),
     }
 }
 

@@ -236,7 +236,7 @@ cargo-audit:
 # =============================================================================
 
 SIBLINGS ?= $(abspath $(shell git rev-parse --path-format=absolute --git-common-dir)/../..)
-LOCAL_PATCHES ?= filament-verification-contracts:filament-verification-contracts:. ix-trace-rs:ix-trace-rs:. quire-canonical:quire-canonical:. quire-canonical:quire-canonical-derive:quire-canonical-derive filament-walk:filament-walk:.
+LOCAL_PATCHES ?= filament-verification-contracts:filament-verification-contracts:. ix-trace-rs:ix-trace-rs:. filament-canonical:filament-canonical:. filament-canonical:filament-canonical-derive:filament-canonical-derive filament-walk:filament-walk:.
 
 .PHONY: use-local
 use-local:

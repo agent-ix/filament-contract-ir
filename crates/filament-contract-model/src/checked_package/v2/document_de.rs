@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A `serde` deserializer over a shared `quire_canonical::Document`, charging
+//! A `serde` deserializer over a shared `filament_canonical::Document`, charging
 //! the budget for the heap each decoded string and sequence requests.
 //!
 //! This is the closed wire's typed decode: the reader's document is decoded in
@@ -15,8 +15,8 @@ use super::PackageReadStage;
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{push_index, push_key, JsonPointer};
+use filament_canonical::{Document, Items, Members, Node, NodeRef};
 use ix_trace_rs::implements;
-use quire_canonical::{Document, Items, Members, Node, NodeRef};
 use serde::de::{
     self, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, SeqAccess, VariantAccess,
     Visitor,
@@ -57,7 +57,7 @@ impl de::Error for Error {
 }
 
 /// The name under which the wire's node-id member is decoded whole.
-pub(in crate::checked_package) const NODE_ID_TOKEN: &str = "$quire::NodeId";
+pub(in crate::checked_package) const NODE_ID_TOKEN: &str = "$filament::NodeId";
 
 thread_local! {
     static NODE_ID: RefCell<Option<CheckedNodeId>> = const { RefCell::new(None) };
@@ -70,7 +70,7 @@ pub(in crate::checked_package) fn take_node_id() -> Option<CheckedNodeId> {
 }
 
 /// The name under which a shared string announces its one allocation.
-pub(in crate::checked_package) const ARC_STR_TOKEN: &str = "$quire::ArcStr";
+pub(in crate::checked_package) const ARC_STR_TOKEN: &str = "$filament::ArcStr";
 
 thread_local! {
     static ARC_STR: RefCell<Option<Arc<str>>> = const { RefCell::new(None) };
@@ -83,16 +83,16 @@ pub(in crate::checked_package) fn take_arc_str() -> Option<Arc<str>> {
 }
 
 /// The name under which a boxed value announces its allocation.
-const BOX_TOKEN: &str = "$quire::Box";
+const BOX_TOKEN: &str = "$filament::Box";
 
 /// The name under which an exact vector announces its allocation.
-const SEQUENCE_TOKEN: &str = "$quire::Sequence";
+const SEQUENCE_TOKEN: &str = "$filament::Sequence";
 
 /// A closed internally tagged record decoded without serde content buffering.
-pub(in crate::checked_package) const CLOSED_ENUM_TOKEN: &str = "$quire::ClosedEnum";
+pub(in crate::checked_package) const CLOSED_ENUM_TOKEN: &str = "$filament::ClosedEnum";
 
-pub(super) const DOMAIN_KEY_TOKEN: &str = "$quire::DomainKey";
-pub(super) const REQUIREMENT_EXTENT_TOKEN: &str = "$quire::RequirementExtent";
+pub(super) const DOMAIN_KEY_TOKEN: &str = "$filament::DomainKey";
+pub(super) const REQUIREMENT_EXTENT_TOKEN: &str = "$filament::RequirementExtent";
 
 thread_local! {
     static BOX_BYTES: Cell<usize> = const { Cell::new(0) };
@@ -373,7 +373,7 @@ impl<'d> DecodeContext<'d> {
     /// A value of this context's document, addressed by an already retained handle.
     pub(in crate::checked_package) fn value_by_id(
         &self,
-        id: quire_canonical::NodeId,
+        id: filament_canonical::NodeId,
     ) -> Option<ValueDe<'_, 'd>> {
         self.document.node(id).map(|node| self.value_at(node))
     }
@@ -1407,12 +1407,12 @@ pub(super) mod tests {
             "capability_report": [],
             "diagnostics": {"catalog": artifact, "entries": []},
         });
-        quire_canonical::to_vec(&package, quire_canonical::Limits::new(u64::MAX))
+        filament_canonical::to_vec(&package, filament_canonical::Limits::new(u64::MAX))
             .expect("the package encodes")
     }
 
     fn decode(
-        document: &Arc<quire_canonical::Document>,
+        document: &Arc<filament_canonical::Document>,
         budget: &mut NativeJoinBudget,
     ) -> Result<(), ValidationFailure> {
         decode_borrowed_wire(document, budget).map(drop)
@@ -1425,7 +1425,7 @@ pub(super) mod tests {
     #[test]
     fn the_decode_allocates_exactly_what_it_charges() {
         let bytes = wide_package();
-        let document = Arc::new(quire_canonical::read(&bytes, u64::MAX).expect("reads"));
+        let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).expect("reads"));
         let mut measured = NativeJoinBudget::unlimited();
         let mut outcome = None;
         let info = allocation_counter::measure(|| {
@@ -1475,9 +1475,9 @@ pub(super) mod tests {
             "diagnostics": {"catalog": artifact, "entries": []},
         });
         package[member] = rows;
-        let bytes = quire_canonical::to_vec(&package, quire_canonical::Limits::new(u64::MAX))
+        let bytes = filament_canonical::to_vec(&package, filament_canonical::Limits::new(u64::MAX))
             .expect("the package encodes");
-        let document = Arc::new(quire_canonical::read(&bytes, u64::MAX).expect("reads"));
+        let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).expect("reads"));
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
             let mut outcome = None;
@@ -1622,8 +1622,9 @@ pub(super) mod tests {
             source = format!(r#"{{"child":{source}}}"#);
         }
         source = format!(r#"{{"a/~é":{source}}}"#);
-        let document =
-            Arc::new(quire_canonical::read(source.as_bytes(), u64::MAX).expect("nested document"));
+        let document = Arc::new(
+            filament_canonical::read(source.as_bytes(), u64::MAX).expect("nested document"),
+        );
         let expected = format!("/a~1~0é{}/value", "/child".repeat(10));
         for affordable in [false, true] {
             let allowance = expected.len() as u64 - u64::from(!affordable);
@@ -1684,7 +1685,7 @@ pub(super) mod tests {
                 "/record",
             ),
         ] {
-            let document = Arc::new(quire_canonical::read(bytes, u64::MAX).unwrap());
+            let document = Arc::new(filament_canonical::read(bytes, u64::MAX).unwrap());
             let run = |limit| {
                 let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
                 let mut result = None;
@@ -1813,7 +1814,7 @@ mod nested_box_storage_tests {
         use serde::Deserialize;
 
         let bytes = br#"{"declaration":{"ordinal":0,"package":"own","path":["a",{"operand":0}]},"kind":"relationship"}"#;
-        let document = Arc::new(quire_canonical::read(bytes, u64::MAX).expect("reads"));
+        let document = Arc::new(filament_canonical::read(bytes, u64::MAX).expect("reads"));
         let shared: Arc<str> = Arc::from("selected/dependency");
         let row = [CheckedOperandEntry::Dependency(CheckedDependencyOperand {
             package: Arc::clone(&shared),
@@ -1870,7 +1871,7 @@ mod nested_box_storage_tests {
         }
 
         let bytes = br#"{"ordinal":0,"package":"own","path":[{"operand":0}]}"#;
-        let document = Arc::new(quire_canonical::read(bytes, u64::MAX).expect("reads"));
+        let document = Arc::new(filament_canonical::read(bytes, u64::MAX).expect("reads"));
         let shared: Arc<str> = Arc::from("selected/dependency");
         let row = [CheckedOperandEntry::Dependency(CheckedDependencyOperand {
             package: Arc::clone(&shared),

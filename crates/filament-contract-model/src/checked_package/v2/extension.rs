@@ -497,10 +497,11 @@ fn structural_text(
         .key("nodes")
         .index(position);
     let site = Site::new(PackageReadStage::Extension, position, "extension", at);
-    let limits = quire_canonical::Limits::new(u64::MAX);
+    let limits = filament_canonical::Limits::new(u64::MAX);
     let mut counted = stage_storage::CountingSink::default();
     let mut charges = stage_storage::WriterCharges::new(meter, site);
-    let counting = quire_canonical::encode_with_reservation(&mut counted, id, limits, &mut charges);
+    let counting =
+        filament_canonical::encode_with_reservation(&mut counted, id, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
         return Err(failure);
     }
@@ -509,7 +510,8 @@ fn structural_text(
     }
     let mut bytes: Vec<u8> = stage_storage::vec(meter, &site, counted.0)?;
     let mut charges = stage_storage::WriterCharges::new(meter, site);
-    let encoding = quire_canonical::encode_with_reservation(&mut bytes, id, limits, &mut charges);
+    let encoding =
+        filament_canonical::encode_with_reservation(&mut bytes, id, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
         return Err(failure);
     }
@@ -578,7 +580,7 @@ mod tests {
     use crate::checked_package::v2::budgeted_read::CheckedPackagePendingOutcome;
     use crate::checked_package::v2::native_join_budget::{NativeJoinBudget, NativeJoinLocusSource};
     use crate::checked_package::v2::{
-        BoundedDomainForm, ExtensionForm, ModelForm, ValueForm, test_support::node_id,
+        test_support::node_id, BoundedDomainForm, ExtensionForm, ModelForm, ValueForm,
     };
     use ix_trace_rs::trace;
     use serde_json::json;

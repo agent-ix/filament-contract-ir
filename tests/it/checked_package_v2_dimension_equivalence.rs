@@ -197,7 +197,7 @@ fn selected_dimension_operand_admits_and_retains_package_form() {
         },
         admitted.capability_report(),
         admitted.diagnostics(),
-        quire_canonical::Limits::new(u64::MAX),
+        filament_canonical::Limits::new(u64::MAX),
     )
     .expect("canonical writer admits the mixed dimension operands");
     let encoded: Value = serde_json::from_slice(&encoded).expect("canonical package JSON");
@@ -956,7 +956,7 @@ fn reread_local(
         },
         admitted.capability_report(),
         admitted.diagnostics(),
-        quire_canonical::Limits::new(u64::MAX),
+        filament_canonical::Limits::new(u64::MAX),
     )
     .expect("canonical writer encodes the admitted package");
     let encoded: Value = serde_json::from_slice(&encoded).expect("canonical package JSON");

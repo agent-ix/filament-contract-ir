@@ -1,7 +1,7 @@
 //! Private, owned FCD origin retention for selected-document intake refusals.
 //! The borrowed view is also the relationship admission grammar.
 
-use super::{Budget, List, View, units, valid_semantic_identity, valid_semver, valid_source_path};
+use super::{units, valid_semantic_identity, valid_semver, valid_source_path, Budget, List, View};
 use crate::checked_package::v2::ValidationFailure;
 
 #[derive(Debug, Eq, PartialEq)]

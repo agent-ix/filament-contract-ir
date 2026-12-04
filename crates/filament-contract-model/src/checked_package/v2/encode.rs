@@ -1,20 +1,20 @@
 //! Canonical encoding of the V2 wire types that hold a `serde_json::Value`.
 //!
 //! The V2 wire types encode to RFC 8785 canonical bytes through
-//! `quire-canonical`, which owns the encoder. A type whose JSON nests to a depth
+//! `filament-canonical`, which owns the encoder. A type whose JSON nests to a depth
 //! fixed by the type derives `FixedShape` where it is declared and encodes
 //! through serde. The retained wire types here
 //! cannot: a node `body` and a diagnostic's
 //! `details` nest as deep as their input. Each implements
-//! [`quire_canonical::Encode`] by pushing [`Writer`] events in its own field
+//! [`filament_canonical::Encode`] by pushing [`Writer`] events in its own field
 //! order, delegating every fixed-depth member to [`Writer::serialize`] and
-//! every `Value` to `quire-canonical`'s own `Encode` for `serde_json::Value`,
+//! every `Value` to `filament-canonical`'s own `Encode` for `serde_json::Value`,
 //! which walks from an explicit heap stack, so no native recursion follows the
 //! input. [`Writer`] orders object members itself, so the bytes do not depend
 //! on how a `Value`'s map is backed.
 //!
 //! Encoding adds no depth limit. The only refusals an encode returns are the
-//! caller's byte ceiling and a number `quire-canonical` has no encoding for
+//! caller's byte ceiling and a number `filament-canonical` has no encoding for
 //! (FR-038 "Canonical encoding of the wire types").
 
 use super::{
@@ -22,7 +22,7 @@ use super::{
     CheckedNodeProjectionV2, CheckedSemanticGraphV2, CheckedSemanticNodeV2,
 };
 use crate::checked_package::shared::{CheckedNodeId, CheckedOperandEntry};
-use quire_canonical::{Encode, Error, FixedShape, Sink, Writer};
+use filament_canonical::{Encode, Error, FixedShape, Sink, Writer};
 
 /// Writes the member `name` whose value has a depth fixed by its type.
 pub(super) fn member<S, T>(writer: &mut Writer<'_, S>, name: &str, value: &T) -> Result<(), Error>

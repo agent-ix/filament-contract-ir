@@ -38,7 +38,7 @@ receiver clash over `attemptUpdate`), a duplicate key within one node and
 across two nodes, and pairs of defects across the frame, state, abstraction
 and operation steps, across the checks of one node and across two nodes.
 Compute each expected `node_id` from the body in the test through
-`quire-canonical`, not through the reader.
+`filament-canonical`, not through the reader.
 
 For FR-346-AC-7 and FR-154-AC-14, first admit an unchanged selected domain
 document declaring `rebase(from, to)` with a frame entry that binds both

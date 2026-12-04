@@ -4,10 +4,10 @@
 //! The FSpec execution-point object is a closed bare value in the fourth
 //! operation-anchor binding. It is not a semantic expression term.
 
-use super::ExecutionPoint;
 use super::read_charge::{ReadStorage, Site};
+use super::ExecutionPoint;
 use crate::checked_package::common::{
-    Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure, validate_term,
+    validate_term, Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure,
 };
 use crate::checked_package::shared::CheckedPackageRefusalCode;
 use crate::checked_package::terms::TermSource;

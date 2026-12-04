@@ -115,7 +115,7 @@ fn admits(id: &str, case: &Value, package: &Value, outcome: CheckedPackageV2Read
         },
         admitted.capability_report(),
         admitted.diagnostics(),
-        quire_canonical::Limits::new(1 << 24),
+        filament_canonical::Limits::new(1 << 24),
     )
     .expect("encoded named package");
     let output: Value = serde_json::from_slice(&encoded).expect("encoded package");

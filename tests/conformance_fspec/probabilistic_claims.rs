@@ -211,7 +211,7 @@ fn encode_producer(wire: &Value, sidecar: Option<&CheckedTermDataV2>) -> Vec<u8>
         },
         &capabilities,
         &diagnostics,
-        quire_canonical::Limits::new(1 << 24),
+        filament_canonical::Limits::new(1 << 24),
     )
     .expect("typed producer envelope encodes")
 }
@@ -358,7 +358,7 @@ fn published_probabilistic_claim_vectors_join_and_refuse() {
         },
         admitted.capability_report(),
         admitted.diagnostics(),
-        quire_canonical::Limits::new(1 << 24),
+        filament_canonical::Limits::new(1 << 24),
     )
     .expect("admitted claim rows write");
     assert_eq!(encoded, canonical(&positive));

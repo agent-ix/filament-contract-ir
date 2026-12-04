@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 //! IR-274 part B: every byte of the v1 canonical objects comes from
-//! `quire-canonical`, and the eight integer members are decimal strings in
+//! `filament-canonical`, and the eight integer members are decimal strings in
 //! every canonical object (FR-016-AC-5 through FR-016-AC-8, FR-011-AC-3).
 //!
 //! Every expected byte string below is written out member by member from

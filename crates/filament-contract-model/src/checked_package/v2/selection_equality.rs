@@ -7,7 +7,7 @@
 //! package is read.
 
 use super::selected_document::json_number;
-use quire_canonical::{Document, Node};
+use filament_canonical::{Document, Node};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Compare semantic selected inputs independently of admission-derived caches.

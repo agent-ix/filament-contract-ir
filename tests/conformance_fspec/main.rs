@@ -603,14 +603,14 @@ fn fspec_positive_fixtures_expose_complete_public_typed_reads() {
             },
             admitted.capability_report(),
             admitted.diagnostics(),
-            quire_canonical::Limits::new(1 << 24),
+            filament_canonical::Limits::new(1 << 24),
         )
         .expect("FSpec admitted package encodes");
         assert_eq!(
             encoded,
-            quire_canonical::to_vec(
+            filament_canonical::to_vec(
                 &fixture_support::wire_form(&wire),
-                quire_canonical::Limits::new(1 << 24)
+                filament_canonical::Limits::new(1 << 24)
             )
             .expect("FSpec canonical bytes"),
             "{name}: exact published bytes"
@@ -1042,7 +1042,7 @@ fn fspec_admitted_values_members_and_catalog_constraints_are_exact() {
         },
         admitted.capability_report(),
         admitted.diagnostics(),
-        quire_canonical::Limits::new(u64::MAX),
+        filament_canonical::Limits::new(u64::MAX),
     )
     .expect("encode admitted FSpec package");
     assert_eq!(
@@ -1426,14 +1426,14 @@ fn tc_048_published_nominal_structural_ids_survive_reader_and_writer() {
         },
         admitted.capability_report(),
         admitted.diagnostics(),
-        quire_canonical::Limits::new(1 << 24),
+        filament_canonical::Limits::new(1 << 24),
     )
     .expect("published package encodes");
     assert_eq!(
         encoded,
-        quire_canonical::to_vec(
+        filament_canonical::to_vec(
             &fixture_support::wire_form(&wire),
-            quire_canonical::Limits::new(1 << 24)
+            filament_canonical::Limits::new(1 << 24)
         )
         .expect("published canonical bytes")
     );

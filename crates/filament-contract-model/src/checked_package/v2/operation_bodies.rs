@@ -10,7 +10,7 @@ use super::model_fields::RetainedModels;
 use super::model_members::Budget;
 use super::native_join_budget::PackageReadStage;
 use super::operation_effects::{
-    Key, first_repeated, has_uncovered_operation, join_member, key_of, sorted_keys,
+    first_repeated, has_uncovered_operation, join_member, key_of, sorted_keys, Key,
 };
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{CheckedJson, CheckedSemanticNodeV2, RawCheckedPackageWireV2};
@@ -19,7 +19,7 @@ use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
 };
-use quire_canonical::{Encode, Error, Sink, Writer};
+use filament_canonical::{Encode, Error, Sink, Writer};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 

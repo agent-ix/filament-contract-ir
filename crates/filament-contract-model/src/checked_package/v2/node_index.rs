@@ -19,9 +19,9 @@ use crate::checked_package::shared::{
     push_index, push_key, CheckedPackageRefusal, CheckedPackageRefusalCode,
     CheckedPackageRefusalLocation, JsonPointer,
 };
+use filament_canonical::{Document, Items, Members, Node, NodeRef};
 use filament_exact::{NodeRankTable, RankError, RankRequest, RankReservation};
 use ix_trace_rs::implements;
-use quire_canonical::{Document, Items, Members, Node, NodeRef};
 use std::sync::Arc;
 
 /// One reservation of a structural rank build, presented before it is made.
@@ -813,7 +813,7 @@ pub(super) fn equivalent_values(
     right_row: &[CheckedOperandEntry],
     meter: &mut super::WorkMeter,
 ) -> Result<bool, ValidationFailure> {
-    use quire_canonical::Node;
+    use filament_canonical::Node;
     let site = super::read_charge::Site::new(super::PackageReadStage::Graph, 0, "import_body");
     let mut pending = meter.vec(1)?;
     pending.push((left, right));
@@ -1755,9 +1755,9 @@ mod tests {
     use crate::checked_package::v2::read_charge::Site;
     use crate::checked_package::v2::structural_order_oracle::{OracleTable, StructuralOrder};
     use crate::checked_package::v2::{CheckedNodeId, CheckedNodePathSegment};
+    use filament_canonical::Node;
     use filament_exact::RankReservation;
     use ix_trace_rs::trace;
-    use quire_canonical::Node;
     use std::sync::Arc;
 
     fn key(name: &str, operand: Option<&Arc<CheckedNodeId>>, ordinal: u64) -> Arc<CheckedNodeId> {
@@ -2023,8 +2023,8 @@ mod tests {
         );
     }
 
-    fn pointer_document() -> quire_canonical::Document {
-        quire_canonical::read(br#"{"a":[1,{"b":2,"c~":[]}],"d":{"e":3}}"#, 1 << 20)
+    fn pointer_document() -> filament_canonical::Document {
+        filament_canonical::read(br#"{"a":[1,{"b":2,"c~":[]}],"d":{"e":3}}"#, 1 << 20)
             .expect("document")
     }
 

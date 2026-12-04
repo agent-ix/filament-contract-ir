@@ -2,15 +2,16 @@
 // Copyright (C) 2026 Agent-IX
 
 //! IR-533: the V2 wire types encode to RFC 8785 canonical bytes through
-//! `quire-canonical`, and the reader's canonical-bytes check is its bytes
+//! `filament-canonical`, and the reader's canonical-bytes check is its bytes
 //! (FR-038 "Canonical encoding of the wire types" and "Canonical bytes are
-//! quire-canonical's bytes", FR-038-AC-74 through FR-038-AC-80).
+//! filament-canonical's bytes", FR-038-AC-74 through FR-038-AC-80).
 
 use crate::support::checked_package::{
     canonical, evidence_for, family_key, index_fixture_node_ids, node_id,
     positive_operation_identities, refusal, refusal_bytes, settle, v2_all_families, v2_nominal,
     ExpectedRefusal,
 };
+use filament_canonical::{Encode, Error, FixedShape, LimitKind, Limits};
 use filament_contract_model::{
     encode_checked_package_v2, CheckedCapability, CheckedCapabilityDisposition,
     CheckedDependencyClockSelection, CheckedDependencySelection, CheckedDiagnosticV2,
@@ -20,7 +21,6 @@ use filament_contract_model::{
     CheckedSemanticGraphV2, CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm,
 };
 use ix_trace_rs::trace;
-use quire_canonical::{Encode, Error, FixedShape, LimitKind, Limits};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -55,18 +55,18 @@ fn serde_bytes<T: Serialize>(value: &T) -> Vec<u8> {
     serde_json::to_vec(&serde_json::to_value(value).expect("serializable")).expect("bytes")
 }
 
-/// `value` as `quire-canonical` bytes.
-fn quire_bytes<T: Encode>(value: &T) -> Vec<u8> {
-    quire_canonical::to_vec(value, Limits::new(FIXTURE_CEILING)).expect("encodes")
+/// `value` as `filament-canonical` bytes.
+fn filament_bytes<T: Encode>(value: &T) -> Vec<u8> {
+    filament_canonical::to_vec(value, Limits::new(FIXTURE_CEILING)).expect("encodes")
 }
 
 /// Asserts, without printing either side, that both encodings agree.
 fn assert_same_bytes<T: Encode + Serialize>(what: &str, value: &T) {
-    let quire = quire_bytes(value);
+    let quire = filament_bytes(value);
     let serde = serde_bytes(value);
     assert!(
         quire == serde,
-        "{what}: quire-canonical wrote {} bytes and serde_json {}",
+        "{what}: filament-canonical wrote {} bytes and serde_json {}",
         quire.len(),
         serde.len()
     );
@@ -373,7 +373,7 @@ fn tc_048_graph_bytes_equal_serde_json_for_every_fixture_and_crafted_graph() {
         .any(|node| node.recursion_group.is_some()));
     assert_same_bytes("crafted graph", &graph);
     // An absent optional member is omitted, never written as `null`.
-    let bytes = String::from_utf8(quire_bytes(&graph_of(&v2_all_families()))).expect("UTF-8");
+    let bytes = String::from_utf8(filament_bytes(&graph_of(&v2_all_families()))).expect("UTF-8");
     assert!(!bytes.contains("\"recursion_group\":null"));
     assert!(!bytes.contains("\"declaration\":null"));
 }
@@ -507,7 +507,7 @@ impl Carrier for CheckedDiagnosticsV2 {
     fn place(&mut self, mut body: Value) -> Result<(), Error> {
         // A handle exists only for a value the encoder writes, so the
         // encoder's refusal of a value is the refusal to hold it.
-        let held = quire_canonical::to_vec(&body, Limits::new(u64::MAX))
+        let held = filament_canonical::to_vec(&body, Limits::new(u64::MAX))
             .map_err(CheckedJsonError::Encode)
             .and_then(|bytes| CheckedJson::from_canonical_bytes(&bytes, u64::MAX));
         dismantle(&mut body);
@@ -589,7 +589,7 @@ fn encode_on_small_stack<T: Carrier>(body: Value, ceiling: u64) -> Result<Vec<u8
         let mut carrier = T::shallow();
         let encoded = carrier
             .place(body)
-            .and_then(|()| quire_canonical::to_vec(&carrier, Limits::new(ceiling)));
+            .and_then(|()| filament_canonical::to_vec(&carrier, Limits::new(ceiling)));
         let mut body = carrier.take();
         dismantle(&mut body);
         encoded
@@ -867,7 +867,7 @@ fn tc_048_a_package_document_number_is_read_exactly_or_refused_without_a_pointer
     // as a neighbouring double without `float_roundtrip`. With the feature on
     // it is not noncanonical, and the document reaches the package id
     // comparison it also fails. This loop checks the build as a whole: other
-    // crates (quire-canonical's `serde_json` feature) also turn the feature
+    // crates (filament-canonical's `serde_json` feature) also turn the feature
     // on, so it does not fail if this crate's manifest drops it. The manifest
     // assertion below is the oracle for AC-111's declaration clause.
     for spelled in [
@@ -1193,7 +1193,7 @@ fn implemented_encode(source: &str) -> BTreeSet<String> {
             }
             let rest = trimmed
                 .split_once(" Encode for ")
-                .or_else(|| trimmed.split_once(" quire_canonical::Encode for "))?
+                .or_else(|| trimmed.split_once(" filament_canonical::Encode for "))?
                 .1;
             let end = rest
                 .find(|character: char| !(character.is_alphanumeric() || character == '_'))
@@ -1265,14 +1265,14 @@ macro_rules! is_fixed_shape {
 /// ACs: FR-038-AC-80
 #[trace("TC-048", "FR-038-AC-80")]
 #[test]
-fn tc_048_quire_canonical_is_pinned_to_the_cohort_git_revision_with_its_source_allowed() {
+fn tc_048_filament_canonical_is_pinned_to_the_cohort_git_revision_with_its_source_allowed() {
     let mut declared_revision = None;
     for manifest in ["Cargo.toml", "crates/filament-contract-model/Cargo.toml"] {
         let text = repository_file(manifest);
         let line = text
             .lines()
-            .find(|line| line.starts_with("quire-canonical"))
-            .unwrap_or_else(|| panic!("{manifest} declares quire-canonical"));
+            .find(|line| line.starts_with("filament-canonical"))
+            .unwrap_or_else(|| panic!("{manifest} declares filament-canonical"));
         assert!(
             line.contains("git = \"https://github.com/agent-ix/quire-canonical\""),
             "{manifest}: {line}"
@@ -1281,7 +1281,7 @@ fn tc_048_quire_canonical_is_pinned_to_the_cohort_git_revision_with_its_source_a
             .split("rev = \"")
             .nth(1)
             .and_then(|value| value.split('"').next())
-            .expect("quire-canonical is pinned to a revision");
+            .expect("filament-canonical is pinned to a revision");
         for other in ["branch =", "tag =", "path ="] {
             assert!(!line.contains(other), "{manifest}: {line}");
         }
@@ -1302,11 +1302,11 @@ fn tc_048_quire_canonical_is_pinned_to_the_cohort_git_revision_with_its_source_a
     );
     let lock = repository_file("Cargo.lock");
     assert_eq!(
-        lock.matches("name = \"quire-canonical\"").count(),
+        lock.matches("name = \"filament-canonical\"").count(),
         1,
         "one lock entry"
     );
-    let revision = declared_revision.expect("both manifests declare quire-canonical");
+    let revision = declared_revision.expect("both manifests declare filament-canonical");
     assert!(
         lock.contains(&format!(
             "source = \"git+https://github.com/agent-ix/quire-canonical?rev={revision}#{revision}\""
@@ -1334,10 +1334,10 @@ fn tc_048_fixed_depth_types_derive_and_value_holding_types_implement_encode() {
                 path.display()
             );
             assert!(!line.contains("const DEPTH"), "{}: {line}", path.display());
-            // No wrapper or alias around a `quire-canonical` type.
+            // No wrapper or alias around a `filament-canonical` type.
             let declares = declared_name(line, &["struct ", "enum ", "type "]).is_some();
             assert!(
-                !(declares && line.contains("quire_canonical")),
+                !(declares && line.contains("filament_canonical")),
                 "{}: {line}",
                 path.display()
             );
@@ -1369,7 +1369,7 @@ fn tc_048_fixed_depth_types_derive_and_value_holding_types_implement_encode() {
     // The closed vocabularies derive in the one macro that declares them.
     let vocabulary =
         repository_file("crates/filament-contract-model/src/checked_package/v2/vocabulary.rs");
-    assert!(vocabulary.contains("::quire_canonical::FixedShape"));
+    assert!(vocabulary.contains("::filament_canonical::FixedShape"));
 }
 
 /// ACs: FR-038-AC-80
@@ -1402,7 +1402,7 @@ fn tc_048_the_wire_types_are_on_the_path_the_compiler_sees() {
 /// ACs: FR-038-AC-80
 #[trace("TC-048", "FR-038-AC-80")]
 #[test]
-fn tc_048_no_copy_of_quire_canonical_is_in_the_repository() {
+fn tc_048_no_copy_of_filament_canonical_is_in_the_repository() {
     // No copy of its published vectors, wherever they are.
     let mut pending = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR"))];
     while let Some(path) = pending.pop() {
@@ -1464,9 +1464,9 @@ fn tc_483_binding_trace_member_is_written_only_when_present() {
     let (with, without) = (row(Some("s")), row(None));
     assert_same_bytes("a row with a trace", &with);
     assert_same_bytes("a row without a trace", &without);
-    let bytes = String::from_utf8(quire_bytes(&with)).expect("utf8");
+    let bytes = String::from_utf8(filament_bytes(&with)).expect("utf8");
     assert!(bytes.ends_with(r#""trace":"s"}"#), "{bytes}");
-    assert!(!String::from_utf8(quire_bytes(&without))
+    assert!(!String::from_utf8(filament_bytes(&without))
         .expect("utf8")
         .contains("trace"));
 }

@@ -49,11 +49,11 @@ fn retain_graph_indices(package: &mut CheckedPackageV2) {
 fn tc_048_complete_node_measures_exact_canonical_bytes_without_an_identity() {
     let node = complete_node();
     let independent = serde_json::to_value(&node).expect("typed node serializes");
-    let bytes = quire_canonical::to_vec(&independent, Limits::new(1 << 20))
+    let bytes = filament_canonical::to_vec(&independent, Limits::new(1 << 20))
         .expect("independent canonical encoding");
     let length = bytes.len() as u64;
     assert_eq!(
-        quire_canonical::to_vec(&node, Limits::new(length)).expect("typed encoding"),
+        filament_canonical::to_vec(&node, Limits::new(length)).expect("typed encoding"),
         bytes
     );
     assert_eq!(measure_node(&node, length), Ok(length));
@@ -79,8 +79,8 @@ fn tc_048_non_byte_encoder_failure_reports_one_above_the_limit() {
 
     let node = complete_node();
     for ceiling in [1 << 20, u64::MAX] {
-        let mut sink = quire_canonical::WriteSink(RefusingWriter);
-        let error = quire_canonical::encode(&mut sink, &node, Limits::new(ceiling))
+        let mut sink = filament_canonical::WriteSink(RefusingWriter);
+        let error = filament_canonical::encode(&mut sink, &node, Limits::new(ceiling))
             .expect_err("the complete node encounters the failing writer");
         assert!(matches!(
             &error,
@@ -589,7 +589,7 @@ fn tc_048_a_node_over_the_ceiling_fails_alone_and_leaves_its_siblings_unchanged(
     // refused write of `x` is still a run of characters past the limit, not
     // one token byte, so `required` is not `limit + 1`.
     assert!(siblings_length < 10_000);
-    let node_length = quire_canonical::to_vec(node, Limits::new(u64::MAX))
+    let node_length = filament_canonical::to_vec(node, Limits::new(u64::MAX))
         .expect("complete node encodes")
         .len() as u64;
     let ceiling = (10_000..node_length)

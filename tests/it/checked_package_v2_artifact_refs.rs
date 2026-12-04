@@ -167,7 +167,7 @@ fn tc_048_a_definition_reference_with_a_digest_member_is_an_unknown_member() {
     let extras = [
         (
             "revision",
-            json!({"namespace": "quire-draft", "value": "1"}),
+            json!({"namespace": "filament-draft", "value": "1"}),
         ),
         ("digest_domain", json!("filament.definition.bytes/v1")),
         ("digest", json!("1".repeat(64))),
@@ -192,7 +192,7 @@ fn tc_048_a_definition_reference_with_a_digest_member_is_an_unknown_member() {
         let authority = reference["authority"].clone();
         *reference = json!({
             "authority": authority, "identity": identity,
-            "revision": {"namespace": "quire-draft", "value": "1"},
+            "revision": {"namespace": "filament-draft", "value": "1"},
             "digest_domain": "filament.definition.bytes/v1", "digest": "1".repeat(64),
         });
         expect(
@@ -292,7 +292,7 @@ fn tc_048_a_source_reference_with_an_extra_member_is_an_unknown_member() {
         for (member, value) in [
             (
                 "revision",
-                json!({"namespace": "quire-draft", "value": "1"}),
+                json!({"namespace": "filament-draft", "value": "1"}),
             ),
             ("export", json!("Status")),
             ("digest_domain", json!("filament.source.bytes/v1")),

@@ -856,13 +856,11 @@ mod tests {
             } else {
                 (0, vec![key(0)])
             };
-            assert!(
-                step(&mut path, up, &down, |amount| {
-                    charged += amount;
-                    Ok(())
-                })
-                .expect("no meter")
-            );
+            assert!(step(&mut path, up, &down, |amount| {
+                charged += amount;
+                Ok(())
+            })
+            .expect("no meter"));
             assert_eq!(path.len(), k);
         }
         assert_eq!(charged, 0);
@@ -873,13 +871,11 @@ mod tests {
             } else {
                 (1, vec![key(1), key(0)])
             };
-            assert!(
-                step(&mut path, up, &down, |amount| {
-                    charged += amount;
-                    Ok(())
-                })
-                .expect("no meter")
-            );
+            assert!(step(&mut path, up, &down, |amount| {
+                charged += amount;
+                Ok(())
+            })
+            .expect("no meter"));
             // `k` ones then a zero.
             assert_eq!(path.len(), k + 1);
             assert_eq!(path.last(), Some(&key(0)));

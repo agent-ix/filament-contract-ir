@@ -6,15 +6,15 @@ status: done
 track: H
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/TASK-025
+  - target: ix://agent-ix/filament-contract-ir/TASK-025
     type: depends_on
-  - target: ix://agent-ix/quire-contract-ir/TASK-026
+  - target: ix://agent-ix/filament-contract-ir/TASK-026
     type: depends_on
-  - target: ix://agent-ix/quire-contract-ir/FR-034
+  - target: ix://agent-ix/filament-contract-ir/FR-034
     type: references
-  - target: ix://agent-ix/quire-contract-ir/issues/95
+  - target: ix://agent-ix/filament-contract-ir/issues/95
     type: references
-  - target: ix://agent-ix/quire-contract-ir/TC-043
+  - target: ix://agent-ix/filament-contract-ir/TC-043
     type: verifies
 ---
 # TASK-027: Assemble the output package atomically

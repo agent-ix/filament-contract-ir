@@ -8,16 +8,16 @@
 //! it held the declaration.
 
 use super::super::model_members::{
-    DeclarationForm, MemberType, NativeName, NativeTypeRef, NodeAlloc, node_id_bytes,
+    node_id_bytes, DeclarationForm, MemberType, NativeName, NativeTypeRef, NodeAlloc,
 };
 use super::super::native_join_storage as storage;
 use super::super::{
     CheckedNodeId, CheckedPackageV2, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
 };
 use super::{
-    ExactDiagnosticForm, ExactTypeProjectionError, ExactTypeProjectionErrorCode,
-    SelectedExactIdentities, SelectedExactIdentity, SelectedTupleDeclarationRow,
-    charge_native_storage, charge_native_work, exact_diagnostic,
+    charge_native_storage, charge_native_work, exact_diagnostic, ExactDiagnosticForm,
+    ExactTypeProjectionError, ExactTypeProjectionErrorCode, SelectedExactIdentities,
+    SelectedExactIdentity, SelectedTupleDeclarationRow,
 };
 use filament_exact::{NodeKey, OriginalDeclarationKey, UnionMember, UnitId, ValueType};
 use std::borrow::Cow;

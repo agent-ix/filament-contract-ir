@@ -4,6 +4,7 @@
 //! Public V2 structural identity and canonical-byte controls over an authored
 //! single-node fixture. The published FSpec readback runs in conformance_fspec.
 
+use filament_canonical::{Error, LimitKind, Limits};
 use filament_contract_model::{
     encode_checked_package_v2, CheckedPackageEvidence, CheckedPackageLimit,
     CheckedPackageReadLimits, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
@@ -11,7 +12,6 @@ use filament_contract_model::{
     LoweringProfileRef,
 };
 use ix_trace_rs::trace;
-use quire_canonical::{Error, LimitKind, Limits};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -132,7 +132,7 @@ fn derived_range_binding_name_is_validated_independently_of_its_id() {
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     let outcome = crate::read_and_account(
-        &quire_canonical::to_vec(
+        &filament_canonical::to_vec(
             &crate::support::checked_package::wire_form(&package),
             Limits::new(u64::MAX),
         )
@@ -197,7 +197,7 @@ fn derived_range_type_and_literal_type_are_checked_independently_of_id() {
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
         let outcome = crate::read_and_account(
-            &quire_canonical::to_vec(
+            &filament_canonical::to_vec(
                 &crate::support::checked_package::wire_form(&changed),
                 Limits::new(u64::MAX),
             )
@@ -258,7 +258,7 @@ fn package_with_independent_requests() -> Value {
 fn admit(value: &Value) -> Box<CheckedPackageV2> {
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
-    let bytes = quire_canonical::to_vec(
+    let bytes = filament_canonical::to_vec(
         &crate::support::checked_package::wire_form(value),
         Limits::new(u64::MAX),
     )
@@ -388,7 +388,7 @@ fn package_name_is_stable_while_complete_admitted_value_changes() {
 fn canonical_envelope_bytes_follow_semantic_and_source_edits() {
     let wire = local_package();
     let original = admit(&wire);
-    let expected = quire_canonical::to_vec(
+    let expected = filament_canonical::to_vec(
         &crate::support::checked_package::wire_form(&wire),
         Limits::new(u64::MAX),
     )
@@ -424,14 +424,14 @@ fn typed_node_and_envelope_encoding_have_exact_byte_limits() {
         .node(0)
         .expect("graph position exists")
         .to_owned_wire();
-    let node_bytes = quire_canonical::to_vec(node, Limits::new(u64::MAX)).expect("node bytes");
+    let node_bytes = filament_canonical::to_vec(node, Limits::new(u64::MAX)).expect("node bytes");
     assert_eq!(
-        quire_canonical::to_vec(node, Limits::new(node_bytes.len() as u64))
+        filament_canonical::to_vec(node, Limits::new(node_bytes.len() as u64))
             .expect("exact node ceiling"),
         node_bytes
     );
     assert!(matches!(
-        quire_canonical::to_vec(node, Limits::new(node_bytes.len() as u64 - 1)),
+        filament_canonical::to_vec(node, Limits::new(node_bytes.len() as u64 - 1)),
         Err(Error::Limit(limit)) if limit.kind == LimitKind::CanonicalBytes
     ));
 
@@ -452,7 +452,7 @@ fn typed_node_and_envelope_encoding_have_exact_byte_limits() {
 #[test]
 fn multi_request_lowering_preserves_independent_sibling_on_local_byte_failure() {
     let wire = package_with_independent_requests();
-    let bytes = quire_canonical::to_vec(
+    let bytes = filament_canonical::to_vec(
         &crate::support::checked_package::wire_form(&wire),
         Limits::new(u64::MAX),
     )

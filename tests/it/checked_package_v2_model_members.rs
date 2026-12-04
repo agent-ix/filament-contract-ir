@@ -3460,7 +3460,7 @@ fn tc_048_a_model_document_number_with_no_exact_rfc_8785_spelling_refuses_inexac
 #[trace("TC-048", "FR-038-AC-109")]
 #[test]
 fn tc_048_a_model_document_number_whose_value_its_encoding_keeps_is_admitted() {
-    // Each pair is the number as spelled and the text `quire-canonical` writes
+    // Each pair is the number as spelled and the text `filament-canonical` writes
     // for it: the value is the same, so the spelling does not matter.
     for (text, _) in [
         ("0.1", "0.1"),
@@ -3576,7 +3576,7 @@ fn unreadable_refusal() -> ExpectedRefusal {
 #[trace("TC-048", "FR-038-AC-110")]
 #[test]
 fn tc_048_the_first_reader_fault_decides_when_faults_coexist() {
-    // FSL FR-056: the first fault `quire_canonical::read` returns decides. A
+    // FSL FR-056: the first fault `filament_canonical::read` returns decides. A
     // number with no finite double is raised when it is read; a repeated
     // member name only when its object closes. Hand-written expectations.
     let number = |pointer: &str, cause| number_refusal(pointer, cause);

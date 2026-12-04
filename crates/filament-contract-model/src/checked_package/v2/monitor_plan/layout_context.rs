@@ -8,22 +8,22 @@
 //! written. The canonical writer's own scratch growth is paid through the
 //! same budget by its reservation hook.
 
-use super::authority::{SelectedMonitorAuthorityErrorCode, refusal};
+use super::authority::{refusal, SelectedMonitorAuthorityErrorCode};
 use super::selected_type_closure::{
-    SelectedMonitorClosureRows, SelectedMonitorTypeClosureError, native_error,
+    native_error, SelectedMonitorClosureRows, SelectedMonitorTypeClosureError,
 };
 use super::{CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorPlanRef};
 use crate::checked_package::shared::CheckedSelection;
 use crate::checked_package::v2::native_join_budget::read_charge;
 use crate::checked_package::v2::timed_model::{
-    AdmittedTimeSource, admitted_time_source, anchor_operation_text, tick_source_references,
+    admitted_time_source, anchor_operation_text, tick_source_references, AdmittedTimeSource,
 };
 use crate::checked_package::v2::{
     CheckedNodeId, CheckedNodeOwner, CheckedSelectionRole, NativeJoinBudget, NativeJoinChargeKind,
     NativeJoinLocus, NativeJoinLocusSource, SelectedExactIdentity,
 };
+use filament_canonical::{Encode, Error, Reservation, ReservationDenied, Sink, Writer};
 use filament_exact::{EffectiveId, UnitId};
-use quire_canonical::{Encode, Error, Reservation, ReservationDenied, Sink, Writer};
 
 const FORM: &str = "selected_layout_context";
 const CLOCK_FORM: &str = "selected_clock_binding";
@@ -227,12 +227,12 @@ fn encoded<T: Encode + ?Sized>(
     value: &T,
     budget: &mut NativeJoinBudget,
 ) -> Result<Vec<u8>, SelectedMonitorTypeClosureError> {
-    let limits = quire_canonical::Limits::new(u64::MAX);
+    let limits = filament_canonical::Limits::new(u64::MAX);
     let mut count = Count(0);
-    quire_canonical::encode_with_reservation(&mut count, value, limits, &mut Pay(budget))
+    filament_canonical::encode_with_reservation(&mut count, value, limits, &mut Pay(budget))
         .map_err(|_| native_error(budget))?;
     let mut bytes = owned_bytes(budget, count.0)?;
-    quire_canonical::encode_with_reservation(&mut bytes, value, limits, &mut Pay(budget))
+    filament_canonical::encode_with_reservation(&mut bytes, value, limits, &mut Pay(budget))
         .map_err(|_| native_error(budget))?;
     Ok(bytes)
 }
@@ -534,7 +534,8 @@ mod tests {
 
     fn bytes(value: &impl Encode) -> String {
         let mut out = Vec::new();
-        quire_canonical::encode(&mut out, value, quire_canonical::Limits::new(u64::MAX)).unwrap();
+        filament_canonical::encode(&mut out, value, filament_canonical::Limits::new(u64::MAX))
+            .unwrap();
         String::from_utf8(out).unwrap()
     }
 

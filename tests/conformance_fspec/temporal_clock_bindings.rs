@@ -205,7 +205,7 @@ fn published_temporal_occurrence_vectors_bind_exact_read_and_write() {
                     },
                     admitted.capability_report(),
                     admitted.diagnostics(),
-                    quire_canonical::Limits::new(1 << 24),
+                    filament_canonical::Limits::new(1 << 24),
                 )
                 .expect("encoded occurrence package");
                 let CheckedPackageV2ReadResult::Admitted(round_trip) = read_package_with_document(
@@ -322,15 +322,15 @@ fn published_temporal_clause_names_admit_and_refuse_at_exact_loci() {
                     },
                     admitted.capability_report(),
                     admitted.diagnostics(),
-                    quire_canonical::Limits::new(1 << 24),
+                    filament_canonical::Limits::new(1 << 24),
                 )
                 .expect("encoded named package");
                 let output: Value = serde_json::from_slice(&encoded).expect("encoded package");
                 assert_eq!(
                     encoded,
-                    quire_canonical::to_vec(
+                    filament_canonical::to_vec(
                         &crate::fixture_support::wire_form(&package),
-                        quire_canonical::Limits::new(1 << 24),
+                        filament_canonical::Limits::new(1 << 24),
                     )
                     .expect("published package canonical bytes"),
                     "{id}: exact canonical package"
@@ -1010,7 +1010,7 @@ fn temporal_clock_writer_retains_a_configured_clause_row() {
         },
         read.capability_report(),
         read.diagnostics(),
-        quire_canonical::Limits::new(1 << 24),
+        filament_canonical::Limits::new(1 << 24),
     )
     .expect("typed temporal package encodes");
     let written: Value = serde_json::from_slice(&encoded).expect("canonical package JSON");

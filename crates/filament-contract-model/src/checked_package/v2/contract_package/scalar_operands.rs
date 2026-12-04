@@ -8,7 +8,7 @@ use super::{
     ContractRootViewError, ContractRootViewV1,
 };
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrenceRole, CheckedSourceMapEntry};
-use crate::checked_package::v2::scalar_operands::{ScalarArgumentChild, scalar_arguments};
+use crate::checked_package::v2::scalar_operands::{scalar_arguments, ScalarArgumentChild};
 use crate::checked_package::v2::{CheckedScalarOperandError, CheckedScalarOperandRange};
 use num_bigint::BigInt;
 use thiserror::Error;

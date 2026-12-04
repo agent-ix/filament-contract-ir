@@ -7,6 +7,7 @@ use crate::checked_package_v2_protocol_body::admitted_object_owned_protocol_fami
 use crate::support::checked_package::{
     canonical, evidence_for, settle, v2_all_families, v2_nominal,
 };
+use filament_canonical::{Error, Limits};
 use filament_contract_model::{
     encode_checked_package_v2, AdmissionBinding, CheckedCapability, CheckedDiagnosticsV2,
     CheckedJson, CheckedJsonError, CheckedNodeProjectionV2, CheckedPackageLockV2,
@@ -15,7 +16,6 @@ use filament_contract_model::{
     CheckedSourceMapEntry, CheckedTermDataV2, CHECKED_PACKAGE_V2,
 };
 use ix_trace_rs::trace;
-use quire_canonical::{Error, Limits};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 

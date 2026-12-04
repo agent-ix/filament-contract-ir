@@ -6,7 +6,7 @@
 use super::identity::is_identifier;
 use super::model_fields::RetainedModels;
 use super::model_members::{
-    DeclarationForm, DomainModel, FieldBearingTypeDecl, OperationDecl, Owner, member_name,
+    member_name, DeclarationForm, DomainModel, FieldBearingTypeDecl, OperationDecl, Owner,
 };
 use super::native_join_budget::PackageReadStage;
 use super::source_object::is_source_declared_object_type;
@@ -20,7 +20,7 @@ use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
 };
-use quire_canonical::{Encode, Error, FixedShape, Sink, Writer};
+use filament_canonical::{Encode, Error, FixedShape, Sink, Writer};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// The four complete grants of one selected model operation.

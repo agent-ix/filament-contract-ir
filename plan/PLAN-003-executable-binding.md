@@ -4,7 +4,7 @@ title: "Executable projection binding prerequisite"
 type: Plan
 status: in-progress
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/FR-023
+  - target: ix://agent-ix/filament-contract-ir/FR-023
     type: references
 ---
 

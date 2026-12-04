@@ -6,9 +6,9 @@ status: done
 track: H
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/FR-032
+  - target: ix://agent-ix/filament-contract-ir/FR-032
     type: references
-  - target: ix://agent-ix/quire-contract-ir/TC-043
+  - target: ix://agent-ix/filament-contract-ir/TC-043
     type: verifies
 ---
 # TASK-025: Admit exact output-mapping requests
@@ -29,7 +29,7 @@ typed refusal before target dispatch.
 
 ## Deliverables
 
-- `quire_contract_model::output_mapping` request/profile/limit API
+- `filament_contract_model::output_mapping` request/profile/limit API
 - TC-043 request admission and boundary cases
 
 ## Notes

@@ -6,9 +6,9 @@ status: done
 track: A
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/FR-026
+  - target: ix://agent-ix/filament-contract-ir/FR-026
     type: references
-  - target: ix://agent-ix/quire-contract-ir/TC-039
+  - target: ix://agent-ix/filament-contract-ir/TC-039
     type: verifies
 ---
 # TASK-017: FR-026 formula and valuation construction

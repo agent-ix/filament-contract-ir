@@ -6,9 +6,9 @@ status: done
 track: A
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/issues/10
+  - target: ix://agent-ix/filament-contract-ir/issues/10
     type: references
-  - target: ix://agent-ix/quire-contract-ir/TASK-008
+  - target: ix://agent-ix/filament-contract-ir/TASK-008
     type: depends_on
 ---
 # TASK-009: Publish schema, corpus, and conformance runner

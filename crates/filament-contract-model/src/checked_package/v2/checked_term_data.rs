@@ -5,8 +5,8 @@
 
 use super::CheckedRational;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceRegion};
+use filament_canonical::{Encode, FixedShape, Sink, Writer};
 use ix_trace_rs::implements;
-use quire_canonical::{Encode, FixedShape, Sink, Writer};
 use serde::{Deserialize, Serialize};
 
 /// The required decision arrays and optional exact consuming-use facts.
@@ -733,7 +733,7 @@ macro_rules! encode_record {
             fn encode_into<S: Sink + ?Sized>(
                 &self,
                 writer: &mut Writer<'_, S>,
-            ) -> Result<(), quire_canonical::Error> {
+            ) -> Result<(), filament_canonical::Error> {
                 writer.begin_object()?;
                 $(encode_field!(writer, stringify!($field), &self.$field, $mode);)+
                 writer.end_object()
@@ -747,7 +747,7 @@ impl Encode for CheckedTermDataV2 {
     fn encode_into<S: Sink + ?Sized>(
         &self,
         writer: &mut Writer<'_, S>,
-    ) -> Result<(), quire_canonical::Error> {
+    ) -> Result<(), filament_canonical::Error> {
         writer.begin_object()?;
         encode_field!(
             writer,
@@ -863,7 +863,7 @@ impl Encode for CheckedResolvedEqualityUnitForm {
     fn encode_into<S: Sink + ?Sized>(
         &self,
         writer: &mut Writer<'_, S>,
-    ) -> Result<(), quire_canonical::Error> {
+    ) -> Result<(), filament_canonical::Error> {
         writer.begin_object()?;
         match self {
             Self::Declared {
@@ -895,7 +895,7 @@ impl Encode for CheckedEqualityTermPathStep {
     fn encode_into<S: Sink + ?Sized>(
         &self,
         writer: &mut Writer<'_, S>,
-    ) -> Result<(), quire_canonical::Error> {
+    ) -> Result<(), filament_canonical::Error> {
         writer.begin_object()?;
         match self {
             Self::Argument { index } => {
@@ -918,7 +918,7 @@ impl Encode for CheckedProtocolLocationOrigin {
     fn encode_into<S: Sink + ?Sized>(
         &self,
         writer: &mut Writer<'_, S>,
-    ) -> Result<(), quire_canonical::Error> {
+    ) -> Result<(), filament_canonical::Error> {
         writer.begin_object()?;
         match self {
             Self::TypeDeclaration { name } => {
@@ -939,7 +939,7 @@ impl Encode for CheckedBodyLocationOrigin {
     fn encode_into<S: Sink + ?Sized>(
         &self,
         writer: &mut Writer<'_, S>,
-    ) -> Result<(), quire_canonical::Error> {
+    ) -> Result<(), filament_canonical::Error> {
         writer.begin_object()?;
         match self {
             Self::FunctionBody {
@@ -961,7 +961,7 @@ impl Encode for CheckedEffectiveId {
     fn encode_into<S: Sink + ?Sized>(
         &self,
         writer: &mut Writer<'_, S>,
-    ) -> Result<(), quire_canonical::Error> {
+    ) -> Result<(), filament_canonical::Error> {
         let mut chain = Vec::new();
         let mut current = self;
         loop {

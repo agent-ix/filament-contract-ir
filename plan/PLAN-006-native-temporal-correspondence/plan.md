@@ -4,9 +4,9 @@ title: "Implement native temporal-to-TL correspondence"
 type: Plan
 status: done
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/FR-026
+  - target: ix://agent-ix/filament-contract-ir/FR-026
     type: references
-  - target: ix://agent-ix/quire-contract-ir/issues/71
+  - target: ix://agent-ix/filament-contract-ir/issues/71
     type: references
 ---
 # PLAN-006: Implement native temporal-to-TL correspondence

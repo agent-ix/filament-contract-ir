@@ -845,7 +845,7 @@ pub(super) fn writer_bytes(package: &Value) -> Vec<u8> {
         },
         &capabilities,
         &diagnostics,
-        quire_canonical::Limits::new(u64::MAX),
+        filament_canonical::Limits::new(u64::MAX),
     )
     .expect("public writer")
 }

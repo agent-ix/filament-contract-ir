@@ -3720,7 +3720,7 @@ fn a_finite_hyper_body_profile_survives_write_then_read() {
         },
         admitted.capability_report(),
         admitted.diagnostics(),
-        quire_canonical::Limits::new(u64::MAX),
+        filament_canonical::Limits::new(u64::MAX),
     )
     .expect("encode admitted package");
     let written: Value = serde_json::from_slice(&encoded).expect("written package");
@@ -5490,7 +5490,7 @@ fn tc_486_a_body_wrapper_over_its_first_subjects_model_root_reads_and_writes() {
         },
         admitted.capability_report(),
         admitted.diagnostics(),
-        quire_canonical::Limits::new(1 << 24),
+        filament_canonical::Limits::new(1 << 24),
     )
     .expect("the typed writer encodes the package");
     let evidence = evidence_with_document(&package, ORDERS, &orders_document());

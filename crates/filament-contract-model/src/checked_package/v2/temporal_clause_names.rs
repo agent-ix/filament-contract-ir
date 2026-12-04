@@ -7,14 +7,14 @@ use super::declaration_region::SourceEntries;
 use super::graph_storage::GraphIndex;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
-    CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole, RawSemanticNodeV2, TemporalForm,
-    WorkMeter, identity::is_identifier,
+    identity::is_identifier, CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole,
+    RawSemanticNodeV2, TemporalForm, WorkMeter,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
 };
-use quire_canonical::{Encode, Error, Sink, Writer};
+use filament_canonical::{Encode, Error, Sink, Writer};
 use serde::{Deserialize, Serialize};
 
 /// One declared name of a temporal-clause claim occurrence.
