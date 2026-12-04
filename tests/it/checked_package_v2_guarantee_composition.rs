@@ -2726,7 +2726,12 @@ fn rehome(value: &mut Value, name: &str) {
 fn hosted() -> (Value, filament_contract_model::CheckedPackageEvidence) {
     let (mut host, mut evidence) = crate::checked_package_v2_refinement::machine_package();
     crate::checked_package_v2_refinement::row_empty_refinement(&mut host);
+    crate::checked_package_v2_refinement::name_dependency_fixture(&mut host, IMPORTER);
     let name = host["name"].as_str().expect("name").to_owned();
+    assert_ne!(
+        name, DEPENDENCY,
+        "the host must not select its own package name"
+    );
     let (mut guest, position) = composed(|body| body["environment"] = json!([]));
     author(&mut guest, position, DECLARATION, &AUTHORED);
     rehome(&mut guest, &name);

@@ -29,7 +29,7 @@ fn node_id_order(left: &Value, right: &Value) -> std::cmp::Ordering {
     structural_fixture_id(left).cmp(&structural_fixture_id(right))
 }
 
-fn name_dependency_fixture(package: &mut Value, name: &str) {
+pub(super) fn name_dependency_fixture(package: &mut Value, name: &str) {
     let source_ids = package["semantic_graph"]["nodes"]
         .as_array()
         .expect("nodes")

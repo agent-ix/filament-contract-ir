@@ -3083,7 +3083,7 @@ fn tc_048_the_timed_bounds_compare_exactly_and_open_ends_refuse_equal_bounds() {
 /// The work limit covers the lowest-terms check and the exact bounds check: a
 /// limit the work goes past is `incomplete` naming `work` at the node's body,
 /// and not a refusal of the interval.
-#[trace("TC-048", "FR-038-AC-121")]
+#[trace("TC-048", "FR-038-AC-121", "FR-038-AC-508")]
 #[test]
 fn tc_048_the_timed_bound_checks_are_charged_to_the_work_limit() {
     let (bounds, root) = with_root(
@@ -3116,7 +3116,7 @@ fn tc_048_the_timed_bound_checks_are_charged_to_the_work_limit() {
         incomplete_work_path(&bounds, needed - 1),
         (needed, Some(body))
     );
-    // The bounds cost more than a pair of small ones of the same shape.
+    // Compare arithmetic at the same stopping stage; a valid interval also pays later stages.
     let (small, _) = with_root(
         TIMED,
         "eventually",
@@ -3124,7 +3124,25 @@ fn tc_048_the_timed_bound_checks_are_charged_to_the_work_limit() {
         None,
         1,
     );
-    assert!(needed > smallest_deciding_work(&small));
+    assert!(matches!(
+        read_limited(&small, CheckedPackageReadLimits::bounded()),
+        CheckedPackageV2ReadResult::Admitted(_)
+    ));
+    let (small_invalid, root) = with_root(
+        TIMED,
+        "eventually",
+        timed_closed(whole("1"), whole("0")),
+        None,
+        1,
+    );
+    expect(
+        "small reversed bounds refuse at the same stage",
+        &small_invalid,
+        Code::InvalidPackage,
+        Cause::InvalidValue,
+        &at_node(root, "/body"),
+    );
+    assert!(needed > smallest_deciding_work(&small_invalid));
 
     // The GCD of a non-reduced bound is charged at the body too.
     let (non_reduced, root) = with_root(
