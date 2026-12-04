@@ -2052,8 +2052,9 @@ fn fold_with_body_rows() -> Value {
     fixture
 }
 
-/// The genuine monitor-root package fits the default work limit with indexed
-/// captured-location joins, preserving its selected model evidence.
+/// The genuine monitor-root graph with synthetic published source facts fits
+/// the default work limit with indexed captured-location joins, preserving its
+/// selected model evidence.
 #[trace("TC-491", "FR-038-AC-597", "FR-038-AC-656")]
 #[test]
 fn monitor_root_location_join_admits_under_one_million_work() {
