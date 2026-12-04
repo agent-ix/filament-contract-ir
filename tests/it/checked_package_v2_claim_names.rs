@@ -1494,8 +1494,15 @@ const TABLES: [&str; 2] = ["claim_names", "temporal_clause_names"];
 fn a_row_carries_the_declaration_region_and_the_reader_exposes_it() {
     let (package, _, _) = namespace_package();
     for table in TABLES {
-        let region = package[table][0]["declaration_region"].clone();
-        assert_eq!(region, occurrence_region_of(&package, table, 0));
+        let declaration = &package[table][0]["declaration_region"];
+        let occurrence = occurrence_region_of(&package, table, 0);
+        assert!(
+            declaration["start"].as_u64().expect("declaration start")
+                <= occurrence["start"].as_u64().expect("occurrence start")
+                && declaration["end"].as_u64().expect("declaration end")
+                    >= occurrence["end"].as_u64().expect("occurrence end"),
+            "declaration region must cover its name occurrence"
+        );
     }
     // A declaration wider than the name token admits and moves no node.
     let narrow = admitted(read_all(&package));

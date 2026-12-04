@@ -29,12 +29,12 @@
           "role": "expression"
         },
         "region": {
-          "end": 9,
+          "end": 16,
           "source": {
             "authority": "agent-ix",
             "identity": "filament.fixture.source/v1"
           },
-          "start": 8
+          "start": 14
         },
         "root": {
           "declaration": {
@@ -69,12 +69,12 @@
           "role": "expression"
         },
         "region": {
-          "end": 9,
+          "end": 16,
           "source": {
             "authority": "agent-ix",
             "identity": "filament.fixture.source/v1"
           },
-          "start": 8
+          "start": 15
         },
         "root": {
           "declaration": {
@@ -91,6 +91,47 @@
         },
         "term_ordinal": 0,
         "visit": 1
+      },
+      {
+        "application": {
+          "ordinal": 0,
+          "package": "test/families",
+          "path": [
+            "application/temporal/formula/filament.op.temporal.eventually"
+          ]
+        },
+        "location": {
+          "down": [],
+          "up": 0
+        },
+        "occurrence": {
+          "ordinal": 0,
+          "role": "expression"
+        },
+        "region": {
+          "end": 15,
+          "source": {
+            "authority": "agent-ix",
+            "identity": "filament.fixture.source/v1"
+          },
+          "start": 14
+        },
+        "root": {
+          "declaration": {
+            "ordinal": 0,
+            "package": "test/families",
+            "path": [
+              "application/temporal/temporal_clause/filament.op.temporal.clause"
+            ]
+          },
+          "occurrence": 0,
+          "slot": {
+            "formula_ordinal": 0,
+            "kind": "temporal_interval"
+          }
+        },
+        "term_ordinal": 0,
+        "visit": 0
       }
     ]
   },
@@ -3502,7 +3543,7 @@
       "ordinal": 0,
       "regions": [
         {
-          "end": 15,
+          "end": 16,
           "source": {
             "authority": "agent-ix",
             "identity": "filament.fixture.source/v1"
@@ -4067,23 +4108,36 @@
       "ordinal": 0,
       "regions": [
         {
-          "end": 15,
+          "end": 16,
           "source": {
             "authority": "agent-ix",
             "identity": "filament.fixture.source/v1"
           },
           "start": 14
-        },
-        {
-          "end": 9,
-          "source": {
-            "authority": "agent-ix",
-            "identity": "filament.fixture.source/v1"
-          },
-          "start": 8
         }
       ],
-      "role": "expression"
+      "role": "expression",
+      "temporal_intervals": [
+        {
+          "operator_region": {
+            "end": 16,
+            "source": {
+              "authority": "agent-ix",
+              "identity": "filament.fixture.source/v1"
+            },
+            "start": 14
+          },
+          "region": {
+            "end": 15,
+            "source": {
+              "authority": "agent-ix",
+              "identity": "filament.fixture.source/v1"
+            },
+            "start": 14
+          },
+          "source_ordinal": 14000
+        }
+      ]
     },
     {
       "node_id": {
@@ -4102,14 +4156,6 @@
             "identity": "filament.fixture.source/v1"
           },
           "start": 15
-        },
-        {
-          "end": 9,
-          "source": {
-            "authority": "agent-ix",
-            "identity": "filament.fixture.source/v1"
-          },
-          "start": 8
         }
       ],
       "role": "expression"
@@ -4146,12 +4192,12 @@
         ]
       },
       "declaration_region": {
-        "end": 9,
+        "end": 40,
         "source": {
           "authority": "agent-ix",
           "identity": "filament.fixture.source/v1"
         },
-        "start": 8
+        "start": 0
       },
       "name": "Clause0",
       "occurrence": 0
