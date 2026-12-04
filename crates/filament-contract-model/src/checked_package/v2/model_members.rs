@@ -4324,6 +4324,29 @@ fn scaled_coefficient(text: &str, scale: u32) -> Option<i128> {
     Some(if negative { -magnitude } else { magnitude })
 }
 
+/// The constraint keywords that bound a decimal value type.
+#[derive(Clone, Copy)]
+enum DecimalBoundKeyword {
+    Min,
+    ExclusiveMin,
+    Max,
+    ExclusiveMax,
+}
+
+impl DecimalBoundKeyword {
+    /// Intake of the wire keyword spelling; other keywords bound nothing.
+    #[string_edge]
+    fn from_wire(keyword: &str) -> Option<Self> {
+        match keyword {
+            "min" => Some(Self::Min),
+            "exclusiveMin" => Some(Self::ExclusiveMin),
+            "max" => Some(Self::Max),
+            "exclusiveMax" => Some(Self::ExclusiveMax),
+            _ => None,
+        }
+    }
+}
+
 /// FR-322 step 4, "decimal subject", for a value type whose `scalar` is
 /// `decimal`: `Decimal[lo, hi; s, s; exact]` from the policy `{precision: p,
 /// scale: s}` and every `min`, `max`, `exclusiveMin` and `exclusiveMax`,
@@ -4343,9 +4366,9 @@ fn decimal_value_type(value: View<'_>) -> Option<ValueBounds> {
         let keyword = constraint.get("keyword").and_then(View::as_str)?;
         // Keywords the decimal type does not use (`enumValues`, ...) do not
         // affect its bounds.
-        if !matches!(keyword, "min" | "exclusiveMin" | "max" | "exclusiveMax") {
+        let Some(keyword) = DecimalBoundKeyword::from_wire(keyword) else {
             continue;
-        }
+        };
         let operand = constraint.get("operands")?.get("value")?;
         let coefficient = match operand.node() {
             quire_canonical::Node::String(text) => scaled_coefficient(text, scale)?,
@@ -4353,11 +4376,10 @@ fn decimal_value_type(value: View<'_>) -> Option<ValueBounds> {
             _ => return None,
         };
         match keyword {
-            "min" => lower = lower.max(coefficient),
-            "exclusiveMin" => lower = lower.max(coefficient.checked_add(1)?),
-            "max" => upper = upper.min(coefficient),
-            "exclusiveMax" => upper = upper.min(coefficient.checked_sub(1)?),
-            _ => unreachable!("filtered above"),
+            DecimalBoundKeyword::Min => lower = lower.max(coefficient),
+            DecimalBoundKeyword::ExclusiveMin => lower = lower.max(coefficient.checked_add(1)?),
+            DecimalBoundKeyword::Max => upper = upper.min(coefficient),
+            DecimalBoundKeyword::ExclusiveMax => upper = upper.min(coefficient.checked_sub(1)?),
         }
     }
     (lower <= upper).then_some(ValueBounds::Decimal(DecimalBounds {
