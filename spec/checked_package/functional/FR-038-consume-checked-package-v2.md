@@ -7130,9 +7130,8 @@ of each is owner-attested, not a stated contract.
 Each `index_charged` row then requests `path.len() * 32` bytes for its key plus
 the byte length of the declaration's node text. `CheckedNodeId` is 48 bytes (an
 `Arc<str>`, a `Vec` and a `u64`) and `DeclaredNode` 32 (a one-byte form, a
-`usize` and a `Box<str>`). The 32 of `CheckedNodePathSegment` is unconfirmed
-against the crate: it was measured on a copy of its five-variant field list,
-not read from the build.
+`usize` and a `Box<str>`). `CheckedNodePathSegment` is 32 bytes (a 24-byte largest variant,
+`Dependency`, plus its tag; `shared.rs` 712 to 731).
 
 **Prepaid diagnostic pointer.** When a stage's read-storage or work request is
 denied, the stage builds the location pointer the outcome will own only after
@@ -7184,11 +7183,11 @@ validation-visit rules this FR states for the check.
 | Let-link summary: each level of a singleton (277), and each non-trivial `union` call, one that passes its three early returns (305) | 1 |
 | Let-link `wrong_read`: each descent level (357) | 1 |
 | `timed_model` clock-predicate scan: each clock-predicate node (3219), each part of its first member (3242) | 1 |
-| `timed_model` constraint order: each ordered constraint (3286), then each part (3298) | the length of its structural order key (3286) or of the part's resolved keys (3298) |
+| `timed_model` constraint order: each ordered constraint (3286), then each part (3298) | the number of parts in its structural order key (3286), or the number of resolved keys in the part (3298) |
 | `timed_model` model-root members from the third (3681), each timed-model node (3732) | 1 |
 | `timed_model` place and source children from the fourth member (3855), each earlier seen place compared with a new one (3906) | 1 |
 | `timed_model` timed temporal clause (4475), and each model root tested for one model-subject clause (4488) | 1 |
-| `timed_model` reference order: each member (3054), then each member with a source key (3069) | 1; the length of the member's structural order key |
+| `timed_model` reference order: each member (3054), then each member with a source key (3069) | 1; the number of parts in the member's structural order key |
 | `timed_model` member step (1292), term pair (2133), path part (2278), binder examined for a slot step (2295), binder target (2336), order-key visit (2486), source-map region (3025) | 1 each |
 | `timed_model` slots checked against binders (2318); decimal compare (2447) | the slot count; the decimal text length squared |
 | `json_payload` detachment | 0 work; read storage only |
