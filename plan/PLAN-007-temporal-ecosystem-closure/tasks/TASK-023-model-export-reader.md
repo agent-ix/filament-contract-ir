@@ -6,11 +6,11 @@ status: done
 track: G
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/TASK-022
+  - target: ix://agent-ix/filament-contract-ir/TASK-022
     type: depends_on
-  - target: ix://agent-ix/quire-contract-ir/FR-027
+  - target: ix://agent-ix/filament-contract-ir/FR-027
     type: references
-  - target: ix://agent-ix/quire-contract-ir/TC-040
+  - target: ix://agent-ix/filament-contract-ir/TC-040
     type: verifies
 ---
 # TASK-023: FR-027 deterministic model export and strict reading

@@ -50,7 +50,7 @@ integer type bounded by `i128::MIN` and `i128::MAX` is written
 `"maximum":"170141183460469231731687303715884105727"`, and a
 rational type whose `maximum_denominator` is `i128::MAX` writes
 `"maximum_denominator":"170141183460469231731687303715884105727"`. RFC 8785 has no exact number
-past 2^53 and `quire-canonical` encodes no integer of larger magnitude, so these
+past 2^53 and `filament-canonical` encodes no integer of larger magnitude, so these
 members are strings and no encoder stringifies a number on the caller's behalf.
 Every other integer member of a canonical object (the schema version's `major`
 and `minor`, a collection's `maximum_items` and a requirement `revision`) is a
@@ -62,8 +62,8 @@ has a member that holds a `null`, a floating-point number or a
 `serde_json::Value`, so such a value cannot be constructed rather than being
 checked for and refused.
 
-The bytes are `quire-canonical`'s. This crate carries no canonical writer and
-no second encoder of its own: each typed structure is encoded by `quire_canonical::Encode`, and the
+The bytes are `filament-canonical`'s. This crate carries no canonical writer and
+no second encoder of its own: each typed structure is encoded by `filament_canonical::Encode`, and the
 structures whose nesting follows their input (value types and expressions) do
 not take the fixed-depth `FixedShape` path (FR-038, "Canonical encoding of the
 wire types", states the two paths). This changes the public v1 wire and the
@@ -118,14 +118,14 @@ package, requirement, clause, declaration and expression — as
 each budget-free form as its budgeted form at `u64::MAX` rather than as an
 unbounded path of its own. A budget the canonical bytes exceed returns
 `canonicalization_resource_exhausted` with no partial bytes,
-identically to an allocation failure; the budget is passed to `quire-canonical`
+identically to an allocation failure; the budget is passed to `filament-canonical`
 as its byte limit and the limit refusal it returns is that code. The budget is a
 caller policy: it bounds output size and never changes the bytes a successful
 call produces.
 
 The public resource-refusal contract covers byte-limit and allocation failures
 for built-in model bodies. `CanonicalBody` is public, so a caller-owned body
-can return other `quire_canonical::Error` kinds from its `Encode`
+can return other `filament_canonical::Error` kinds from its `Encode`
 implementation through a canonicalization API. The diagnostic message that
 `encoder_refusal` uses to distinguish such encoder faults from resource
 exhaustion is troubleshooting detail; its wording and the distinction among
@@ -149,5 +149,5 @@ non-resource encoder faults are not canonicalization API guarantees.
 
 FR-011 through FR-015 define canonicalized semantic content. FR-013 owns the
 wire spelling of the eight integer members, and FR-038 ("Canonical encoding of
-the wire types") owns which `quire-canonical` encode path a type takes.
-`quire-canonical` is the one RFC 8785 encoder.
+the wire types") owns which `filament-canonical` encode path a type takes.
+`filament-canonical` is the one RFC 8785 encoder.

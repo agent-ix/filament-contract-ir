@@ -190,7 +190,7 @@ package, and FR-038-AC-65 through FR-038-AC-69 against the operation catalog's
 words and the applications of a self-built package that name them, and
 FR-038-AC-70 through FR-038-AC-72 against self-built compared types that reach
 themselves, and FR-038-AC-74 through FR-038-AC-80 against the V2 wire types'
-encoding through `quire-canonical` and the reader's canonical-bytes check, and
+encoding through `filament-canonical` and the reader's canonical-bytes check, and
 FR-038-AC-81 through FR-038-AC-88 against the operation identity, law, mode,
 member and operand checks of a single application and the key of an application
 node, as unit tests of `crates/filament-contract-model/src/checked_package/v2/operations.rs`,
@@ -1429,7 +1429,7 @@ nested wire ids and recursive walks over the chain.
 
 ## Canonical encoding (FR-038-AC-74 through FR-038-AC-80)
 
-For each positive fixture, encode the complete V2 envelope, graph, lock, source-map entries, capability report and diagnostics through `quire_canonical::to_vec`, comparing independently authored canonical JSON bytes for the same complete typed values. Include declared and derived structural ids, recursion groups, all JSON body kinds, non-ASCII strings and supported numeric bounds. A 100000-level in-memory body is encoded and disposed iteratively on a 256 KiB thread stack. At exact and one-byte-below limits, require success and typed byte refusal respectively. A package document containing noncanonical numeric spelling or out-of-order UTF-8 object members refuses `noncanonical_wire` before body and graph checks. No preimage or digest is encoded or compared.
+For each positive fixture, encode the complete V2 envelope, graph, lock, source-map entries, capability report and diagnostics through `filament_canonical::to_vec`, comparing independently authored canonical JSON bytes for the same complete typed values. Include declared and derived structural ids, recursion groups, all JSON body kinds, non-ASCII strings and supported numeric bounds. A 100000-level in-memory body is encoded and disposed iteratively on a 256 KiB thread stack. At exact and one-byte-below limits, require success and typed byte refusal respectively. A package document containing noncanonical numeric spelling or out-of-order UTF-8 object members refuses `noncanonical_wire` before body and graph checks. No preimage or digest is encoded or compared.
 
 For FR-038-AC-76, compare one independent canonical-byte oracle per public
 `CheckedPackageLockV2`, `CheckedSourceMapEntry`, `CheckedCapability`,
@@ -1453,7 +1453,7 @@ FR-038-AC-109 through FR-038-AC-111 are implemented and verified in
 `tests/it/checked_package_v2_model_members.rs` and
 `tests/it/checked_package_v2_canonical_encoding.rs`, and the existing FR-038-AC-93
 tests there carry the cause `inexact-integer`; the `1e400` and `-1e400` mapping
-of FR-038-AC-110 (IR-555) is verified through `quire-canonical`'s
+of FR-038-AC-110 (IR-555) is verified through `filament-canonical`'s
 `NumberOutOfRange`, `1e-400` and `-1e-400`, which read as zero with their
 text kept, through the rule on that text, and the first-fault rule (FSL
 FR-056, FSL #625) in `tc_048_the_first_reader_fault_decides_when_faults_coexist`

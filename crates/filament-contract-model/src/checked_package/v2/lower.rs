@@ -25,7 +25,7 @@ use crate::checked_package::shared::{
     CheckedSelection, CheckedSourceMapEntry,
 };
 use ix_trace_rs::implements;
-use quire_canonical::{Encode, Error, FixedShape, LimitKind, Limits, Sink, Writer};
+use filament_canonical::{Encode, Error, FixedShape, LimitKind, Limits, Sink, Writer};
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -259,7 +259,7 @@ pub struct CompleteLoweringResultV2 {
 /// canonical output written when it refused, which is above `ceiling`. Every
 /// other encoder refusal (the object-buffer limit, an allocation failure, a
 /// number the encoder has no encoding for, and any refusal a later
-/// `quire-canonical` adds) is `ceiling + 1`, the smallest count above the
+/// `filament-canonical` adds) is `ceiling + 1`, the smallest count above the
 /// ceiling, saturating at `u64::MAX`. So every refusal is a `failed` record,
 /// none is an error beside the records, and none panics (FR-038-AC-95).
 fn required_bytes(error: &Error, ceiling: u64) -> u64 {
@@ -272,8 +272,8 @@ fn required_bytes(error: &Error, ceiling: u64) -> u64 {
 /// Charge the complete typed node's canonical bytes without retaining a
 /// partial encoding or constructing a content identity.
 fn measure_node(node: &CompleteContractNodeV2, ceiling: u64) -> Result<u64, u64> {
-    let mut sink = quire_canonical::WriteSink(std::io::sink());
-    quire_canonical::encode(&mut sink, node, Limits::new(ceiling))
+    let mut sink = filament_canonical::WriteSink(std::io::sink());
+    filament_canonical::encode(&mut sink, node, Limits::new(ceiling))
         .map_err(|error| required_bytes(&error, ceiling))
 }
 

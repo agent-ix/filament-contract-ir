@@ -681,7 +681,7 @@ fn encode_with_claim_rows(
         },
         read.capability_report(),
         read.diagnostics(),
-        quire_canonical::Limits::new(1 << 24),
+        filament_canonical::Limits::new(1 << 24),
     )
     .expect("complete encoding")
 }
@@ -866,7 +866,7 @@ fn complete_writer_preserves_supplied_index_order_without_repair() {
         },
         read.capability_report(),
         read.diagnostics(),
-        quire_canonical::Limits::new(1 << 24),
+        filament_canonical::Limits::new(1 << 24),
     )
     .expect("writer retains supplied order");
     let encoded: Value = serde_json::from_slice(&bytes).unwrap();
@@ -1177,13 +1177,13 @@ fn complete_claim_writer_has_exact_canonical_byte_boundary() {
             },
             read.capability_report(),
             read.diagnostics(),
-            quire_canonical::Limits::new(limit),
+            filament_canonical::Limits::new(limit),
         )
     };
     assert_eq!(write(length).expect("exact canonical limit"), expected);
     match write(length - 1) {
-        Err(quire_canonical::Error::Limit(limit)) => {
-            assert_eq!(limit.kind, quire_canonical::LimitKind::CanonicalBytes);
+        Err(filament_canonical::Error::Limit(limit)) => {
+            assert_eq!(limit.kind, filament_canonical::LimitKind::CanonicalBytes);
             assert_eq!(limit.bound, length - 1);
         }
         other => panic!("one less byte returns typed limit without output: {other:?}"),

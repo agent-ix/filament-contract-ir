@@ -14,7 +14,7 @@ use filament_contract_model::{
     CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
 };
 use ix_trace_rs::trace;
-use quire_canonical::Limits;
+use filament_canonical::Limits;
 use serde_json::{json, Value};
 
 fn empty_row(operation: &str) -> Value {

@@ -1165,7 +1165,7 @@ fn tc_048_assurance_profile_selection_round_trips_through_checked_lock() {
     );
 
     let encoded_lock =
-        quire_canonical::to_vec(package.lock(), quire_canonical::Limits::new(u64::MAX))
+        filament_canonical::to_vec(package.lock(), filament_canonical::Limits::new(u64::MAX))
             .expect("typed lock encodes");
     let encoded_lock: Value = serde_json::from_slice(&encoded_lock).expect("encoded lock JSON");
     assert_eq!(

@@ -1,6 +1,6 @@
 //! The canonical bytes of the five closed object kinds (FR-016).
 //!
-//! Every byte comes from `quire-canonical`: each object kind is an [`Encode`]
+//! Every byte comes from `filament-canonical`: each object kind is an [`Encode`]
 //! projection that pushes its members into the encoder.
 //! This module holds no encoder of its own and no `serde_json` value; a
 //! projection with a fixed depth is a plain walk over the writer, and the
@@ -9,7 +9,7 @@
 
 use std::cmp::Ordering;
 
-use quire_canonical::{Encode, Error, Limits, Sink, Writer};
+use filament_canonical::{Encode, Error, Limits, Sink, Writer};
 use serde::Serialize;
 
 use crate::SchemaVersion;
@@ -319,7 +319,7 @@ fn canonicalize<V: Encode + ?Sized>(
     span: Option<&SourceSpan>,
 ) -> Result<CanonicalOutput, Diagnostic> {
     let mut output = CanonicalBuffer { bytes: Vec::new() };
-    quire_canonical::encode(
+    filament_canonical::encode(
         &mut output,
         &Envelope { kind, value },
         Limits::new(maximum_bytes),
@@ -1066,7 +1066,7 @@ fn plan_node<'a>(stack: &mut Vec<Step<'a>>, kind: &'a ExpressionKind) {
 #[cfg(test)]
 mod tests {
     use ix_trace_rs::trace;
-    use quire_canonical::{LimitExceeded, LimitKind, ProtocolViolation};
+    use filament_canonical::{LimitExceeded, LimitKind, ProtocolViolation};
 
     use super::*;
 

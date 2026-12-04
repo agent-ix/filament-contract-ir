@@ -1130,7 +1130,7 @@ fn written(package: &CheckedPackageV2) -> Vec<u8> {
         },
         package.capability_report(),
         package.diagnostics(),
-        quire_canonical::Limits::new(1 << 24),
+        filament_canonical::Limits::new(1 << 24),
     )
     .expect("an admitted claim package writes")
 }
@@ -2178,7 +2178,7 @@ fn longrun_profiles_are_canonical_per_claim_and_survive_emission() {
             let typed_body: filament_contract_model::CheckedTerm =
                 serde_json::from_value(body.clone()).expect("shared claim term");
             let canonical_body =
-                quire_canonical::to_vec(&typed_body, quire_canonical::Limits::new(1 << 20))
+                filament_canonical::to_vec(&typed_body, filament_canonical::Limits::new(1 << 20))
                     .expect("canonical term visitation");
             assert_eq!(
                 canonical_body,

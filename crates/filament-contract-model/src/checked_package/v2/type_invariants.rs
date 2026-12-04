@@ -22,7 +22,7 @@ use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
 };
 use ix_trace_rs::implements;
-use quire_canonical::{Document, Encode, Error, Node, NodeRef, Sink, Writer};
+use filament_canonical::{Document, Encode, Error, Node, NodeRef, Sink, Writer};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 

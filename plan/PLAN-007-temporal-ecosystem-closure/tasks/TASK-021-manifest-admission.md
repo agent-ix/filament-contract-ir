@@ -6,9 +6,9 @@ status: done
 track: G
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/FR-027
+  - target: ix://agent-ix/filament-contract-ir/FR-027
     type: references
-  - target: ix://agent-ix/quire-contract-ir/TC-040
+  - target: ix://agent-ix/filament-contract-ir/TC-040
     type: verifies
 ---
 # TASK-021: FR-027 manifest contract and admission

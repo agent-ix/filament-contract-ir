@@ -113,7 +113,7 @@ closure read:
 | --- | --- |
 | `root_key()`, `entry_keys()`, `clause_key()` | Borrowed resolved structural keys of the plan root, the four entries in `init`, `on_event`, `on_watermark`, `on_gap` order, and the admitted clause. |
 | `package_lock() -> &[u8]` | The RFC 8785 encoding of the admitted `CheckedPackageLockV2` produced by IR's V2 envelope writer for the `lock` member (the fixed-shape member encoding of `encode_checked_package_v2`). |
-| `occurrence() -> &[u8]` | The RFC 8785 encoding, by its `quire_canonical::Encode` implementation, of the admitted `CheckedSourceMapEntry` for the selected claim occurrence. |
+| `occurrence() -> &[u8]` | The RFC 8785 encoding, by its `filament_canonical::Encode` implementation, of the admitted `CheckedSourceMapEntry` for the selected claim occurrence. |
 | `profile() -> &str` | The RFC 8785 text of the object `{"authority", "identity", "role"}` holding the selected clause profile's `CheckedSelection` definition authority, definition identity and the role's wire spelling. |
 | `subject() -> &str` | The identity text of the clause's admitted subject (`over`) model, read from its one `declarations` row of the closure rows: the `Display` text of a `Record` row's `NodeKey`, or for an `Object` row the RFC 8785 text of its `EffectiveId` in the FR-150 form IR's `CheckedEffectiveId` encodes (`{"original":{"node","package"},"owner_effective_type":null|{...}}`). |
 | `clock_binding() -> &[u8]` | The canonical clock-binding value (below). |

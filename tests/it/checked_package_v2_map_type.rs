@@ -1756,7 +1756,7 @@ fn map_value_package(operands: &[(bool, bool)]) -> (Value, usize) {
     (package, position)
 }
 
-fn encode_map_value_package(package: &Value) -> Result<Vec<u8>, quire_canonical::Error> {
+fn encode_map_value_package(package: &Value) -> Result<Vec<u8>, filament_canonical::Error> {
     use filament_contract_model::{
         encode_checked_package_v2, CheckedCapability, CheckedDiagnosticsV2, CheckedPackageLockV2,
         CheckedPackageSidecarsRef, CheckedPackageSourceCorrespondenceRef, CheckedSemanticGraphV2,
@@ -1803,7 +1803,7 @@ fn encode_map_value_package(package: &Value) -> Result<Vec<u8>, quire_canonical:
         },
         &capabilities,
         &diagnostics,
-        quire_canonical::Limits::new(u64::MAX),
+        filament_canonical::Limits::new(u64::MAX),
     )
 }
 
@@ -1888,7 +1888,7 @@ fn map_value_writer_reader_preserves_graph_local_targets_in_source_order() {
             },
             admitted.capability_report(),
             admitted.diagnostics(),
-            quire_canonical::Limits::new(u64::MAX),
+            filament_canonical::Limits::new(u64::MAX),
         )
         .expect("write admitted package again");
         assert_eq!(second, bytes);

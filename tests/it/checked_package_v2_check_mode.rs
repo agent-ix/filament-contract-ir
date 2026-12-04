@@ -69,7 +69,7 @@ fn written(package: &CheckedPackageV2) -> Value {
         },
         package.capability_report(),
         package.diagnostics(),
-        quire_canonical::Limits::new(1 << 24),
+        filament_canonical::Limits::new(1 << 24),
     )
     .expect("encode");
     serde_json::from_slice(&bytes).expect("written JSON")
@@ -151,10 +151,10 @@ fn check_mode_is_typed_identity_bearing_and_written() {
 
 fn projected(projection: &CheckedNodeProjectionV2) -> Value {
     let mut bytes = Vec::new();
-    quire_canonical::encode(
+    filament_canonical::encode(
         &mut bytes,
         projection,
-        quire_canonical::Limits::new(1 << 24),
+        filament_canonical::Limits::new(1 << 24),
     )
     .expect("projection encodes");
     serde_json::from_slice(&bytes).expect("projection JSON")

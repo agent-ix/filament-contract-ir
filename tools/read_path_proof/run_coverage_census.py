@@ -475,7 +475,7 @@ def run_class_controls(args,binary,config,env,compiled_tests):
     for line in (args.out/"build.log").read_text().splitlines():
         try: item=json.loads(line)
         except ValueError: continue
-        if item.get("reason")=="compiler-artifact" and item.get("target",{}).get("name")=="quire_canonical":
+        if item.get("reason")=="compiler-artifact" and item.get("target",{}).get("name")=="filament_canonical":
             manifests.append(Path(item["manifest_path"]))
     if len(set(manifests))!=1: raise RunError("actual canonical dependency source identity missing/ambiguous")
     source=manifests[0].parent/"src/read.rs"

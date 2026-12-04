@@ -400,7 +400,7 @@ def bind_canonical_denial(provider, counts, facts, source):
     sites = [(i, line.index(expression)+1) for i,line in enumerate(source_lines,1) if expression in line]
     if len(sites) != 1:
         raise CensusError("canonical reservation expression source identity changed/ambiguous")
-    return {"source":str(source),"qualified_function":"quire_canonical::read::Parser::"+function,
+    return {"source":str(source),"qualified_function":"filament_canonical::read::Parser::"+function,
             "reservation_expression":expression,"line":sites[0][0],"column":sites[0][1],
             "before_denial_counts":counts,"granted_predecessor_callbacks":predecessors}
 

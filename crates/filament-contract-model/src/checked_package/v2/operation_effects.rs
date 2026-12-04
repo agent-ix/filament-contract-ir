@@ -20,7 +20,7 @@ use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
 };
-use quire_canonical::{Encode, Error, FixedShape, Sink, Writer};
+use filament_canonical::{Encode, Error, FixedShape, Sink, Writer};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// The four complete grants of one selected model operation.

@@ -12,7 +12,7 @@
 
 use super::{CheckedFairnessGranularity, CheckedFairnessKind};
 use crate::checked_package::shared::CheckedNodeId;
-use quire_canonical::{Encode, Error, Sink, Writer};
+use filament_canonical::{Encode, Error, Sink, Writer};
 use serde::{Deserialize, Serialize};
 
 /// How one guarantee operation's stutter steps are bounded.

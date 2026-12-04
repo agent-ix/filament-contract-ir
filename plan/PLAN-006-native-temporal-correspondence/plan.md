@@ -4,9 +4,9 @@ title: "Implement native temporal-to-TL correspondence"
 type: Plan
 status: done
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/FR-026
+  - target: ix://agent-ix/filament-contract-ir/FR-026
     type: references
-  - target: ix://agent-ix/quire-contract-ir/issues/71
+  - target: ix://agent-ix/filament-contract-ir/issues/71
     type: references
 ---
 # PLAN-006: Implement native temporal-to-TL correspondence
@@ -19,7 +19,7 @@ relationships:
 
 ## Dependency Graph
 
-- `FR-025 + QSL FR-051/FR-052 + Quire Observation FR-004 + tl-syntax FR-011/FR-012 + tl-mltl FR-007 -> FR-026`
+- `FR-025 + QSL FR-051/FR-052 + Filament Observation FR-004 + tl-syntax FR-011/FR-012 + tl-mltl FR-007 -> FR-026`
   Reason: the temporal bridge consumes constructor-private subject, predicate, observation, formula, request, evaluator-result, and mapping contracts from their owners.
 - `TASK-017 -> TASK-018`
   Reason: formula and complete position valuations are the common semantic input to both sibling requests.
@@ -38,7 +38,7 @@ FR-026 requires canonical identities, closed typed decisions, bounded work, exac
 
 ### The seams
 
-`src/temporal/admission.rs` owns orchestration and selection, `formula.rs` and `valuation.rs` own semantic construction, `request.rs` owns sibling owner inputs, `correspondence.rs` owns the immutable projection, and `join.rs`/`reader.rs` own result comparison and strict re-derivation. `src/predicate/` remains the only Quire Protocol leaf-result boundary.
+`src/temporal/admission.rs` owns orchestration and selection, `formula.rs` and `valuation.rs` own semantic construction, `request.rs` owns sibling owner inputs, `correspondence.rs` owns the immutable projection, and `join.rs`/`reader.rs` own result comparison and strict re-derivation. `src/predicate/` remains the only Filament Protocol leaf-result boundary.
 
 ## Test Plan
 

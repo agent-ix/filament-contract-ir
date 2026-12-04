@@ -6,9 +6,9 @@ status: in_progress
 track: A
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/PLAN-005
+  - target: ix://agent-ix/filament-contract-ir/PLAN-005
     type: part_of
-  - target: ix://agent-ix/quire-contract-ir/FR-018
+  - target: ix://agent-ix/filament-contract-ir/FR-018
     type: references
 ---
 

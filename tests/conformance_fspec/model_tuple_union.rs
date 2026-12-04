@@ -1839,7 +1839,7 @@ fn published_tuple_union_typed_writer_round_trips() {
         },
         admitted.capability_report(),
         admitted.diagnostics(),
-        quire_canonical::Limits::new(1 << 24),
+        filament_canonical::Limits::new(1 << 24),
     )
     .expect("typed tuple and union package encodes");
     assert_eq!(encoded, super::fixture_support::canonical(&package));

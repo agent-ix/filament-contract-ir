@@ -81,8 +81,8 @@ struct KernelReservation {
     granted: u64,
     amounts: [usize; 32],
 }
-impl quire_canonical::Reservation for KernelReservation {
-    fn reserve(&mut self, bytes: usize) -> Result<(), quire_canonical::ReservationDenied> {
+impl filament_canonical::Reservation for KernelReservation {
+    fn reserve(&mut self, bytes: usize) -> Result<(), filament_canonical::ReservationDenied> {
         assert!(
             self.calls < self.amounts.len(),
             "source control callback capacity"
@@ -91,7 +91,7 @@ impl quire_canonical::Reservation for KernelReservation {
         let at = self.calls;
         self.calls += 1;
         if self.deny == Some(at) {
-            return Err(quire_canonical::ReservationDenied);
+            return Err(filament_canonical::ReservationDenied);
         }
         self.granted = self
             .granted
@@ -109,7 +109,7 @@ fn kernel(input: &[u8], name: &str, deny: Option<usize>) {
     };
     let mut result = None;
     let requested = ThreadCounter::measure(|| {
-        result = Some(quire_canonical::read_with_reservation(
+        result = Some(filament_canonical::read_with_reservation(
             input,
             u64::MAX,
             &mut reservation,
@@ -126,7 +126,7 @@ fn kernel(input: &[u8], name: &str, deny: Option<usize>) {
             index + 1,
             "the designated refusal stops subsequent reservations"
         );
-        let Err(quire_canonical::ReadError::ReservationDenied { requested }) = &result else {
+        let Err(filament_canonical::ReadError::ReservationDenied { requested }) = &result else {
             panic!("actual kernel reservation denial required: {result:?}")
         };
         assert_eq!(*requested, reservation.amounts[index]);
@@ -137,7 +137,7 @@ fn kernel(input: &[u8], name: &str, deny: Option<usize>) {
     } else if name == "duplicate_sort" {
         assert!(matches!(
             result,
-            Err(quire_canonical::ReadError::DuplicateName { .. })
+            Err(filament_canonical::ReadError::DuplicateName { .. })
         ));
         "duplicate-name"
     } else {

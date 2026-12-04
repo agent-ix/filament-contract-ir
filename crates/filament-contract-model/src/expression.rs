@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::ToPrimitive;
-use quire_canonical::FixedShape;
+use filament_canonical::FixedShape;
 use serde::{Deserialize, Serialize};
 
 use crate::decimal::serialize_decimal;

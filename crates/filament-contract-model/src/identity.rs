@@ -113,7 +113,7 @@ pub enum DefinednessObligationKind {
     PartialEq,
     PartialOrd,
     Serialize,
-    quire_canonical::FixedShape,
+    filament_canonical::FixedShape,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum StateObservation {
@@ -279,7 +279,7 @@ macro_rules! identifier_type {
             PartialEq,
             PartialOrd,
             Serialize,
-            quire_canonical::FixedShape,
+            filament_canonical::FixedShape,
         )]
         #[serde(transparent)]
         pub struct $name(String);
@@ -336,7 +336,7 @@ fn valid_identifier(value: &str) -> bool {
 }
 
 #[derive(
-    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, quire_canonical::FixedShape,
+    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, filament_canonical::FixedShape,
 )]
 #[serde(transparent)]
 pub struct PackageId(String);
@@ -391,7 +391,16 @@ impl<'de> Deserialize<'de> for PackageId {
 }
 
 #[derive(
-    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, quire_canonical::FixedShape,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Serialize,
+    filament_canonical::FixedShape,
 )]
 pub struct SchemaVersion {
     major: u16,
@@ -438,7 +447,7 @@ impl<'de> Deserialize<'de> for SchemaVersion {
 }
 
 /// 2^53, the largest integer RFC 8785 spells exactly and the largest number
-/// `quire-canonical` encodes: a revision or a byte offset above it is refused
+/// `filament-canonical` encodes: a revision or a byte offset above it is refused
 /// at construction, so it never reaches a canonical object as a number it
 /// would refuse (FR-011-AC-3, FR-012-AC-6, FR-016-AC-7).
 pub(crate) const MAX_EXACT_INTEGER: u64 = 9_007_199_254_740_992;
@@ -455,7 +464,7 @@ macro_rules! positive_revision {
             PartialEq,
             PartialOrd,
             Serialize,
-            quire_canonical::FixedShape,
+            filament_canonical::FixedShape,
         )]
         #[serde(transparent)]
         pub struct $name(u64);
@@ -526,7 +535,7 @@ impl RequirementRevision {
     PartialOrd,
     Serialize,
     Deserialize,
-    quire_canonical::FixedShape,
+    filament_canonical::FixedShape,
 )]
 pub struct SourceIdentity {
     document: SourceDocumentId,
@@ -548,7 +557,7 @@ impl SourceIdentity {
 }
 
 #[derive(
-    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, quire_canonical::FixedShape,
+    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, filament_canonical::FixedShape,
 )]
 pub struct SourceLocation {
     source: SourceIdentity,
@@ -621,7 +630,7 @@ impl SourceLocation {
 }
 
 #[derive(
-    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, quire_canonical::FixedShape,
+    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, filament_canonical::FixedShape,
 )]
 pub struct SourceSpan {
     start: SourceLocation,
@@ -686,7 +695,7 @@ impl<'de> Deserialize<'de> for SourceSpan {
     PartialOrd,
     Serialize,
     Deserialize,
-    quire_canonical::FixedShape,
+    filament_canonical::FixedShape,
 )]
 pub struct RequirementRef {
     package: PackageId,
@@ -758,7 +767,7 @@ impl RequirementRef {
     PartialOrd,
     Serialize,
     Deserialize,
-    quire_canonical::FixedShape,
+    filament_canonical::FixedShape,
 )]
 pub struct ClauseRef {
     requirement: RequirementRef,
@@ -802,7 +811,7 @@ pub enum SemanticIdentity {
     PartialOrd,
     Serialize,
     Deserialize,
-    quire_canonical::FixedShape,
+    filament_canonical::FixedShape,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum DependencyKind {
@@ -814,7 +823,7 @@ pub enum DependencyKind {
 }
 
 #[derive(
-    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, quire_canonical::FixedShape,
+    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, filament_canonical::FixedShape,
 )]
 pub struct DependencyIdentity {
     requirement: RequirementRef,
@@ -933,7 +942,9 @@ impl DependencySource for ReferenceBody {
 }
 
 /// A nonempty execution-point name, preserving the exact checked-package spelling.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, quire_canonical::FixedShape)]
+#[derive(
+    Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, filament_canonical::FixedShape,
+)]
 #[serde(transparent)]
 pub struct ExecutionPointName(Box<str>);
 
@@ -989,7 +1000,7 @@ impl<'de> Deserialize<'de> for ExecutionPointName {
     PartialOrd,
     Serialize,
     Deserialize,
-    quire_canonical::FixedShape,
+    filament_canonical::FixedShape,
 )]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExecutionPoint {
@@ -1032,7 +1043,7 @@ impl ExecutionPoint {
 }
 
 #[derive(
-    Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, quire_canonical::FixedShape,
+    Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, filament_canonical::FixedShape,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum ClauseKind {

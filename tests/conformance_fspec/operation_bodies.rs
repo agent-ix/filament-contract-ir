@@ -11,7 +11,7 @@ use filament_contract_model::{
     CheckedPackageV2ReadResult, OperationBody, OperationBodyRow,
 };
 use ix_trace_rs::trace;
-use quire_canonical::Limits;
+use filament_canonical::Limits;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 

@@ -11,8 +11,8 @@ use super::{BodyTerm, CheckedNodeId, CheckedPackageRefusalCode};
 use crate::checked_package::common::{
     Ids, ReferenceMember, ReferenceSite, ReferenceVisitor, Trail, ValidationFailure,
 };
+use filament_canonical::{Limits, Reservation, ReservationDenied, Sink};
 use ix_trace_rs::implements;
-use quire_canonical::{Limits, Reservation, ReservationDenied, Sink};
 use std::cell::{Cell, RefCell};
 
 struct OrderReservation<'a, 's> {
@@ -45,9 +45,9 @@ thread_local! {
 
 impl Sink for OrderOutput<'_, '_> {
     #[implements("FR-358-AC-12", "FR-358-AC-13")]
-    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), quire_canonical::Error> {
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), filament_canonical::Error> {
         let needed = self.bytes.len().checked_add(bytes.len()).ok_or(
-            quire_canonical::Error::Allocation {
+            filament_canonical::Error::Allocation {
                 requested: usize::MAX,
             },
         )?;
@@ -55,14 +55,14 @@ impl Sink for OrderOutput<'_, '_> {
             let target = needed.max(self.bytes.capacity().saturating_mul(2)).max(4);
             self.reservation
                 .reserve(target)
-                .map_err(|_| quire_canonical::Error::ReservationDenied { requested: target })?;
+                .map_err(|_| filament_canonical::Error::ReservationDenied { requested: target })?;
             #[cfg(test)]
             if FAIL_OUTPUT_ALLOCATION.with(|fail| fail.replace(false)) {
-                return Err(quire_canonical::Error::Allocation { requested: target });
+                return Err(filament_canonical::Error::Allocation { requested: target });
             }
             self.bytes
                 .try_reserve_exact(target - self.bytes.len())
-                .map_err(|_| quire_canonical::Error::Allocation { requested: target })?;
+                .map_err(|_| filament_canonical::Error::Allocation { requested: target })?;
         }
         self.bytes.extend_from_slice(bytes);
         Ok(())
@@ -94,22 +94,22 @@ fn encode_node_ref(
         },
         bytes: Vec::new(),
     };
-    match quire_canonical::encode_with_reservation(
+    match filament_canonical::encode_with_reservation(
         &mut output,
         id,
         Limits::new(limit),
         &mut reservation,
     ) {
         Ok(_) => Ok(output.bytes),
-        Err(quire_canonical::Error::ReservationDenied { .. }) => Err(storage.borrow().denial()),
-        Err(quire_canonical::Error::Allocation { .. }) => Err(ValidationFailure::HostAllocation(
-            super::CheckedPackageHostAllocationFailed {
+        Err(filament_canonical::Error::ReservationDenied { .. }) => Err(storage.borrow().denial()),
+        Err(filament_canonical::Error::Allocation { .. }) => Err(
+            ValidationFailure::HostAllocation(super::CheckedPackageHostAllocationFailed {
                 stage: site.stage,
                 locus: site.locus(),
                 requested: u64::try_from(last_admitted.get()).unwrap_or(u64::MAX),
                 consumed: storage.borrow().read_storage_consumed(),
-            },
-        )),
+            }),
+        ),
         Err(_) => Err(ValidationFailure::refused(
             CheckedPackageRefusalCode::MalformedWire,
             at.pointer(),
@@ -545,7 +545,7 @@ mod tests {
             "path": ["a\\\"\u{10000}", {"node": 10}], "ordinal": 0
         }))
         .unwrap();
-        let expected = quire_canonical::to_vec(&id, Limits::new(1_048_576)).unwrap();
+        let expected = filament_canonical::to_vec(&id, Limits::new(1_048_576)).unwrap();
         let mut budget = NativeJoinBudget::new(1_048_576, 0).with_read_storage_limit(1_048_576);
         let encoded = encode_node_ref(
             &id,

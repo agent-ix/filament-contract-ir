@@ -10878,7 +10878,7 @@ fn protocol_queue_admits_zero_and_positive_literal_capacity_and_round_trips() {
             },
             admitted.capability_report(),
             admitted.diagnostics(),
-            quire_canonical::Limits::new(1 << 24),
+            filament_canonical::Limits::new(1 << 24),
         )
         .expect("re-encoding");
         let CheckedPackageV2ReadResult::Admitted(again) = crate::read_and_account(
@@ -16141,7 +16141,7 @@ fn port_member_borrowed_read_and_typed_writer_preserve_the_exact_pair() {
         },
         admitted.capability_report(),
         admitted.diagnostics(),
-        quire_canonical::Limits::new(1 << 24),
+        filament_canonical::Limits::new(1 << 24),
     )
     .unwrap();
     let CheckedPackageV2ReadResult::Admitted(again) = crate::read_and_account(
@@ -16273,7 +16273,7 @@ fn observe_only_role_boundary_admits_and_round_trips_after_the_member() {
             },
             admitted.capability_report(),
             admitted.diagnostics(),
-            quire_canonical::Limits::new(1 << 24),
+            filament_canonical::Limits::new(1 << 24),
         )
         .unwrap();
         let CheckedPackageV2ReadResult::Admitted(again) = crate::read_and_account(
@@ -16852,7 +16852,7 @@ fn control_boundary_admits_after_the_layout_and_refuses_unknown_text() {
         },
         admitted.capability_report(),
         admitted.diagnostics(),
-        quire_canonical::Limits::new(1 << 24),
+        filament_canonical::Limits::new(1 << 24),
     )
     .unwrap();
     let CheckedPackageV2ReadResult::Admitted(again) = crate::read_and_account(

@@ -1611,7 +1611,7 @@ fn canonical_writer_readback_preserves_typed_requirement_rows() {
         Some(admitted.path_condition_frames()),
         admitted.capability_report(),
         admitted.diagnostics(),
-        quire_canonical::Limits::new(1 << 24),
+        filament_canonical::Limits::new(1 << 24),
     )
     .expect("canonical writer retains requirement rows");
     let encoded: Value = serde_json::from_slice(&bytes).expect("canonical V2 JSON");

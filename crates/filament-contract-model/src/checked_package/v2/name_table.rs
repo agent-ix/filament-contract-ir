@@ -9,7 +9,7 @@ use super::read_charge::{self, Site};
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::arc_str_bytes;
 use ix_trace_rs::implements;
-use quire_canonical::{Document, Node, NodeRef};
+use filament_canonical::{Document, Node, NodeRef};
 use std::sync::Arc;
 
 /// The shared texts of one read, sorted, one block each.
@@ -154,7 +154,7 @@ mod tests {
             "[".repeat(depth),
             "]".repeat(depth),
         );
-        let document = quire_canonical::read(bytes.as_bytes(), u64::MAX).expect("document");
+        let document = filament_canonical::read(bytes.as_bytes(), u64::MAX).expect("document");
         std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .stack_size(256 * 1024)

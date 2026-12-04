@@ -6,9 +6,9 @@ status: done
 track: A
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/issues/6
+  - target: ix://agent-ix/filament-contract-ir/issues/6
     type: references
-  - target: ix://agent-ix/quire-contract-ir/TASK-005
+  - target: ix://agent-ix/filament-contract-ir/TASK-005
     type: depends_on
 ---
 # TASK-006: Implement identities, anchors, clauses, and dependencies

@@ -18,7 +18,7 @@ use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code, CheckedSourceRef,
 };
 use ix_trace_rs::implements;
-use quire_canonical::{Encode, Error, Sink, Writer};
+use filament_canonical::{Encode, Error, Sink, Writer};
 use serde::{Deserialize, Serialize};
 
 /// One declared name of a state-clause, refinement or claim declaration.

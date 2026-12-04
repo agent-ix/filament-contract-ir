@@ -4,17 +4,17 @@ title: "Deliver the complete-V1 exact Contract IR and backend chain"
 type: Plan
 status: active
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/issues/99
+  - target: ix://agent-ix/filament-contract-ir/issues/99
     type: references
-  - target: ix://agent-ix/quire-contract-ir/FR-035
+  - target: ix://agent-ix/filament-contract-ir/FR-035
     type: references
-  - target: ix://agent-ix/quire-contract-ir/FR-036
+  - target: ix://agent-ix/filament-contract-ir/FR-036
     type: references
-  - target: ix://agent-ix/quire-contract-ir/FR-037
+  - target: ix://agent-ix/filament-contract-ir/FR-037
     type: references
-  - target: ix://agent-ix/quire-contract-ir/FR-038
+  - target: ix://agent-ix/filament-contract-ir/FR-038
     type: references
-  - target: ix://agent-ix/quire-contract-ir/issues/106
+  - target: ix://agent-ix/filament-contract-ir/issues/106
     type: references
 ---
 # PLAN-009: Deliver the complete-V1 exact Contract IR and backend chain
@@ -61,13 +61,13 @@ terminal disposition named by FR-035 or FR-036 and no artifact.
 
 | Order | Ticket | Owning repository | Required evidence before successor |
 | --- | --- | --- | --- |
-| E00 | Contract IR #99 | quire-contract-ir | AD-003, FR-035–037, TC-044–046, this plan, accepted self review |
-| E01 | Contract IR #100 | quire-contract-ir | ✅ merged #104: strict I04 reader, complete node-family lowering, independent per-item records and TC-044 evidence |
-| E01b | Contract IR issue #106 (PR #107/#108) | quire-contract-ir | FR-038 and TC-048/TC-050: strict CheckedPackage V2 reader with nominal identity re-derivation, typed version refusal and per-item V2 lowering against the QSpec I04 contract |
-| E02 | runtime #16 | quire-contract-runtime | exact oracle outcomes over the merged ContractPackage |
-| E03 | codegen #48 | quire-contract-codegen | deterministic oracle artifacts and accounting |
-| E04 | codegen #49 | quire-contract-codegen | exact bounded Kani harnesses and pins |
-| E05 | codegen #50 | quire-contract-codegen | canonical replay/parity evidence |
+| E00 | Contract IR #99 | filament-contract-ir | AD-003, FR-035–037, TC-044–046, this plan, accepted self review |
+| E01 | Contract IR #100 | filament-contract-ir | ✅ merged #104: strict I04 reader, complete node-family lowering, independent per-item records and TC-044 evidence |
+| E01b | Contract IR issue #106 (PR #107/#108) | filament-contract-ir | FR-038 and TC-048/TC-050: strict CheckedPackage V2 reader with nominal identity re-derivation, typed version refusal and per-item V2 lowering against the QSpec I04 contract |
+| E02 | runtime #16 | filament-contract-runtime | exact oracle outcomes over the merged ContractPackage |
+| E03 | codegen #48 | filament-contract-codegen | deterministic oracle artifacts and accounting |
+| E04 | codegen #49 | filament-contract-codegen | exact bounded Kani harnesses and pins |
+| E05 | codegen #50 | filament-contract-codegen | canonical replay/parity evidence |
 | E06 | #55/#56/#57/#58/#40 -> #101 | Contract IR plus consumers | output records, coverage, exact pins, cross-backend qualification |
 
 ## Exit Criteria

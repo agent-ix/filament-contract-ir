@@ -31,7 +31,7 @@ use filament_contract_model::{
 };
 use filament_exact::{EffectiveId, OriginalDeclarationKey};
 use ix_trace_rs::trace;
-use quire_canonical::Limits;
+use filament_canonical::Limits;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 

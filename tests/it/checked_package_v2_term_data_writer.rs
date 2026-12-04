@@ -10,7 +10,7 @@ use filament_contract_model::{
     CheckedSourceMapEntry, CheckedTermDataV2,
 };
 use ix_trace_rs::trace;
-use quire_canonical::{Error, Limits};
+use filament_canonical::{Error, Limits};
 use serde_json::{json, Value};
 
 fn encode(

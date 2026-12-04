@@ -570,7 +570,7 @@ fn a_composition_profile_is_joined_to_exactly_one_lock_selection() {
     let typed_term = selected_admitted
         .term(&node.node_id)
         .expect("typed component composition");
-    let encoded_term = quire_canonical::to_vec(typed_term, quire_canonical::Limits::new(u64::MAX))
+    let encoded_term = filament_canonical::to_vec(typed_term, filament_canonical::Limits::new(u64::MAX))
         .expect("typed term encoding");
     assert_eq!(
         serde_json::from_slice::<Value>(&encoded_term).expect("encoded term")
@@ -589,7 +589,7 @@ fn a_composition_profile_is_joined_to_exactly_one_lock_selection() {
     let typed_term = unused_admitted
         .term(&node.node_id)
         .expect("typed component composition");
-    let encoded_term = quire_canonical::to_vec(typed_term, quire_canonical::Limits::new(u64::MAX))
+    let encoded_term = filament_canonical::to_vec(typed_term, filament_canonical::Limits::new(u64::MAX))
         .expect("typed term encoding");
     assert_eq!(
         serde_json::from_slice::<Value>(&encoded_term).expect("encoded term")
@@ -1974,7 +1974,7 @@ fn a_written_composition_reads_back_with_its_name_and_coordinates() {
         },
         admitted.capability_report(),
         admitted.diagnostics(),
-        quire_canonical::Limits::new(u64::MAX),
+        filament_canonical::Limits::new(u64::MAX),
     )
     .expect("writer");
     let dependency = match read(&base()) {

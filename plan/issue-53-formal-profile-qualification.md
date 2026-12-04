@@ -4,7 +4,7 @@ title: "Accepted source-profile decision and mapping qualification allocation"
 type: Plan
 status: done
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/ADR-0053
+  - target: ix://agent-ix/filament-contract-ir/ADR-0053
     type: references
 ---
 

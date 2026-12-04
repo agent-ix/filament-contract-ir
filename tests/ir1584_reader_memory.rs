@@ -545,9 +545,9 @@ mod by_stage {
     }
 
     /// The exact arena bytes of the subtree at `root` at the element sizes of
-    /// quire-canonical v0.3.3: source-selected range, item, and member widths,
+    /// filament-canonical v0.3.3: source-selected range, item, and member widths,
     /// a 1-byte tag per value, and decoded text.
-    fn arena_bytes(root: quire_canonical::NodeRef<'_>, source_len: usize) -> u64 {
+    fn arena_bytes(root: filament_canonical::NodeRef<'_>, source_len: usize) -> u64 {
         let (mut slots, mut items, mut members, mut text) = (0u64, 0u64, 0u64, 0u64);
         let (range_bytes, item_bytes, member_bytes) = if u32::try_from(source_len).is_ok() {
             (8_u64, 4_u64, 12_u64)
@@ -565,21 +565,21 @@ mod by_stage {
         while let Some(node) = stack.pop() {
             slots += 1;
             match node.node() {
-                quire_canonical::Node::Array(children) => {
+                filament_canonical::Node::Array(children) => {
                     for child in children {
                         items += 1;
                         stack.push(child);
                     }
                 }
-                quire_canonical::Node::Object(children) => {
+                filament_canonical::Node::Object(children) => {
                     for (name, child) in children {
                         members += 1;
                         text += name.len() as u64;
                         stack.push(child);
                     }
                 }
-                quire_canonical::Node::String(value) => text += value.len() as u64,
-                quire_canonical::Node::Number(number) => text += number.text().len() as u64,
+                filament_canonical::Node::String(value) => text += value.len() as u64,
+                filament_canonical::Node::Number(number) => text += number.text().len() as u64,
                 _ => {}
             }
         }
@@ -594,7 +594,7 @@ mod by_stage {
     fn document_arena_sizes() {
         for length in [2_000, 8_000] {
             let (bytes, _) = v2_reference_chain(length);
-            let document = quire_canonical::read(&bytes, u64::MAX).expect("read");
+            let document = filament_canonical::read(&bytes, u64::MAX).expect("read");
             let input = bytes.len() as u64;
             let retained = document.retained_bytes() as u64;
             let exact = arena_bytes(document.root(), bytes.len());
@@ -603,7 +603,7 @@ mod by_stage {
                 .get("semantic_graph")
                 .and_then(|graph| graph.get("nodes"))
                 .map(|nodes| match nodes.node() {
-                    quire_canonical::Node::Array(items) => items
+                    filament_canonical::Node::Array(items) => items
                         .filter_map(|node| node.get("body"))
                         .map(|node| arena_bytes(node, bytes.len()))
                         .sum(),

@@ -6,7 +6,7 @@ status: done
 track: A
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/issues/5
+  - target: ix://agent-ix/filament-contract-ir/issues/5
     type: references
 ---
 # TASK-005: Establish specification and assurance foundation

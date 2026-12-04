@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `CheckedJson`: an owned handle to one value of a shared
-//! `quire_canonical::Document`.
+//! `filament_canonical::Document`.
 //!
 //! The strict read builds every handle from the one package document it
 //! retains, so a literal's value and a diagnostic's details are not copied
@@ -12,7 +12,7 @@ use super::NativeJoinBudget;
 use super::read_charge;
 use crate::checked_package::common::ValidationFailure;
 use ix_trace_rs::implements;
-use quire_canonical::{
+use filament_canonical::{
     Document, Encode, Error as CanonicalError, Items, Limits, Members, Node, NodeId, NodeRef,
     ReadError, Reservation, Sink, Writer,
 };
@@ -25,8 +25,8 @@ use std::sync::Arc;
 
 /// The name under which the read's document deserializer hands out a handle
 /// instead of a copied value.
-pub(super) const CHECKED_JSON_TOKEN: &str = "$quire::CheckedJson";
-pub(super) const ROOT_BODY_TOKEN: &str = "$quire::RootBodyHandle";
+pub(super) const CHECKED_JSON_TOKEN: &str = "$filament::CheckedJson";
+pub(super) const ROOT_BODY_TOKEN: &str = "$filament::RootBodyHandle";
 
 thread_local! {
     static OFFERED: std::cell::RefCell<Option<CheckedJson>> =
@@ -104,11 +104,11 @@ pub(super) fn detach_payloads(
     }
     struct Paid<'b>(&'b mut NativeJoinBudget);
     impl Reservation for Paid<'_> {
-        fn reserve(&mut self, bytes: usize) -> Result<(), quire_canonical::ReservationDenied> {
+        fn reserve(&mut self, bytes: usize) -> Result<(), filament_canonical::ReservationDenied> {
             if self.0.charge_read_storage(bytes as u128) {
                 Ok(())
             } else {
-                Err(quire_canonical::ReservationDenied)
+                Err(filament_canonical::ReservationDenied)
             }
         }
     }
@@ -191,7 +191,7 @@ impl CheckedJson {
     pub(in crate::checked_package) fn scalar(value: &impl Serialize) -> Self {
         let bytes = serde_json::to_vec(value).expect("a scalar literal serializes as JSON");
         let document =
-            quire_canonical::read(&bytes, u64::MAX).expect("a scalar literal is a JSON value");
+            filament_canonical::read(&bytes, u64::MAX).expect("a scalar literal is a JSON value");
         let node = document.root().id();
         Self::new(Arc::new(document), node)
     }
@@ -215,8 +215,8 @@ impl CheckedJson {
         max_input_bytes: u64,
     ) -> Result<Self, CheckedJsonError> {
         let document =
-            quire_canonical::read(bytes, max_input_bytes).map_err(CheckedJsonError::Read)?;
-        let canonical = quire_canonical::to_vec(&document, Limits::new(u64::MAX))
+            filament_canonical::read(bytes, max_input_bytes).map_err(CheckedJsonError::Read)?;
+        let canonical = filament_canonical::to_vec(&document, Limits::new(u64::MAX))
             .map_err(CheckedJsonError::Encode)?;
         if canonical != bytes {
             return Err(CheckedJsonError::NotCanonical);
@@ -233,10 +233,10 @@ impl CheckedJson {
     /// and [`CheckedJsonError::Read`] when the reader refuses its encoding.
     pub fn from_serializable(value: &impl Serialize) -> Result<Self, CheckedJsonError> {
         let bytes = serde_json::to_vec(value).map_err(CheckedJsonError::Serialize)?;
-        let document = quire_canonical::read(&bytes, u64::MAX).map_err(CheckedJsonError::Read)?;
+        let document = filament_canonical::read(&bytes, u64::MAX).map_err(CheckedJsonError::Read)?;
         let node = document.root().id();
         let source = Self::new(Arc::new(document), node);
-        let canonical = quire_canonical::to_vec(&source, Limits::new(u64::MAX))
+        let canonical = filament_canonical::to_vec(&source, Limits::new(u64::MAX))
             .map_err(CheckedJsonError::Encode)?;
         Self::from_canonical_bytes(&canonical, u64::MAX)
     }
@@ -244,7 +244,7 @@ impl CheckedJson {
     /// Test fixture constructor for an already materialized JSON value.
     #[cfg(test)]
     pub fn from_value(value: &Value) -> Result<Self, CheckedJsonError> {
-        let bytes = quire_canonical::to_vec(value, Limits::new(u64::MAX))
+        let bytes = filament_canonical::to_vec(value, Limits::new(u64::MAX))
             .map_err(CheckedJsonError::Encode)?;
         Self::from_canonical_bytes(&bytes, u64::MAX)
     }
@@ -337,7 +337,7 @@ impl CheckedJson {
 
     /// The canonical bytes of the value, encoded from an explicit heap stack.
     fn canonical_bytes(&self) -> Option<Vec<u8>> {
-        quire_canonical::to_vec(self, Limits::new(u64::MAX)).ok()
+        filament_canonical::to_vec(self, Limits::new(u64::MAX)).ok()
     }
 }
 
@@ -664,7 +664,7 @@ impl<'de> Deserialize<'de> for OwnedJson {
 /// value of any depth converts on any thread stack.
 #[cfg(test)]
 pub(in crate::checked_package) fn value_of(root: NodeRef<'_>) -> Value {
-    use quire_canonical::{Items, Members};
+    use filament_canonical::{Items, Members};
     enum Open<'d> {
         Array(Vec<Value>, Items<'d>),
         Object(serde_json::Map<String, Value>, Members<'d>, String),
@@ -728,7 +728,7 @@ pub(in crate::checked_package) fn value_of(root: NodeRef<'_>) -> Value {
 /// The integer a number's text spells when it fits an `i64` or `u64`, and the
 /// double it denotes otherwise.
 #[cfg(test)]
-fn number_value(number: quire_canonical::Number<'_>) -> Value {
+fn number_value(number: filament_canonical::Number<'_>) -> Value {
     let text = number.text();
     if let Ok(integer) = text.parse::<i64>() {
         return Value::from(integer);
@@ -756,7 +756,7 @@ mod tests {
             "payloads": [{"k": [1, "two"]}, "three"],
         }))
         .expect("package bytes");
-        let source = Arc::new(quire_canonical::read(&package, u64::MAX).expect("document"));
+        let source = Arc::new(filament_canonical::read(&package, u64::MAX).expect("document"));
         let payloads = source.root().get("payloads").expect("payloads");
         let Node::Array(items) = payloads.node() else {
             panic!("payloads is an array");
@@ -845,7 +845,7 @@ mod tests {
             serde_json::to_value(&value).expect("JSON value")
         );
         let canonical =
-            quire_canonical::to_vec(&payload, Limits::new(u64::MAX)).expect("canonical bytes");
+            filament_canonical::to_vec(&payload, Limits::new(u64::MAX)).expect("canonical bytes");
         assert_eq!(
             canonical,
             br#"{"integers":[9007199254740991,9007199254740992,-9007199254740992],"ratio":2.5}"#
@@ -884,7 +884,7 @@ mod tests {
         assert_eq!(value.number_text(), Some("9007199254740993"));
         assert_eq!(value.as_u64(), Some(9_007_199_254_740_993));
         assert!(matches!(
-            quire_canonical::to_vec(&value, Limits::new(u64::MAX)),
+            filament_canonical::to_vec(&value, Limits::new(u64::MAX)),
             Err(CanonicalError::IntegerMagnitudeAboveMaximum(
                 9_007_199_254_740_993
             ))

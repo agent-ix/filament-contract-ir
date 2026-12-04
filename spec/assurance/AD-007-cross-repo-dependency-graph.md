@@ -4,7 +4,7 @@ title: "Cross-repo dependency graph and shared concept owners"
 type: ArchitectureDescription
 status: accepted
 owner: kreneskyp
-system: the Cargo dependency edges among filament-spec-language, filament-contract-ir, filament-contract-codegen, filament-contract-runtime, filament-specification, quire-canonical, filament-verification-contracts and filament-walk, the crate that owns each shared concept, and their remaining duplicate-owner gaps
+system: the Cargo dependency edges among filament-spec-language, filament-contract-ir, filament-contract-codegen, filament-contract-runtime, filament-specification, filament-canonical, filament-verification-contracts and filament-walk, the crate that owns each shared concept, and their remaining duplicate-owner gaps
 relationships:
   - target: ix://agent-ix/filament-contract-ir/AD-001
     type: references
@@ -33,7 +33,7 @@ owner boundaries considered by this decision.
 ## System Boundary
 
 In scope are first-party Cargo dependencies among IR, CG, RT, FSL, FSpec,
-quire-canonical, filament-walk, filament-verification-contracts, filament-exact,
+filament-canonical, filament-walk, filament-verification-contracts, filament-exact,
 filament-semantic-value and filament-eval, plus the ownership of concepts they share.
 This AD does not prescribe internals of another repository or a compatibility
 path. FSpec owns the published wire contract; it is not a runtime dependency
@@ -55,9 +55,9 @@ the owning crate and records the one remaining duplicate implementation.
 
 | Consumer | Direct first-party production edges relevant to this seam | Evidence and disposition |
 | --- | --- | --- |
-| IR model | quire-canonical, filament-walk, filament-verification-contracts | `crates/filament-contract-model/Cargo.toml`; IR has no production edge to FSL, CG or RT. |
-| FSL | IR's `filament-contract-model`, filament-exact, filament-semantic-value, filament-eval, filament-walk, quire-canonical | FSL `Cargo.toml:7-28`; the shared leaves are separate Git repositories. FSL's local package name is now `filament-contract-model`. |
-| CG | IR root and model, RT, FSL `fsl-replay`, filament-exact, filament-semantic-value, filament-eval and quire-canonical | CG `Cargo.toml:28-46`; the root crate supplies Kani outcome types, while checked-package types come from the model crate (AD-006). |
+| IR model | filament-canonical, filament-walk, filament-verification-contracts | `crates/filament-contract-model/Cargo.toml`; IR has no production edge to FSL, CG or RT. |
+| FSL | IR's `filament-contract-model`, filament-exact, filament-semantic-value, filament-eval, filament-walk, filament-canonical | FSL `Cargo.toml:7-28`; the shared leaves are separate Git repositories. FSL's local package name is now `filament-contract-model`. |
+| CG | IR root and model, RT, FSL `fsl-replay`, filament-exact, filament-semantic-value, filament-eval and filament-canonical | CG `Cargo.toml:28-46`; the root crate supplies Kani outcome types, while checked-package types come from the model crate (AD-006). |
 | RT | optional filament-exact and filament-semantic-value under its `exact` feature | RT `Cargo.toml:30-38`; neither is fetched from FSL's repository. |
 | FSpec qualification | verification contracts and trace tooling as dev edges | FSpec's specification remains the authority for wire semantics, not a linked library in the reader. |
 
@@ -79,8 +79,8 @@ is not itself a Cargo edge.
 | Compile-side package and emitter | FSL `fsl-package` | FSL produces and verifies through IR's model reader (AD-005). |
 | Kani outcome type | IR root crate | CG imports the root for this surface (AD-006); FSL `fsl-replay` owns replay envelopes and terminal records. |
 | Generated-code runtime | RT | Native exact execution is distinct from FSL's source evaluation and CG's generation. |
-| Canonical JSON encoding | quire-canonical | IR, CG and FSL consume the owned encoder. QVC also depends on it (`filament-verification-contracts/Cargo.toml:37`); QVC's `jcs_canonicalize` delegates to `quire_canonical::to_vec` (`filament-verification-contracts/src/lib.rs:616-623`). |
-| Verification-facing JCS equality and SHA API | filament-verification-contracts | QVC FR-001:13-15,25-37,54-79 owns the public helpers over quire-canonical's `Encode` contract; `src/lib.rs:629-644` implements the equality and SHA wrappers over canonical bytes. They are not a second encoder implementation or an unresolved migration. |
+| Canonical JSON encoding | filament-canonical | IR, CG and FSL consume the owned encoder. QVC also depends on it (`filament-verification-contracts/Cargo.toml:37`); QVC's `jcs_canonicalize` delegates to `filament_canonical::to_vec` (`filament-verification-contracts/src/lib.rs:616-623`). |
+| Verification-facing JCS equality and SHA API | filament-verification-contracts | QVC FR-001:13-15,25-37,54-79 owns the public helpers over filament-canonical's `Encode` contract; `src/lib.rs:629-644` implements the equality and SHA wrappers over canonical bytes. They are not a second encoder implementation or an unresolved migration. |
 | First-party lock coherence command | quire-cli `quire check-lock` | IR `Makefile:188-192` invokes the owned command. The copied IR `scripts/check_one_copy.awk` was removed by IR-641. Each repository qualifies its own lock. |
 
 The FSL workspace still contains `fsl-walk-grow`; it is not the extracted

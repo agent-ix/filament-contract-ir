@@ -4,22 +4,22 @@
 //! Reading one selected model document under the caller's budget (FR-038
 //! "Budget-charged strict read", model-document stage).
 //!
-//! The document is read once by `quire-canonical` through its reservation
+//! The document is read once by `filament-canonical` through its reservation
 //! entry, and its declarations are read from that reading by
 //! [`super::view::View`]; no `serde_json::Value` is built.
 
 use super::charged::arc_bytes;
 use super::view::View;
 use super::{
-    Budget, DOCUMENT_BYTES_PER_WORK, ModelRefusal, SelectionFailure, SelectionRefusal, units,
+    units, Budget, ModelRefusal, SelectionFailure, SelectionRefusal, DOCUMENT_BYTES_PER_WORK,
 };
-use crate::checked_package::common::{Step, pointer_from_steps};
+use crate::checked_package::common::{pointer_from_steps, Step};
 use crate::checked_package::shared::{
     CheckedPackageLimit, CheckedPackageRefusalCause, CheckedPackageRefusalCode, JsonPointer,
 };
-use crate::checked_package::v2::ValidationFailure;
 use crate::checked_package::v2::budgeted_read::ReadStorageReservation;
-use quire_canonical::{Document, Items, Members, Node, ReadError};
+use crate::checked_package::v2::ValidationFailure;
+use filament_canonical::{Document, Items, Members, Node, ReadError};
 use std::sync::Arc;
 
 /// FR-322 step 1's admission checks over the document supplied under the
@@ -54,12 +54,12 @@ pub(super) fn admit_document(
     // inexact number is.
     let limit = budget.bytes;
     let reading = match budget.reader_budget("model_document") {
-        Some(storage) => quire_canonical::read_with_reservation(
+        Some(storage) => filament_canonical::read_with_reservation(
             bytes,
             limit,
             &mut ReadStorageReservation(storage),
         ),
-        None => quire_canonical::read(bytes, limit),
+        None => filament_canonical::read(bytes, limit),
     };
     let reading = match reading {
         Ok(reading) => reading,
@@ -118,7 +118,7 @@ pub(super) fn identity_of(document: View<'_>) -> Option<&str> {
 
 /// The reader's `incomplete` for `bytes`: the document's length as consumed
 /// and no pointer, as every byte-limit outcome is (FR-038-AC-26).
-fn bytes_exceeded(limit: quire_canonical::LimitExceeded) -> ValidationFailure {
+fn bytes_exceeded(limit: filament_canonical::LimitExceeded) -> ValidationFailure {
     ValidationFailure::incomplete(
         CheckedPackageLimit::Bytes,
         limit.bound,
@@ -194,13 +194,13 @@ fn first_inexact_number(
 
 /// The cause of a model-document number's refusal, or `None` when the number
 /// is admitted. `text` is the
-/// number as spelled in the document and `value` the double `quire-canonical`
+/// number as spelled in the document and `value` the double `filament-canonical`
 /// read from it. The decision is made on the text, never on a double:
 ///
 /// - `inexact-integer` when the text denotes a whole value past 2^53,
 ///   however spelled;
 /// - `inexact-number` when the digits and scale of the text differ from those
-///   of the text `quire-canonical` writes for `value`, so the exact value of
+///   of the text `filament-canonical` writes for `value`, so the exact value of
 ///   the number is not the one its RFC 8785 encoding carries.
 fn inexact_cause(text: &str, value: f64) -> Option<CheckedPackageRefusalCause> {
     use CheckedPackageRefusalCause as Cause;
@@ -215,9 +215,9 @@ fn inexact_cause(text: &str, value: f64) -> Option<CheckedPackageRefusalCause> {
         bytes: [0; DOUBLE_TEXT_BYTES as usize],
         len: 0,
     };
-    let mut writer = quire_canonical::Writer::new(
+    let mut writer = filament_canonical::Writer::new(
         &mut written,
-        quire_canonical::Limits::new(DOUBLE_TEXT_BYTES),
+        filament_canonical::Limits::new(DOUBLE_TEXT_BYTES),
     );
     let wrote = writer.number(value).is_ok();
     let exact = wrote
@@ -242,8 +242,8 @@ impl DoubleText {
     }
 }
 
-impl quire_canonical::Sink for DoubleText {
-    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), quire_canonical::Error> {
+impl filament_canonical::Sink for DoubleText {
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), filament_canonical::Error> {
         let end = self.len.saturating_add(bytes.len());
         match self.bytes.get_mut(self.len..end) {
             Some(room) => {
@@ -251,7 +251,7 @@ impl quire_canonical::Sink for DoubleText {
                 self.len = end;
                 Ok(())
             }
-            None => Err(quire_canonical::Error::Internal {
+            None => Err(filament_canonical::Error::Internal {
                 invariant: "a double's text fits its buffer",
             }),
         }
@@ -275,7 +275,7 @@ struct Spelling<'t> {
 }
 
 impl<'t> Spelling<'t> {
-    /// The spelling of `text`, a number `quire-canonical` read or wrote, so
+    /// The spelling of `text`, a number `filament-canonical` read or wrote, so
     /// `-? int frac? exp?`.
     #[ix_trace_rs::string_edge]
     fn of(text: &'t str) -> Self {
@@ -369,7 +369,11 @@ fn parse_exponent(text: &str) -> i64 {
             .saturating_mul(10)
             .saturating_add(i64::from(byte.saturating_sub(b'0')))
     });
-    if negative { -magnitude } else { magnitude }
+    if negative {
+        -magnitude
+    } else {
+        magnitude
+    }
 }
 
 /// An unused refusal constructor kept private to this module's callers.

@@ -15,7 +15,7 @@ use filament_contract_model::{
     CheckedSourceMapEntry, CheckedTermDataV2, CHECKED_PACKAGE_V2,
 };
 use ix_trace_rs::trace;
-use quire_canonical::{Error, Limits};
+use filament_canonical::{Error, Limits};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 

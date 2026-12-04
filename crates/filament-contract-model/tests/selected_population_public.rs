@@ -93,7 +93,7 @@ fn run_producer() -> Scratch {
 }
 
 fn canonical(value: &Value) -> Vec<u8> {
-    quire_canonical::to_vec(value, quire_canonical::Limits::new(1 << 30))
+    filament_canonical::to_vec(value, filament_canonical::Limits::new(1 << 30))
         .expect("FSL producer output is within canonical encoding limits")
 }
 

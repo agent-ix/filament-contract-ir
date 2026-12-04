@@ -262,7 +262,7 @@ fn public_literal_and_binding_reads_preserve_exact_values() {
         },
         admitted.capability_report(),
         admitted.diagnostics(),
-        quire_canonical::Limits::new(u64::MAX),
+        filament_canonical::Limits::new(u64::MAX),
     )
     .expect("encode admitted package");
     assert_eq!(encoded, bytes);

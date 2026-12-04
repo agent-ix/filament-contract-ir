@@ -10,7 +10,7 @@ use filament_exact::{
     Integer, IntegerParseError, IntegerReserveError, Reservation, ReservationDenied,
 };
 use ix_trace_rs::implements;
-use quire_canonical::{
+use filament_canonical::{
     Reservation as CanonicalReservation, ReservationDenied as CanonicalReservationDenied,
 };
 use std::convert::Infallible;
@@ -194,9 +194,9 @@ impl<B: CheckedTraversalBudget + ?Sized> Cost for Funded<'_, B> {
     fn json_object(&mut self, text: &str) -> Result<bool, Self::Error> {
         let max_input_bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
         let document =
-            match quire_canonical::read_with_reservation(text.as_bytes(), max_input_bytes, self) {
+            match filament_canonical::read_with_reservation(text.as_bytes(), max_input_bytes, self) {
                 Ok(document) => document,
-                Err(quire_canonical::ReadError::Allocation { requested }) => {
+                Err(filament_canonical::ReadError::Allocation { requested }) => {
                     return Err(CheckedLiteralReadError::Buffer { requested });
                 }
                 Err(_) => {
@@ -207,14 +207,14 @@ impl<B: CheckedTraversalBudget + ?Sized> Cost for Funded<'_, B> {
                 }
             };
         let mut sink = ComparingSink::new(text.as_bytes());
-        match quire_canonical::encode_in_order_with_reservation(
+        match filament_canonical::encode_in_order_with_reservation(
             &mut sink,
             &document,
-            quire_canonical::Limits::new(max_input_bytes),
+            filament_canonical::Limits::new(max_input_bytes),
             self,
         ) {
             Ok(_) => Ok(sink.agrees && sink.at == text.len()),
-            Err(quire_canonical::Error::Allocation { requested }) => {
+            Err(filament_canonical::Error::Allocation { requested }) => {
                 Err(CheckedLiteralReadError::Buffer { requested })
             }
             Err(_) => match self.failure.take() {
@@ -300,8 +300,8 @@ impl<'a> ComparingSink<'a> {
     }
 }
 
-impl quire_canonical::Sink for ComparingSink<'_> {
-    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), quire_canonical::Error> {
+impl filament_canonical::Sink for ComparingSink<'_> {
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), filament_canonical::Error> {
         let end = self.at.saturating_add(bytes.len());
         if self.expected.get(self.at..end) != Some(bytes) {
             self.agrees = false;

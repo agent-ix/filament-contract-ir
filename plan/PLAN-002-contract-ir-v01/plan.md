@@ -1,23 +1,23 @@
 ---
 id: PLAN-002
-title: "Build quire-contract-ir v0.1 semantic substrate"
+title: "Build filament-contract-ir v0.1 semantic substrate"
 type: Plan
 status: done
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/issues/11
+  - target: ix://agent-ix/filament-contract-ir/issues/11
     type: references
-  - target: ix://agent-ix/quire-contract-ir/TASK-005
+  - target: ix://agent-ix/filament-contract-ir/TASK-005
     type: contains
-  - target: ix://agent-ix/quire-contract-ir/TASK-006
+  - target: ix://agent-ix/filament-contract-ir/TASK-006
     type: contains
-  - target: ix://agent-ix/quire-contract-ir/TASK-007
+  - target: ix://agent-ix/filament-contract-ir/TASK-007
     type: contains
-  - target: ix://agent-ix/quire-contract-ir/TASK-008
+  - target: ix://agent-ix/filament-contract-ir/TASK-008
     type: contains
-  - target: ix://agent-ix/quire-contract-ir/TASK-009
+  - target: ix://agent-ix/filament-contract-ir/TASK-009
     type: contains
 ---
-# PLAN-002: Build quire-contract-ir v0.1 semantic substrate
+# PLAN-002: Build filament-contract-ir v0.1 semantic substrate
 
 ## Dependency DAG
 

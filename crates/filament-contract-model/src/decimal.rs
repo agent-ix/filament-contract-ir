@@ -5,7 +5,7 @@
 //! rational literal's `numerator`/`denominator` travel as JSON strings of
 //! minimal base-ten digits, grammar `^(0|-?[1-9][0-9]*)$`, because a JSON
 //! number past 2^53 is not one RFC 8785 can spell exactly and
-//! `quire-canonical` refuses it. Every other integer member that stays a
+//! `filament-canonical` refuses it. Every other integer member that stays a
 //! number (`maximum_items`, `revision`, a byte offset) is bounded at 2^53.
 
 use std::fmt;

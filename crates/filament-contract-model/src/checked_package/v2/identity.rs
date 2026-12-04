@@ -162,7 +162,7 @@ struct UnitRecord {
 }
 
 /// A canonical decimal rational.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, quire_canonical::FixedShape)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, filament_canonical::FixedShape)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedRational {
     /// Canonical integer string.
@@ -3962,7 +3962,7 @@ mod tests {
         });
         let parsed = NominalBody::from_value(&valid, JsonPointer::root()).expect("indexed ref");
         let term = super::super::CheckedTerm::NominalBody(Box::new(parsed));
-        let encoded = quire_canonical::to_vec(&term, quire_canonical::Limits::new(1 << 22))
+        let encoded = filament_canonical::to_vec(&term, filament_canonical::Limits::new(1 << 22))
             .expect("indexed encoding");
         assert!(encoded
             .windows(b"\"node\":0".len())
@@ -3995,7 +3995,7 @@ mod tests {
                         |path| path.as_str() == "/terms/0/dimension_node_id"
                     )
         ));
-        quire_canonical::drop_value(body);
+        filament_canonical::drop_value(body);
     }
 
     #[trace("TC-048")]

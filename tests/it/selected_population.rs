@@ -53,7 +53,7 @@ fn fsl_fixture() -> Scratch {
 }
 
 fn read_rekeyed(package: &Value, domain: &Value) -> CheckedPackageV2ReadResult {
-    let domain_bytes = quire_canonical::to_vec(domain, quire_canonical::Limits::new(1 << 30))
+    let domain_bytes = filament_canonical::to_vec(domain, filament_canonical::Limits::new(1 << 30))
         .expect("FSL domain package is canonicalizable");
     let mut evidence = CheckedPackageEvidence::new();
     for root in package["semantic_graph"]["nodes"]
@@ -68,7 +68,7 @@ fn read_rekeyed(package: &Value, domain: &Value) -> CheckedPackageV2ReadResult {
             .expect("selected domain package evidence");
     }
     evidence.support_feature("filament.value.complete/v1");
-    let bytes = quire_canonical::to_vec(package, quire_canonical::Limits::new(1 << 30))
+    let bytes = filament_canonical::to_vec(package, filament_canonical::Limits::new(1 << 30))
         .expect("FSL package is canonicalizable");
     CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence)
 }

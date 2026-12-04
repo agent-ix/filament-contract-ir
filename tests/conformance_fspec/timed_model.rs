@@ -8,7 +8,7 @@ use filament_contract_model::{
     encode_checked_package_v2, CheckedCollectionKind, CheckedMemberType, CheckedNodeId,
     CheckedOccurrenceRole, CheckedTerm,
 };
-use quire_canonical::Limits;
+use filament_canonical::Limits;
 
 fn published() -> Value {
     read_json(&fixtures_dir().join("positive-timed-model-nodes.json"))

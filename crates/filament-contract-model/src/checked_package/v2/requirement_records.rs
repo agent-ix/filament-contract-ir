@@ -17,7 +17,7 @@ use crate::checked_package::shared::{
     CheckedOccurrenceRole, CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
 };
 use ix_trace_rs::implements;
-use quire_canonical::{Encode, Error, FixedShape, Sink, Writer};
+use filament_canonical::{Encode, Error, FixedShape, Sink, Writer};
 use serde::{Deserialize, Serialize};
 
 mod extent_decode;
@@ -3540,7 +3540,7 @@ mod tests {
             extent: RequirementExtent::Bounded,
             record: None,
         };
-        let bytes = quire_canonical::to_vec(&row, quire_canonical::Limits::new(u64::MAX))
+        let bytes = filament_canonical::to_vec(&row, filament_canonical::Limits::new(u64::MAX))
             .expect("canonical requirement row");
         let encoded: serde_json::Value =
             serde_json::from_slice(&bytes).expect("encoded requirement JSON");
@@ -3570,7 +3570,7 @@ mod tests {
             )]),
             record: None,
         };
-        let bytes = quire_canonical::to_vec(&unbounded, quire_canonical::Limits::new(u64::MAX))
+        let bytes = filament_canonical::to_vec(&unbounded, filament_canonical::Limits::new(u64::MAX))
             .expect("canonical unbounded requirement row");
         let encoded: serde_json::Value =
             serde_json::from_slice(&bytes).expect("encoded unbounded requirement JSON");

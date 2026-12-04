@@ -55,7 +55,7 @@ and one-record-per-obligation completeness have been verified.
   profile, generator owner name, ordered records, limits and exact target
   bytes. It carries no content digest or derived package identity.
 - Request, record and package material used for byte-budget checks shall be
-  encoded by `quire-canonical` under the
+  encoded by `filament-canonical` under the
   request's own byte limit, `maximum_request_bytes`.
 - The admission step shall encode the request material only to meter
   it and keep its length as `request_bytes`, without retaining those bytes.

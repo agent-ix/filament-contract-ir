@@ -7,11 +7,11 @@ use super::stage_storage::{self, Path as BasePath, Refusal, Site};
 use super::{TermNode, ValidationFailure, WorkMeter};
 use crate::checked_package::common::{Step, Trail};
 use crate::checked_package::shared::CheckedPackageRefusalCode;
-use serde::Serialize;
 use serde::ser::{
     Error as _, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant,
     SerializeTuple, SerializeTupleStruct, SerializeTupleVariant, Serializer,
 };
+use serde::Serialize;
 use std::{cell::RefCell, cmp::Ordering, fmt, sync::Arc};
 
 /// Stack slots that remember the leading steps of a position. A position
@@ -339,9 +339,9 @@ impl ScalarCompare<'_, '_, '_, '_> {
     fn mismatch(&self) -> CompareError {
         self.path.mismatch()
     }
-    fn number(&self) -> Option<quire_canonical::Number<'_>> {
+    fn number(&self) -> Option<filament_canonical::Number<'_>> {
         match self.raw.node_ref().node() {
-            quire_canonical::Node::Number(number) => Some(number),
+            filament_canonical::Node::Number(number) => Some(number),
             _ => None,
         }
     }
@@ -1239,7 +1239,7 @@ impl SerializeStructVariant for Children<'_, '_, '_, '_> {
 #[cfg(test)]
 mod tests {
     use super::BasePath;
-    use super::{TermNode, compare};
+    use super::{compare, TermNode};
     use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::CheckedCapability;
     use crate::checked_package::v2::CheckedCapabilityDisposition;
@@ -1278,7 +1278,7 @@ mod tests {
     #[test]
     fn document_comparison_keeps_the_first_difference_pointer() {
         let document =
-            quire_canonical::read(br#"{"b":2,"a":9}"#, u64::MAX).expect("source document");
+            filament_canonical::read(br#"{"b":2,"a":9}"#, u64::MAX).expect("source document");
         let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
         let mut meter = WorkMeter::over(&mut budget);
         let failure = compare(
@@ -1299,7 +1299,7 @@ mod tests {
     #[test]
     fn document_comparison_locates_an_unmodeled_member() {
         let document =
-            quire_canonical::read(br#"{"a":1,"b":2,"c":3}"#, u64::MAX).expect("source document");
+            filament_canonical::read(br#"{"a":1,"b":2,"c":3}"#, u64::MAX).expect("source document");
         let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
         let mut meter = WorkMeter::over(&mut budget);
         let failure = compare(
@@ -1319,7 +1319,7 @@ mod tests {
 
     #[test]
     fn capability_report_compares_as_a_closed_typed_sequence() {
-        let document = quire_canonical::read(
+        let document = filament_canonical::read(
             br#"[{"feature":"filament.value.complete/v1","disposition":"available"}]"#,
             u64::MAX,
         )
@@ -1344,9 +1344,10 @@ mod tests {
     #[test]
     fn lossless_dynamic_keys_borrow_or_pay_exactly_before_escaping() {
         use std::collections::BTreeMap;
-        let document = quire_canonical::read(r#"{"é/~":7,"12":9}"#.as_bytes(), u64::MAX).unwrap();
+        let document =
+            filament_canonical::read(r#"{"é/~":7,"12":9}"#.as_bytes(), u64::MAX).unwrap();
         let typed = BTreeMap::from([("é/~", 7_u64), ("12", 9)]);
-        let run = |source: &quire_canonical::Document, limit| {
+        let run = |source: &filament_canonical::Document, limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
@@ -1367,7 +1368,7 @@ mod tests {
         let (healthy, allocated, charged) = run(&document, 0);
         healthy.unwrap();
         assert_eq!((allocated, charged), (0, 0));
-        let missing = quire_canonical::read(br#"{"12":9}"#, u64::MAX).unwrap();
+        let missing = filament_canonical::read(br#"{"12":9}"#, u64::MAX).unwrap();
         let (failure, allocated, required) = run(&missing, u64::MAX);
         let ValidationFailure::Refused(refusal) = failure.unwrap_err() else {
             panic!("shape refusal")
@@ -1393,7 +1394,7 @@ mod tests {
             z: u64,
             a: Vec<Pair>,
         }
-        let document = quire_canonical::read(
+        let document = filament_canonical::read(
             r#"{"z":9,"a":[{"a":0,"b":2}],"0/~é":1}"#.as_bytes(),
             u64::MAX,
         )
@@ -1414,7 +1415,7 @@ mod tests {
             panic!("extra field precedes nested and reversed typed faults")
         };
         assert_eq!(refusal.primary_path().unwrap().as_str(), "/row/0~1~0é");
-        let document = quire_canonical::read(br#"[0,0,0,0,0,0,0,0,0,0,0]"#, u64::MAX).unwrap();
+        let document = filament_canonical::read(br#"[0,0,0,0,0,0,0,0,0,0,0]"#, u64::MAX).unwrap();
         let mut typed = [0_u64; 11];
         typed[2] = 1;
         typed[10] = 1;

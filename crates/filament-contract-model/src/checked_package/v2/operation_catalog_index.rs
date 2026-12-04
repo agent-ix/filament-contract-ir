@@ -8,7 +8,7 @@ use super::document_de::DecodeContext;
 use super::native_join_budget::NativeJoinBudget;
 use super::operation_catalog::{CatalogReadError, OperationCatalogEntry};
 use super::{CheckedArtifactRef, LawRole, OperationModeKind};
-use quire_canonical::Node;
+use filament_canonical::Node;
 use serde::Deserialize;
 use serde::de::{Deserializer, MapAccess, Visitor};
 use std::borrow::Borrow;
@@ -150,7 +150,7 @@ impl OperationCatalog {
 /// error naming the entry; nothing here panics on supplied bytes.
 pub(super) fn read_catalog(bytes: &str) -> Result<OperationCatalog, CatalogReadError> {
     let document =
-        quire_canonical::read(bytes.as_bytes(), u64::MAX).map_err(|error| CatalogReadError {
+        filament_canonical::read(bytes.as_bytes(), u64::MAX).map_err(|error| CatalogReadError {
             path: ".".to_owned(),
             message: error.to_string(),
         })?;
@@ -311,8 +311,8 @@ impl<'d> CatalogDecoder<'_, 'd> {
     }
     fn members(
         &self,
-        node: quire_canonical::NodeRef<'d>,
-    ) -> CatalogResultOf<'d, quire_canonical::Members<'d>> {
+        node: filament_canonical::NodeRef<'d>,
+    ) -> CatalogResultOf<'d, filament_canonical::Members<'d>> {
         match node.node() {
             Node::Object(members) => Ok(members),
             _ => Err(self.invalid("expected catalog object")),
@@ -320,7 +320,7 @@ impl<'d> CatalogDecoder<'_, 'd> {
     }
     fn closed(
         &mut self,
-        node: quire_canonical::NodeRef<'d>,
+        node: filament_canonical::NodeRef<'d>,
         required: &[&str],
         optional: &[&str],
     ) -> CatalogResultOf<'d, ()> {
@@ -340,9 +340,9 @@ impl<'d> CatalogDecoder<'_, 'd> {
     }
     fn member(
         &self,
-        node: quire_canonical::NodeRef<'d>,
+        node: filament_canonical::NodeRef<'d>,
         name: &str,
-    ) -> CatalogResultOf<'d, quire_canonical::NodeRef<'d>> {
+    ) -> CatalogResultOf<'d, filament_canonical::NodeRef<'d>> {
         self.members(node)?
             .find(|(candidate, _)| *candidate == name)
             .map(|(_, value)| value)
@@ -350,7 +350,7 @@ impl<'d> CatalogDecoder<'_, 'd> {
     }
     fn field<T: CatalogValue<'d>>(
         &mut self,
-        node: quire_canonical::NodeRef<'d>,
+        node: filament_canonical::NodeRef<'d>,
         name: &'d str,
     ) -> CatalogResultOf<'d, T> {
         let previous = self.path;
@@ -365,7 +365,7 @@ impl<'d> CatalogDecoder<'_, 'd> {
     }
     fn optional<T: CatalogValue<'d>>(
         &mut self,
-        node: quire_canonical::NodeRef<'d>,
+        node: filament_canonical::NodeRef<'d>,
         name: &'d str,
     ) -> CatalogResultOf<'d, Option<T>> {
         if self.members(node)?.any(|(candidate, _)| candidate == name) {
@@ -376,7 +376,7 @@ impl<'d> CatalogDecoder<'_, 'd> {
     }
     fn table_field<K: CatalogKey<'d> + Ord, V: CatalogValue<'d>>(
         &mut self,
-        node: quire_canonical::NodeRef<'d>,
+        node: filament_canonical::NodeRef<'d>,
         name: &'d str,
     ) -> CatalogResultOf<'d, Table<K, Vec<V>>> {
         let previous = self.path;
@@ -391,7 +391,7 @@ impl<'d> CatalogDecoder<'_, 'd> {
     }
     fn table<K: CatalogKey<'d> + Ord, V: CatalogValue<'d>>(
         &mut self,
-        node: quire_canonical::NodeRef<'d>,
+        node: filament_canonical::NodeRef<'d>,
     ) -> CatalogResultOf<'d, Table<K, Vec<V>>> {
         let members = self.members(node)?;
         let count = members.len();
@@ -412,7 +412,7 @@ impl<'d> CatalogDecoder<'_, 'd> {
 
 trait CatalogValue<'d>: Sized {
     fn read(
-        node: quire_canonical::NodeRef<'d>,
+        node: filament_canonical::NodeRef<'d>,
         reader: &mut CatalogDecoder<'_, 'd>,
     ) -> CatalogResultOf<'d, Self>;
 }
@@ -422,7 +422,7 @@ trait CatalogKey<'d>: Sized {
 
 impl<'d> CatalogValue<'d> for Box<str> {
     fn read(
-        node: quire_canonical::NodeRef<'d>,
+        node: filament_canonical::NodeRef<'d>,
         reader: &mut CatalogDecoder<'_, 'd>,
     ) -> CatalogResultOf<'d, Self> {
         let Node::String(text) = node.node() else {
@@ -439,7 +439,7 @@ impl<'d> CatalogKey<'d> for Box<str> {
 }
 impl<'d> CatalogValue<'d> for u64 {
     fn read(
-        node: quire_canonical::NodeRef<'d>,
+        node: filament_canonical::NodeRef<'d>,
         reader: &mut CatalogDecoder<'_, 'd>,
     ) -> CatalogResultOf<'d, Self> {
         let Node::Number(number) = node.node() else {
@@ -461,7 +461,7 @@ impl<'d> CatalogValue<'d> for u64 {
 }
 impl<'d, T: CatalogValue<'d>> CatalogValue<'d> for Vec<T> {
     fn read(
-        node: quire_canonical::NodeRef<'d>,
+        node: filament_canonical::NodeRef<'d>,
         reader: &mut CatalogDecoder<'_, 'd>,
     ) -> CatalogResultOf<'d, Self> {
         let Node::Array(items) = node.node() else {
@@ -482,7 +482,7 @@ impl<'d, T: CatalogValue<'d>> CatalogValue<'d> for Vec<T> {
 }
 impl<'d, T: CatalogValue<'d>> CatalogValue<'d> for Option<T> {
     fn read(
-        node: quire_canonical::NodeRef<'d>,
+        node: filament_canonical::NodeRef<'d>,
         reader: &mut CatalogDecoder<'_, 'd>,
     ) -> CatalogResultOf<'d, Self> {
         if matches!(node.node(), Node::Null) {
@@ -495,7 +495,7 @@ impl<'d, T: CatalogValue<'d>> CatalogValue<'d> for Option<T> {
 macro_rules! catalog_word {
     ($($type:ty),* $(,)?) => { $(
         impl<'d> CatalogValue<'d> for $type {
-            fn read(node: quire_canonical::NodeRef<'d>, reader: &mut CatalogDecoder<'_, 'd>) -> CatalogResultOf<'d, Self> {
+            fn read(node: filament_canonical::NodeRef<'d>, reader: &mut CatalogDecoder<'_, 'd>) -> CatalogResultOf<'d, Self> {
                 let Node::String(word) = node.node() else { return Err(reader.invalid("expected closed catalog word")); };
                 Self::key(word, reader)
             }
@@ -517,7 +517,7 @@ catalog_word!(
 macro_rules! catalog_text {
     ($($type:ty),* $(,)?) => { $(
         impl<'d> CatalogValue<'d> for $type {
-            fn read(node: quire_canonical::NodeRef<'d>, reader: &mut CatalogDecoder<'_, 'd>) -> CatalogResultOf<'d, Self> {
+            fn read(node: filament_canonical::NodeRef<'d>, reader: &mut CatalogDecoder<'_, 'd>) -> CatalogResultOf<'d, Self> {
                 Box::<str>::read(node, reader).map(Self::from)
             }
         }
@@ -531,7 +531,7 @@ catalog_text!(
 
 impl<'d> CatalogValue<'d> for CheckedArtifactRef {
     fn read(
-        node: quire_canonical::NodeRef<'d>,
+        node: filament_canonical::NodeRef<'d>,
         reader: &mut CatalogDecoder<'_, 'd>,
     ) -> CatalogResultOf<'d, Self> {
         reader.closed(node, &["authority", "identity"], &[])?;
@@ -543,7 +543,7 @@ impl<'d> CatalogValue<'d> for CheckedArtifactRef {
 }
 impl<'d> CatalogValue<'d> for super::operation_catalog::OperationConstraint {
     fn read(
-        node: quire_canonical::NodeRef<'d>,
+        node: filament_canonical::NodeRef<'d>,
         reader: &mut CatalogDecoder<'_, 'd>,
     ) -> CatalogResultOf<'d, Self> {
         let kind: super::OperationConstraintKind = reader.field(node, "kind")?;
@@ -570,7 +570,7 @@ impl<'d> CatalogValue<'d> for super::operation_catalog::OperationConstraint {
 }
 impl<'d> CatalogValue<'d> for OperationCatalogEntry {
     fn read(
-        node: quire_canonical::NodeRef<'d>,
+        node: filament_canonical::NodeRef<'d>,
         reader: &mut CatalogDecoder<'_, 'd>,
     ) -> CatalogResultOf<'d, Self> {
         reader.closed(
@@ -602,7 +602,7 @@ impl<'d> CatalogValue<'d> for OperationCatalogEntry {
 }
 impl<'d> CatalogValue<'d> for OperationCatalogWire {
     fn read(
-        node: quire_canonical::NodeRef<'d>,
+        node: filament_canonical::NodeRef<'d>,
         reader: &mut CatalogDecoder<'_, 'd>,
     ) -> CatalogResultOf<'d, Self> {
         reader.closed(
@@ -654,13 +654,13 @@ pub(super) fn read_catalog_budgeted(
         form: "operation_catalog",
     };
     budget.set_active_locus(Some(locus));
-    let document = match quire_canonical::read_with_reservation(
+    let document = match filament_canonical::read_with_reservation(
         bytes.as_bytes(),
         u64::MAX,
         &mut ReadStorageReservation(budget),
     ) {
         Ok(document) => document,
-        Err(quire_canonical::ReadError::ReservationDenied { .. }) => {
+        Err(filament_canonical::ReadError::ReservationDenied { .. }) => {
             return Err(CatalogStop::Budget(budgeted_read::denial(budget)));
         }
         Err(error) => return Err(catalog_error(budget, &error)),

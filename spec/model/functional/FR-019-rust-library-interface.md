@@ -106,7 +106,7 @@ Canonical APIs require the explicit closed `CanonicalProfile`, which registers
 only `filament.contract.canonical-json/v1`. The V2 checked-package wire types
 `CheckedPackageLockV2`, `CheckedSemanticGraphV2`, `CheckedDiagnosticsV2`,
 `CheckedSourceMapEntry`, `CheckedTemporalIntervalSource`, `CheckedCapability` and structural `CheckedNodeId`
-implement `quire_canonical::Encode`
+implement `filament_canonical::Encode`
 (the fixed-depth ones through `FixedShape`), and those implementations are part
 of the stable public surface; FR-038 owns which type takes which path and the
 bytes they produce. Coverage accepts immutable traces and returns a complete report

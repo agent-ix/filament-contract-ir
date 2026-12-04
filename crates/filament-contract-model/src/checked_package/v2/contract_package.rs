@@ -19,19 +19,19 @@ pub use scalar_operands::{
 };
 
 use super::dependency_references::{
-    DependencyReferences, Referrer, SuppliedDependencies, check_derived_closure,
+    check_derived_closure, DependencyReferences, Referrer, SuppliedDependencies,
 };
 use super::encode::{elements, encoded, member as encode_member};
 use super::lower::{
-    CONTRACT_PACKAGE_VERSION, CompleteContractNodeV2, CompleteLoweringProfileV2,
-    CompleteLoweringRecordV2, ContractPackageDependencyV2, LoweringProfileRef, NodeSourceMaps,
+    CompleteContractNodeV2, CompleteLoweringProfileV2, CompleteLoweringRecordV2,
+    ContractPackageDependencyV2, LoweringProfileRef, NodeSourceMaps, CONTRACT_PACKAGE_VERSION,
 };
 use super::{
     CheckedNodeKind, CheckedNodeTag, CheckedPackageLockV2, CheckedPackageV2, CheckedSelectionRole,
     CheckedTerm, RawSemanticNodeV2 as CheckedSemanticNodeV2,
 };
 use crate::checked_package::common::{
-    Step, Trail, ValidationFailure, read_typed_prefix, strict_parse,
+    read_typed_prefix, strict_parse, Step, Trail, ValidationFailure,
 };
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
@@ -39,8 +39,8 @@ use crate::checked_package::shared::{
     CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedSourceMapEntry, JsonPointer,
 };
+use filament_canonical::{Encode, Error as CanonicalError, FixedShape, Sink, Writer};
 use ix_trace_rs::implements;
-use quire_canonical::{Encode, Error as CanonicalError, FixedShape, Sink, Writer};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1265,9 +1265,9 @@ impl Encode for ContractPackageWireV1 {
 }
 
 fn canonical<T: Encode>(value: &T, ceiling: u64) -> Result<Vec<u8>, u64> {
-    quire_canonical::to_vec(value, quire_canonical::Limits::new(ceiling)).map_err(|error| {
+    filament_canonical::to_vec(value, filament_canonical::Limits::new(ceiling)).map_err(|error| {
         match error {
-            quire_canonical::Error::Limit(limit) => limit.required,
+            filament_canonical::Error::Limit(limit) => limit.required,
             _ => ceiling.saturating_add(1),
         }
     })
@@ -2714,7 +2714,7 @@ fn cause_admitted(code: CheckedPackageRefusalCode, cause: CheckedPackageRefusalC
 
 #[cfg(test)]
 mod refusal_cause_tests {
-    use super::{CheckedPackageRefusalCause, CheckedPackageRefusalCode, cause_admitted};
+    use super::{cause_admitted, CheckedPackageRefusalCause, CheckedPackageRefusalCode};
 
     #[test]
     fn stale_node_key_requires_invalid_package() {

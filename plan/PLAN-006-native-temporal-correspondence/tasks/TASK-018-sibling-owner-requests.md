@@ -6,11 +6,11 @@ status: done
 track: A
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/TASK-017
+  - target: ix://agent-ix/filament-contract-ir/TASK-017
     type: depends_on
-  - target: ix://agent-ix/quire-contract-ir/FR-026
+  - target: ix://agent-ix/filament-contract-ir/FR-026
     type: references
-  - target: ix://agent-ix/quire-contract-ir/TC-039
+  - target: ix://agent-ix/filament-contract-ir/TC-039
     type: verifies
 ---
 # TASK-018: FR-026 sibling native and TL owner requests

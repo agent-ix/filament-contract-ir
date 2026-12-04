@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use super::super::model_fields::{RecordBinderTypes, build_field_tables};
+use super::super::model_fields::{build_field_tables, RecordBinderTypes};
 use super::*;
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
@@ -1729,8 +1729,8 @@ fn resolutions(label: &str, types: &[Declared<'_>]) -> Vec<String> {
 
 /// The documents whose resolutions are recorded below, each with cyclic or
 /// redefining declarations.
-pub(in crate::checked_package::v2) fn differential_documents()
--> Vec<(&'static str, Vec<Declared<'static>>)> {
+pub(in crate::checked_package::v2) fn differential_documents(
+) -> Vec<(&'static str, Vec<Declared<'static>>)> {
     vec![
         ("self_cycle", vec![("A", &["A"], &[("f", None)])]),
         (
@@ -2066,7 +2066,7 @@ fn runtime_duration_lookup_preserves_exact_owner_and_global_selection() {
     };
     let own_node = node("acme/orders");
     let foreign_node = node("foreign/orders");
-    let global_node = node("quire/global");
+    let global_node = node("filament/global");
     let own_key = "ix://filament/unit/acme/orders/s";
     let foreign_key = "ix://filament/unit/foreign/orders/s";
     let global_key = "ix://filament/unit/s";

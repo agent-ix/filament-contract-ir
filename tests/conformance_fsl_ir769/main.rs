@@ -401,7 +401,7 @@ fn tc_447_fresh_fsl_source_admits_exact_application_and_narrow_context() {
     assert!(contextual.wire().semantic_graph.nodes.len() > plain.wire().semantic_graph.nodes.len());
     assert_eq!(plain.wire().feature_accounting.len(), 1);
     let canonical_v1 = |package: &ContractPackageV1| {
-        quire_canonical::to_vec(package.wire(), quire_canonical::Limits::new(u64::MAX))
+        filament_canonical::to_vec(package.wire(), filament_canonical::Limits::new(u64::MAX))
             .expect("admitted V1 package encodes canonically")
     };
     assert_ne!(canonical_v1(&plain), canonical_v1(&contextual));

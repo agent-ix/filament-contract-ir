@@ -34,7 +34,7 @@ fn selected(document: Value, work: u64) -> (Result<DomainModel, SelectionFailure
     )
     .map(|(model, _)| model);
     // Both this input and intake's own parsed document are gone before assertions.
-    quire_canonical::drop_value(document);
+    filament_canonical::drop_value(document);
     (result, meter.consumed())
 }
 

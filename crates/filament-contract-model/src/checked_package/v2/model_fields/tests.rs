@@ -1291,8 +1291,11 @@ fn build_fixture(document: &Value, declared: &[(&str, DeclarationForm)]) -> Fixt
             bytes: BYTES,
             models: std::sync::Arc::new(RetainedModels::new(index, vec![model])),
             selected_documents: std::sync::Arc::new(vec![std::sync::Arc::new(
-                quire_canonical::read(&serde_json::to_vec(document).expect("selected JSON"), BYTES)
-                    .expect("flat selected document"),
+                filament_canonical::read(
+                    &serde_json::to_vec(document).expect("selected JSON"),
+                    BYTES,
+                )
+                .expect("flat selected document"),
             )]),
             direct_dependencies: Vec::new(),
             closure_index: Default::default(),

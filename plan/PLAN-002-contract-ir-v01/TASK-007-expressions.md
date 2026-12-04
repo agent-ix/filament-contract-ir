@@ -6,9 +6,9 @@ status: done
 track: A
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-ir/issues/8
+  - target: ix://agent-ix/filament-contract-ir/issues/8
     type: references
-  - target: ix://agent-ix/quire-contract-ir/TASK-006
+  - target: ix://agent-ix/filament-contract-ir/TASK-006
     type: depends_on
 ---
 # TASK-007: Implement types, expressions, and definedness

@@ -3,7 +3,6 @@
 
 //! Closed timed-model node wire shapes checked before identity validation.
 
-use super::TermNode;
 use super::graph_storage::{GraphIndex, ResolvedKey, SortedTable};
 use super::model_members::{
     Budget, CollectionKind, DomainModel, FieldDecl, MemberKind, ModelFailure, ModelOwners,
@@ -12,6 +11,7 @@ use super::model_members::{
 use super::native_join_budget::NativeJoinBudget;
 use super::read_charge::{self, Site};
 use super::stage_storage::{self, Refusal};
+use super::TermNode;
 use super::{
     CheckedNodeId, CheckedNodeOwner, CheckedTerm, ExecutionPoint, LiteralKind,
     RawSemanticNodeV2 as CheckedSemanticNodeV2, TimedModelForm,
@@ -55,12 +55,7 @@ impl Path {
     }
     fn site(&self) -> stage_storage::Site<'_> {
         let index = match self.steps[..self.len] {
-            [
-                Step::Key("semantic_graph"),
-                Step::Key("nodes"),
-                Step::Index(index),
-                ..,
-            ] => index,
+            [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(index), ..] => index,
             _ => 0,
         };
         stage_storage::Site::new(self.stage, index, "timed_model", self.trail())
@@ -2060,10 +2055,11 @@ fn canonical_value_bytes(
     at: &Path,
 ) -> Result<Option<Vec<u8>>, ValidationFailure> {
     let site = at.site();
-    let limits = quire_canonical::Limits::new(u64::MAX);
+    let limits = filament_canonical::Limits::new(u64::MAX);
     let mut count = stage_storage::CountingSink::default();
     let mut charges = stage_storage::WriterCharges::new(meter, site);
-    let encoded = quire_canonical::encode_with_reservation(&mut count, value, limits, &mut charges);
+    let encoded =
+        filament_canonical::encode_with_reservation(&mut count, value, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
         return Err(failure);
     }
@@ -2072,7 +2068,8 @@ fn canonical_value_bytes(
     }
     let mut bytes: Vec<u8> = stage_storage::vec(meter, &site, count.0)?;
     let mut charges = stage_storage::WriterCharges::new(meter, site);
-    let encoded = quire_canonical::encode_with_reservation(&mut bytes, value, limits, &mut charges);
+    let encoded =
+        filament_canonical::encode_with_reservation(&mut bytes, value, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
         return Err(failure);
     }
@@ -2088,7 +2085,7 @@ fn same_literal_value(
     meter: &mut WorkMeter,
     at: &Path,
 ) -> Result<bool, ValidationFailure> {
-    use quire_canonical::Node;
+    use filament_canonical::Node;
     match (left.node().node(), right.node().node()) {
         (Node::Null, Node::Null) => Ok(true),
         (Node::Bool(left), Node::Bool(right)) => Ok(left == right),
@@ -4511,7 +4508,7 @@ mod tests {
     use super::*;
     use crate::NativeJoinBudget;
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use std::collections::BTreeSet;
     use std::path::Path as FilePath;
 
@@ -4796,16 +4793,12 @@ mod tests {
                 .as_str()
                 .expect("published selected package reference"),
         );
-        assert!(
-            nodes
-                .iter()
-                .any(|(_, _, form)| *form == TimedModelForm::Place)
-        );
-        assert!(
-            nodes
-                .iter()
-                .any(|(_, _, form)| *form == TimedModelForm::Guard)
-        );
+        assert!(nodes
+            .iter()
+            .any(|(_, _, form)| *form == TimedModelForm::Place));
+        assert!(nodes
+            .iter()
+            .any(|(_, _, form)| *form == TimedModelForm::Guard));
         for (position, node, form) in &nodes {
             let run = |limit| {
                 let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
@@ -5276,7 +5269,7 @@ mod tests {
     }
 
     fn literal_handle(raw: &str) -> super::super::CheckedJson {
-        let document = quire_canonical::read(raw.as_bytes(), 1 << 20).expect("literal document");
+        let document = filament_canonical::read(raw.as_bytes(), 1 << 20).expect("literal document");
         let node = document.root().id();
         super::super::CheckedJson::new(std::sync::Arc::new(document), node)
     }

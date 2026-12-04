@@ -621,8 +621,8 @@ mod tests {
                 });
                 assert_eq!(stopped, ControlFlow::Continue(()));
                 // `Value`'s own drop recurses, so the term is taken apart
-                // by `quire-canonical`'s iterative one.
-                quire_canonical::drop_value(term);
+                // by `filament-canonical`'s iterative one.
+                filament_canonical::drop_value(term);
                 visited
             })
             .expect("spawns")

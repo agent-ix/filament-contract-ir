@@ -4034,7 +4034,7 @@ pub(super) fn admit_selection(
     evidence: &CheckedPackageEvidence,
     budget: &mut Budget<'_, '_>,
     unit_refs: &UnitRefs,
-) -> Result<(DomainModel, Arc<quire_canonical::Document>), SelectionFailure> {
+) -> Result<(DomainModel, Arc<filament_canonical::Document>), SelectionFailure> {
     let selected =
         document::admit_document(identity, evidence.domain_package_document(identity), budget)?;
     let model = read_semantic_ir(View::root(&selected), checked_package, budget, unit_refs)?;
@@ -4239,10 +4239,10 @@ fn rational_value_type(
             .filter(|operands| operands.len() == 1)
             .and_then(|operands| operands.get("value"))
             .and_then(|value| match value.node() {
-                quire_canonical::Node::Number(_) => value
+                filament_canonical::Node::Number(_) => value
                     .as_i64()
                     .filter(|number| number.unsigned_abs() <= (1_u64 << 53)),
-                quire_canonical::Node::String(text) => text
+                filament_canonical::Node::String(text) => text
                     .parse::<i64>()
                     .ok()
                     .filter(|number| decimal_text_is(*number, text)),
@@ -4372,8 +4372,8 @@ fn decimal_value_type(value: View<'_>) -> Option<ValueBounds> {
         };
         let operand = constraint.get("operands")?.get("value")?;
         let coefficient = match operand.node() {
-            quire_canonical::Node::String(text) => scaled_coefficient(text, scale)?,
-            quire_canonical::Node::Number(_) => i128::from(operand.as_i64()?).checked_mul(unit)?,
+            filament_canonical::Node::String(text) => scaled_coefficient(text, scale)?,
+            filament_canonical::Node::Number(_) => i128::from(operand.as_i64()?).checked_mul(unit)?,
             _ => return None,
         };
         match keyword {
@@ -4417,8 +4417,8 @@ fn semantic_ir_value_type_charged(
         let integer = |keyword| -> Option<i128> {
             let value = constraint(keyword)?.get("operands")?.get("value")?;
             match value.node() {
-                quire_canonical::Node::Number(_) => value.as_i64().map(i128::from),
-                quire_canonical::Node::String(text) => text.parse().ok(),
+                filament_canonical::Node::Number(_) => value.as_i64().map(i128::from),
+                filament_canonical::Node::String(text) => text.parse().ok(),
                 _ => None,
             }
         };
@@ -5223,7 +5223,7 @@ impl<'v> Declared<'v> {
 /// module.
 #[cfg(test)]
 pub(super) fn read_semantic_ir_of(
-    document: &quire_canonical::Document,
+    document: &filament_canonical::Document,
     checked_package: &str,
     budget: &mut Budget<'_, '_>,
     unit_refs: &UnitRefs,
@@ -7131,7 +7131,7 @@ fn items_at<'v>(
 #[cfg(test)]
 pub(in crate::checked_package::v2) fn view_of(value: &serde_json::Value) -> View<'static> {
     let bytes = serde_json::to_vec(value).expect("encode fixture");
-    let document = quire_canonical::read(&bytes, 1 << 30).expect("read fixture");
+    let document = filament_canonical::read(&bytes, 1 << 30).expect("read fixture");
     View::root(Box::leak(Box::new(document)))
 }
 

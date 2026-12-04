@@ -163,7 +163,7 @@ fn write_again(package: &CheckedPackageV2) -> Vec<u8> {
         },
         package.capability_report(),
         package.diagnostics(),
-        quire_canonical::Limits::new(u64::MAX),
+        filament_canonical::Limits::new(u64::MAX),
     )
     .expect("writer")
 }

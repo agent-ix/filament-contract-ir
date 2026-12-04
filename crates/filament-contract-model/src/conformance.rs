@@ -314,7 +314,7 @@ impl SchemaWorker {
         let (sender, receiver) = mpsc::channel::<SchemaValidationRequest>();
         let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
         let handle = std::thread::Builder::new()
-            .name("quire-schema-worker".to_owned())
+            .name("filament-schema-worker".to_owned())
             .stack_size(16 * 1024 * 1024)
             .spawn(move || {
                 let schemas = match compiler() {
@@ -596,7 +596,7 @@ pub fn run_corpus(path: &Path, schemas: &Path) -> Result<Vec<FixtureResult>, Run
             let operation = loaded.fixture.operation;
             let execution_input = loaded.input.clone();
             let actual = std::thread::Builder::new()
-                .name("quire-fixture-execution".to_owned())
+                .name("filament-fixture-execution".to_owned())
                 .stack_size(16 * 1024 * 1024)
                 .spawn(move || execute(operation, execution_input))
                 .map_err(|_| {
@@ -999,7 +999,7 @@ fn validate_complete_schema(schema: &Value, path: &'static str) -> Result<(), Ru
     ensure_bounded_json_depth(schema, path)?;
     let schema = schema.clone();
     std::thread::Builder::new()
-        .name("quire-schema-compilation".to_owned())
+        .name("filament-schema-compilation".to_owned())
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
             JSONSchema::options()

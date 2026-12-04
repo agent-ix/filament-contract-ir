@@ -7,7 +7,7 @@ use super::*;
 use filament_contract_model::{
     encode_checked_package_v2, ApplicationOperator, CheckedNodeId, CheckedTerm,
 };
-use quire_canonical::Limits;
+use filament_canonical::Limits;
 use std::collections::BTreeMap;
 
 fn published() -> Value {

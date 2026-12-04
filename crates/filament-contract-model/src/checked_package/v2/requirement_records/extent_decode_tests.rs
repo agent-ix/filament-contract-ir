@@ -105,7 +105,7 @@ where
     // original-derive payload error after its ContentDeserializer returns.
     let wrapped = format!("{{\"value\":{input}}}");
     let document =
-        std::sync::Arc::new(quire_canonical::read(wrapped.as_bytes(), u64::MAX).expect("JSON"));
+        std::sync::Arc::new(filament_canonical::read(wrapped.as_bytes(), u64::MAX).expect("JSON"));
     let mut budget = super::super::NativeJoinBudget::unlimited();
     match crate::checked_package::common::decode_closed_document::<Field<T>>(&document, &mut budget)
     {

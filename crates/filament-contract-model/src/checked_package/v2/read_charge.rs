@@ -19,7 +19,7 @@ use std::cell::{RefCell, RefMut};
 use std::sync::Arc;
 
 /// The smallest capacity a charged list grows to, and its growth factor: the
-/// policy of `filament-walk` and `quire-canonical`, so one account stays exact.
+/// policy of `filament-walk` and `filament-canonical`, so one account stays exact.
 const MINIMUM_CAPACITY: usize = 4;
 
 /// A charge site: the stage, the index its table names and its static form.
