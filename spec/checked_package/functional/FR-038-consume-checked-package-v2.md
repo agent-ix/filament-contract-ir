@@ -19,6 +19,8 @@ relationships:
     type: references
   - target: ix://agent-ix/filament-exact/FR-389
     type: references
+  - target: ix://agent-ix/filament-spec-language/FR-1062
+    type: references
   - target: ix://agent-ix/filament-contract-ir/StR-001
     type: traces_to
   - target: ix://agent-ix/filament-contract-ir/FR-358
@@ -7068,6 +7070,89 @@ the exact reader's specified pass order above; it is deterministic for the
 same input, limits and evidence, but need not match the growing reader's
 outcome.
 
+#### Independent derivation of the read counters (FR-038-AC-679)
+
+An independent author derives the budget counters of a read from this FR,
+FR-358 and the rules below, without the source. FSL FR-1062-AC-3 compares
+"every budget counter"; this section says which counters that means exactly
+and which it does not.
+
+**Comparison classes.** A fixture's expected counters are one of two classes.
+
+- *Exact.* The independent value equals the read's counter to the unit. Package
+  bytes, and every counter this section prices: the read storage of every
+  request after the first checkpoint that follows the Graph stage's
+  `ModelOwners` index (`index_charged`), including each graph-loop row, the
+  `json_payload` detachment and the equality and dispatch rows; the work of the
+  operations scan, the let scans and the monitor-plan validation; and the
+  work and storage of the location-row checks below.
+- *Owner-attested.* The counter is the owner's observed value, recorded as a
+  regression pin and labelled owner-observed. An expected value that carries it
+  does not claim independent derivation. Two counters are attested until the
+  owner publishes the element sizes they need: the Graph stage's read storage
+  from the `name_sources` request through the `ModelOwners` index, which spans
+  the structural-node, monitor-plan count, derived-type-shape,
+  selected-type-bound and `ModelOwners` requests; and the work of the first
+  operations-scan units and one `timed_model` unit.
+
+A counter moves from attested to exact by a spec edit that states its element
+sizes and unit rules here, never by a fixture comment.
+
+**Price of a request.** A request charges the byte size of the block it asks
+for, before it is made: `count * size_of::<T>()` for `count` items of the
+element type `T` as the reader builds it on a 64-bit target, the byte length
+for a string or byte block, the full new capacity for a growth. A request of
+zero bytes charges nothing and is not an attempt. A table or list the read
+sizes from a count asks once at that count, so two reads of equal input charge
+the same bytes in the same order.
+
+**Prepaid diagnostic pointer.** When a stage's read-storage request is denied,
+the stage builds the location pointer the outcome will own only after paying
+for it. Let L be the exact byte length of that pointer under RFC 6901 (each
+step is its `/` plus its token, `~` and `/` written as two bytes, an index in
+decimal digits; the root is 0).
+
+1. The denial records the first unpaid charge and its locus. It changes no
+   counter.
+2. The stage then charges L bytes to read storage at the denied locus with the
+   form `"diagnostic"`. This charge is the prepayment. When L is 0 the charge is
+   0 and the outcome carries no pointer.
+3. When the prepayment is admitted, the outcome is `BudgetIncomplete`, its
+   `consumed` is the read storage counter after the prepayment plus the denied
+   amount (so it includes the L prepaid bytes), and the outcome's own
+   diagnostic charge is 0, because the prepayment is that charge.
+4. When the prepayment is denied, the outcome is `exhausted` and the reading
+   `denied` is still the first unpaid charge, not the prepayment.
+5. A denial that carries no pointer (the shared reader, writer, walker or
+   exact-number library) charges the byte length of the pointer it holds, or 0,
+   to the same `"diagnostic"` form.
+
+Work denials charge no diagnostic bytes beyond the pointer rule above, and an
+independent expected value for a denial compares `consumed`, `limit`, `denied`
+and the pointer exactly.
+
+**Work units.** Each unit below is charged once, at the stated point, in
+addition to the validation-visit rules of this FR.
+
+| Event | Units |
+| --- | --- |
+| Captured body-location row, `location.up` | 1 |
+| Captured body-location row, origin `name` | its UTF-8 byte length |
+| Captured protocol-location row, `type_declaration` origin `name` | its UTF-8 byte length |
+| Captured protocol-location row, `protocol_attempt` origin | 0 |
+| Each child-path ordinal of a captured location row | 1, plus the text byte length for an ordinal beyond the safe integer |
+| A `fold` or `reduce` argument binding whose value is an aggregate | 2, with the application's own units |
+| Each `model_correspondence` member | 1 |
+| Each visit of the let-link parameter-read summary walk | 1 |
+| `timed_model`: each member step, path part, slot-binder comparison, term pair, order-key visit and source-map region | 1 each |
+| `timed_model`: slots checked against binders | the slot count once, then 1 per binder target |
+| `timed_model`: each decimal compare | the square of the decimal length |
+| `timed_model`: each source-keyed member | the source key's length |
+| `json_payload` detachment | 0 work; read storage only |
+
+A unit rule not listed here is the validation-visit rule of this FR for that
+check, and a check with none charges none.
+
 ### The `CheckedJson` payload type
 
 `CheckedJson` is a public, `Clone` owned handle to one value of a shared
@@ -7790,6 +7875,7 @@ the minimum the read uses.
 | FR-038-AC-675 | Consumes FSpec FR-322-AC-659. A `value`/`map_value` identity retains the selected map type followed by referenced key and value targets in source order, omitting literal operands. Admission compares the derived structural key of the node with the structural keys of those targets; graph-local index input through the public writer and strict reader therefore admits empty, literal, reference and mixed entries. Node-held wire ids still use operand slots through their holding row, document-held ids use graph indices, and nested node-id objects remain refused on the wire. A wrong map-type path operand, referenced target, target order or entry type refuses `invalid_semantic_graph` at the map value's `body`. Path inspection and target-key comparison prepay work and storage from the original read budget; exhaustion preserves its first unpaid locus and publishes no package. NodeKey and NodeIndex holder resolution retain AC-661 and AC-671. | Test (TC-048; FSpec FR-322-AC-659) |
 | FR-038-AC-677 | Consumes FSpec FR-322-AC-662, AC-664 and AC-665. The shared source-map and use-location types retain explicit authored temporal interval pairs and their original source-arena ordinals, outside structural identity. Strict admission applies the published member-map and consuming-row join, coverage, ordering, distinct-site ordinal and refusal precedence rules. Whole-formula regions and all other consuming slots retain their meanings. The low-level writer requires producer-supplied facts and never reconstructs them from bounds or source regions. | Test (TC-495; FSpec TC-2090) |
 | FR-038-AC-678 | Consumes FSpec FR-322-AC-666. The existing lending use-location cursor exposes the original interval row and its borrowed captured pair, including source ordinal, under its original cumulative allowance. Every added join, retention and path operation prepays native work/storage; exact allowances succeed, one-short denial exposes no partial fact, retains paid setup, fuses the cursor and preserves the package for retry. | Test (TC-495; FSpec TC-2090) |
+| FR-038-AC-679 | An independent expected observation of a strict read derives each budget counter from "Independent derivation of the read counters". Counters in the exact class equal the read's to the unit; counters in the owner-attested class are labelled owner-observed and carry no independent claim. A request prices at `count * size_of::<T>()` bytes, and a denial's reading includes the prepaid diagnostic pointer: `consumed` equals the read storage after the pointer prepayment plus the denied amount, the pointer bytes are charged once at the form `"diagnostic"`, and a denied prepayment returns `exhausted` with the original first unpaid charge. Each work unit in the table is charged once at its stated point. | Test (TC-472; FSL FR-1062-AC-3) |
 
 FR-038-AC-66 is retired and its ID is not reused (ADR-0056). It required that every
 application of operator class `case`, `temporal_formula` or `temporal_fairness` be

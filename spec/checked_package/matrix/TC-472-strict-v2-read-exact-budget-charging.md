@@ -231,3 +231,11 @@ and that every sufficient budget returns the unlimited budget's outcome.
   otherwise stops at the first request whose cumulative charge exceeds the
   limit, with `first_unpaid_locus` the calling site and the admitted prefix
   charged. An unlisted operand gives no ranks.
+- Independent derivation (FR-038-AC-679, FSL FR-1062-AC-3): an expected
+  observation built from the FR's price and unit rules, with no owner counter,
+  equals the read's exact-class counters to the unit. The owner-attested
+  counters it names are compared as owner-observed values only. A read-storage
+  denial at a stage with a nonempty pointer reports `consumed` equal to the
+  read storage after the pointer prepayment plus the denied amount; a limit one
+  byte below that prepayment returns `exhausted` with the original denied
+  charge.
