@@ -49,8 +49,8 @@ language or treat it as a carried language. Admitted languages are exactly
 `filament`, `ocl`, `sysml`, `fretish`, or a namespaced language matching
 `[a-z0-9][a-z0-9.-]*:[A-Za-z0-9][A-Za-z0-9._-]*` in its entirety.
 The authored clause list is checked even for event types whose clauses are
-not retained as model members. State-machine guard references
-and their referenced clauses SHALL both name `filament`. Other spellings are
+not retained as model members. A state-machine transition guard is the string id of a clause in the machine (FR-208), so
+the referenced clause SHALL name `filament`. Other spellings are
 not aliases for the checked language. Existing declaration-refusal order
 and cumulative read charging still apply.
 
@@ -74,7 +74,7 @@ at runtime value paths; those remain the consumers' separate obligations.
 | FR-379-AC-2 | Producer-compatible selected Money/NonNegative and TaxedMoney data admits with the original owner, clause, Boolean body and receiver, and exact inherited applicability; guard, operation-contract and other-language clauses are excluded. No source graph or source files are required. | Test |
 | FR-379-AC-3 | Dangling owner/body/clause, wrong owner/role/receiver, non-Boolean body, missing/extra applicability, duplicate/reversed rows and incomplete coverage refuse in FR-832 order with the prescribed code, cause and pointer. An earlier ordinary defect wins; no partial table is exposed. | Test |
 | FR-379-AC-4 | The original cumulative strict-read budget admits at its measured exact allowances and denies the first unpaid charge one unit below with its paid prefix. Repeated funded accesses advance that same allowance, lend original row/body addresses and preserve cancellation without a new grant. | Test |
-| FR-379-AC-5 | The exact `filament` language admits for a checked invariant and both sides of a state-machine guard reference. Old-only and mixed `quire` clause lists, the aliases `fsl`, `Filament`, `QUIRE`, empty/unknown bare languages and malformed namespaced languages refuse `invalid_model_binding`/`malformed-declaration` at the invalid clause's `language` member, including event types and absent or empty invariant tables; either side of a guard reference using `quire` refuses. `ocl`, `sysml`, `fretish` and valid namespaced languages remain excluded from invariant rows. An earlier ordinary package defect retains precedence. | Test |
+| FR-379-AC-5 | The exact `filament` language admits for a checked invariant and for the clause a state-machine guard id references; an unknown guard clause id refuses `missing_name`, and a guard that is not a string refuses malformed. Old-only and mixed `quire` clause lists, the aliases `fsl`, `Filament`, `QUIRE`, empty/unknown bare languages and malformed namespaced languages refuse `invalid_model_binding`/`malformed-declaration` at the invalid clause's `language` member, including event types and absent or empty invariant tables; a guard-referenced clause using `quire` refuses. `ocl`, `sysml`, `fretish` and valid namespaced languages remain excluded from invariant rows. An earlier ordinary package defect retains precedence. | Test |
 
 ## Change record
 

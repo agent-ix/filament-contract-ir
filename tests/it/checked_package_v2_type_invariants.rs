@@ -1244,7 +1244,7 @@ fn original_contract_and_guard_roles_are_not_effective_invariants() {
     machine["transitions"] = json!([{
         "identity":format!("{}/stay",orders("Machine")),"from":format!("{}/ready",orders("Machine")),
         "to":format!("{}/ready",orders("Machine")),"trigger":format!("{}/step",orders("Machine")),
-        "guard":{"language":"filament","clauseId":"Guard"},"emits":[]
+        "guard":"Guard","emits":[]
     }]);
     model["constructs"].as_array_mut().unwrap().push(json!({"kind":{"module":IDENTITY,"name":"machine"},"construct":{"meaning":"filament.meaning.model.state-machine/v1"}}));
     model["types"].as_array_mut().unwrap().push(machine);
@@ -1259,19 +1259,37 @@ fn original_contract_and_guard_roles_are_not_effective_invariants() {
     index_fixture_node_ids(&mut wire);
     let evidence = evidence_with_document(&wire, IDENTITY, &model);
     let _ = admit(&wire, &evidence);
-    for (member, language) in [
-        ("reference", "quire"),
-        ("clause", "quire"),
-        ("reference", "ocl"),
-        ("clause", "ocl"),
+    // The guard is a clause id string (FR-208); its clause carries the language.
+    for (guard, code, cause) in [
+        (
+            json!("Missing"),
+            CheckedPackageRefusalCode::MissingDeclaration,
+            CheckedPackageRefusalCause::MissingName,
+        ),
+        (
+            json!({"language":"filament","clauseId":"Guard"}),
+            CheckedPackageRefusalCode::InvalidModelBinding,
+            CheckedPackageRefusalCause::MalformedDeclaration,
+        ),
     ] {
         let mut altered = model.clone();
         let machine = altered["types"].as_array_mut().unwrap().last_mut().unwrap();
-        if member == "reference" {
-            machine["transitions"][0]["guard"]["language"] = json!(language);
-        } else {
-            machine["clauses"][0]["language"] = json!(language);
-        }
+        machine["transitions"][0]["guard"] = guard;
+        let evidence = evidence_with_document(&wire, IDENTITY, &altered);
+        // The refusal locus is the owning declaration node; the strict reader
+        // carries no pointer into the model document body.
+        refusal(
+            &wire,
+            &evidence,
+            code,
+            Some(cause),
+            "/semantic_graph/nodes/2/owner",
+        );
+    }
+    for language in ["quire", "ocl"] {
+        let mut altered = model.clone();
+        let machine = altered["types"].as_array_mut().unwrap().last_mut().unwrap();
+        machine["clauses"][0]["language"] = json!(language);
         let evidence = evidence_with_document(&wire, IDENTITY, &altered);
         match CheckedPackageV2::read(
             &canonical(&wire),
@@ -1285,7 +1303,7 @@ fn original_contract_and_guard_roles_are_not_effective_invariants() {
                     Some(CheckedPackageRefusalCause::MalformedDeclaration)
                 );
             }
-            other => panic!("{member} with {language} guard language must refuse: {other:?}"),
+            other => panic!("clause with {language} language must refuse: {other:?}"),
         }
     }
     for role in ["Guard", "Contract"] {
