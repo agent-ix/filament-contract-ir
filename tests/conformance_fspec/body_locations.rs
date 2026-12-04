@@ -297,3 +297,49 @@ fn the_earlier_whole_path_form_and_a_partial_relative_form_are_malformed_wire() 
     }
     assert_eq!(seen, 5);
 }
+
+#[test]
+#[trace(
+    "TC-495",
+    "FR-038-AC-677",
+    "FSpec-FR-322-AC-662",
+    "FSpec-FR-322-AC-665"
+)]
+fn interval_shared_types_match_the_selected_authoritative_schema() {
+    use filament_contract_model::{
+        CheckedSourceMapEntry, CheckedTemporalIntervalSource, CheckedUseLocationSlot,
+    };
+    use serde_json::json;
+    let root = PathBuf::from(
+        std::env::var_os("FILAMENT_SPECIFICATION_DIR").expect("selected FSpec checkout"),
+    );
+    let schema: Value = serde_json::from_slice(
+        &fs::read(root.join("proposals/checked-package-v2/schema.json")).unwrap(),
+    )
+    .unwrap();
+    let region = |start, end| json!({"source":{"authority":"test","identity":"original"},"start":start,"end":end});
+    let pair: CheckedTemporalIntervalSource = serde_json::from_value(
+        json!({"operator_region":region(10,90),"region":region(20,35),"source_ordinal":7}),
+    )
+    .unwrap();
+    let slot = CheckedUseLocationSlot::TemporalInterval { formula_ordinal: 2 };
+    let source: CheckedSourceMapEntry = serde_json::from_value(json!({"node_id":{"package":"test","path":["formula"],"ordinal":0},"role":"expression","ordinal":0,"regions":[region(10,90)],"temporal_intervals":[pair]})).unwrap();
+    for (definition, value) in [
+        (
+            "TemporalIntervalSource",
+            serde_json::to_value(pair).unwrap(),
+        ),
+        ("UseLocationSlot", serde_json::to_value(slot).unwrap()),
+        ("SourceMapEntry", serde_json::to_value(source).unwrap()),
+    ] {
+        let selected = json!({"$schema":schema["$schema"],"$defs":schema["$defs"],"$ref":format!("#/$defs/{definition}")});
+        let validator = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&selected)
+            .unwrap();
+        assert!(validator.is_valid(&value), "shared {definition}: {value}");
+        let mut extra = value.clone();
+        extra["extra"] = json!(true);
+        assert!(!validator.is_valid(&extra), "closed {definition}");
+    }
+}

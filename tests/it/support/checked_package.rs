@@ -31,7 +31,7 @@ use filament_contract_model::{
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
     CheckedPackageV2ReadResult, JsonPointer,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 
@@ -1705,9 +1705,9 @@ pub fn admitted_protocol_families() -> Value {
         .iter()
         .position(|node| node["semantic_form"] == "obligation")
         .expect("finish obligation");
-    let over =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     package["semantic_graph"]["nodes"][finish]["body"]["arguments"][1]["value"] =
         json!({"term": "reference", "target": over});
     settle(&mut package);
@@ -3281,6 +3281,42 @@ pub fn fill_declaration_regions(package: &mut Value) {
                 };
                 let declaration = row["declaration"].clone();
                 let mut region = occurrence_region(resolved, &declaration, &role, ordinal);
+                let temporal_owner = *table == "temporal_clause_names"
+                    || resolved["semantic_graph"]["nodes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|node| {
+                            node["node_id"] == declaration
+                                && node["node_tag"] == "claim"
+                                && matches!(
+                                    node["semantic_form"].as_str(),
+                                    Some("hyperproperty" | "probabilistic_claim")
+                                )
+                        });
+                if temporal_owner
+                    && resolved["semantic_graph"]["nodes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|node| {
+                            node["body"]["operation"]["member"]["kind"] == "temporal_interval"
+                                && !node["body"]["operation"]["member"]["interval"].is_null()
+                        })
+                {
+                    // This fixture's temporal declaration owns the separately
+                    // declared operator/member ranges in its synthetic unit.
+                    region["start"] = json!(0);
+                    region["end"] = json!(resolved["source_map"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|entry| entry["regions"].as_array().into_iter().flatten())
+                        .filter(|held| held["source"] == region["source"])
+                        .filter_map(|held| held["end"].as_u64())
+                        .max()
+                        .unwrap_or(1));
+                }
                 if *table == "claim_names" {
                     // Rows that share a region are one declaration and carry one name
                     // (FR-322 "Rows of one declaration"): a fixture that gives two
@@ -3448,12 +3484,25 @@ fn source_map_for(nodes: &[Value], source: &Value) -> Value {
             } else {
                 position
             };
-            vec![json!({
+            let mut entry = json!({
                 "node_id": node["node_id"],
                 "role": occurrence["role"],
                 "ordinal": occurrence["ordinal"],
                 "regions": [{"source": source, "start": region, "end": region + 1}],
-            })]
+            });
+            // This synthetic arena declares an authored interval site with
+            // its own source range. Production emitters receive these facts.
+            if node["node_tag"] == "temporal" && node["semantic_form"] == "formula"
+                && node["body"]["operation"]["member"]["kind"] == "temporal_interval"
+                && !node["body"]["operation"]["member"]["interval"].is_null()
+            {
+                let operator = json!({"source":source,"start":region,"end":region+2});
+                entry["regions"] = json!([operator]);
+                if occurrence["role"] == "expression" {
+                    entry["temporal_intervals"] = json!([{"operator_region":operator,"region":{"source":source,"start":region,"end":region+1},"source_ordinal":position*1000}]);
+                }
+            }
+            vec![entry]
         })
         .collect::<Vec<_>>();
     Value::Array(entries)

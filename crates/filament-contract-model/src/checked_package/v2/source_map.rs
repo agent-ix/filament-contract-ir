@@ -27,6 +27,25 @@ pub(super) struct ValidatedSources<'a> {
 }
 
 impl ValidatedSources<'_> {
+    /// Lends the ordered suffix beginning at the caller-funded lower bound.
+    #[implements("FR-038-AC-612", "FR-038-AC-663")]
+    pub(super) fn at_or_after_using<E>(
+        &self,
+        mut compare: impl FnMut(Key<'_>, usize) -> Result<Ordering, E>,
+    ) -> Result<&[(Key<'_>, usize)], E> {
+        let (mut low, mut high) = (0, self.entries.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let (key, original) = self.entries[middle];
+            if compare(key, original)? == Ordering::Less {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        Ok(&self.entries[low..])
+    }
+
     /// Searches the paid table; the caller funds each comparison it reaches.
     #[implements("FR-038-AC-612", "FR-038-AC-663")]
     pub(super) fn find_using<E>(
@@ -241,6 +260,7 @@ mod tests {
                     start: 0,
                     end: 1,
                 }],
+                temporal_intervals: None,
             };
         let entries = [
             entry(&b, &generated),
@@ -279,6 +299,14 @@ mod tests {
         assert!(budget.read_storage_consumed() < required);
 
         let requests = allocation_counter::measure(|| {
+            for (id, count) in [(&a, 3), (&b, 1), (&absent, 1)] {
+                let tail = table
+                    .at_or_after_using::<std::convert::Infallible>(|(held, _, _), _| {
+                        Ok(held.cmp(id))
+                    })
+                    .unwrap();
+                assert_eq!(tail.len(), count);
+            }
             for (id, role, ordinal, expected) in [
                 (&a, CheckedOccurrenceRole::Generated, 0, Some(2)),
                 (&a, CheckedOccurrenceRole::Claim, 7, Some(1)),
@@ -305,5 +333,15 @@ mod tests {
         });
         assert_eq!(denied, Err("original comparison denial"));
         assert_eq!(reached, 1, "no comparison follows the original denial");
+        let mut reached = 0;
+        let denied = table.at_or_after_using::<&'static str>(|_, _| {
+            reached += 1;
+            Err("original range comparison denial")
+        });
+        assert_eq!(denied, Err("original range comparison denial"));
+        assert_eq!(
+            reached, 1,
+            "no range comparison follows the original denial"
+        );
     }
 }
