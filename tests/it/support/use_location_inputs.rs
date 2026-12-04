@@ -374,7 +374,31 @@ pub fn rebuild_use_locations(package: &mut Value) {
             })
         {
             if !entry["regions"].as_array().unwrap().contains(&region) {
-                entry["regions"].as_array_mut().unwrap().push(region);
+                entry["regions"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(region.clone());
+            }
+            if interval_site {
+                let intervals = entry
+                    .as_object_mut()
+                    .unwrap()
+                    .entry("temporal_intervals")
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                    .unwrap();
+                if !intervals
+                    .iter()
+                    .any(|pair| pair["operator_region"] == region)
+                {
+                    let mut member = region.clone();
+                    member["end"] = json!(member["start"].as_u64().unwrap() + 1);
+                    intervals.push(json!({
+                        "operator_region": region,
+                        "region": member,
+                        "source_ordinal": at * 1000,
+                    }));
+                }
             }
         } else {
             let mut entry = json!({"node_id":id,"role":occurrence["role"],"ordinal":occurrence["ordinal"],"regions":[region]});

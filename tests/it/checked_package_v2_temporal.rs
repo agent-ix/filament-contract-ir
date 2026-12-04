@@ -14,8 +14,8 @@
 use crate::support::checked_package::{
     canonical, evidence_with_document, family_key, fixture_source, model_owner,
     node_id as fixture_node_id, owned_structural_node, reassign_node_id,
-    rebuild_complete_source_map, refresh_claim_names, select_model, settle, source_owner,
-    v2_all_families,
+    rebuild_complete_source_map, rebuild_use_locations, refresh_claim_names, select_model, settle,
+    source_owner, v2_all_families,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodeTag, CheckedPackageLimit, CheckedPackageReadLimits,
@@ -6516,6 +6516,23 @@ fn every_claim_names_row_of_one_hyper_node_names_one_source_unit() {
     refresh_claim_names(&mut package);
     let rows = hyper_name_rows(&package, hyper);
     assert_eq!(rows.len(), 2);
+    let declaration_end = package["source_map"]
+        .as_array()
+        .expect("source map")
+        .iter()
+        .flat_map(|entry| entry["regions"].as_array().into_iter().flatten())
+        .filter_map(|region| region["end"].as_u64())
+        .max()
+        .expect("nonempty source map");
+    let declaration_region = json!({
+        "source": package["lock"]["sources"][0],
+        "start": 0,
+        "end": declaration_end,
+    });
+    for row in &rows {
+        package["claim_names"][*row]["declaration_region"] = declaration_region.clone();
+    }
+    rebuild_use_locations(&mut package);
     admitted("two rows, one unit", &package);
     let second = json!({"authority": "agent-ix", "identity": "second-unit"});
     package["lock"]["sources"]
