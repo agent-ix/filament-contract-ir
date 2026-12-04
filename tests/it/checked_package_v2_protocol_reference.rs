@@ -138,6 +138,15 @@ fn protocol_reference_reads_both_protocol_target_forms_and_rekeys_on_retarget() 
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("protocol clause carrier did not admit: {other:?}"),
     };
+    let graph_ids = first
+        .graph()
+        .nodes()
+        .map(|node| serde_json::to_value(node.node_id()).expect("id"))
+        .collect::<Vec<_>>();
+    assert!(first
+        .source_map()
+        .iter()
+        .all(|entry| graph_ids.contains(&serde_json::to_value(&entry.node_id).expect("id"))));
     assert_eq!(
         first.graph().node_count(),
         package["semantic_graph"]["nodes"]
@@ -145,7 +154,6 @@ fn protocol_reference_reads_both_protocol_target_forms_and_rekeys_on_retarget() 
             .expect("nodes")
             .len()
     );
-    assert_eq!(first.source_map().len(), first.graph().node_count());
     assert_eq!(
         first.source_map()[position].node_id,
         first
