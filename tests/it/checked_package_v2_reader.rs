@@ -12,11 +12,11 @@ use crate::support::checked_package::{
     COMPLETE_VALUE_FEATURE,
 };
 use filament_contract_model::{
-    read_checked_package, CheckedOccurrenceRole, CheckedPackageDispatchResult,
-    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
-    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
-    CheckedPackageV2ReadResult, CheckedSelectionRole, ExactTypeProjectionErrorCode, ExpressionForm,
-    SelectedExactIdentities,
+    read_checked_package, CheckedNodeKind, CheckedNodeTag, CheckedOccurrenceRole,
+    CheckedPackageDispatchResult, CheckedPackageEvidence, CheckedPackageLimit,
+    CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
+    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedSelectionRole,
+    ExactTypeProjectionErrorCode, ExpressionForm, SelectedExactIdentities,
 };
 use filament_exact::{IntegerInterval, ValueType};
 use ix_trace_rs::trace;
@@ -2161,9 +2161,9 @@ fn deleting_a_declared_wire_member_refuses_at_its_graph_member() {
     }
 }
 
-/// FR-038-AC-17's closed `expression` form list: every
-/// `ExpressionForm::ALL` member admits as a node form, and an
-/// undeclared form refuses as `invalid_semantic_graph`.
+/// FR-038-AC-17's closed `expression` form list decodes every declared wire
+/// member. The fixture's existing call node is admitted with its matching body;
+/// an undeclared form refuses as `invalid_semantic_graph`.
 /// `tc_048_model_export_is_not_a_v2_model_form` already covers the same
 /// pattern for the eighteen `model` forms — this test is the `expression`
 /// counterpart, not a repeat of it. (The schema-vs-`CheckedNodeTag::forms`
@@ -2171,8 +2171,9 @@ fn deleting_a_declared_wire_member_refuses_at_its_graph_member() {
 /// vendored schema it needed; see AGE-1961.)
 #[trace("TC-048", "FR-038-AC-17")]
 #[test]
-fn tc_048_expression_forms_bound_admission() {
+fn tc_048_expression_form_vocabulary_is_closed() {
     let base = v2_all_families();
+    admitted(&base);
     let expression = base["semantic_graph"]["nodes"]
         .as_array()
         .expect("nodes")
@@ -2180,35 +2181,34 @@ fn tc_048_expression_forms_bound_admission() {
         .position(|node| node["node_tag"] == json!("expression"))
         .expect("all-families fixture carries an expression node");
     for form in ExpressionForm::ALL {
-        let mut value = base.clone();
-        value["semantic_graph"]["nodes"][expression]["semantic_form"] = json!(form.as_wire());
-        checked_package::settle(&mut value);
-        if *form == ExpressionForm::Case {
-            // A case expression requires a case application body. The
-            // fixture still carries a reference body, so the reader refuses
-            // at that body with the expression's authored structural ID.
-            let refusal = refused(&value, &evidence_for(&value));
-            assert_eq!(
-                refusal.code,
-                CheckedPackageRefusalCode::InvalidSemanticGraph
-            );
-            assert_eq!(
-                refusal.loci[0].path.as_ref().map(ToString::to_string),
-                Some(format!("/semantic_graph/nodes/{expression}/body")),
-            );
-            assert_eq!(
-                refusal.locus,
-                Some(
-                    serde_json::from_value(
-                        value["semantic_graph"]["nodes"][expression]["node_id"].clone(),
-                    )
-                    .expect("authored structural id")
-                ),
-            );
-            continue;
-        }
-        admitted(&value);
+        assert_eq!(
+            CheckedNodeKind::decode(CheckedNodeTag::Expression, form.as_wire()),
+            Some(CheckedNodeKind::Expression(*form)),
+            "closed expression member {} decodes",
+            form.as_wire()
+        );
     }
+    // The base reference body is not a valid body for `case`; retain the
+    // separate negative case for that mismatched body.
+    let mut case = base.clone();
+    case["semantic_graph"]["nodes"][expression]["semantic_form"] = json!("case");
+    checked_package::settle(&mut case);
+    let case_refusal = refused(&case, &evidence_for(&case));
+    assert_eq!(
+        case_refusal.code,
+        CheckedPackageRefusalCode::InvalidSemanticGraph
+    );
+    assert_eq!(
+        case_refusal.loci[0].path.as_ref().map(ToString::to_string),
+        Some(format!("/semantic_graph/nodes/{expression}/body")),
+    );
+    assert_eq!(
+        case_refusal.locus,
+        Some(
+            serde_json::from_value(case["semantic_graph"]["nodes"][expression]["node_id"].clone(),)
+                .expect("authored structural id")
+        ),
+    );
     let mut sixteenth = base.clone();
     sixteenth["semantic_graph"]["nodes"][expression]["semantic_form"] = json!("future_expression");
     refresh_identity(&mut sixteenth);
@@ -2219,6 +2219,40 @@ fn tc_048_expression_forms_bound_admission() {
             &format!("/semantic_graph/nodes/{expression}/semantic_form")
         )
     );
+
+    // The public reader accepts the original `presence_read` form with its
+    // catalogued Option-presence operation. The other original forms have
+    // form-specific reader fixtures in the operation-arguments, catalogue,
+    // temporal, frame-entry, model-field, structural-key, and model-member
+    // integration tests.
+    let mut presence = base;
+    let boolean = node_id(&family_key("aaaa"));
+    let option_type = node_id(&family_key("bbbb"));
+    let value = presence["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .iter_mut()
+        .find(|node| {
+            node["node_tag"] == json!("value") && node["semantic_form"] == json!("literal")
+        })
+        .expect("all-families fixture carries a literal value");
+    let option_value = value["node_id"].clone();
+    value["semantic_form"] = json!("option_value");
+    value["semantic_type"] = option_type.clone();
+    value["dependencies"] = json!([option_type]);
+    value["body"] = json!({"term": "aggregate", "members": []});
+    let presence_body = json!({
+        "term": "application",
+        "operator": "present",
+        "operation": {"identity": "filament.op.option.present", "laws": [], "mode": null,
+            "member": null, "leaves": []},
+        "result_type": boolean,
+        "arguments": [{"term": "reference", "target": option_value}],
+    });
+    presence["semantic_graph"]["nodes"][expression]["semantic_form"] = json!("presence_read");
+    presence["semantic_graph"]["nodes"][expression]["body"] = presence_body;
+    checked_package::settle(&mut presence);
+    admitted(&presence);
 }
 
 #[trace("TC-048", "FR-038-AC-21")]

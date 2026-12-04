@@ -12,7 +12,7 @@ use filament_contract_model::{
     CheckedJson, CheckedJsonError, CheckedNodeProjectionV2, CheckedPackageLockV2,
     CheckedPackageReadLimits, CheckedPackageRefusalCode, CheckedPackageSourceCorrespondenceRef,
     CheckedPackageV2ReadResult, CheckedRefinementStepRowRegion, CheckedSemanticGraphV2,
-    CheckedSourceMapEntry, CHECKED_PACKAGE_V2,
+    CheckedSourceMapEntry, CheckedTermDataV2, CHECKED_PACKAGE_V2,
 };
 use ix_trace_rs::trace;
 use quire_canonical::{Error, Limits};
@@ -39,6 +39,7 @@ fn encode(value: &Value, limits: Limits) -> Result<Vec<u8>, Error> {
         value.get("temporal_clause_names").map(typed);
     let claim_names: Option<Vec<filament_contract_model::ClaimNameRow>> =
         value.get("claim_names").map(typed);
+    let checked_term_data: Option<CheckedTermDataV2> = value.get("checked_term_data").map(typed);
     encode_checked_package_v2(
         name,
         &lock,
@@ -52,7 +53,7 @@ fn encode(value: &Value, limits: Limits) -> Result<Vec<u8>, Error> {
             claim_names: claim_names.as_deref(),
             operation_effects: None,
             operation_bodies: None,
-            checked_term_data: None,
+            checked_term_data: checked_term_data.as_ref(),
             temporal_bindings: temporal_bindings.as_deref(),
             schedulability_claims: None,
         },
@@ -175,13 +176,14 @@ fn typed_envelope_has_exact_members_and_canonical_boundaries() {
     assert_eq!(bytes, canonical(&value));
     let encoded: Value = serde_json::from_slice(&bytes).expect("JSON object");
     let members = encoded.as_object().expect("envelope object");
-    assert_eq!(members.len(), 9);
+    assert_eq!(members.len(), 10);
     assert_eq!(members["contract_version"], CHECKED_PACKAGE_V2);
     assert_eq!(members["name"], value["name"]);
     assert_eq!(
         members.keys().map(String::as_str).collect::<Vec<_>>(),
         [
             "capability_report",
+            "checked_term_data",
             "contract_version",
             "diagnostics",
             "lock",

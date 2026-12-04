@@ -5,6 +5,95 @@
       "feature": "filament.value.complete/v1"
     }
   ],
+  "checked_term_data": {
+    "body_locations": [],
+    "dispatch_tables": [],
+    "equality_decisions": [],
+    "probabilistic_claims": [],
+    "protocol_locations": [],
+    "use_locations": [
+      {
+        "application": {
+          "ordinal": 0,
+          "package": "test/families",
+          "path": [
+            "application/temporal/formula/filament.op.temporal.eventually"
+          ]
+        },
+        "location": {
+          "down": [],
+          "up": 0
+        },
+        "occurrence": {
+          "ordinal": 0,
+          "role": "expression"
+        },
+        "region": {
+          "end": 9,
+          "source": {
+            "authority": "agent-ix",
+            "identity": "filament.fixture.source/v1"
+          },
+          "start": 8
+        },
+        "root": {
+          "declaration": {
+            "ordinal": 0,
+            "package": "test/families",
+            "path": [
+              "application/temporal/temporal_clause/filament.op.temporal.clause"
+            ]
+          },
+          "occurrence": 0,
+          "slot": {
+            "kind": "formula"
+          }
+        },
+        "term_ordinal": 0,
+        "visit": 0
+      },
+      {
+        "application": {
+          "ordinal": 0,
+          "package": "test/families",
+          "path": [
+            "application/temporal/formula/filament.op.temporal.holds"
+          ]
+        },
+        "location": {
+          "down": [],
+          "up": 0
+        },
+        "occurrence": {
+          "ordinal": 0,
+          "role": "expression"
+        },
+        "region": {
+          "end": 9,
+          "source": {
+            "authority": "agent-ix",
+            "identity": "filament.fixture.source/v1"
+          },
+          "start": 8
+        },
+        "root": {
+          "declaration": {
+            "ordinal": 0,
+            "package": "test/families",
+            "path": [
+              "application/temporal/temporal_clause/filament.op.temporal.clause"
+            ]
+          },
+          "occurrence": 0,
+          "slot": {
+            "kind": "formula"
+          }
+        },
+        "term_ordinal": 0,
+        "visit": 1
+      }
+    ]
+  },
   "contract_version": "filament.checked-package/v2",
   "diagnostics": {
     "catalog": {
@@ -1025,6 +1114,10 @@
           {
             "ordinal": 0,
             "role": "generated"
+          },
+          {
+            "ordinal": 0,
+            "role": "expression"
           }
         ],
         "schema_version": "filament.checked-semantic-graph/v2",
@@ -1083,6 +1176,10 @@
           {
             "ordinal": 0,
             "role": "generated"
+          },
+          {
+            "ordinal": 0,
+            "role": "expression"
           }
         ],
         "schema_version": "filament.checked-semantic-graph/v2",
@@ -3958,6 +4055,64 @@
         }
       ],
       "role": "declaration"
+    },
+    {
+      "node_id": {
+        "ordinal": 0,
+        "package": "test/families",
+        "path": [
+          "application/temporal/formula/filament.op.temporal.eventually"
+        ]
+      },
+      "ordinal": 0,
+      "regions": [
+        {
+          "end": 15,
+          "source": {
+            "authority": "agent-ix",
+            "identity": "filament.fixture.source/v1"
+          },
+          "start": 14
+        },
+        {
+          "end": 9,
+          "source": {
+            "authority": "agent-ix",
+            "identity": "filament.fixture.source/v1"
+          },
+          "start": 8
+        }
+      ],
+      "role": "expression"
+    },
+    {
+      "node_id": {
+        "ordinal": 0,
+        "package": "test/families",
+        "path": [
+          "application/temporal/formula/filament.op.temporal.holds"
+        ]
+      },
+      "ordinal": 0,
+      "regions": [
+        {
+          "end": 16,
+          "source": {
+            "authority": "agent-ix",
+            "identity": "filament.fixture.source/v1"
+          },
+          "start": 15
+        },
+        {
+          "end": 9,
+          "source": {
+            "authority": "agent-ix",
+            "identity": "filament.fixture.source/v1"
+          },
+          "start": 8
+        }
+      ],
+      "role": "expression"
     }
   ],
   "temporal_bindings": [
@@ -3967,10 +4122,6 @@
         "sequence_authority": "fixture-events"
       },
       "clock_name": "clause",
-      "source_unit": {
-        "authority": "agent-ix",
-        "identity": "filament.fixture.source/v1"
-      },
       "declaration": {
         "ordinal": 0,
         "package": "test/families",
@@ -3978,7 +4129,11 @@
           "application/temporal/temporal_clause/filament.op.temporal.clause"
         ]
       },
-      "occurrence": 0
+      "occurrence": 0,
+      "source_unit": {
+        "authority": "agent-ix",
+        "identity": "filament.fixture.source/v1"
+      }
     }
   ],
   "temporal_clause_names": [

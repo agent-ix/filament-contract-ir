@@ -13,7 +13,8 @@ use filament_contract_model::{
     CheckedOccurrence, CheckedPackageLimit, CheckedPackageLockV2, CheckedPackageReadLimits,
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code, CheckedPackageV2,
     CheckedPackageV2BudgetedReadResult, CheckedPackageV2ReadResult, CheckedSemanticGraphV2,
-    CheckedSourceMapEntry, NativeJoinBudget, PackageReadResource, TerminalDeclaration, TerminalRow,
+    CheckedSourceMapEntry, CheckedTermDataV2, NativeJoinBudget, PackageReadResource,
+    TerminalDeclaration, TerminalRow,
 };
 use ix_trace_rs::trace;
 use serde::de::DeserializeOwned;
@@ -381,13 +382,17 @@ fn second_claim_occurrence(package: &mut Value) {
         .as_array_mut()
         .expect("nodes");
     let last = nodes.last_mut().expect("claim node");
+    let node_id = last["node_id"].clone();
     let occurrences = last["occurrences"].as_array_mut().expect("occurrences");
     let ordinal = occurrences.len();
     occurrences.push(json!({"role": "claim", "ordinal": ordinal}));
     let first = package["source_map"]
         .as_array()
         .expect("source map")
-        .last()
+        .iter()
+        .find(|entry| {
+            entry["node_id"] == node_id && entry["role"] == "claim" && entry["ordinal"] == 0
+        })
         .expect("entry")
         .clone();
     let mut second = first;
@@ -461,6 +466,7 @@ fn encoded(package: &Value) -> Vec<u8> {
         package.get("temporal_clause_names").map(typed);
     let claim_names: Option<Vec<filament_contract_model::ClaimNameRow>> =
         package.get("claim_names").map(typed);
+    let checked_term_data: Option<CheckedTermDataV2> = package.get("checked_term_data").map(typed);
     encode_checked_package_v2(
         package["name"].as_str().expect("package name"),
         &lock,
@@ -474,7 +480,7 @@ fn encoded(package: &Value) -> Vec<u8> {
             claim_names: claim_names.as_deref(),
             operation_effects: None,
             operation_bodies: None,
-            checked_term_data: None,
+            checked_term_data: checked_term_data.as_ref(),
             temporal_bindings: temporal_bindings.as_deref(),
             schedulability_claims: None,
         },
@@ -1154,14 +1160,8 @@ fn state_graph_identity_and_shared_occurrences() {
             .node(base_node_index())
             .expect("graph position exists")
     );
-    let mut instance_a = possible.clone();
-    instance_a["source_map"][base_node_index()]["regions"][0]["start"] = json!(100);
-    instance_a["source_map"][base_node_index()]["regions"][0]["end"] = json!(101);
-    crate::support::checked_package::recompute_declaration_regions(&mut instance_a);
-    let mut instance_b = possible.clone();
-    instance_b["source_map"][base_node_index()]["regions"][0]["start"] = json!(200);
-    instance_b["source_map"][base_node_index()]["regions"][0]["end"] = json!(201);
-    crate::support::checked_package::recompute_declaration_regions(&mut instance_b);
+    let instance_a = source_correspondence(&possible, base_node_index(), 100);
+    let instance_b = source_correspondence(&possible, base_node_index(), 200);
     for instance in [&instance_a, &instance_b] {
         let read = admitted(instance);
         let written = reread_written(instance);
