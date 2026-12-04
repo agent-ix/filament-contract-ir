@@ -2060,12 +2060,26 @@ fn monitor_root_location_join_admits_under_one_million_work() {
     let mut fixture: Value =
         serde_json::from_slice(include_bytes!("../fixtures/fold-binders/monitor-base.json"))
             .unwrap();
+    let original_occurrences: Vec<_> = fixture["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["occurrences"].as_array().unwrap().clone())
+        .collect();
     add_linked_check_modes(&mut fixture);
     crate::support::checked_package::link_let_binders(&mut fixture);
     crate::support::checked_package::rebuild_body_locations(&mut fixture);
     crate::support::checked_package::resolve_operands(&mut fixture);
     crate::support::checked_package::rebuild_complete_source_map(&mut fixture);
     refresh_identity(&mut fixture);
+    let published_nodes = fixture["semantic_graph"]["nodes"].as_array().unwrap();
+    assert_eq!(published_nodes.len(), original_occurrences.len());
+    for (node, original) in published_nodes.iter().zip(&original_occurrences) {
+        let published = node["occurrences"].as_array().unwrap();
+        assert!(original
+            .iter()
+            .all(|occurrence| published.contains(occurrence)));
+    }
     let mut evidence = filament_contract_model::CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     evidence
