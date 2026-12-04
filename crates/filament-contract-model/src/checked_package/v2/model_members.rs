@@ -4352,6 +4352,7 @@ impl DecimalBoundKeyword {
 /// scale: s}` and every `min`, `max`, `exclusiveMin` and `exclusiveMax`,
 /// shifted exactly to scale `s`. A value type with no policy, a bound not
 /// exact at scale `s`, or `lo > hi` has no member type.
+#[implements("FR-322-AC-478")]
 fn decimal_value_type(value: View<'_>) -> Option<ValueBounds> {
     let policy = value.get("decimal")?;
     let precision = u32::try_from(policy.get("precision")?.as_i64()?).ok()?;
