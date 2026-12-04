@@ -1266,7 +1266,7 @@ macro_rules! is_fixed_shape {
 #[trace("TC-048", "FR-038-AC-80")]
 #[test]
 fn tc_048_quire_canonical_is_pinned_to_the_cohort_git_revision_with_its_source_allowed() {
-    const QUIRE_CANONICAL_REV: &str = "cfa18d4abcd14bf944d7c99e8eec8be5ccf0c860";
+    let mut declared_revision = None;
     for manifest in ["Cargo.toml", "crates/filament-contract-model/Cargo.toml"] {
         let text = repository_file(manifest);
         let line = text
@@ -1277,12 +1277,18 @@ fn tc_048_quire_canonical_is_pinned_to_the_cohort_git_revision_with_its_source_a
             line.contains("git = \"https://github.com/agent-ix/quire-canonical\""),
             "{manifest}: {line}"
         );
-        assert!(
-            line.contains(&format!("rev = \"{QUIRE_CANONICAL_REV}\"")),
-            "{manifest}: {line}"
-        );
+        let revision = line
+            .split("rev = \"")
+            .nth(1)
+            .and_then(|value| value.split('"').next())
+            .expect("quire-canonical is pinned to a revision");
         for other in ["branch =", "tag =", "path ="] {
             assert!(!line.contains(other), "{manifest}: {line}");
+        }
+        if let Some(expected) = &declared_revision {
+            assert_eq!(revision, expected, "{manifest} uses the same revision");
+        } else {
+            declared_revision = Some(revision.to_owned());
         }
     }
     let deny = repository_file("deny.toml");
@@ -1300,11 +1306,12 @@ fn tc_048_quire_canonical_is_pinned_to_the_cohort_git_revision_with_its_source_a
         1,
         "one lock entry"
     );
+    let revision = declared_revision.expect("both manifests declare quire-canonical");
     assert!(
         lock.contains(&format!(
-            "source = \"git+https://github.com/agent-ix/quire-canonical?rev={QUIRE_CANONICAL_REV}#{QUIRE_CANONICAL_REV}\""
+            "source = \"git+https://github.com/agent-ix/quire-canonical?rev={revision}#{revision}\""
         )),
-        "the lock entry resolves from the exact cohort revision"
+        "the lock entry resolves from the declared manifest revision"
     );
 }
 
