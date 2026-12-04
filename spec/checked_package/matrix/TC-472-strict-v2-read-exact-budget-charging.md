@@ -231,3 +231,12 @@ and that every sufficient budget returns the unlimited budget's outcome.
   otherwise stops at the first request whose cumulative charge exceeds the
   limit, with `first_unpaid_locus` the calling site and the admitted prefix
   charged. An unlisted operand gives no ranks.
+- Independent derivation (FR-038-AC-679, FSL FR-1062-AC-3): an expected
+  observation built from the FR's price, growth and unit rules, with no owner
+  counter, equals the observer's per-request charges and named-checkpoint
+  deltas from `frame::validate_frame_semantics` onward. End-of-read totals are
+  compared as owner-observed values only. A read-storage denial at a stage with
+  a nonempty pointer reports `consumed` equal to the read storage after the
+  pointer prepayment plus the denied amount; a work denial reports the work
+  counter plus the denied amount; a limit one byte below the prepayment
+  returns `exhausted` with the original denied charge.

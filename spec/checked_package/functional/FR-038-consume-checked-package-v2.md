@@ -19,6 +19,8 @@ relationships:
     type: references
   - target: ix://agent-ix/filament-exact/FR-389
     type: references
+  - target: ix://agent-ix/filament-spec-language/FR-1062
+    type: references
   - target: ix://agent-ix/filament-contract-ir/StR-001
     type: traces_to
   - target: ix://agent-ix/filament-contract-ir/FR-358
@@ -7068,6 +7070,128 @@ the exact reader's specified pass order above; it is deterministic for the
 same input, limits and evidence, but need not match the growing reader's
 outcome.
 
+#### Independent derivation of the read counters (FR-038-AC-679)
+
+An independent author derives budget counters of a read from this FR, FR-358
+of this repository (`filament-contract-ir`, the native join budget; not
+`filament-spec-language` FR-358) and the rules below, without the source. FSL
+FR-1062-AC-3 compares "every budget counter"; this section says which
+comparisons are exact and which are not.
+
+**Comparison classes.**
+
+- *Exact.* Package bytes; and, for the read storage of every request from
+  `frame::validate_frame_semantics` onward (the request stream after the
+  `index_charged` call of the Graph stage), each request's own charge, read
+  from the test-support `native_budget_observer` event stream (resource,
+  amount, admission, locus), or the delta between two named requests of that
+  stream. Every unit and size rule below that is not listed as attested is
+  exact in the same way: an independent author compares the per-request and
+  per-event charges it prices, and the sum of a run of them.
+- *Owner-attested.* Every end-of-read total (work, read storage), because each
+  includes the segments below that this FR does not price to the unit. An
+  expected value carries the owner's observed total as a regression pin,
+  labelled owner-observed, with no claim of independent derivation. The
+  attested segments are: the Graph stage's read storage from the
+  `name_sources` request through the `ModelOwners` index, including the
+  requests of `temporal_clause_names`, `claim_names`, `schedulability`,
+  `edge_existence`, `model_occurrence`, the monitor-plan and refinement
+  dependency checks, the nominal-node, declaration-name, recursion-group,
+  timed-bound and protocol-reference checks, `extension` and
+  `ModelOwners::build` (`mod.rs` 4983 to 5125) other than the three requests
+  priced in the size table; and the work of the first operations-scan units
+  and one `timed_model` unit.
+
+A counter moves from attested to exact by a spec edit that states its sizes
+and unit rules here, never by a fixture comment. The boundary is defined by
+request, not by a fixture's own checkpoint names.
+
+**Price of a request.** A request charges the byte size of the block it asks
+for, before it is made: `count * size_of::<T>()` for `count` items of element
+type `T` (`reserve_items`), the byte length for a string or byte block. A
+request of zero bytes charges nothing and is not an attempt.
+
+**Growth.** When a list under the graph meter needs `needed` slots and holds
+capacity `c`, it asks once for `max(needed, 2 * c, 4)` items and the whole new
+block is charged; the old block is not credited. A push into a full list under
+the model-union reader asks for `max(2 * c, 4)` items the same way.
+
+**Size table.** The fixed `size_of` values below are for rustc on x86_64.
+They follow from the field lists of the named types; the `repr(Rust)` layout
+of each is owner-attested, not a stated contract.
+
+| Element | Where | Bytes |
+| --- | --- | --- |
+| `((&CheckedNodeId, &CheckedOccurrenceRole, u64), usize)`, one per source-map entry when a name row or component composition needs the table | `name_sources`, `declaration_region.rs` 13, 30 to 32 | 32 |
+| `ResolvedKey` (`&CheckedNodeId` and `Option<usize>`) in the dependency `expected` lists | `graph_storage.rs` 1210 | 24 |
+| `(CheckedNodeId, DeclaredNode)`, one per selected declaration, requested once for all rows | `ModelOwners::index_charged`, `model_members.rs` 3722 to 3745 | 80 (48 + 32) |
+| `CheckedNodePathSegment` | `node_id_bytes`, `model_members/charged.rs` 334 to 336 | 32 |
+
+Each `index_charged` row then requests `path.len() * 32` bytes for its key plus
+the byte length of the declaration's node text. `CheckedNodeId` is 48 bytes (an
+`Arc<str>`, a `Vec` and a `u64`) and `DeclaredNode` 32 (a one-byte form, a
+`usize` and a `Box<str>`). `CheckedNodePathSegment` is 32 bytes (a 24-byte largest variant,
+`Dependency`, plus its tag; `shared.rs` 712 to 731).
+
+**Prepaid diagnostic pointer.** When a stage's read-storage or work request is
+denied, the stage builds the location pointer the outcome will own only after
+paying for it (`stage_storage::denied` through `reserve` and `work`; the
+natural-number path through `natural::work_at`). Let L be the exact byte
+length of that pointer under RFC 6901: each step is its `/` plus its token,
+`~` and `/` written as two bytes, an index in decimal digits, the root 0
+(`step_len`).
+
+1. The denial records the first unpaid charge and its locus. It changes no
+   counter.
+2. The stage charges L bytes to read storage at the denied locus with the form
+   `"diagnostic"`. This is the prepayment, whatever the denied resource.
+3. When the prepayment is admitted the outcome is `BudgetIncomplete` and the
+   outcome's own diagnostic charge is 0. For a read-storage denial `consumed`
+   is the read-storage counter after the prepayment plus the denied amount,
+   so it includes the L bytes. For a work denial `consumed` is the work
+   counter plus the denied amount, and the L prepaid bytes are charged to read
+   storage, which that `consumed` does not show.
+4. When the prepayment is denied the outcome is `exhausted`, and its `denied`
+   is the first unpaid charge, not the prepayment. A recorded pending outcome
+   (a refusal or structural `incomplete` whose own diagnostic was not paid)
+   also forces `exhausted`.
+5. A denial with no prepayment (the shared reader, writer, walker or
+   exact-number library) reads `consumed` first, then charges the byte length
+   of the pointer it holds, or 0, to read storage at the `"diagnostic"` form.
+   That charge is not in `consumed`, and when it is denied the outcome is
+   `exhausted`.
+6. An L of 0 returns no pointer in `stage_storage::denied` (the request path).
+   The natural-number path returns the root pointer `""` when its zero-byte
+   prepayment is admitted.
+
+An independent expected value for a denial compares `consumed`, `limit`,
+`denied` and the pointer exactly.
+
+**Work units.** Each unit is charged once at the stated point, beyond the
+validation-visit rules this FR states for the check.
+
+| Event | Units |
+| --- | --- |
+| Captured body-location row: `location.up` | 1 |
+| Captured body-location row: origin `name` | its UTF-8 byte length (`intake_body_origin`, `protocol_locations.rs` 419 to 438) |
+| Captured protocol-location row: `type_declaration` origin `name`; `protocol_attempt` origin | name byte length; 0 |
+| Each child-path ordinal of a captured location row | 1, plus the text byte length for an ordinal beyond the safe integer |
+| `fold` or `reduce` argument binding whose value is an aggregate, under the `BoundIsMember` constraint only (`operations.rs` 4266) | 2 |
+| Each `model_correspondence` member (`operations.rs` 721) | 1 |
+| Let-link binder reads: each graph node (`let_binders.rs` 71) | 1 |
+| Let-link summary walk: each pop from the pending stack, including the finishing pop and a repeat push of an already visited term (176) | 1 |
+| Let-link summary: each level of a singleton (277), and each non-trivial `union` call, one that passes its three early returns (305) | 1 |
+| Let-link `wrong_read`: each descent level (357) | 1 |
+| `timed_model` clock-predicate scan: each clock-predicate node (3219), each part of its first member (3242) | 1 |
+| `timed_model` constraint order: each ordered constraint (3286), then each part (3298) | the number of parts in its structural order key (3286), or the number of resolved keys in the part (3298) |
+| `timed_model` model-root members from the third (3681), each timed-model node (3732) | 1 |
+| `timed_model` place and source children from the fourth member (3855), each earlier seen place compared with a new one (3906) | 1 |
+| `timed_model` timed temporal clause (4475), and each model root tested for one model-subject clause (4488) | 1 |
+| `timed_model` reference order: each member (3054), then each member with a source key (3069) | 1; the number of parts in the member's structural order key |
+| `timed_model` member step (1292), term pair (2133), path part (2278), binder examined for a slot step (2295), binder target (2336), order-key visit (2486), source-map region (3025) | 1 each |
+| `timed_model` slots checked against binders (2318); decimal compare (2447) | the slot count; the decimal text length squared |
+| `json_payload` detachment | 0 work; read storage only |
+
 ### The `CheckedJson` payload type
 
 `CheckedJson` is a public, `Clone` owned handle to one value of a shared
@@ -7790,6 +7914,7 @@ the minimum the read uses.
 | FR-038-AC-675 | Consumes FSpec FR-322-AC-659. A `value`/`map_value` identity retains the selected map type followed by referenced key and value targets in source order, omitting literal operands. Admission compares the derived structural key of the node with the structural keys of those targets; graph-local index input through the public writer and strict reader therefore admits empty, literal, reference and mixed entries. Node-held wire ids still use operand slots through their holding row, document-held ids use graph indices, and nested node-id objects remain refused on the wire. A wrong map-type path operand, referenced target, target order or entry type refuses `invalid_semantic_graph` at the map value's `body`. Path inspection and target-key comparison prepay work and storage from the original read budget; exhaustion preserves its first unpaid locus and publishes no package. NodeKey and NodeIndex holder resolution retain AC-661 and AC-671. | Test (TC-048; FSpec FR-322-AC-659) |
 | FR-038-AC-677 | Consumes FSpec FR-322-AC-662, AC-664 and AC-665. The shared source-map and use-location types retain explicit authored temporal interval pairs and their original source-arena ordinals, outside structural identity. Strict admission applies the published member-map and consuming-row join, coverage, ordering, distinct-site ordinal and refusal precedence rules. Whole-formula regions and all other consuming slots retain their meanings. The low-level writer requires producer-supplied facts and never reconstructs them from bounds or source regions. | Test (TC-495; FSpec TC-2090) |
 | FR-038-AC-678 | Consumes FSpec FR-322-AC-666. The existing lending use-location cursor exposes the original interval row and its borrowed captured pair, including source ordinal, under its original cumulative allowance. Every added join, retention and path operation prepays native work/storage; exact allowances succeed, one-short denial exposes no partial fact, retains paid setup, fuses the cursor and preserves the package for retry. | Test (TC-495; FSpec TC-2090) |
+| FR-038-AC-679 | An independent expected observation of a strict read compares package bytes, every request charge and every named-checkpoint delta from `frame::validate_frame_semantics` onward exactly, derived from "Independent derivation of the read counters" with no owner counter; end-of-read totals and the listed Graph-stage segment are labelled owner-observed and carry no independent claim. A request prices at `count * size_of::<T>()` bytes with the stated growth rule. A denial's reading follows the prepaid-pointer rule: for read storage `consumed` is the storage after the prepayment plus the denied amount, for work it is the work counter plus the denied amount, the pointer bytes are charged once at the form `"diagnostic"`, and a denied prepayment returns `exhausted` with the original first unpaid charge. Each work unit in the table is charged once at its stated point. | Test (TC-472; FSL FR-1062-AC-3) |
 
 FR-038-AC-66 is retired and its ID is not reused (ADR-0056). It required that every
 application of operator class `case`, `temporal_formula` or `temporal_fairness` be
