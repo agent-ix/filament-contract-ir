@@ -2742,12 +2742,20 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
     let unpoliced = field(WIDGET, "unpoliced", decimal);
     let mut document = decimal_walk_document(vec![fee, clashing, aliased, unpoliced]);
     let slot = |type_ref: &str| json!({"typeRef": type_ref, "multiplicity": multiplicity(1, Some(1))});
+    let named = |name: &str, mut slot: Value| {
+        slot["name"] = json!(name);
+        slot["identity"] = json!(format!("{WIDGET}/act/{name}"));
+        slot
+    };
     document["types"][0]["operations"] = json!([{
         "identity": format!("{WIDGET}/act"), "name": "act",
-        "params": [with_policy(slot(decimal), 5, 1), slot(decimal)],
+        "params": [
+            named("a", with_policy(slot(decimal), 5, 1)),
+            named("b", slot(decimal)),
+        ],
         "returns": with_policy(slot(decimal), 3, 1),
     }, {
-        "identity": format!("{WIDGET}/plain"), "name": "plain",
+        "identity": format!("{WIDGET}/noop"), "name": "noop",
         "params": [], "returns": slot(decimal),
     }]);
     let model = read(&document).expect("selected model");
@@ -2766,7 +2774,7 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
     };
     assert_eq!(field_type("fee"), decimal_member(-999_999, 999_999, 2));
     assert_eq!(field_type("twice"), None);
-    assert_eq!(field_type("viaalias"), decimal_member(-999_999, 999_999, 2));
+    assert_eq!(field_type("viaalias"), None);
     assert_eq!(field_type("unpoliced"), None);
     let operation = |name: &str| {
         model.object_types[WIDGET]
@@ -2788,5 +2796,5 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
         runtime(act.result.as_ref().expect("result")),
         decimal_member(-999, 999, 1)
     );
-    assert_eq!(runtime(operation("/plain").result.as_ref().expect("result")), None);
+    assert_eq!(runtime(operation("/noop").result.as_ref().expect("result")), None);
 }

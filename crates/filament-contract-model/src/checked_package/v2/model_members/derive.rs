@@ -8,11 +8,13 @@
 
 use super::charged::{declaration_id_bytes, node_id_bytes};
 use super::{
-    Budget, CollectionKind, DURATION_RESOLVED_PREFIX, DeclarationForm, DomainModel, FieldDecl,
+    Budget, CollectionKind, DURATION_RESOLVED_PREFIX, DecimalBounds, DeclarationForm, DomainModel,
+    FieldDecl,
     MemberType, Multiplicity, NativeTypeRef, RationalBounds, SelectedTypeDefinition,
     SelectedTypeRef, TextBounds, TypedSlot, ValueBounds, declaration_id,
 };
 use crate::checked_package::shared::CheckedNodeId;
+use ix_trace_rs::implements;
 use crate::checked_package::v2::ValidationFailure;
 
 /// What a type reference bottoms out at, borrowed from the model.
@@ -203,7 +205,14 @@ impl DomainModel {
         let Some(type_ref) = slot.type_ref.as_ref() else {
             return Ok(None);
         };
-        self.derive_type_charged(type_ref, slot.multiplicity, optional, budget, form)
+        self.derive_type_charged(
+            type_ref,
+            slot.decimal,
+            slot.multiplicity,
+            optional,
+            budget,
+            form,
+        )
     }
 
     pub(in crate::checked_package::v2) fn element_type_in(
@@ -213,6 +222,7 @@ impl DomainModel {
     ) -> Result<Option<MemberType>, ValidationFailure> {
         self.derive_type_charged(
             type_ref,
+            None,
             Multiplicity {
                 lower: 1,
                 upper: Some(1),
@@ -225,9 +235,13 @@ impl DomainModel {
         )
     }
 
+    /// `decimal` is the bounds of the decimal policy the slot itself carries
+    /// (FR-322-AC-478), which type its leaf in place of the `typeRef`'s.
+    #[implements("FR-322-AC-478")]
     fn derive_type_charged(
         &self,
         type_ref: &SelectedTypeRef,
+        decimal: Option<DecimalBounds>,
         multiplicity: Multiplicity,
         optional: bool,
         budget: &mut Budget<'_, '_>,
@@ -236,8 +250,12 @@ impl DomainModel {
         let Some((bottom, layers)) = self.bottom(type_ref) else {
             return Ok(None);
         };
-        let Some(leaf) = self.leaf(bottom, budget, form)? else {
-            return Ok(None);
+        let leaf = match decimal {
+            Some(bounds) => Leaf::Plain(MemberType::DecimalRange(bounds)),
+            None => match self.leaf(bottom, budget, form)? {
+                Some(leaf) => leaf,
+                None => return Ok(None),
+            },
         };
         let collection = if (multiplicity.lower, multiplicity.upper) == (1, Some(1)) {
             None

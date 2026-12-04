@@ -241,6 +241,10 @@ pub(super) struct TypedSlot {
     /// `parameters`.
     pub(super) name: Option<Box<str>>,
     pub(super) type_ref: Option<SelectedTypeRef>,
+    /// The bounds of the decimal policy the slot itself carries on a
+    /// `typeRef` of the native `Decimal` (FR-322-AC-478): the type of its
+    /// element in place of the `typeRef`'s, which has none.
+    pub(super) decimal: Option<DecimalBounds>,
     pub(super) multiplicity: Multiplicity,
 }
 
@@ -2010,6 +2014,60 @@ impl DomainModel {
         Some(current)
     }
 
+    /// `name` resolved through the aliases, stopping at an alias that is a
+    /// decimal subject of its own (FR-322-AC-478), which names its own
+    /// member type; `None` when the chain loops.
+    fn resolve_type_alias<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        let mut current = name;
+        let mut followed = 0_usize;
+        while !self.value_types.contains_key(current) {
+            let Some(target) = self.aliases.get(current) else {
+                break;
+            };
+            followed += 1;
+            if followed > self.aliases.len() {
+                return None;
+            }
+            current = target;
+        }
+        Some(current)
+    }
+
+    /// A slot's own decimal policy (FR-322-AC-478): the bounds it gives a
+    /// slot whose `typeRef` is the native `Decimal` itself, and no type, with
+    /// no bounds, for a policy on a slot whose walk already passes a decimal
+    /// subject or reaches the native through an alias. A slot with no policy
+    /// is left as it is.
+    #[implements("FR-322-AC-478")]
+    fn slot_decimal(
+        &self,
+        slot: View<'_>,
+        written: &str,
+        selected: Option<SelectedTypeRef>,
+    ) -> (Option<SelectedTypeRef>, Option<DecimalBounds>) {
+        if slot.get("decimal").is_none() {
+            return (selected, None);
+        }
+        match &selected {
+            Some(SelectedTypeRef::Native(NativeTypeRef::Decimal)) => {
+                let bounds = (!self.aliases.contains_key(written))
+                    .then(|| decimal_policy(slot))
+                    .flatten()
+                    .and_then(|bounds| narrowed_decimal(bounds, slot));
+                match bounds {
+                    Some(bounds) => (selected, Some(bounds)),
+                    None => (None, None),
+                }
+            }
+            Some(SelectedTypeRef::Declared(name))
+                if matches!(self.value_types.get(name), Some(Some(ValueBounds::Decimal(_)))) =>
+            {
+                (None, None)
+            }
+            _ => (selected, None),
+        }
+    }
+
     /// `name` resolved through the aliases and admitted as a type reference,
     /// its owned text requested first.
     fn selected_type_ref(
@@ -2017,7 +2075,7 @@ impl DomainModel {
         name: &str,
         budget: &mut Budget<'_, '_>,
     ) -> Result<Option<SelectedTypeRef>, ValidationFailure> {
-        let Some(resolved) = self.resolve_alias(name) else {
+        let Some(resolved) = self.resolve_type_alias(name) else {
             return Ok(None);
         };
         SelectedTypeRef::charged(resolved, budget)
@@ -3045,8 +3103,14 @@ impl DomainModel {
         let Some(type_ref) = slot.type_ref.as_ref() else {
             return Ok(None);
         };
-        let Some(element) = self.element_type_runtime_inner(type_ref, budget.as_deref_mut())?
-        else {
+        let element = match slot.decimal {
+            Some(bounds) => {
+                runtime_storage(&mut budget, 3)?;
+                Some(MemberType::DecimalRange(bounds))
+            }
+            None => self.element_type_runtime_inner(type_ref, budget.as_deref_mut())?,
+        };
+        let Some(element) = element else {
             return Ok(None);
         };
         let multiplicity = slot.multiplicity;
@@ -4370,6 +4434,14 @@ impl DecimalBoundKeyword {
 /// exact at scale `s`, or `lo > hi` has no member type.
 #[implements("FR-322-AC-478")]
 fn decimal_value_type(value: View<'_>) -> Option<ValueBounds> {
+    narrowed_decimal(decimal_policy(value)?, value).map(ValueBounds::Decimal)
+}
+
+/// `Decimal[-(10^p - 1), 10^p - 1; s, s; exact]` of the policy `{precision: p,
+/// scale: s}` the declaration `value` carries; `None` with no policy or one
+/// that is not `0 < s <= p`-shaped.
+#[implements("FR-322-AC-478")]
+fn decimal_policy(value: View<'_>) -> Option<DecimalBounds> {
     let policy = value.get("decimal")?;
     let precision = u32::try_from(policy.get("precision")?.as_i64()?).ok()?;
     let scale = u32::try_from(policy.get("scale")?.as_i64()?).ok()?;
@@ -4377,8 +4449,23 @@ fn decimal_value_type(value: View<'_>) -> Option<ValueBounds> {
         return None;
     }
     let extent = ten_pow(precision)?.checked_sub(1)?;
+    Some(DecimalBounds {
+        coefficient_min: -extent,
+        coefficient_max: extent,
+        scale_min: i128::from(scale),
+        scale_max: i128::from(scale),
+    })
+}
+
+/// `bounds` narrowed by every `min`, `max`, `exclusiveMin` and
+/// `exclusiveMax` of the declaration `value`, each shifted exactly to the
+/// scale of `bounds`, the tighter bound winning; `None` for a bound not exact
+/// at that scale or a range left empty.
+#[implements("FR-322-AC-478")]
+fn narrowed_decimal(bounds: DecimalBounds, value: View<'_>) -> Option<DecimalBounds> {
+    let scale = u32::try_from(bounds.scale_min).ok()?;
     let unit = ten_pow(scale)?;
-    let (mut lower, mut upper) = (-extent, extent);
+    let (mut lower, mut upper) = (bounds.coefficient_min, bounds.coefficient_max);
     for constraint in list(value, "constraints").ok()? {
         let keyword = constraint.get("keyword").and_then(View::as_str)?;
         // Keywords the decimal type does not use (`enumValues`, ...) do not
@@ -4399,12 +4486,107 @@ fn decimal_value_type(value: View<'_>) -> Option<ValueBounds> {
             DecimalBoundKeyword::ExclusiveMax => upper = upper.min(coefficient.checked_sub(1)?),
         }
     }
-    (lower <= upper).then_some(ValueBounds::Decimal(DecimalBounds {
+    (lower <= upper).then_some(DecimalBounds {
         coefficient_min: lower,
         coefficient_max: upper,
-        scale_min: i128::from(scale),
-        scale_max: i128::from(scale),
-    }))
+        ..bounds
+    })
+}
+
+/// The `alias` rows of a selected document by identity, each with its row.
+type AliasRows<'d> = Vec<(&'d str, View<'d>)>;
+
+/// The alias rows `start`'s chain passes, outermost first, each charged by
+/// its size before it is read, and the name the chain ends at; `None` for a
+/// chain that loops.
+fn alias_chain<'m, 'd>(
+    model: &'m DomainModel,
+    rows: &AliasRows<'d>,
+    start: &str,
+    budget: &mut Budget<'_, '_>,
+    mut visit: impl FnMut(View<'d>),
+) -> Result<Option<&'m str>, ValidationFailure> {
+    let row_of = |name: &str| {
+        rows.binary_search_by(|(identity, _)| (*identity).cmp(name))
+            .ok()
+            .map(|at| rows[at].1)
+    };
+    let mut current = start;
+    let mut followed = 0_usize;
+    loop {
+        let Some(row) = row_of(current) else {
+            return Ok(None);
+        };
+        followed += 1;
+        if followed > rows.len() {
+            return Ok(None);
+        }
+        budget.charge(node_size(row))?;
+        visit(row);
+        let Some(target) = model.aliases.get(current) else {
+            return Ok(None);
+        };
+        if row_of(target).is_none() {
+            return Ok(Some(target));
+        }
+        current = target;
+    }
+}
+
+/// FR-322-AC-478 for the alias `start`: `None` when it is not a decimal
+/// subject of its own (a plain name for its target, which has the target's
+/// type or none), `Some(None)` when its walk gives no type (two policies or
+/// an empty or inexact range), and `Some(bounds)` otherwise. The policy sits
+/// on the alias that carries it or on the decimal value type it ends at, and
+/// every alias on the walk narrows the bounds by its own.
+#[implements("FR-322-AC-478")]
+fn alias_decimal(
+    model: &DomainModel,
+    rows: &AliasRows<'_>,
+    start: &str,
+    budget: &mut Budget<'_, '_>,
+) -> Result<Option<Option<DecimalBounds>>, ValidationFailure> {
+    let (mut policies, mut bounded) = (0_usize, false);
+    let terminal = alias_chain(model, rows, start, budget, |row| {
+        policies += usize::from(row.get("decimal").is_some());
+        bounded |= list(row, "constraints").is_ok_and(|constraints| constraints.len() > 0);
+    })?;
+    let Some(terminal) = terminal else {
+        return Ok(None);
+    };
+    let base = match model.value_types.get(terminal) {
+        Some(Some(ValueBounds::Decimal(bounds))) => Some(*bounds),
+        Some(_) => return Ok(None),
+        None if matches!(
+            SelectedTypeRef::from_admitted_name(terminal),
+            Some(SelectedTypeRef::Native(NativeTypeRef::Decimal))
+        ) =>
+        {
+            None
+        }
+        None => return Ok(None),
+    };
+    match (base.is_some(), policies, bounded) {
+        // A plain name for a decimal value type, or for the native with no
+        // policy anywhere: the target's type, or none.
+        (true, 0, false) | (false, 0, _) => return Ok(None),
+        (true, 0, true) | (false, 1, _) => {}
+        _ => return Ok(Some(None)),
+    }
+    let mut bounds = base;
+    let mut failed = false;
+    alias_chain(model, rows, start, budget, |row| {
+        if bounds.is_none() {
+            bounds = decimal_policy(row);
+            failed |= bounds.is_none() && row.get("decimal").is_some();
+        }
+    })?;
+    // The policy row is found; every row narrows, the tighter bound winning.
+    let mut narrowed = bounds;
+    alias_chain(model, rows, start, budget, |row| {
+        narrowed = narrowed.and_then(|bounds| narrowed_decimal(bounds, row));
+    })?;
+    Ok(Some(if failed { None } else { narrowed }))
 }
 
 /// An FCD value type bound as `Int[lo, hi]`, Rational, or `Text[min, max; profile]`.
@@ -5295,6 +5477,7 @@ pub(super) fn read_semantic_ir(
     let mut declared: Declared<'_> = Declared {
         rows: budget.vec(declared_types.len() - alias_count, F)?,
     };
+    let mut alias_rows: AliasRows<'_> = budget.vec(alias_count, F)?;
     for (position, row) in declared_types.iter().enumerate() {
         // A node with no identity has none to share and is malformed on its
         // own; the empty identity orders before every other.
@@ -5343,6 +5526,9 @@ pub(super) fn read_semantic_ir(
                         return Err(refusal.into());
                     }
                 }
+            }
+            if matches!(naming, NativeNaming::Alias) {
+                alias_rows.push((node, row));
             }
             budget.charge(node_size(row))?;
             let target = text(row, "target")?;
@@ -5703,6 +5889,17 @@ pub(super) fn read_semantic_ir(
                     model.persistence_interfaces.insert(budget, key, F)?;
                 }
             }
+        }
+    }
+    // An alias that is a decimal subject of its own names its own member type
+    // (FR-322-AC-478); it is read once every value type it may end at is.
+    alias_rows.sort_unstable_by_key(|(name, _)| *name);
+    for (name, _) in &alias_rows {
+        if let Some(bounds) = alias_decimal(&model, &alias_rows, name, budget)? {
+            let key = budget.text(name, F)?;
+            model
+                .value_types
+                .insert(budget, key, bounds.map(ValueBounds::Decimal), F)?;
         }
     }
     let mut objects: Vec<(&str, FieldBearingTypeDecl)> = budget.vec(counts.objects, F)?;
@@ -6432,9 +6629,12 @@ impl References<'_> {
             .and_then(View::as_str)
             .map(|name| budget.text(name, "declarations"))
             .transpose()?;
+        let selected = self.model.selected_type_ref(type_ref, budget)?;
+        let (type_ref, decimal) = self.model.slot_decimal(value, type_ref, selected);
         Ok(TypedSlot {
             name,
-            type_ref: self.model.selected_type_ref(type_ref, budget)?,
+            type_ref,
+            decimal,
             multiplicity,
         })
     }
