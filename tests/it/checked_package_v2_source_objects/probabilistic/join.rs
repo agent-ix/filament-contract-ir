@@ -1442,7 +1442,8 @@ fn support_values_are_checked_against_the_entry_type_node() {
         decimal_storage("123456789.0123456789"),
         integer_storage("1234567890123456789")
     );
-    assert!(decimal_storage("123456789.0123456789") > decimal_storage("1.5"));
+    // A refused value of one digit against one of eighteen.
+    assert!(decimal_storage("123456789.0123456789") > decimal_storage("0.5"));
     // One storage unit short of the parse stops the join as incomplete at the
     // value.
     let package = with_support(vec![lit("decimal", &decimal_scalar, "123456789.0123456789")]);

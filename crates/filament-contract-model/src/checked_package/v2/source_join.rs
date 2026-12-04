@@ -10,7 +10,7 @@
 use filament_exact::Integer;
 
 use super::SelectedSourceEnumRow;
-use super::model_members::{IntegerBounds, RationalBounds};
+use super::model_members::{DecimalBounds, IntegerBounds, RationalBounds};
 use super::native_join_budget::{
     NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
 };
@@ -315,6 +315,17 @@ impl<'p> Join<'p, '_> {
                 rule: Bounded::Rationals(self.rational_bounds(at)?),
                 enumeration: None,
             }),
+            CheckedNodeKind::BoundedDomain(BoundedDomainForm::DecimalRange) => Some(Slot {
+                kind: LiteralKind::Decimal,
+                unit: None,
+                rule: Bounded::Decimals(DecimalBounds {
+                    coefficient_min: integer_of(bound(body, 0))?,
+                    coefficient_max: integer_of(bound(body, 1))?,
+                    scale_min: integer_of(bound(body, 2))?,
+                    scale_max: integer_of(bound(body, 3))?,
+                }),
+                enumeration: None,
+            }),
             CheckedNodeKind::BoundedDomain(BoundedDomainForm::TextBounds) => Some(Slot {
                 kind: LiteralKind::Text,
                 unit: None,
@@ -326,8 +337,7 @@ impl<'p> Join<'p, '_> {
                 enumeration: None,
             }),
             CheckedNodeKind::BoundedDomain(
-                BoundedDomainForm::DecimalRange
-                | BoundedDomainForm::FloatRounding
+                BoundedDomainForm::FloatRounding
                 | BoundedDomainForm::CollectionBounds
                 | BoundedDomainForm::ModelPopulation
                 | BoundedDomainForm::FiniteTracePopulation,

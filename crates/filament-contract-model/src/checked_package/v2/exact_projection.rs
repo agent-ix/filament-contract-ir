@@ -16,10 +16,10 @@ use super::{
     CheckedPackageV2, CheckedTerm, CompositeTypeForm, ModelForm, ScalarTypeForm, ValueForm,
 };
 use filament_exact::{
-    CardinalityBound, CarriedQuantityType, CollectionKind, CollectionType, DecimalType,
+    CardinalityBound, CarriedQuantityType, CollectionKind, CollectionType,
     EffectiveId, EnumShape, FieldDeclaration, FloatType, IeeeWidth, Integer, IntegerInterval,
     MapType, MemberId, MemberOwner, NodeKey, Presence, QuantityCarrier, RationalDomain,
-    RoundingMode, TextProfile, TextType, UnionMember, UnitId, ValueType, VariantId,
+    TextProfile, TextType, UnionMember, UnitId, ValueType, VariantId,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -3454,20 +3454,12 @@ pub(super) fn project_record_field_type(
         MemberType::JsonObject => (ValueType::JsonObject, 1),
         MemberType::DecimalRange(bounds) => {
             charge_native_storage(budget, requested, requested, "record_field_decimal", 80)?;
-            let mut unsupported = || {
+            let decimal = bounds.exact_type().ok_or_else(|| {
                 refuse!(
                     ExactTypeProjectionErrorCode::UnsupportedExactType,
                     Some(requested)
                 )
-            };
-            let decimal = DecimalType::new(
-                Integer::from(bounds.coefficient_min),
-                Integer::from(bounds.coefficient_max),
-                u64::try_from(bounds.scale_min).map_err(|_| unsupported())?,
-                u64::try_from(bounds.scale_max).map_err(|_| unsupported())?,
-                RoundingMode::Exact,
-            )
-            .map_err(|_| unsupported())?;
+            })?;
             return Ok(ValueType::Decimal(decimal));
         }
         MemberType::RationalRange(bounds) => {

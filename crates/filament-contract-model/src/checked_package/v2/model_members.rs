@@ -666,6 +666,22 @@ pub(super) struct DecimalBounds {
     pub(super) scale_max: i128,
 }
 
+impl DecimalBounds {
+    /// The exact `Decimal[lo, hi; s1, s2; exact]` these bounds declare, or
+    /// `None` when a scale is negative or past what an exact decimal holds, or
+    /// a lower bound exceeds its upper.
+    pub(super) fn exact_type(&self) -> Option<filament_exact::DecimalType> {
+        filament_exact::DecimalType::new(
+            filament_exact::Integer::from(self.coefficient_min),
+            filament_exact::Integer::from(self.coefficient_max),
+            u64::try_from(self.scale_min).ok()?,
+            u64::try_from(self.scale_max).ok()?,
+            filament_exact::RoundingMode::Exact,
+        )
+        .ok()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum ValueBounds {
     Integer(IntegerBounds),
