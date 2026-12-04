@@ -12,8 +12,9 @@ use crate::support::checked_package::{
     canonical, rebuild_source_map, refresh_identity, shift_graph_positions,
 };
 use filament_contract_model::{
-    CheckedDelayFamily, CheckedNodeId, CheckedPackageReadLimits, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult,
+    CheckedDelayFamily, CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits,
+    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
+    CheckedPackageV2ReadResult,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -267,21 +268,128 @@ fn padded(wire: &Value, count: usize) -> Value {
     wire
 }
 
+/// A package read under work limits, to find which charge a limit refuses.
+struct StopProbe {
+    bytes: Vec<u8>,
+    evidence: CheckedPackageEvidence,
+    /// The least work limit that admits the package: every stop is below it.
+    top: u64,
+    /// The pointer of the last node, the delay the join reads.
+    holder_at: String,
+}
+
+/// Where the join's charges at the delay node's own pointer sit among the work
+/// limits: `start..quantity` is the run of limits that stop at the node's
+/// pointer, and the first delay quantity's own charge follows at `quantity`.
+struct JoinRun {
+    start: u64,
+    quantity: u64,
+}
+
+impl StopProbe {
+    fn new(proposal: &std::path::Path, wire: &Value) -> Self {
+        let evidence = evidence_for_published(
+            wire,
+            "checked package",
+            &proposal.join(DOMAIN_DOCUMENT),
+            true,
+            None,
+            &proposal.join("fixtures"),
+        )
+        .expect("evidence");
+        let last = wire["semantic_graph"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .len()
+            - 1;
+        Self {
+            bytes: canonical(wire),
+            evidence,
+            top: least_work(proposal, wire),
+            holder_at: format!("/semantic_graph/nodes/{last}"),
+        }
+    }
+
+    /// The pointer where the read stops as incomplete under the work limit
+    /// `work`, which is the pointer of the `work + 1`th charge of the read.
+    fn stop(&self, work: u64) -> Option<String> {
+        let mut limits = CheckedPackageReadLimits::bounded();
+        limits.work = work;
+        match CheckedPackageV2::read(&self.bytes, limits, &self.evidence) {
+            CheckedPackageV2ReadResult::Incomplete(stop) => {
+                stop.path.map(|path| path.as_str().to_owned())
+            }
+            _ => None,
+        }
+    }
+
+    /// The pointer of delay quantity `row` (FR-369-AC-22).
+    fn quantity_at(&self, row: usize) -> String {
+        format!(
+            "{}/body/members/3/value/members/{row}/members/0/value",
+            self.holder_at
+        )
+    }
+
+    /// Finds the join's run at the delay's pointer that ends at the first
+    /// quantity's charge. The stop pointer is not monotone in the work limit:
+    /// it follows the read's stages, and other stages also charge at this
+    /// pointer. The join starts at about a third of the read, so the limits are
+    /// sampled in strides of `STRIDE`, the join's run (the nodes its scan
+    /// passes, far longer than a stride) is entered by a sample, and that run
+    /// is walked at every limit to its two ends. A run that ends elsewhere than
+    /// at the quantity is another stage's, and the sampling goes on after it.
+    /// The search ends at the least admitting limit; a join that charges no
+    /// scan, or no quantity, ends it with a panic.
+    fn join_run(&self) -> JoinRun {
+        const STRIDE: u64 = 16;
+        let quantity_at = self.quantity_at(0);
+        let mut work = 0;
+        while work < self.top {
+            if self.stop(work).as_deref() != Some(self.holder_at.as_str()) {
+                work += STRIDE;
+                continue;
+            }
+            let mut end = work + 1;
+            while self.stop(end).as_deref() == Some(self.holder_at.as_str()) {
+                end += 1;
+            }
+            if self.stop(end).as_deref() == Some(quantity_at.as_str()) {
+                let mut start = work;
+                while start > 0 && self.stop(start - 1).as_deref() == Some(self.holder_at.as_str())
+                {
+                    start -= 1;
+                }
+                return JoinRun {
+                    start,
+                    quantity: end,
+                };
+            }
+            work = end;
+        }
+        panic!("no budget stops at the first delay quantity {quantity_at}");
+    }
+}
+
 /// FR-369-AC-17: the join charges one work unit for each node it scans for a
-/// delay's `dense` root, so a longer scan costs more work. The cost of the
-/// delay is the work the package needs with it less the work it needs without,
-/// and it grows by at least the nodes the scan passes.
+/// delay's `dense` root, so a longer scan costs more work. The units charged
+/// at the delay's own pointer before its first quantity are the join's entry
+/// visit of the node plus one for each node the scan passes, so with a longer
+/// scan they grow by at least the nodes it passes. Only `long >= short + pad`
+/// proves the charge for each scanned node; `short > 0` checks that the run
+/// was found. The later stages (source map, use locations) charge more work
+/// than the join and shift with the source rows, so the scan is read at its
+/// own locus rather than as a difference of totals.
 #[trace("TC-476", "FR-369-AC-17")]
 #[test]
 fn the_join_charges_the_dense_root_scan() {
     let Some(proposal) = proposal() else { return };
-    let without = with_delays(&proposal, &[]);
     let with = with_delays(&proposal, &[("a", "discrete", discrete())]);
     let cost = |count: usize| {
-        let (with, without) = if count == 0 {
-            (with.clone(), without.clone())
+        let with = if count == 0 {
+            with.clone()
         } else {
-            (padded(&with, count), padded(&without, count))
+            padded(&with, count)
         };
         assert!(
             matches!(
@@ -291,10 +399,15 @@ fn the_join_charges_the_dense_root_scan() {
             "the padded package admits: {:?}",
             read(&proposal, &with)
         );
-        least_work(&proposal, &with) - least_work(&proposal, &without)
+        let run = StopProbe::new(&proposal, &with).join_run();
+        run.quantity - run.start
     };
     let pad = 40;
     let (short, long) = (cost(0), cost(pad));
+    assert!(
+        short > 0,
+        "the join charges at the delay's pointer: {short}"
+    );
     assert!(
         long >= short + u64::try_from(pad).expect("pad"),
         "the scan is charged: {short} then {long}"
@@ -388,38 +501,16 @@ fn the_join_charges_each_delay_quantity() {
         read(&proposal, &wire),
         CheckedPackageV2ReadResult::Admitted(_)
     ));
-    let evidence = evidence_for_published(
-        &wire,
-        "checked package",
-        &proposal.join(DOMAIN_DOCUMENT),
-        true,
-        None,
-        &proposal.join("fixtures"),
-    )
-    .expect("evidence");
-    let bytes = canonical(&wire);
-    let top = least_work(&proposal, &wire);
-    let stopped: Vec<String> = (top - 40..top)
-        .filter_map(|work| {
-            let mut limits = CheckedPackageReadLimits::bounded();
-            limits.work = work;
-            match CheckedPackageV2::read(&bytes, limits, &evidence) {
-                CheckedPackageV2ReadResult::Incomplete(stop) => {
-                    stop.path.map(|path| path.as_str().to_owned())
-                }
-                _ => None,
-            }
-        })
+    let probe = StopProbe::new(&proposal, &wire);
+    // The join's charges are found by their run at the delay's pointer. The
+    // quantities follow the scan, one visit for each row, so the limits from
+    // the run's start to a few rows past its first quantity are all inspected.
+    let run = probe.join_run();
+    let stopped: Vec<String> = (run.start..(run.quantity + 16).min(probe.top))
+        .filter_map(|work| probe.stop(work))
         .collect();
-    let node = wire["semantic_graph"]["nodes"]
-        .as_array()
-        .expect("nodes")
-        .len()
-        - 1;
     for row in 0..3 {
-        let pointer = format!(
-            "/semantic_graph/nodes/{node}/body/members/3/value/members/{row}/members/0/value"
-        );
+        let pointer = probe.quantity_at(row);
         assert!(
             stopped.contains(&pointer),
             "no budget stops at {pointer}: {stopped:?}"
