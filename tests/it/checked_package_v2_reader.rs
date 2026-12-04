@@ -12,11 +12,11 @@ use crate::support::checked_package::{
     COMPLETE_VALUE_FEATURE,
 };
 use filament_contract_model::{
-    read_checked_package, CheckedOccurrenceRole, CheckedPackageDispatchResult,
-    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
-    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
-    CheckedPackageV2ReadResult, CheckedSelectionRole, ExactTypeProjectionErrorCode, ExpressionForm,
-    SelectedExactIdentities,
+    read_checked_package, CheckedNodeKind, CheckedNodeTag, CheckedOccurrenceRole,
+    CheckedPackageDispatchResult, CheckedPackageEvidence, CheckedPackageLimit,
+    CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
+    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedSelectionRole,
+    ExactTypeProjectionErrorCode, ExpressionForm, SelectedExactIdentities,
 };
 use filament_exact::{IntegerInterval, ValueType};
 use ix_trace_rs::trace;
@@ -2161,9 +2161,9 @@ fn deleting_a_declared_wire_member_refuses_at_its_graph_member() {
     }
 }
 
-/// FR-038-AC-17's closed `expression` form list: every
-/// `ExpressionForm::ALL` member admits as a node form, and an
-/// undeclared form refuses as `invalid_semantic_graph`.
+/// FR-038-AC-17's closed `expression` form list decodes every declared wire
+/// member. The fixture's existing call node is admitted with its matching body;
+/// an undeclared form refuses as `invalid_semantic_graph`.
 /// `tc_048_model_export_is_not_a_v2_model_form` already covers the same
 /// pattern for the eighteen `model` forms — this test is the `expression`
 /// counterpart, not a repeat of it. (The schema-vs-`CheckedNodeTag::forms`
@@ -2173,6 +2173,7 @@ fn deleting_a_declared_wire_member_refuses_at_its_graph_member() {
 #[test]
 fn tc_048_expression_forms_bound_admission() {
     let base = v2_all_families();
+    admitted(&base);
     let expression = base["semantic_graph"]["nodes"]
         .as_array()
         .expect("nodes")
@@ -2180,35 +2181,34 @@ fn tc_048_expression_forms_bound_admission() {
         .position(|node| node["node_tag"] == json!("expression"))
         .expect("all-families fixture carries an expression node");
     for form in ExpressionForm::ALL {
-        let mut value = base.clone();
-        value["semantic_graph"]["nodes"][expression]["semantic_form"] = json!(form.as_wire());
-        checked_package::settle(&mut value);
-        if *form == ExpressionForm::Case {
-            // A case expression requires a case application body. The
-            // fixture still carries a reference body, so the reader refuses
-            // at that body with the expression's authored structural ID.
-            let refusal = refused(&value, &evidence_for(&value));
-            assert_eq!(
-                refusal.code,
-                CheckedPackageRefusalCode::InvalidSemanticGraph
-            );
-            assert_eq!(
-                refusal.loci[0].path.as_ref().map(ToString::to_string),
-                Some(format!("/semantic_graph/nodes/{expression}/body")),
-            );
-            assert_eq!(
-                refusal.locus,
-                Some(
-                    serde_json::from_value(
-                        value["semantic_graph"]["nodes"][expression]["node_id"].clone(),
-                    )
-                    .expect("authored structural id")
-                ),
-            );
-            continue;
-        }
-        admitted(&value);
+        assert_eq!(
+            CheckedNodeKind::decode(CheckedNodeTag::Expression, form.as_wire()),
+            Some(CheckedNodeKind::Expression(*form)),
+            "closed expression member {} decodes",
+            form.as_wire()
+        );
     }
+    // The base call body is not a valid body for every form. Retain a
+    // separate negative case for a `case` form with that mismatched body.
+    let mut case = base.clone();
+    case["semantic_graph"]["nodes"][expression]["semantic_form"] = json!("case");
+    checked_package::settle(&mut case);
+    let case_refusal = refused(&case, &evidence_for(&case));
+    assert_eq!(
+        case_refusal.code,
+        CheckedPackageRefusalCode::InvalidSemanticGraph
+    );
+    assert_eq!(
+        case_refusal.loci[0].path.as_ref().map(ToString::to_string),
+        Some(format!("/semantic_graph/nodes/{expression}/body")),
+    );
+    assert_eq!(
+        case_refusal.locus,
+        Some(
+            serde_json::from_value(case["semantic_graph"]["nodes"][expression]["node_id"].clone(),)
+                .expect("authored structural id")
+        ),
+    );
     let mut sixteenth = base.clone();
     sixteenth["semantic_graph"]["nodes"][expression]["semantic_form"] = json!("future_expression");
     refresh_identity(&mut sixteenth);

@@ -1265,7 +1265,8 @@ macro_rules! is_fixed_shape {
 /// ACs: FR-038-AC-80
 #[trace("TC-048", "FR-038-AC-80")]
 #[test]
-fn tc_048_quire_canonical_is_a_tagged_git_dependency_with_its_source_allowed() {
+fn tc_048_quire_canonical_is_pinned_to_the_cohort_git_revision_with_its_source_allowed() {
+    const QUIRE_CANONICAL_REV: &str = "cfa18d4abcd14bf944d7c99e8eec8be5ccf0c860";
     for manifest in ["Cargo.toml", "crates/filament-contract-model/Cargo.toml"] {
         let text = repository_file(manifest);
         let line = text
@@ -1276,8 +1277,11 @@ fn tc_048_quire_canonical_is_a_tagged_git_dependency_with_its_source_allowed() {
             line.contains("git = \"https://github.com/agent-ix/quire-canonical\""),
             "{manifest}: {line}"
         );
-        assert!(line.contains("tag = \""), "{manifest}: {line}");
-        for other in ["branch =", "rev =", "path ="] {
+        assert!(
+            line.contains(&format!("rev = \"{QUIRE_CANONICAL_REV}\"")),
+            "{manifest}: {line}"
+        );
+        for other in ["branch =", "tag =", "path ="] {
             assert!(!line.contains(other), "{manifest}: {line}");
         }
     }
@@ -1297,8 +1301,10 @@ fn tc_048_quire_canonical_is_a_tagged_git_dependency_with_its_source_allowed() {
         "one lock entry"
     );
     assert!(
-        lock.contains("source = \"git+https://github.com/agent-ix/quire-canonical?tag="),
-        "the lock entry resolves from the tag source"
+        lock.contains(&format!(
+            "source = \"git+https://github.com/agent-ix/quire-canonical?rev={QUIRE_CANONICAL_REV}#{QUIRE_CANONICAL_REV}\""
+        )),
+        "the lock entry resolves from the exact cohort revision"
     );
 }
 
