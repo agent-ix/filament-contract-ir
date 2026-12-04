@@ -13,8 +13,8 @@ use unicode_normalization::{is_nfc, is_nfd, is_nfkc, is_nfkd};
 
 use super::model_fields::RetainedModels;
 use super::model_members::{
-    DeclarationForm, DomainModel, FieldBearingTypeDecl, MemberType, NativeTypeRef, OperationDecl,
-    SelectedTypeRef, TypedSlot, member_name,
+    DeclarationForm, DecimalBounds, DomainModel, FieldBearingTypeDecl, MemberType, NativeTypeRef,
+    OperationDecl, SelectedTypeRef, TypedSlot, member_name,
 };
 use super::native_join_budget::PackageReadStage;
 use super::operation_effects::own_operation;
@@ -344,6 +344,7 @@ fn member_literal_kind(kind: &MemberType) -> Option<LiteralKind> {
         MemberType::Uuid => LiteralKind::Uuid,
         MemberType::Timestamp => LiteralKind::Timestamp,
         MemberType::RationalRange(_) => LiteralKind::Rational,
+        MemberType::DecimalRange(_) => LiteralKind::Decimal,
         MemberType::CarriedRational(..) | MemberType::Quantity(_) => LiteralKind::Quantity,
         MemberType::TextBounds(_) => LiteralKind::Text,
         MemberType::Variant(_) => LiteralKind::Enum,
@@ -397,6 +398,7 @@ pub(super) enum Bounded<'a> {
     Boolean,
     Integers(super::model_members::IntegerBounds),
     Rationals(super::model_members::RationalBounds),
+    Decimals(DecimalBounds),
     Text {
         lower: u64,
         upper: u64,
@@ -414,7 +416,7 @@ impl<'a> Bounded<'a> {
             MemberType::RationalRange(bounds) | MemberType::CarriedRational(bounds, _) => {
                 Self::Rationals(*bounds)
             }
-            MemberType::DecimalRange(_) => Self::Free,
+            MemberType::DecimalRange(bounds) => Self::Decimals(*bounds),
             MemberType::TextBounds(bounds) => Self::Text {
                 lower: bounds.lower,
                 upper: bounds.upper,
@@ -457,6 +459,120 @@ pub(super) trait ExactParse {
         &mut self,
         text: &str,
     ) -> Result<Option<(filament_exact::Integer, filament_exact::Integer)>, Self::Error>;
+
+    /// Admits `bytes` of digits copied for a parse, ahead of the copy: the
+    /// strict read reserves them from its read storage, the join pays them as
+    /// logical storage, one unit for the copy and one for each byte.
+    fn charge_copy(&mut self, bytes: usize) -> Result<(), Self::Error>;
+
+    /// `text` as a canonical decimal: its normalised coefficient and scale,
+    /// `None` when it is not the one canonical spelling. The coefficient's
+    /// digits are copied once, charged by [`Self::charge_copy`] ahead of the
+    /// copy, and parsed by [`Self::exact_integer`], so the parse is charged as
+    /// the parse of an integer.
+    #[implements("FR-369-AC-29")]
+    fn canonical_decimal(
+        &mut self,
+        text: &str,
+    ) -> Result<Option<(filament_exact::Integer, u32)>, Self::Error> {
+        let Some(spelling) = DecimalSpelling::of(text) else {
+            return Ok(None);
+        };
+        self.charge_copy(spelling.coefficient_len())?;
+        let coefficient = spelling.coefficient();
+        Ok(self
+            .exact_integer(&coefficient)?
+            .map(|coefficient| (coefficient, spelling.scale)))
+    }
+}
+
+/// The parts of a canonical decimal spelling, `-?(0|[1-9][0-9]*)(\.[0-9]+)?`
+/// without negative zero, in normal form: the trailing zeros of its fraction
+/// are dropped, and a zero whole part gives its leading fraction zeros up, so
+/// `whole` and `digits` spell the coefficient and `scale` is its normalised
+/// scale.
+struct DecimalSpelling<'t> {
+    negative: bool,
+    whole: &'t str,
+    digits: &'t str,
+    scale: u32,
+}
+
+impl<'t> DecimalSpelling<'t> {
+    /// The parts of `text`, `None` when it is another spelling.
+    #[ix_trace_rs::string_edge]
+    #[implements("FR-369-AC-29")]
+    fn of(text: &'t str) -> Option<Self> {
+        let (negative, unsigned) = match text.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
+        let (whole, fraction) = match unsigned.split_once('.') {
+            Some((whole, fraction)) if !fraction.is_empty() => (whole, fraction),
+            Some(_) => return None,
+            None => (unsigned, ""),
+        };
+        let canonical_whole = match whole.as_bytes() {
+            [b'0'] => true,
+            [b'1'..=b'9', rest @ ..] => rest.iter().all(u8::is_ascii_digit),
+            _ => false,
+        };
+        if !canonical_whole || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let fraction = fraction.trim_end_matches('0');
+        let scale = u32::try_from(fraction.len()).ok()?;
+        // The leading zeros of `0.05` are no part of its coefficient `5`.
+        let (whole, digits) = if whole == "0" {
+            ("", fraction.trim_start_matches('0'))
+        } else {
+            (whole, fraction)
+        };
+        // Zero is spelt `0` and carries no sign.
+        if whole.is_empty() && digits.is_empty() && negative {
+            return None;
+        }
+        Some(Self {
+            negative,
+            whole,
+            digits,
+            scale,
+        })
+    }
+
+    /// The bytes of [`Self::coefficient`].
+    fn coefficient_len(&self) -> usize {
+        let digits = self.whole.len() + self.digits.len();
+        usize::from(self.negative) + digits.max(1)
+    }
+
+    /// The coefficient as the canonical spelling of an integer.
+    fn coefficient(&self) -> String {
+        let mut coefficient = String::with_capacity(self.coefficient_len());
+        if self.negative {
+            coefficient.push('-');
+        }
+        coefficient.push_str(self.whole);
+        coefficient.push_str(self.digits);
+        if self.whole.is_empty() && self.digits.is_empty() {
+            coefficient.push('0');
+        }
+        coefficient
+    }
+}
+
+/// Whether the normalised decimal `coefficient` x 10^-`scale` is a member of
+/// `kind` by value (QSpec-FR-140, the rule of `DecimalType::contains`): its
+/// scale raised to the type's minimum is at most the type's maximum and the
+/// coefficient at that scale is within the bounds. Decided on the normalised
+/// pair the parse produced, so no second copy of the number is made.
+#[implements("FR-369-AC-29")]
+fn decimal_is_member(kind: &filament_exact::DecimalType, coefficient: &filament_exact::Integer, scale: u32) -> bool {
+    let effective = scale.max(kind.min_scale());
+    let shift = u64::from(effective - scale);
+    effective <= kind.max_scale()
+        && filament_exact::compare_shifted(coefficient, shift, kind.lower()).is_ge()
+        && filament_exact::compare_shifted(coefficient, shift, kind.upper()).is_le()
 }
 
 impl ExactParse for WorkMeter<'_> {
@@ -475,15 +591,21 @@ impl ExactParse for WorkMeter<'_> {
     ) -> Result<Option<(filament_exact::Integer, filament_exact::Integer)>, ValidationFailure> {
         WorkMeter::canonical_rational(self, text)
     }
+
+    fn charge_copy(&mut self, bytes: usize) -> Result<(), ValidationFailure> {
+        self.reserve(bytes)
+    }
 }
 
 /// Why `value` is no member of the type `rule` bounds, or `None` when it is
 /// one: a spelling that is not the one canonical spelling of an integer or
-/// rational (FSpec FR-322), a number outside `Int[lo, hi]` or the bounds of
+/// rational (FSpec FR-322), a number outside `Int[lo, hi]`, a decimal that is not in the type by value
+/// (`Decimal[lo, hi; s1, s2; exact]`), or the bounds of
 /// `Rational[n1, n2; d1, d2]` (also for a quantity over one), a text that is
 /// not in its profile's normal form or whose length is outside
 /// `Text[min, max; profile]`, or a Boolean whose value is no JSON boolean.
 /// Every exact number is parsed through `meter`.
+#[implements("FR-369-AC-29")]
 pub(super) fn bounded_not_member<M: ExactParse>(
     meter: &mut M,
     rule: Bounded<'_>,
@@ -517,6 +639,13 @@ pub(super) fn bounded_not_member<M: ExactParse>(
         } => text_length(spelled, profile)
             .and_then(|length| u64::try_from(length).ok())
             .is_none_or(|length| length < lower || length > upper),
+        Bounded::Decimals(bounds) => match meter.canonical_decimal(spelled)? {
+            // A bound no exact decimal type holds has no member.
+            Some((coefficient, scale)) => !bounds
+                .exact_type()
+                .is_some_and(|kind| decimal_is_member(&kind, &coefficient, scale)),
+            None => true,
+        },
         Bounded::Boolean | Bounded::Free => false,
     };
     Ok(outside.then_some(NotMember::Literal))

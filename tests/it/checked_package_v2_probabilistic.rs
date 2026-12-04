@@ -254,6 +254,7 @@ fn literal(kind: &str, value: Value) -> Value {
     let type_id = match kind {
         "text" => id(&["fixture/a1a1"]),
         "rational" => id(&["builtin/rational"]),
+        "decimal" => id(&["builtin/decimal"]),
         _ => integer(),
     };
     json!({"term": "literal", "type": type_id, "value_kind": kind, "value": value})
@@ -2002,6 +2003,265 @@ fn the_public_reader_admits_any_integer_support_value_of_a_plain_integer() {
             vec![literal("integer", json!(value))],
         ));
     }
+}
+
+fn decimals(values: &[&str]) -> Vec<Value> {
+    values
+        .iter()
+        .map(|value| literal("decimal", json!(value)))
+        .collect()
+}
+
+/// [`document`] with the parameter `p: Price` on `withdraw`, where `Price` is
+/// `Decimal[100, 1250; 2, 2; exact]`: precision 5 and scale 2, from 1.00 to
+/// 12.50.
+fn decimal_document() -> Value {
+    let mut document = document();
+    let one = json!({"lower": 1, "upper": 1, "ordered": false, "unique": true});
+    document["types"][0]["operations"][1]["params"]
+        .as_array_mut()
+        .expect("params")
+        .push(json!({"name": "p", "typeRef": "ix://test/families/Price", "multiplicity": one}));
+    let price = "ix://test/families/Price";
+    document["types"]
+        .as_array_mut()
+        .expect("types")
+        .push(json!({
+            "identity": price, "displayName": "Price",
+            "kind": {"module": PACKAGE, "name": "millis"},
+            "roles": [], "extensions": [], "unknownPolicy": "reject", "scalar": "decimal",
+            "decimal": {"precision": 5, "scale": 2},
+            "constraints": [
+                {"keyword": "min", "operands": {"value": "1.00"}},
+                {"keyword": "max", "operands": {"value": "12.50"}},
+            ],
+        }));
+    document
+}
+
+/// The package with a `random_parameter` of `p` whose support is `values`,
+/// and the `builtin/decimal` scalar node the decimal literals are typed at.
+fn decimal_package(values: Vec<Value>) -> Value {
+    let node = probabilistic("only", "random_parameter", parameter_on("withdraw", "p", values));
+    let scalar = plain_node(
+        &["builtin/decimal"],
+        "scalar_type",
+        "decimal",
+        id(&["builtin/decimal"]),
+        aggregate(vec![]),
+    );
+    assemble(vec![(scalar, "generated"), (node, "declaration")])
+}
+
+fn read_decimal(value: &Value) -> CheckedPackageV2ReadResult {
+    CheckedPackageV2::read(
+        &canonical(value),
+        CheckedPackageReadLimits::bounded(),
+        &evidence_with_document(value, PACKAGE, &decimal_document()),
+    )
+}
+
+/// Reads the decimal support `values` of `p` and expects admission, or
+/// `invalid-value` at the literal of `refused_row`.
+fn decimal_case(values: &[&str], refused_row: Option<usize>) {
+    let value = decimal_package(decimals(values));
+    match (read_decimal(&value), refused_row) {
+        (CheckedPackageV2ReadResult::Admitted(_), None) => {}
+        (CheckedPackageV2ReadResult::Refused(refusal), Some(row)) => {
+            assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+            assert_eq!(refusal.cause, Some(CheckedPackageRefusalCause::InvalidValue));
+            assert_eq!(
+                refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+                Some(location(&value, &value_at(row)).as_str()),
+                "{values:?}: {refusal:?}"
+            );
+        }
+        (other, expected) => panic!("{values:?}: expected {expected:?}, read {other:?}"),
+    }
+}
+
+/// FR-369-AC-29: a decimal support value of `Decimal[100, 1250; 2, 2; exact]`
+/// (1.00 to 12.50) is admitted when it is in the type by value, whatever its
+/// written scale, and refused at the literal when it is outside the bounds, has
+/// more significant fraction digits than the scale, or is not spelled
+/// `-?(0|[1-9][0-9]*)(\.[0-9]+)?`.
+#[trace("TC-476", "FR-369-AC-29")]
+#[test]
+fn the_public_reader_checks_a_decimal_support_value_by_value() {
+    // The bounds, scale-normalised equal values and a written scale beyond the
+    // type's with only trailing zeros.
+    for member in [
+        "1", "1.0", "1.00", "1.000", "1.5", "1.50", "2.25", "7", "12", "12.5", "12.50", "12.500",
+        "12.5000000000000000000000000000000000000",
+    ] {
+        decimal_case(&[member], None);
+    }
+    // One step outside either bound, a scale the type cannot hold, a negative
+    // value and zero.
+    for outside in [
+        "0.99", "0.9", "0", "0.00", "-1", "-1.00", "12.51", "12.6", "13", "100", "1.001", "2.255",
+        "12.501",
+    ] {
+        decimal_case(&[outside], Some(0));
+    }
+    // Not the one spelling of a decimal.
+    for misspelt in [
+        "+1", "01", "1.", ".5", "1e2", "1.5e0", " 1", "1 ", "-0", "-0.0", "1,5", "", "-", "1..5",
+        "0x1",
+    ] {
+        decimal_case(&[misspelt], Some(0));
+    }
+    // The second of two values is the one refused.
+    decimal_case(&["1.5", "13"], Some(1));
+}
+
+/// What the strict read of `value` charged while it read the graph, in order:
+/// every read-storage request of a graph node, and the work of the
+/// probabilistic node `node`.
+fn graph_charges(value: &Value, node: usize) -> Vec<filament_contract_model::NativeBudgetEvent> {
+    use filament_contract_model::{
+        with_native_budget_observer, NativeBudgetEvent, NativeBudgetResource, NativeJoinBudget,
+        NativeJoinLocusSource, PackageReadStage,
+    };
+    thread_local! {
+        static NODE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static SEEN: std::cell::RefCell<Vec<NativeBudgetEvent>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    fn record(event: NativeBudgetEvent) {
+        let kept = match (event.resource, event.locus.map(|at| at.source)) {
+            (
+                NativeBudgetResource::ReadStorage,
+                Some(NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, _)),
+            ) => true,
+            (
+                NativeBudgetResource::Work,
+                Some(NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, at)),
+            ) => at == NODE.with(std::cell::Cell::get),
+            _ => false,
+        };
+        if kept && event.admitted && event.amount > 0 {
+            SEEN.with_borrow_mut(|seen| {
+                assert!(
+                    seen.len() < seen.capacity(),
+                    "observer never allocates inside the reader"
+                );
+                seen.push(event);
+            });
+        }
+    }
+    NODE.with(|target| target.set(node));
+    SEEN.with_borrow_mut(|seen| *seen = Vec::with_capacity(1 << 16));
+    let bytes = canonical(value);
+    let evidence = evidence_with_document(value, PACKAGE, &decimal_document());
+    let mut budget = NativeJoinBudget::unlimited();
+    with_native_budget_observer(record, || {
+        CheckedPackageV2::read_with_budget(
+            &bytes,
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+            &mut budget,
+        )
+    });
+    SEEN.with_borrow_mut(std::mem::take)
+}
+
+/// The read-storage requests among `events`, in order.
+fn read_storage_amounts(events: &[filament_contract_model::NativeBudgetEvent]) -> Vec<u128> {
+    use filament_contract_model::NativeBudgetResource;
+    events
+        .iter()
+        .filter(|event| event.resource == NativeBudgetResource::ReadStorage)
+        .map(|event| event.amount)
+        .collect()
+}
+
+/// Two decimals of one text length, `1.5` followed by zeros and then by a
+/// trailing `0` or `1`: the coefficients are `15` and a twenty-four digit one.
+const SHORT_COEFFICIENT: &str = "1.50000000000000000000000";
+const LONG_COEFFICIENT: &str = "1.50000000000000000000001";
+
+/// FR-369-AC-29: the strict read reserves the copy of a decimal's coefficient
+/// digits from its read storage ahead of the parse, by the coefficient's
+/// length and not the text's: of two decimals of one text length the one with
+/// the coefficient of twenty-four digits makes a request of twenty-four bytes
+/// where the other makes one of two, and `1.5` and `1.50` make the same
+/// requests.
+#[trace("TC-476", "FR-369-AC-29")]
+#[test]
+fn the_public_reader_reserves_the_copy_of_a_decimal_coefficient() {
+    let amounts = |text: &str| {
+        let value = decimal_package(decimals(&[text]));
+        read_storage_amounts(&graph_charges(&value, node_index(&value)))
+    };
+    let count = |amounts: &[u128], length: u128| amounts.iter().filter(|a| **a == length).count();
+    assert_eq!(SHORT_COEFFICIENT.len(), LONG_COEFFICIENT.len());
+    let (short, long) = (amounts(SHORT_COEFFICIENT), amounts(LONG_COEFFICIENT));
+    assert_eq!(count(&long, 24), count(&short, 24) + 1);
+    assert_eq!(count(&short, 2), count(&long, 2) + 1);
+    // Trailing zeros are no part of the coefficient.
+    assert_eq!(amounts("1.5"), amounts("1.50"));
+}
+
+/// FR-369-AC-29: a read-storage allowance one byte short of the coefficient's
+/// copy stops the read at that request and locus; a work allowance one unit
+/// short of the value's visit stops it at the value.
+#[trace("TC-476", "FR-369-AC-29")]
+#[test]
+fn the_public_reader_stops_at_a_decimal_support_values_copy_and_visit() {
+    use filament_contract_model::{
+        CheckedPackageV2BudgetedReadResult, NativeBudgetResource, NativeJoinBudget,
+    };
+    let value = decimal_package(decimals(&[SHORT_COEFFICIENT]));
+    let other = decimal_package(decimals(&[LONG_COEFFICIENT]));
+    let node = node_index(&value);
+    let bytes = canonical(&value);
+    let evidence = evidence_with_document(&value, PACKAGE, &decimal_document());
+    let events = graph_charges(&value, node);
+    // The first request the two decimals make differently is the copy.
+    let rival = graph_charges(&other, node);
+    let copy = events
+        .iter()
+        .zip(&rival)
+        .find(|(ours, theirs)| ours.amount != theirs.amount)
+        .map(|(ours, _)| ours)
+        .expect("the coefficient copy");
+    assert_eq!(copy.resource, NativeBudgetResource::ReadStorage);
+    assert_eq!(copy.amount, 2);
+    let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(copy.consumed_before + 1);
+    let result = CheckedPackageV2::read_with_budget(
+        &bytes,
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+        &mut short,
+    );
+    assert!(
+        matches!(
+            result,
+            CheckedPackageV2BudgetedReadResult::BudgetIncomplete(_)
+                | CheckedPackageV2BudgetedReadResult::Exhausted(_)
+        ),
+        "{result:?}"
+    );
+    assert_eq!(short.first_unpaid_read_storage(), Some(2));
+    assert_eq!(short.first_unpaid_locus(), copy.locus);
+    // Each work request the node makes, one unit short, stops the read as
+    // incomplete; the stop at the decimal's pointer is among them.
+    let pointer = format!("/semantic_graph/nodes/{node}/{}", value_at(0));
+    let mut stops = Vec::new();
+    for event in events
+        .iter()
+        .filter(|event| event.resource == NativeBudgetResource::Work)
+    {
+        let mut limits = CheckedPackageReadLimits::bounded();
+        limits.work = event.consumed_before;
+        if let CheckedPackageV2ReadResult::Incomplete(stop) =
+            CheckedPackageV2::read(&bytes, limits, &evidence)
+        {
+            stops.extend(stop.path.map(|path| path.as_str().to_owned()));
+        }
+    }
+    assert!(stops.contains(&pointer), "no stop at {pointer}: {stops:?}");
 }
 
 /// A reward whose function has the root node `root` of type `root_type` as

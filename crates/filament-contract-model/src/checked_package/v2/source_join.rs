@@ -8,9 +8,10 @@
 //! Implements: FR-369 "Behavior" (identity-row join), FR-358.
 
 use filament_exact::Integer;
+use ix_trace_rs::implements;
 
 use super::SelectedSourceEnumRow;
-use super::model_members::{IntegerBounds, RationalBounds};
+use super::model_members::{DecimalBounds, IntegerBounds, RationalBounds};
 use super::native_join_budget::{
     NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
 };
@@ -87,7 +88,10 @@ struct Parser<'a> {
 
 impl Parser<'_> {
     fn pay(&mut self, digits: usize) -> Result<(), ()> {
-        let units = 1 + digits.div_ceil(DIGITS_PER_LIMB) as u128;
+        self.charge(1 + digits.div_ceil(DIGITS_PER_LIMB) as u128)
+    }
+
+    fn charge(&mut self, units: u128) -> Result<(), ()> {
         let locus = NativeJoinLocus {
             source: NativeJoinLocusSource::GraphNode(self.position),
             form: FORM,
@@ -124,6 +128,10 @@ impl ExactParse for Parser<'_> {
         // The divisor is a number of the size of the larger operand.
         self.pay(text.len())?;
         Ok((numerator.gcd(&denominator) == Integer::one()).then_some((numerator, denominator)))
+    }
+
+    fn charge_copy(&mut self, bytes: usize) -> Result<(), ()> {
+        self.charge(1 + bytes as u128)
     }
 }
 
@@ -241,6 +249,7 @@ impl<'p> Join<'p, '_> {
     }
 
     /// The literal kind and membership rule of a data entry.
+    #[implements("FR-369-AC-29")]
     fn slot(&self, entry: &'p SelectedSourceObjectMember) -> Option<Slot<'p>> {
         let package = self.package;
         let at = package.position_of(entry.type_node.as_ref()?)?;
@@ -315,6 +324,17 @@ impl<'p> Join<'p, '_> {
                 rule: Bounded::Rationals(self.rational_bounds(at)?),
                 enumeration: None,
             }),
+            CheckedNodeKind::BoundedDomain(BoundedDomainForm::DecimalRange) => Some(Slot {
+                kind: LiteralKind::Decimal,
+                unit: None,
+                rule: Bounded::Decimals(DecimalBounds {
+                    coefficient_min: integer_of(bound(body, 0))?,
+                    coefficient_max: integer_of(bound(body, 1))?,
+                    scale_min: integer_of(bound(body, 2))?,
+                    scale_max: integer_of(bound(body, 3))?,
+                }),
+                enumeration: None,
+            }),
             CheckedNodeKind::BoundedDomain(BoundedDomainForm::TextBounds) => Some(Slot {
                 kind: LiteralKind::Text,
                 unit: None,
@@ -326,8 +346,7 @@ impl<'p> Join<'p, '_> {
                 enumeration: None,
             }),
             CheckedNodeKind::BoundedDomain(
-                BoundedDomainForm::DecimalRange
-                | BoundedDomainForm::FloatRounding
+                BoundedDomainForm::FloatRounding
                 | BoundedDomainForm::CollectionBounds
                 | BoundedDomainForm::ModelPopulation
                 | BoundedDomainForm::FiniteTracePopulation,
