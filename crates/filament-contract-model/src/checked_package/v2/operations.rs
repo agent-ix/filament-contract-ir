@@ -978,6 +978,8 @@ fn literal_defect<'t>(
             | CheckedTerm::ModelCorrespondence { .. }
             | CheckedTerm::ImplementationGuarantee { .. }
             | CheckedTerm::ComponentComposition { .. }
+            | CheckedTerm::StepRead { .. }
+            | CheckedTerm::StepIdentityType { .. }
             | CheckedTerm::Refinement { .. }
             | CheckedTerm::ExtensionForm { .. }
             | CheckedTerm::NominalBody(_) => {}
@@ -2985,6 +2987,8 @@ fn argument_family(
         | CheckedTerm::ModelCorrespondence { .. }
         | CheckedTerm::ImplementationGuarantee { .. }
         | CheckedTerm::ComponentComposition { .. }
+        | CheckedTerm::StepRead { .. }
+        | CheckedTerm::StepIdentityType { .. }
         | CheckedTerm::Refinement { .. }
         | CheckedTerm::ExtensionForm { .. }
         | CheckedTerm::NominalBody(_) => None,
@@ -3156,7 +3160,9 @@ fn operand_family(kind: CheckedNodeKind) -> Option<&'static str> {
             | ProtocolForm::Queue
             | ProtocolForm::Control
             | ProtocolForm::Obligation
-            | ProtocolForm::Compensation,
+            | ProtocolForm::Compensation
+            | ProtocolForm::StepRead
+            | ProtocolForm::StepIdentityType,
         ) => None,
         K::Claim(
             ClaimForm::VerificationClaim
@@ -3322,8 +3328,10 @@ pub(super) fn is_type_shaped(kind: CheckedNodeKind) -> bool {
             | ProtocolForm::Queue
             | ProtocolForm::Control
             | ProtocolForm::Obligation
-            | ProtocolForm::Compensation,
+            | ProtocolForm::Compensation
+            | ProtocolForm::StepRead,
         ) => false,
+        K::Protocol(ProtocolForm::StepIdentityType) => true,
         K::Claim(
             ClaimForm::VerificationClaim
             | ClaimForm::AnalysisClaim
@@ -4091,6 +4099,8 @@ fn check_operands(
                         | CheckedTerm::AbstractionRelation { .. }
                         | CheckedTerm::ImplementationGuarantee { .. }
                         | CheckedTerm::ComponentComposition { .. }
+                        | CheckedTerm::StepRead { .. }
+                        | CheckedTerm::StepIdentityType { .. }
                 )
             )
         {

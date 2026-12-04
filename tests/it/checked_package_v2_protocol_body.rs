@@ -17288,3 +17288,6 @@ fn boundary_on_a_node_that_is_not_a_role_or_control_refuses_malformed_wire() {
         "the fixture must exercise several node forms: {checked}"
     );
 }
+
+#[path = "checked_package_v2_step_read.rs"]
+mod step_read;

@@ -3454,7 +3454,10 @@ fn check_member(
         },
         ProtocolForm::Control => check_control_prefix(check, operator, arguments, owners, meter)?,
         ProtocolForm::Compensation => check_compensation(check, arguments, validated, meter)?,
-        ProtocolForm::ProtocolClause | ProtocolForm::ProtocolReference => {}
+        ProtocolForm::ProtocolClause
+        | ProtocolForm::ProtocolReference
+        | ProtocolForm::StepRead
+        | ProtocolForm::StepIdentityType => {}
     }
     Ok(())
 }
@@ -3602,7 +3605,12 @@ fn validate_protocol_declaration_paths(
         let Some(CheckedNodeKind::Protocol(form)) = kinds.get(position).copied() else {
             continue;
         };
-        if form == ProtocolForm::ProtocolReference {
+        if matches!(
+            form,
+            ProtocolForm::ProtocolReference
+                | ProtocolForm::StepRead
+                | ProtocolForm::StepIdentityType
+        ) {
             continue;
         }
         let node = &nodes[position];
@@ -4862,6 +4870,9 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                             position,
                             CheckedNodeKind::Protocol(ProtocolForm::ProtocolReference),
                         )
+                        || self
+                            .check
+                            .is(position, CheckedNodeKind::Protocol(ProtocolForm::StepRead))
                     {
                         continue;
                     }
@@ -5012,6 +5023,8 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                     | CheckedTerm::ModelCorrespondence { .. }
                     | CheckedTerm::ImplementationGuarantee { .. }
                     | CheckedTerm::ComponentComposition { .. }
+                    | CheckedTerm::StepRead { .. }
+                    | CheckedTerm::StepIdentityType { .. }
                     | CheckedTerm::Refinement { .. }
                     | CheckedTerm::ExtensionForm { .. }
                     | CheckedTerm::NominalBody(_)
@@ -6966,7 +6979,12 @@ pub(super) fn validate_protocol_nodes(
             })
         ) && !matches!(
             kinds.get(position),
-            Some(CheckedNodeKind::Protocol(form)) if *form != ProtocolForm::ProtocolReference
+            Some(CheckedNodeKind::Protocol(form)) if !matches!(
+                form,
+                ProtocolForm::ProtocolReference
+                    | ProtocolForm::StepRead
+                    | ProtocolForm::StepIdentityType
+            )
         ) {
             return Err(body_defect(
                 meter,
@@ -6996,7 +7014,12 @@ pub(super) fn validate_protocol_nodes(
         let Some(CheckedNodeKind::Protocol(form)) = kinds.get(position).copied() else {
             continue;
         };
-        if form == ProtocolForm::ProtocolReference {
+        if matches!(
+            form,
+            ProtocolForm::ProtocolReference
+                | ProtocolForm::StepRead
+                | ProtocolForm::StepIdentityType
+        ) {
             continue;
         }
         let node = &nodes[position];

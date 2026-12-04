@@ -145,6 +145,7 @@ mod source_operation;
 mod source_rendering;
 mod stage_storage;
 mod state;
+mod step_read;
 mod step_relation;
 mod structural;
 mod temporal;
@@ -334,6 +335,7 @@ pub use source_object::{
     SelectedSourceObjects, SelectedSourcePopulation,
 };
 pub use source_operation::{SelectedSourceOperationRow, SelectedSourceOperations};
+pub use step_read::StepReadSet;
 pub use step_relation::{
     CheckedStepExecution, CheckedStepRelationBody, CheckedStepRelationCapability,
     CheckedStepRelationObligationIdentity,
@@ -3610,7 +3612,11 @@ fn declaration_forbidden(kind: CheckedNodeKind) -> bool {
             | TemporalForm::Terminal
             | TemporalForm::MonitorPlan,
         ) => true,
-        K::Protocol(ProtocolForm::ProtocolReference) => true,
+        K::Protocol(
+            ProtocolForm::ProtocolReference
+            | ProtocolForm::StepRead
+            | ProtocolForm::StepIdentityType,
+        ) => true,
         K::Protocol(
             ProtocolForm::ProtocolClause
             | ProtocolForm::Role
@@ -4069,6 +4075,8 @@ fn body_grammar(kind: CheckedNodeKind) -> BodyGrammar {
         K::Protocol(
             ProtocolForm::ProtocolClause
             | ProtocolForm::ProtocolReference
+            | ProtocolForm::StepRead
+            | ProtocolForm::StepIdentityType
             | ProtocolForm::Role
             | ProtocolForm::Channel
             | ProtocolForm::Queue
@@ -5108,6 +5116,7 @@ fn validate_graph<'w>(
     // nodes before the frame step.
     validate_timed_bounds_reduced(&graph.nodes, &index, meter)?;
     validate_protocol_references(&graph.nodes, &kinds, &index, &graph.operand_rows, meter)?;
+    step_read::validate(&graph.nodes, &kinds, &terms, &index, structural_keys)?;
     // FR-322 step 2: retain each selected declaration's model declaration node key.
     let owners = ModelOwners::build(models, &graph.nodes, &mut Budget::node(meter, 0), |_, _| {
         Ok(())

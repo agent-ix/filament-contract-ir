@@ -12,7 +12,7 @@ use super::read_charge;
 use super::BodyTerm;
 use super::{
     ApplicationOperator, LawRole, LiteralKind, OperationConstraintKind, OperationMemberKind,
-    OperationModeKind, StateClauseKind,
+    OperationModeKind, StateClauseKind, StepIdentityField, StepIdentityKind,
 };
 use super::{
     CheckedComponentClause, CheckedCompositionComponent, CheckedCompositionPremise,
@@ -2343,6 +2343,20 @@ pub enum CheckedTerm {
         #[serde(deserialize_with = "super::document_de::exact_vec")]
         members: Vec<CheckedModelCorrespondenceMember>,
     },
+    /// The step identity read carrier body (FR-828).
+    #[serde(rename = "step-read")]
+    StepRead {
+        /// The step identity read.
+        field: StepIdentityField,
+        /// The protocol control node whose steps carry the identity.
+        target: CheckedNodeId,
+    },
+    /// An intrinsic step identity type body (FR-828).
+    #[serde(rename = "step-identity-type")]
+    StepIdentityType {
+        /// Which identity type the node stands for.
+        kind: StepIdentityKind,
+    },
     /// The closed implementation guarantee body (FSpec FR-490).
     ImplementationGuarantee {
         /// The temporal clause node.
@@ -2797,6 +2811,8 @@ impl CheckedTerm {
                         }
                     }
                     Self::Reference { .. }
+                    | Self::StepRead { .. }
+                    | Self::StepIdentityType { .. }
                     | Self::DependencyReference { .. }
                     | Self::Frame { .. }
                     | Self::AbstractionRelation { .. }
@@ -2991,7 +3007,8 @@ impl CheckedTerm {
         match self {
             // A literal's payload is a scalar and holds no node id.
             Self::Literal { type_id, .. } => replace(type_id, old, new),
-            Self::Reference { target } => replace(target, old, new),
+            Self::Reference { target } | Self::StepRead { target, .. } => replace(target, old, new),
+            Self::StepIdentityType { .. } => {}
             Self::Application {
                 operation,
                 result_type,
@@ -3118,7 +3135,10 @@ impl CheckedTerm {
                 NodeMapWork::Nominal(body) => body.map_node_ids(&mut map),
                 NodeMapWork::Term(term) => match term {
                     Self::Literal { type_id, .. } => work.push(NodeMapWork::Id(type_id)),
-                    Self::Reference { target } => work.push(NodeMapWork::Id(target)),
+                    Self::Reference { target } | Self::StepRead { target, .. } => {
+                        work.push(NodeMapWork::Id(target))
+                    }
+                    Self::StepIdentityType { .. } => {}
                     Self::Application {
                         operation,
                         result_type,
@@ -3460,6 +3480,13 @@ impl CheckedTerm {
                 }
                 Ok(Self::Reference { target })
             }
+            TermTag::Known(BodyTerm::StepRead) => Ok(Self::StepRead {
+                field: field(wire, TermField::Field)?,
+                target: field(wire, TermField::Target)?,
+            }),
+            TermTag::Known(BodyTerm::StepIdentityType) => Ok(Self::StepIdentityType {
+                kind: field(wire, TermField::Kind)?,
+            }),
             TermTag::Known(BodyTerm::Application) => Ok(Self::Application {
                 operator: field(wire, TermField::Operator)?,
                 operation: field(wire, TermField::Operation)?,
@@ -3610,6 +3637,20 @@ impl Encode for CheckedTerm {
                             writer.string("reference")?;
                             writer.name("target")?;
                             target.encode_into(writer)?;
+                        }
+                        Self::StepRead { field, target } => {
+                            writer.name("term")?;
+                            writer.string("step-read")?;
+                            writer.name("field")?;
+                            writer.serialize(field)?;
+                            writer.name("target")?;
+                            target.encode_into(writer)?;
+                        }
+                        Self::StepIdentityType { kind } => {
+                            writer.name("term")?;
+                            writer.string("step-identity-type")?;
+                            writer.name("kind")?;
+                            writer.serialize(kind)?;
                         }
                         Self::Application {
                             operator,
@@ -5579,6 +5620,8 @@ mod tests {
                 CheckedTerm::ImplementationGuarantee { .. } => "implementation_guarantee",
                 CheckedTerm::ComponentComposition { .. } => "component_composition",
                 CheckedTerm::ModelCorrespondence { .. } => "model_correspondence",
+                CheckedTerm::StepRead { .. } => "step-read",
+                CheckedTerm::StepIdentityType { .. } => "step-identity-type",
                 CheckedTerm::Refinement { .. } => "refinement",
                 CheckedTerm::ExtensionForm { .. } => "extension_form",
                 CheckedTerm::OperationAnchorBody(_) => "operation_anchor_body",

@@ -13,7 +13,9 @@ use super::shared::{
 };
 use super::terms::{At, Cursor, TermSource};
 use super::v2::read_charge::{ReadStorage, Site};
-use super::v2::{ApplicationOperator, BodyTerm, LiteralKind, NodeIdRead};
+use super::v2::{
+    ApplicationOperator, BodyTerm, LiteralKind, NodeIdRead, StepIdentityField, StepIdentityKind,
+};
 use filament_walk::{Children, Walk};
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
@@ -1093,6 +1095,43 @@ fn validate_one<'a, V: TermSource<'a>>(
             }
             Ok(1)
         }
+        // FR-322 "Protocol step identity reads": `{term, field, target}`. The
+        // target is a reference of this graph, like a `reference` body's.
+        BodyTerm::StepRead => {
+            if wire.exact_members(&["term", "field", "target"])
+                && wire
+                    .member("field")
+                    .and_then(TermSource::text)
+                    .and_then(StepIdentityField::from_wire)
+                    .is_some()
+            {
+                visit_member(
+                    wire,
+                    "target",
+                    ReferenceMember::Target,
+                    is_body_root,
+                    at,
+                    visit,
+                    ids,
+                )
+            } else {
+                Err(invalid(at))
+            }
+        }
+        // `{term, kind}`: an intrinsic identity type, no reference.
+        BodyTerm::StepIdentityType => {
+            if wire.exact_members(&["term", "kind"])
+                && wire
+                    .member("kind")
+                    .and_then(TermSource::text)
+                    .and_then(StepIdentityKind::from_wire)
+                    .is_some()
+            {
+                Ok(1)
+            } else {
+                Err(invalid(at))
+            }
+        }
         // A frame and an abstraction relation are node bodies of their own,
         // never a nested term and never the body of a node of another form.
         BodyTerm::Frame
@@ -1209,6 +1248,8 @@ pub(in crate::checked_package) enum TermField {
     Supplies,
     LiteralTypes,
     CompositionProfile,
+    Field,
+    Kind,
 }
 
 impl TermField {
@@ -1251,6 +1292,8 @@ impl TermField {
             Self::Supplies => "supplies",
             Self::LiteralTypes => "literal_types",
             Self::CompositionProfile => "composition_profile",
+            Self::Field => "field",
+            Self::Kind => "kind",
         }
     }
 }

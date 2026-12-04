@@ -213,6 +213,7 @@ enum StructuralForm {
     UnionValue,
     MapValue,
     ProtocolReference,
+    StepRead,
     AbstractionRelation,
 }
 
@@ -227,7 +228,7 @@ impl StructuralForm {
             Self::OperationAnchor => Some(CheckedOccurrenceRole::Anchor),
             Self::StateClause | Self::StateTransition => Some(CheckedOccurrenceRole::Claim),
             Self::AbstractionRelation => Some(CheckedOccurrenceRole::Declaration),
-            Self::ProtocolReference => Some(CheckedOccurrenceRole::Expression),
+            Self::ProtocolReference | Self::StepRead => Some(CheckedOccurrenceRole::Expression),
             Self::Probabilistic => Some(CheckedOccurrenceRole::Declaration),
             Self::Hybrid
             | Self::TimedModel
@@ -380,9 +381,11 @@ impl StructuralForm {
                 | ProtocolForm::Queue
                 | ProtocolForm::Control
                 | ProtocolForm::Obligation
-                | ProtocolForm::Compensation,
+                | ProtocolForm::Compensation
+                | ProtocolForm::StepIdentityType,
             ) => None,
             K::Protocol(ProtocolForm::ProtocolReference) => Some(Self::ProtocolReference),
+            K::Protocol(ProtocolForm::StepRead) => Some(Self::StepRead),
             K::Claim(
                 ClaimForm::VerificationClaim
                 | ClaimForm::AnalysisClaim
@@ -896,6 +899,7 @@ pub(super) fn validate_structural_nodes_with_keys(
                 }
             }
             Some(StructuralForm::ProtocolReference) => protocol_reference_defect(node, term),
+            Some(StructuralForm::StepRead) => step_read_defect(node, term),
             // The per-node body loop already read the frame body; the
             // abstraction step (FR-346) reads its own, so only the role is
             // this stage's.
@@ -1683,6 +1687,26 @@ fn protocol_reference_defect(
     None
 }
 
+/// The step-read carrier's closed body and its `dependencies == [target]` shape.
+fn step_read_defect(
+    node: &CheckedSemanticNodeV2,
+    term: Option<&super::CheckedTerm>,
+) -> Option<Defect> {
+    if node.occurrences.is_empty() {
+        return Some(Defect::Occurrences);
+    }
+    let Some(super::CheckedTerm::StepRead { target, .. }) = term else {
+        return Some(Defect::Body);
+    };
+    if !target.is_well_formed() {
+        return Some(Defect::Body);
+    }
+    if node.dependencies.as_slice() != std::slice::from_ref(target) {
+        return Some(Defect::Dependencies);
+    }
+    None
+}
+
 /// The first rule a `value`/`parameter` node breaks, as the member it breaks
 /// it at.
 fn parameter_defect(
@@ -2410,6 +2434,8 @@ pub(super) fn collect_application_dependencies(
             | CheckedTerm::ModelCorrespondence { .. }
             | CheckedTerm::ImplementationGuarantee { .. }
             | CheckedTerm::ComponentComposition { .. }
+            | CheckedTerm::StepRead { .. }
+            | CheckedTerm::StepIdentityType { .. }
             | CheckedTerm::Refinement { .. }
             | CheckedTerm::ExtensionForm { .. }
             | CheckedTerm::NominalBody(_) => {}

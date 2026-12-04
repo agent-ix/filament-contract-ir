@@ -311,6 +311,26 @@ closed_vocabulary! {
         Control => "control",
         Obligation => "obligation",
         Compensation => "compensation",
+        StepRead => "step_read",
+        StepIdentityType => "step_identity_type",
+    }
+}
+
+closed_vocabulary! {
+    /// The step identity a `step-read` body reads (FR-828).
+    pub StepIdentityField {
+        Message => "message",
+        Delivery => "delivery",
+        Effect => "effect",
+    }
+}
+
+closed_vocabulary! {
+    /// The intrinsic step identity types of a `step-identity-type` body (FR-828).
+    pub StepIdentityKind {
+        Message => "message",
+        Delivery => "delivery",
+        EffectOccurrence => "effect-occurrence",
     }
 }
 
@@ -384,6 +404,8 @@ closed_vocabulary! {
         ImplementationGuarantee => "implementation_guarantee",
         ComponentComposition => "component_composition",
         ModelCorrespondence => "model_correspondence",
+        StepRead => "step-read",
+        StepIdentityType => "step-identity-type",
     }
 }
 

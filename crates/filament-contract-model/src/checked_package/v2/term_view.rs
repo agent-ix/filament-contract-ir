@@ -280,7 +280,9 @@ impl<'d> TermNode<'d> {
                 | BodyTerm::AbstractionRelation
                 | BodyTerm::ModelCorrespondence
                 | BodyTerm::ImplementationGuarantee
-                | BodyTerm::ComponentComposition,
+                | BodyTerm::ComponentComposition
+                | BodyTerm::StepRead
+                | BodyTerm::StepIdentityType,
             )
             | None => ("", None, None),
         };
@@ -1556,6 +1558,13 @@ fn decode_term<'d>(
                 value: Box::new(value),
             })
         }
+        TermTag::Known(BodyTerm::StepRead) => Ok(CheckedTerm::StepRead {
+            field: decode_field(context, term, TermField::Field)?,
+            target: decode_field(context, term, TermField::Target)?,
+        }),
+        TermTag::Known(BodyTerm::StepIdentityType) => Ok(CheckedTerm::StepIdentityType {
+            kind: decode_field(context, term, TermField::Kind)?,
+        }),
         TermTag::Known(BodyTerm::DependencyReference) => Ok(CheckedTerm::DependencyReference {
             package: decode_field(context, term, TermField::Package)?,
             node: decode_field(context, term, TermField::Node)?,

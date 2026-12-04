@@ -18,7 +18,7 @@ use super::native_join_budget::PackageReadStage;
 use super::read_charge::{Denied as ReadDenied, ReadStorage, Site as ReadSite};
 use super::stage_storage::{self, Position, Refusal, Site};
 use super::term_view::NodeIdRead;
-use super::{BodyTerm, TermItems, TermNode, WorkMeter};
+use super::{BodyTerm, StepIdentityField, StepIdentityKind, TermItems, TermNode, WorkMeter};
 use crate::checked_package::common::{
     ReferenceMember, ReferenceSite, Step, TermField, TermTag, Trail, ValidationFailure,
 };
@@ -382,6 +382,37 @@ impl<'s> TermWalk<'_, '_, '_, 's, '_> {
                         ReferenceMember::Target,
                         is_body_root,
                     )
+                } else {
+                    Err(self.invalid(None))
+                }
+            }
+            BodyTerm::StepRead => {
+                if exact(&["term", "field", "target"])
+                    && term
+                        .get("field")
+                        .and_then(TermNode::as_str)
+                        .and_then(StepIdentityField::from_wire)
+                        .is_some()
+                {
+                    self.visit_member(
+                        term.node_ref(),
+                        "target",
+                        ReferenceMember::Target,
+                        is_body_root,
+                    )
+                } else {
+                    Err(self.invalid(None))
+                }
+            }
+            BodyTerm::StepIdentityType => {
+                if exact(&["term", "kind"])
+                    && term
+                        .get("kind")
+                        .and_then(TermNode::as_str)
+                        .and_then(StepIdentityKind::from_wire)
+                        .is_some()
+                {
+                    Ok(1)
                 } else {
                     Err(self.invalid(None))
                 }
