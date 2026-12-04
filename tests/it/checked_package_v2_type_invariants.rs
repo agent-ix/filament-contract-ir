@@ -1244,7 +1244,7 @@ fn original_contract_and_guard_roles_are_not_effective_invariants() {
     machine["transitions"] = json!([{
         "identity":format!("{}/stay",orders("Machine")),"from":format!("{}/ready",orders("Machine")),
         "to":format!("{}/ready",orders("Machine")),"trigger":format!("{}/step",orders("Machine")),
-        "guard":{"language":"filament","clauseId":"Guard"},"emits":[]
+        "guard":"Guard","emits":[]
     }]);
     model["constructs"].as_array_mut().unwrap().push(json!({"kind":{"module":IDENTITY,"name":"machine"},"construct":{"meaning":"filament.meaning.model.state-machine/v1"}}));
     model["types"].as_array_mut().unwrap().push(machine);
@@ -1259,19 +1259,37 @@ fn original_contract_and_guard_roles_are_not_effective_invariants() {
     index_fixture_node_ids(&mut wire);
     let evidence = evidence_with_document(&wire, IDENTITY, &model);
     let _ = admit(&wire, &evidence);
-    for (member, language) in [
-        ("reference", "quire"),
-        ("clause", "quire"),
-        ("reference", "ocl"),
-        ("clause", "ocl"),
+    // The guard is a clause id string (FR-208); its clause carries the language.
+    for (case, guard, code) in [
+        (
+            "unknown clause id",
+            json!("Missing"),
+            CheckedPackageRefusalCode::MissingDeclaration,
+        ),
+        (
+            "object form",
+            json!({"language":"filament","clauseId":"Guard"}),
+            CheckedPackageRefusalCode::InvalidModelBinding,
+        ),
     ] {
         let mut altered = model.clone();
         let machine = altered["types"].as_array_mut().unwrap().last_mut().unwrap();
-        if member == "reference" {
-            machine["transitions"][0]["guard"]["language"] = json!(language);
-        } else {
-            machine["clauses"][0]["language"] = json!(language);
+        machine["transitions"][0]["guard"] = guard;
+        let evidence = evidence_with_document(&wire, IDENTITY, &altered);
+        match CheckedPackageV2::read(
+            &canonical(&wire),
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+        ) {
+            CheckedPackageV2ReadResult::Refused(refused) => assert_eq!(refused.code, code, "{case}"),
+            other => panic!("{case} guard must refuse: {other:?}"),
         }
+    }
+    for language in ["quire", "ocl"] {
+        let member = "clause";
+        let mut altered = model.clone();
+        let machine = altered["types"].as_array_mut().unwrap().last_mut().unwrap();
+        machine["clauses"][0]["language"] = json!(language);
         let evidence = evidence_with_document(&wire, IDENTITY, &altered);
         match CheckedPackageV2::read(
             &canonical(&wire),

@@ -207,7 +207,10 @@ fn invariant<E>(
     for transition in items(owner, "transitions").filter(|_| guards) {
         charge(1)?;
         if let Some(guard) = transition.get("guard") {
-            let held = text(guard, "clauseId").unwrap_or("");
+            let held = match guard.node() {
+                Node::String(identity) => identity,
+                _ => "",
+            };
             charge(held.len().saturating_add(identity.len()))?;
             if held == identity {
                 return Ok(false);

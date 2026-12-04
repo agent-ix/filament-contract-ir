@@ -4786,10 +4786,10 @@ fn check_selected_meaning<'v>(
                 if let Some(guard) = transition.get("guard") {
                     let path = joined(&base, Segment::Name("guard"));
                     defects.context(transition);
-                    let clause_id = guard.get("clauseId").and_then(View::as_str);
-                    let clause = clause_id.and_then(|id| clauses.get(id).copied());
+                    // FR-208: the guard is the clause id; the clause owns the language.
+                    let clause = guard.as_str().and_then(|id| clauses.get(id).copied());
                     match clause {
-                        _ if guard.get("language").and_then(View::as_str) != Some("filament") => {
+                        None if guard.as_str().is_none() => {
                             defects.push(Row::Meaning, &path, ModelRefusal::malformed());
                         }
                         None => defects.push(Row::Reference, &path, ModelRefusal::missing_name()),
