@@ -601,8 +601,9 @@ fn budget_denial_model_document_public_pair_omits_unaffordable_pointer() {
         source: NativeJoinLocusSource::PackageRead(PackageReadStage::ModelDocument, 0),
         form: "model_document",
     };
-    // Earlier stages (source-map interval provenance) charge work first. Pay
-    // each of those denials exactly, so the first denial is the document's.
+    // The source-map interval-shape work charges first. Pay each of those
+    // denials exactly, so the first denial is the document's; a denial at any
+    // other stage fails the test instead of being paid silently.
     let mut prior = 0u64;
     let (owned, owned_requests, owned_budget) = loop {
         let attempt = run(prior, u64::MAX);
@@ -610,10 +611,21 @@ fn budget_denial_model_document_public_pair_omits_unaffordable_pointer() {
             break attempt;
         }
         let denied = attempt.2.first_unpaid().expect("an earlier work denial");
+        let at = attempt
+            .2
+            .first_unpaid_locus()
+            .expect("a located work denial");
+        assert!(
+            matches!(
+                at.source,
+                NativeJoinLocusSource::PackageRead(PackageReadStage::SourceMap, _)
+            ),
+            "only source-map interval work may precede the model document: {at:?}"
+        );
         prior = attempt.2.consumed().work + u64::try_from(denied.amount).unwrap();
     };
     let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(pointer) = owned else {
-        panic!("the first work request owns a model-document diagnostic");
+        panic!("the first work request after the source-map interval work owns a model-document diagnostic");
     };
     assert_eq!(owned_budget.first_unpaid_locus(), Some(expected_locus));
     assert_eq!(
