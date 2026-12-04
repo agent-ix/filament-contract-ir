@@ -1260,6 +1260,7 @@ macro_rules! is_fixed_shape {
     ($type:ty) => {
         <Probe<$type>>::IS_FIXED_SHAPE
     };
+}
 
 
 /// ACs: FR-038-AC-80
