@@ -4891,3 +4891,31 @@ fn a_policy_less_decimal_value_type_keeps_no_member_type() {
         )
     );
 }
+
+/// A `decimal_range` node whose body pins `nearest-even` under a node id that
+/// names `exact` disagrees with the selected decimal value type and is
+/// refused as an invalid derived shape.
+#[trace("TC-2056", "FR-322-AC-478")]
+#[test]
+fn a_decimal_range_body_rounding_that_is_not_exact_is_refused() {
+    let document = decimal_subject_document(Some(json!({"precision": 5, "scale": 2})), json!([]));
+    let key = "decimal/-99999/99999/2";
+    let (mut package, evidence) = decimal_subject_package(&document, key);
+    let nodes = package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes");
+    let decimal = nodes
+        .iter_mut()
+        .find(|node| node["semantic_form"] == "decimal_range")
+        .expect("decimal_range node");
+    decimal["body"]["members"][4]["value"]["value"] = json!("nearest-even");
+    settle(&mut package);
+    let refusal = refused(&package, &evidence);
+    assert_eq!(
+        (refusal.code, refusal.cause),
+        (
+            CheckedPackageRefusalCode::InvalidPackage,
+            Some(CheckedPackageRefusalCause::InvalidDerivedShape)
+        )
+    );
+}

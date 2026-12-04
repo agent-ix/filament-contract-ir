@@ -4341,6 +4341,11 @@ fn decimal_value_type(value: View<'_>) -> Option<ValueBounds> {
     let (mut lower, mut upper) = (-extent, extent);
     for constraint in list(value, "constraints").ok()? {
         let keyword = constraint.get("keyword").and_then(View::as_str)?;
+        // Keywords the decimal type does not use (`enumValues`, ...) do not
+        // affect its bounds.
+        if !matches!(keyword, "min" | "exclusiveMin" | "max" | "exclusiveMax") {
+            continue;
+        }
         let operand = constraint.get("operands")?.get("value")?;
         let coefficient = match operand.node() {
             quire_canonical::Node::String(text) => scaled_coefficient(text, scale)?,
@@ -4352,7 +4357,7 @@ fn decimal_value_type(value: View<'_>) -> Option<ValueBounds> {
             "exclusiveMin" => lower = lower.max(coefficient.checked_add(1)?),
             "max" => upper = upper.min(coefficient),
             "exclusiveMax" => upper = upper.min(coefficient.checked_sub(1)?),
-            _ => return None,
+            _ => unreachable!("filtered above"),
         }
     }
     (lower <= upper).then_some(ValueBounds::Decimal(DecimalBounds {
@@ -7274,6 +7279,18 @@ mod structural_member_type_tests {
                 json!([bound("max", "1000"), bound("min", "-2.50")])
             ))),
             (-25, 999, 1)
+        );
+        // A keyword the decimal type does not use (`enumValues` holds `values`,
+        // not `value`) leaves the type typed.
+        assert_eq!(
+            bounds_of(read(declared(
+                json!({"precision":5,"scale":2}),
+                json!([
+                    {"keyword":"enumValues","appliesTo":"ix://example/Soc","operands":{"values":["0.5","1"]}},
+                    bound("max", "1")
+                ])
+            ))),
+            (-99999, 100, 2)
         );
         // No policy, a bound inexact at the scale, and a reversed range keep
         // no type.

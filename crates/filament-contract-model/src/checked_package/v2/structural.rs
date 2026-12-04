@@ -1627,7 +1627,16 @@ pub(super) fn validate_selected_type_bounds(
                     (ValueBounds::Integer(_), [minimum, maximum]) => {
                         Some(([bound(minimum, "min")?, bound(maximum, "max")?, 0, 0], 2))
                     }
-                    (ValueBounds::Decimal(_), [cmin, cmax, smin, smax, _]) => Some((
+                    (ValueBounds::Decimal(_), [cmin, cmax, smin, smax, rounding]) => {
+                        // The node id names `exact`; the body must agree.
+                        let exact = matches!(
+                            typed_binding(rounding, "rounding")?,
+                            CheckedTerm::Literal { value, .. } if value.as_str() == Some("exact")
+                        );
+                        if !exact {
+                            return None;
+                        }
+                        Some((
                         [
                             bound(cmin, "coefficient_min")?,
                             bound(cmax, "coefficient_max")?,
@@ -1635,7 +1644,8 @@ pub(super) fn validate_selected_type_bounds(
                             bound(smax, "scale_max")?,
                         ],
                         5,
-                    )),
+                    ))
+                    }
                     (ValueBounds::Rational(..), [nmin, nmax, dmin, dmax]) => Some((
                         [
                             bound(nmin, "numerator_min")?,
