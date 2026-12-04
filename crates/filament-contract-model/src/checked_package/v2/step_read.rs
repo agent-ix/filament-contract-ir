@@ -317,7 +317,7 @@ impl CheckedPackageV2 {
         };
         for member in members {
             if let CheckedTerm::Binding { name, value, .. } = member {
-                if name.as_ref() == "guard" {
+                if is_guard_member(name) {
                     roots.push(value);
                 }
             }
@@ -397,4 +397,11 @@ impl CheckedPackageV2 {
         }
         set
     }
+}
+
+/// Intake of the activation member name: whether the binding is the state
+/// machine guard member.
+#[ix_trace_rs::string_edge]
+fn is_guard_member(name: &str) -> bool {
+    name == "guard"
 }
