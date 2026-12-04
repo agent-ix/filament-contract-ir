@@ -1423,37 +1423,61 @@ fn support_values_are_checked_against_the_entry_type_node() {
         budget.consumed().storage
     };
     assert_eq!(storage("1/3"), storage("1") + 2 + 2);
-    // A decimal costs what the parse of its coefficient as an integer costs:
-    // one number and one unit for each nine digits, whether the value is a
-    // member or not, and the same as the integer the digits spell.
-    let storage_of = |node: &Value, kind: &str, scalar: &Value, value: &str| {
-        let package = with_support(vec![lit(kind, scalar, value)]);
-        let mut budget = NativeJoinBudget::unlimited();
-        let _ = joined(&package, entry_rows(node), &mut budget);
-        budget.consumed().storage
+    // A decimal's coefficient is copied, then parsed as an integer, each paid
+    // in logical storage by the coefficient's length and not the text's: the
+    // copy is one unit and one for each byte, the parse one unit and one for
+    // each nine digits. Every value below is refused after its parse, and the
+    // misspelt `01` before it, so the difference to `01` is exactly the copy
+    // and the parse.
+    let decimal_cost = |value: &str| {
+        let storage = |value: &str| {
+            let package = with_support(vec![lit("decimal", &decimal_scalar, value)]);
+            let mut budget = NativeJoinBudget::unlimited();
+            joined(&package, entry_rows(&decimal_node), &mut budget).expect_err("refused");
+            budget.consumed().storage
+        };
+        storage(value) - storage("01")
     };
-    let decimal_storage = |value: &str| storage_of(&decimal_node, "decimal", &decimal_scalar, value);
-    let integer_storage =
-        |value: &str| storage_of(&rational_node, "rational", &rational_scalar, value);
-    // Both are members: one number of two digits against one of one digit.
-    assert_eq!(decimal_storage("1.5"), integer_storage("1"));
-    assert_eq!(decimal_storage("-1.5"), integer_storage("-15"));
+    // Coefficient `5`, in a text of three and of fifty-two bytes.
+    assert_eq!(decimal_cost("0.5"), (1 + 1) + (1 + 1));
     assert_eq!(
-        decimal_storage("123456789.0123456789"),
-        integer_storage("1234567890123456789")
+        decimal_cost("0.00000000000000000000000000000000000000000000000005"),
+        (1 + 1) + (1 + 1)
     );
-    // A refused value of one digit against one of eighteen.
-    assert!(decimal_storage("123456789.0123456789") > decimal_storage("0.5"));
-    // One storage unit short of the parse stops the join as incomplete at the
-    // value.
-    let package = with_support(vec![lit("decimal", &decimal_scalar, "123456789.0123456789")]);
-    let paid = decimal_storage("123456789.0123456789");
-    let mut short = NativeJoinBudget::new(u64::MAX, paid - 1);
+    // Coefficient `-15`; and `1234567890123456789`, three limbs.
+    assert_eq!(decimal_cost("-1.5"), (1 + 3) + (1 + 1));
+    assert_eq!(
+        decimal_cost("123456789.0123456789"),
+        (1 + 19) + (1 + 3)
+    );
+    // An allowance one unit short of the parse, and of the copy, stops the
+    // join as incomplete at the value; so does one work unit short of the
+    // value's bytes, which are paid ahead of both.
+    let value = "123456789.0123456789";
+    let package = with_support(vec![lit("decimal", &decimal_scalar, value)]);
+    let at = format!(
+        "{}/members/0/members/0/value",
+        member_at(&package, "random_k", 3)
+    );
+    let mut full = NativeJoinBudget::unlimited();
+    joined(&package, entry_rows(&decimal_node), &mut full).expect_err("refused");
+    let paid = full.consumed().storage;
+    for (limit, denied) in [(paid - 1, 1 + 3), (paid - (1 + 3) - 1, 1 + 19)] {
+        let mut short = NativeJoinBudget::new(u64::MAX, limit);
+        let error = joined(&package, entry_rows(&decimal_node), &mut short).expect_err("short");
+        assert_eq!(error.code, RowError::Incomplete, "{limit}");
+        assert_eq!(locus_of(&error), at, "{limit}");
+        let first = short.first_unpaid().expect("first unpaid");
+        assert_eq!(first.kind, NativeJoinChargeKind::Storage, "{limit}");
+        assert_eq!(first.amount, denied, "{limit}");
+    }
+    let mut short = work_only(full.consumed().work - 1);
     let error = joined(&package, entry_rows(&decimal_node), &mut short).expect_err("short");
     assert_eq!(error.code, RowError::Incomplete);
+    assert_eq!(locus_of(&error), at);
     assert_eq!(
-        locus_of(&error),
-        format!("{}/members/0/members/0/value", member_at(&package, "random_k", 3))
+        short.first_unpaid().expect("first unpaid").kind,
+        NativeJoinChargeKind::Work
     );
 }
 

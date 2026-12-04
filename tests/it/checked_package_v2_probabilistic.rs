@@ -2115,28 +2115,153 @@ fn the_public_reader_checks_a_decimal_support_value_by_value() {
     decimal_case(&["1.5", "13"], Some(1));
 }
 
-/// FR-369-AC-29: the strict read visits a decimal support value like any other,
-/// so a work limit one short of the read stops it as incomplete.
+/// What the strict read of `value` charged while it read the graph, in order:
+/// every read-storage request of a graph node, and the work of the
+/// probabilistic node `node`.
+fn graph_charges(value: &Value, node: usize) -> Vec<filament_contract_model::NativeBudgetEvent> {
+    use filament_contract_model::{
+        with_native_budget_observer, NativeBudgetEvent, NativeBudgetResource, NativeJoinBudget,
+        NativeJoinLocusSource, PackageReadStage,
+    };
+    thread_local! {
+        static NODE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static SEEN: std::cell::RefCell<Vec<NativeBudgetEvent>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    fn record(event: NativeBudgetEvent) {
+        let kept = match (event.resource, event.locus.map(|at| at.source)) {
+            (
+                NativeBudgetResource::ReadStorage,
+                Some(NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, _)),
+            ) => true,
+            (
+                NativeBudgetResource::Work,
+                Some(NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, at)),
+            ) => at == NODE.with(std::cell::Cell::get),
+            _ => false,
+        };
+        if kept && event.admitted && event.amount > 0 {
+            SEEN.with_borrow_mut(|seen| {
+                assert!(
+                    seen.len() < seen.capacity(),
+                    "observer never allocates inside the reader"
+                );
+                seen.push(event);
+            });
+        }
+    }
+    NODE.with(|target| target.set(node));
+    SEEN.with_borrow_mut(|seen| *seen = Vec::with_capacity(1 << 16));
+    let bytes = canonical(value);
+    let evidence = evidence_with_document(value, PACKAGE, &decimal_document());
+    let mut budget = NativeJoinBudget::unlimited();
+    with_native_budget_observer(record, || {
+        CheckedPackageV2::read_with_budget(
+            &bytes,
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+            &mut budget,
+        )
+    });
+    SEEN.with_borrow_mut(std::mem::take)
+}
+
+/// The read-storage requests among `events`, in order.
+fn read_storage_amounts(events: &[filament_contract_model::NativeBudgetEvent]) -> Vec<u128> {
+    use filament_contract_model::NativeBudgetResource;
+    events
+        .iter()
+        .filter(|event| event.resource == NativeBudgetResource::ReadStorage)
+        .map(|event| event.amount)
+        .collect()
+}
+
+/// Two decimals of one text length, `1.5` followed by zeros and then by a
+/// trailing `0` or `1`: the coefficients are `15` and a twenty-four digit one.
+const SHORT_COEFFICIENT: &str = "1.50000000000000000000000";
+const LONG_COEFFICIENT: &str = "1.50000000000000000000001";
+
+/// FR-369-AC-29: the strict read reserves the copy of a decimal's coefficient
+/// digits from its read storage ahead of the parse, by the coefficient's
+/// length and not the text's: of two decimals of one text length the one with
+/// the coefficient of twenty-four digits makes a request of twenty-four bytes
+/// where the other makes one of two, and `1.5` and `1.50` make the same
+/// requests.
 #[trace("TC-476", "FR-369-AC-29")]
 #[test]
-fn the_public_reader_charges_the_parse_of_a_decimal_support_value() {
-    for text in ["1.5", "12.5000000000000000000000000000000000000"] {
+fn the_public_reader_reserves_the_copy_of_a_decimal_coefficient() {
+    let amounts = |text: &str| {
         let value = decimal_package(decimals(&[text]));
-        let evidence = evidence_with_document(&value, PACKAGE, &decimal_document());
-        let least = least_work_with_evidence(&value, &evidence);
-        let bytes = canonical(&value);
+        read_storage_amounts(&graph_charges(&value, node_index(&value)))
+    };
+    let count = |amounts: &[u128], length: u128| amounts.iter().filter(|a| **a == length).count();
+    assert_eq!(SHORT_COEFFICIENT.len(), LONG_COEFFICIENT.len());
+    let (short, long) = (amounts(SHORT_COEFFICIENT), amounts(LONG_COEFFICIENT));
+    assert_eq!(count(&long, 24), count(&short, 24) + 1);
+    assert_eq!(count(&short, 2), count(&long, 2) + 1);
+    // Trailing zeros are no part of the coefficient.
+    assert_eq!(amounts("1.5"), amounts("1.50"));
+}
+
+/// FR-369-AC-29: a read-storage allowance one byte short of the coefficient's
+/// copy stops the read at that request and locus; a work allowance one unit
+/// short of the value's visit stops it at the value.
+#[trace("TC-476", "FR-369-AC-29")]
+#[test]
+fn the_public_reader_stops_at_a_decimal_support_values_copy_and_visit() {
+    use filament_contract_model::{
+        CheckedPackageV2BudgetedReadResult, NativeBudgetResource, NativeJoinBudget,
+    };
+    let value = decimal_package(decimals(&[SHORT_COEFFICIENT]));
+    let other = decimal_package(decimals(&[LONG_COEFFICIENT]));
+    let node = node_index(&value);
+    let bytes = canonical(&value);
+    let evidence = evidence_with_document(&value, PACKAGE, &decimal_document());
+    let events = graph_charges(&value, node);
+    // The first request the two decimals make differently is the copy.
+    let rival = graph_charges(&other, node);
+    let copy = events
+        .iter()
+        .zip(&rival)
+        .find(|(ours, theirs)| ours.amount != theirs.amount)
+        .map(|(ours, _)| ours)
+        .expect("the coefficient copy");
+    assert_eq!(copy.resource, NativeBudgetResource::ReadStorage);
+    assert_eq!(copy.amount, 2);
+    let mut short = NativeJoinBudget::unlimited().with_read_storage_limit(copy.consumed_before + 1);
+    let result = CheckedPackageV2::read_with_budget(
+        &bytes,
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+        &mut short,
+    );
+    assert!(
+        matches!(
+            result,
+            CheckedPackageV2BudgetedReadResult::BudgetIncomplete(_)
+                | CheckedPackageV2BudgetedReadResult::Exhausted(_)
+        ),
+        "{result:?}"
+    );
+    assert_eq!(short.first_unpaid_read_storage(), Some(2));
+    assert_eq!(short.first_unpaid_locus(), copy.locus);
+    // Each work request the node makes, one unit short, stops the read as
+    // incomplete; the stop at the decimal's pointer is among them.
+    let pointer = format!("/semantic_graph/nodes/{node}/{}", value_at(0));
+    let mut stops = Vec::new();
+    for event in events
+        .iter()
+        .filter(|event| event.resource == NativeBudgetResource::Work)
+    {
         let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = least;
-        assert!(matches!(
-            CheckedPackageV2::read(&bytes, limits, &evidence),
-            CheckedPackageV2ReadResult::Admitted(_)
-        ));
-        limits.work = least - 1;
-        assert!(matches!(
-            CheckedPackageV2::read(&bytes, limits, &evidence),
-            CheckedPackageV2ReadResult::Incomplete(_)
-        ));
+        limits.work = event.consumed_before;
+        if let CheckedPackageV2ReadResult::Incomplete(stop) =
+            CheckedPackageV2::read(&bytes, limits, &evidence)
+        {
+            stops.extend(stop.path.map(|path| path.as_str().to_owned()));
+        }
     }
+    assert!(stops.contains(&pointer), "no stop at {pointer}: {stops:?}");
 }
 
 /// A reward whose function has the root node `root` of type `root_type` as
