@@ -1537,7 +1537,7 @@ impl SelectedExactIdentities {
 #[cfg(test)]
 mod tests {
     use super::super::super::model_members::{
-        CollectionKind as Kind, IntegerBounds, MemberType, RationalBounds, TextBounds,
+        CollectionKind as Kind, DecimalBounds, IntegerBounds, MemberType, RationalBounds, TextBounds,
     };
     use super::super::super::{
         CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
@@ -1545,8 +1545,8 @@ mod tests {
     use super::*;
     use crate::CheckedPackageEvidence;
     use filament_exact::{
-        CardinalityBound, CollectionKind, CollectionType, FloatType, IeeeWidth, Integer,
-        IntegerInterval, RationalDomain, TextProfile, TextType,
+        CardinalityBound, CollectionKind, CollectionType, DecimalType, FloatType, IeeeWidth,
+        Integer, IntegerInterval, RationalDomain, RoundingMode, TextProfile, TextType,
     };
     use ix_trace_rs::trace;
 
@@ -1619,6 +1619,12 @@ mod tests {
                 upper: 12,
             }),
             MemberType::RationalRange(rational),
+            MemberType::DecimalRange(DecimalBounds {
+                coefficient_min: 0,
+                coefficient_max: 100,
+                scale_min: 2,
+                scale_max: 2,
+            }),
             MemberType::TextBounds(TextBounds {
                 lower: 1,
                 upper: 8,
@@ -1763,6 +1769,25 @@ mod tests {
         assert_eq!(
             expected(&MemberType::RationalRange(rational)).unwrap(),
             ValueType::Rational(domain)
+        );
+        assert_eq!(
+            expected(&MemberType::DecimalRange(DecimalBounds {
+                coefficient_min: 0,
+                coefficient_max: 100,
+                scale_min: 2,
+                scale_max: 2,
+            }))
+            .unwrap(),
+            ValueType::Decimal(
+                DecimalType::new(
+                    Integer::from(0i64),
+                    Integer::from(100i64),
+                    2,
+                    2,
+                    RoundingMode::Exact
+                )
+                .unwrap()
+            )
         );
         assert_eq!(
             expected(&MemberType::TextBounds(TextBounds {

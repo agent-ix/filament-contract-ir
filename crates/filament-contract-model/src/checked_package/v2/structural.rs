@@ -1556,6 +1556,7 @@ pub(super) fn validate_selected_type_bounds(
             let member_type = match bounds {
                 ValueBounds::Integer(expected) => MemberType::IntRange(*expected),
                 ValueBounds::Rational(expected, _) => MemberType::RationalRange(*expected),
+                ValueBounds::Decimal(expected) => MemberType::DecimalRange(*expected),
                 ValueBounds::Text(_) => continue,
             };
             let Some(id) = member_type.node_id_in(
@@ -1630,6 +1631,25 @@ pub(super) fn validate_selected_type_bounds(
                     (ValueBounds::Integer(_), [minimum, maximum]) => {
                         Some(([bound(minimum, "min")?, bound(maximum, "max")?, 0, 0], 2))
                     }
+                    (ValueBounds::Decimal(_), [cmin, cmax, smin, smax, rounding]) => {
+                        // The node id names `exact`; the body must agree.
+                        let exact = matches!(
+                            typed_binding(rounding, "rounding")?,
+                            CheckedTerm::Literal { value, .. } if value.as_str() == Some("exact")
+                        );
+                        if !exact {
+                            return None;
+                        }
+                        Some((
+                        [
+                            bound(cmin, "coefficient_min")?,
+                            bound(cmax, "coefficient_max")?,
+                            bound(smin, "scale_min")?,
+                            bound(smax, "scale_max")?,
+                        ],
+                        5,
+                    ))
+                    }
                     (ValueBounds::Rational(..), [nmin, nmax, dmin, dmax]) => Some((
                         [
                             bound(nmin, "numerator_min")?,
@@ -1652,6 +1672,15 @@ pub(super) fn validate_selected_type_bounds(
                     bounds.denominator_max,
                 ],
                 4,
+            ),
+            ValueBounds::Decimal(bounds) => (
+                [
+                    bounds.coefficient_min,
+                    bounds.coefficient_max,
+                    bounds.scale_min,
+                    bounds.scale_max,
+                ],
+                5,
             ),
             ValueBounds::Text(_) => continue,
         };

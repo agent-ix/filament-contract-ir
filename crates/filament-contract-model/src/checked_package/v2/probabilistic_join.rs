@@ -414,6 +414,7 @@ impl<'a> Bounded<'a> {
             MemberType::RationalRange(bounds) | MemberType::CarriedRational(bounds, _) => {
                 Self::Rationals(*bounds)
             }
+            MemberType::DecimalRange(_) => Self::Free,
             MemberType::TextBounds(bounds) => Self::Text {
                 lower: bounds.lower,
                 upper: bounds.upper,
