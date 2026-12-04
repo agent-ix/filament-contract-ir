@@ -6,6 +6,7 @@ use filament_contract_model::{
     NativeJoinCharge, NativeJoinChargeKind, NativeJoinDeniedCharge, NativeJoinLocus,
     NativeJoinLocusSource, SelectedExactIdentities,
 };
+use filament_exact::funding_replay::assert_limit_sweep;
 use ix_trace_rs::trace;
 
 fn charge_selection(budget: &mut NativeJoinBudget) -> Result<(), NativeJoinDeniedCharge> {
@@ -171,6 +172,31 @@ pub(crate) fn assert_exact_join(
     assert!(required.storage > 0, "join must charge storage");
     assert_eq!(ample.last_success_delta(), Some(required));
     assert_eq!(ample.first_unpaid(), None);
+
+    // Zero, N-1, N and N+1 of each measured resource (FR-419-AC-2); the loop
+    // below checks the first-unpaid details of the exact and one-below runs.
+    for (total, code, limits) in [
+        (
+            required.work,
+            ExactTypeProjectionErrorCode::ExhaustedWork,
+            (|limit| (limit, u64::MAX)) as fn(u64) -> (u64, u64),
+        ),
+        (
+            required.storage,
+            ExactTypeProjectionErrorCode::ExhaustedStorage,
+            |limit| (u64::MAX, limit),
+        ),
+    ] {
+        assert_limit_sweep(
+            total,
+            |limit| {
+                let (work, storage) = limits(limit);
+                run(&mut NativeJoinBudget::new(work, storage))
+            },
+            |denied| denied.code == code,
+            &expected,
+        );
+    }
 
     for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
         let (work, storage) = match kind {

@@ -128,7 +128,7 @@ fn one_below_the_work_requirement_is_a_work_budget_incomplete_matching_the_plain
 /// The read's reservations are exact: the measured requirement admits, one
 /// byte below is denied at the last request, at its locus (the result `Box`,
 /// the last request of the `Retained` stage), with the bytes asked.
-#[trace("TC-472", "FR-038-AC-497", "FR-038-AC-498", "FR-358-AC-13")]
+#[trace("TC-472", "FR-038-AC-497", "FR-038-AC-498", "FR-358-AC-13", "FR-358-AC-21")]
 #[test]
 fn read_storage_one_below_the_requirement_is_denied_at_the_last_request() {
     let mut measure = NativeJoinBudget::unlimited();

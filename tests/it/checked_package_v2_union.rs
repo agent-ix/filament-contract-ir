@@ -542,7 +542,7 @@ fn union_witness(
     (admitted, id, row)
 }
 
-#[trace("FR-352-AC-16", "FR-358-AC-2")]
+#[trace("FR-352-AC-16", "FR-358-AC-2", "FR-358-AC-21")]
 #[test]
 fn selected_source_union_projects_only_with_complete_member_witness() {
     let package = shape_package();
