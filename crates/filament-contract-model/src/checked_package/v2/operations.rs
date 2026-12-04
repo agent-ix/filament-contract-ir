@@ -10178,8 +10178,9 @@ mod tests {
             ]
         );
         // Type-shaped is the five type families, every form of each, plus
-        // the `reference` expression and the temporal formula; checked for
-        // every kind of the taxonomy, so flipping any single form is caught.
+        // the `reference` expression, the protocol step-identity type and the
+        // temporal formula; checked for every kind of the taxonomy, so
+        // flipping any single form is caught.
         for kind in CheckedNodeKind::all() {
             let expected = matches!(
                 kind.tag(),
@@ -10189,6 +10190,7 @@ mod tests {
                     | CheckedNodeTag::Relation
                     | CheckedNodeTag::Function
             ) || kind == CheckedNodeKind::Expression(ExpressionForm::Reference)
+                || kind == CheckedNodeKind::Protocol(crate::ProtocolForm::StepIdentityType)
                 || kind == CheckedNodeKind::Temporal(TemporalForm::Formula);
             assert_eq!(is_type_shaped(kind), expected, "{kind:?}");
         }

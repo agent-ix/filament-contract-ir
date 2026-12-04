@@ -597,13 +597,23 @@ fn budget_denial_model_document_public_pair_omits_unaffordable_pointer() {
         });
         (result.unwrap(), measured.bytes_total, budget)
     };
-    let (owned, owned_requests, owned_budget) = run(0, u64::MAX);
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(pointer) = owned else {
-        panic!("the first work request owns a model-document diagnostic");
-    };
     let expected_locus = NativeJoinLocus {
         source: NativeJoinLocusSource::PackageRead(PackageReadStage::ModelDocument, 0),
         form: "model_document",
+    };
+    // Earlier stages (source-map interval provenance) charge work first. Pay
+    // each of those denials exactly, so the first denial is the document's.
+    let mut prior = 0u64;
+    let (owned, owned_requests, owned_budget) = loop {
+        let attempt = run(prior, u64::MAX);
+        if attempt.2.first_unpaid_locus() == Some(expected_locus) {
+            break attempt;
+        }
+        let denied = attempt.2.first_unpaid().expect("an earlier work denial");
+        prior = attempt.2.consumed().work + u64::try_from(denied.amount).unwrap();
+    };
+    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(pointer) = owned else {
+        panic!("the first work request owns a model-document diagnostic");
     };
     assert_eq!(owned_budget.first_unpaid_locus(), Some(expected_locus));
     assert_eq!(
@@ -626,7 +636,7 @@ fn budget_denial_model_document_public_pair_omits_unaffordable_pointer() {
         .unwrap();
     let pointer_bytes = path.as_str().len() as u64;
     let prefix = owned_budget.read_storage_consumed() - pointer_bytes;
-    let (without, without_requests, without_budget) = run(0, prefix);
+    let (without, without_requests, without_budget) = run(prior, prefix);
     let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = without else {
         panic!("the exact storage prefix cannot pay for the pointer");
     };
@@ -640,7 +650,7 @@ fn budget_denial_model_document_public_pair_omits_unaffordable_pointer() {
         without_requests + pointer_bytes,
         "unaffordable public diagnostic requests no pointer; earlier allocations cancel"
     );
-    let (exact, exact_requests, exact_budget) = run(0, prefix + pointer_bytes);
+    let (exact, exact_requests, exact_budget) = run(prior, prefix + pointer_bytes);
     assert_eq!(
         exact,
         CheckedPackageV2BudgetedReadResult::BudgetIncomplete(pointer)

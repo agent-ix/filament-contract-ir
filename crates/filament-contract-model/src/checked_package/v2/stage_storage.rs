@@ -289,7 +289,7 @@ impl<'a> Site<'a> {
         }
     }
 
-    fn locus(&self, form: &'static str) -> NativeJoinLocus {
+    pub(super) fn locus(&self, form: &'static str) -> NativeJoinLocus {
         NativeJoinLocus {
             source: NativeJoinLocusSource::PackageRead(self.stage, self.index),
             form,
