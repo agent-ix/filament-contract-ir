@@ -5,6 +5,7 @@
 use super::stage_storage::{Position, Site};
 use super::WorkMeter;
 use crate::checked_package::common::ValidationFailure;
+#[cfg(test)]
 use crate::checked_package::shared::JsonPointer;
 use filament_exact::Integer;
 use ix_trace_rs::implements;
@@ -21,26 +22,13 @@ pub(super) fn site<'a>(meter: &WorkMeter, at: impl Into<Position<'a>>) -> Site<'
 /// Charges work at the caller's original active locus, preserving its amount
 /// and denial accounting. Only the denied outcome's borrowed pointer is paid
 /// and materialized here; an admitted charge allocates nothing.
+#[implements("FR-038-AC-508", "FR-358-AC-11")]
 pub(super) fn work_at(
     meter: &mut WorkMeter,
     site: Site<'_>,
     amount: u64,
 ) -> Result<(), ValidationFailure> {
-    if meter.budget_mut().is_none() {
-        return meter.charge(amount, || site.at.build());
-    }
-    // The original charge records its first-unpaid locus before any diagnostic
-    // reservation. Its temporary empty pointer owns no heap.
-    match meter.charge(amount, JsonPointer::root) {
-        Err(ValidationFailure::Budget(mut stop)) => {
-            let paid = meter
-                .budget_mut()
-                .is_some_and(|budget| budget.prepay_diagnostic(site.at.pointer_len() as u128));
-            stop.path = paid.then(|| site.at.build());
-            Err(ValidationFailure::Budget(stop))
-        }
-        outcome => outcome,
-    }
+    super::stage_storage::work(meter, &site, amount)
 }
 
 /// The decimal parse cannot touch more than this many 32-bit limbs per digit:
