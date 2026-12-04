@@ -2052,18 +2052,35 @@ fn fold_with_body_rows() -> Value {
     fixture
 }
 
-/// The genuine monitor-root package fits the default work limit with indexed
-/// captured-location joins, preserving its selected model evidence.
-#[trace("TC-491", "FR-038-AC-597")]
+/// The genuine monitor-root graph with synthetic published source facts fits
+/// the default work limit with indexed captured-location joins, preserving its
+/// selected model evidence.
+#[trace("TC-491", "FR-038-AC-597", "FR-038-AC-656")]
 #[test]
 fn monitor_root_location_join_admits_under_one_million_work() {
     let mut fixture: Value =
         serde_json::from_slice(include_bytes!("../fixtures/fold-binders/monitor-base.json"))
             .unwrap();
+    let original_occurrences: Vec<_> = fixture["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["occurrences"].as_array().unwrap().clone())
+        .collect();
     add_linked_check_modes(&mut fixture);
     crate::support::checked_package::link_let_binders(&mut fixture);
     crate::support::checked_package::rebuild_body_locations(&mut fixture);
-    crate::support::checked_package::align_model_declarations(&mut fixture);
+    crate::support::checked_package::resolve_operands(&mut fixture);
+    crate::support::checked_package::rebuild_complete_source_map(&mut fixture);
+    refresh_identity(&mut fixture);
+    let published_nodes = fixture["semantic_graph"]["nodes"].as_array().unwrap();
+    assert_eq!(published_nodes.len(), original_occurrences.len());
+    for (node, original) in published_nodes.iter().zip(&original_occurrences) {
+        let published = node["occurrences"].as_array().unwrap();
+        assert!(original
+            .iter()
+            .all(|occurrence| published.contains(occurrence)));
+    }
     let mut evidence = filament_contract_model::CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     evidence
@@ -2085,11 +2102,12 @@ fn monitor_root_location_join_admits_under_one_million_work() {
     let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
         panic!("monitor root must admit at default work: {result:?}");
     };
-    assert!(!admitted
-        .checked_term_data()
-        .unwrap()
-        .body_locations
-        .is_empty());
+    let data = admitted.checked_term_data().unwrap();
+    assert!(!data.body_locations.is_empty());
+    assert!(data
+        .use_locations
+        .as_ref()
+        .is_some_and(|rows| !rows.is_empty()));
 }
 
 fn read_fold(fixture: &Value) -> CheckedPackageV2ReadResult {
