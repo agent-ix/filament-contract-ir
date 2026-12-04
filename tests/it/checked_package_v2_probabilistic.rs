@@ -27,7 +27,9 @@ const OTHER: &str = "ix://test/families/Other";
 const MIXED: &str = "ix://test/families/Mixed";
 const WITHDRAW: &str = "ix://test/families/Account/withdraw";
 /// The parameters of `withdraw`, in declared order.
-const PARAMETERS: [&str; 11] = ["d", "t", "r", "r2", "l", "lb", "ls", "ld", "lk", "lq", "c"];
+const PARAMETERS: [&str; 12] = [
+    "d", "t", "r", "r2", "l", "lb", "ls", "ld", "lk", "lq", "c", "p",
+];
 
 /// The family model document with the parameter `n: Integer` on `deposit`,
 /// the parameters `d: Millis` (a value type `Int[1, 12]`) and
@@ -55,6 +57,7 @@ fn document_with(chain: usize) -> Value {
         {"name": "lk", "typeRef": "ix://test/families/LabelNfkc", "multiplicity": one},
         {"name": "lq", "typeRef": "ix://test/families/LabelNfkd", "multiplicity": one},
         {"name": "c", "typeRef": "ix://test/families/Money", "multiplicity": one},
+        {"name": "p", "typeRef": "ix://test/families/Price", "multiplicity": one},
     ]);
     let above = |index: usize| format!("ix://{PACKAGE}/Up{index}");
     let base_supers = if chain == 0 {
@@ -225,6 +228,22 @@ fn document_with(chain: usize) -> Value {
                 {"keyword": "maxDenominator", "appliesTo": money, "operands": {"value": 4}},
             ],
         }));
+    // `Decimal[100, 1250; 2, 2; exact]`: `Price`, precision 5, scale 2, from
+    // 1.00 to 12.50.
+    let price = "ix://test/families/Price";
+    document["types"]
+        .as_array_mut()
+        .expect("types")
+        .push(json!({
+            "identity": price, "displayName": "Price",
+            "kind": {"module": PACKAGE, "name": "millis"},
+            "roles": [], "extensions": [], "unknownPolicy": "reject", "scalar": "decimal",
+            "decimal": {"precision": 5, "scale": 2},
+            "constraints": [
+                {"keyword": "min", "operands": {"value": "1.00"}},
+                {"keyword": "max", "operands": {"value": "12.50"}},
+            ],
+        }));
     document
 }
 
@@ -254,6 +273,7 @@ fn literal(kind: &str, value: Value) -> Value {
     let type_id = match kind {
         "text" => id(&["fixture/a1a1"]),
         "rational" => id(&["builtin/rational"]),
+        "decimal" => id(&["builtin/decimal"]),
         _ => integer(),
     };
     json!({"term": "literal", "type": type_id, "value_kind": kind, "value": value})
@@ -472,6 +492,17 @@ fn assemble_models(chain: usize, extra: &[&str], nodes: Vec<(Value, &str)>) -> V
             "scalar_type",
             "rational",
             id(&["builtin/rational"]),
+            aggregate(vec![]),
+        ),
+        "generated",
+    );
+    append(
+        &mut value,
+        plain_node(
+            &["builtin/decimal"],
+            "scalar_type",
+            "decimal",
+            id(&["builtin/decimal"]),
             aggregate(vec![]),
         ),
         "generated",
@@ -2002,6 +2033,83 @@ fn the_public_reader_admits_any_integer_support_value_of_a_plain_integer() {
             vec![literal("integer", json!(value))],
         ));
     }
+}
+
+fn decimals(values: &[&str]) -> Vec<Value> {
+    values.iter().map(|value| literal("decimal", json!(value))).collect()
+}
+
+/// FR-369-AC-29: a decimal support value of `Decimal[100, 1250; 2, 2; exact]`
+/// (1.00 to 12.50) is admitted when it is in the type by value, whatever its
+/// written scale, and refused at the literal when it is outside the bounds, has
+/// more significant fraction digits than the scale, or is not spelled
+/// `-?(0|[1-9][0-9]*)(\.[0-9]+)?`.
+#[trace("TC-476", "FR-369-AC-29")]
+#[test]
+fn the_public_reader_checks_a_decimal_support_value_by_value() {
+    // The bounds, scale-normalised equal values and the written scale beyond
+    // the type's with only trailing zeros.
+    for member in [
+        "1", "1.0", "1.00", "1.000", "1.5", "1.50", "2.25", "7", "12", "12.5", "12.50", "12.500",
+        "12.5000000000000000000000000000000000000",
+    ] {
+        support_case("p", decimals(&[member]), Refused::Not);
+    }
+    // One step outside either bound, a scale the type cannot hold, a negative
+    // value and zero.
+    for outside in [
+        "0.99", "0.9", "0", "0.00", "-1", "-1.00", "12.51", "12.6", "13", "100", "1.001", "2.255",
+        "12.501",
+    ] {
+        support_case("p", decimals(&[outside]), Refused::Literal(0));
+    }
+    // Not the one spelling of a decimal.
+    for misspelt in [
+        "+1", "01", "1.", ".5", "1e2", "1.5e0", " 1", "1 ", "-0", "-0.0", "1,5", "", "-", "1..5",
+        "0x1",
+    ] {
+        support_case("p", decimals(&[misspelt]), Refused::Literal(0));
+    }
+    // The second of two values is the one refused.
+    support_case("p", decimals(&["1.5", "13"]), Refused::Literal(1));
+    // A decimal given as another kind of literal.
+    support_case(
+        "p",
+        vec![literal("integer", json!("5"))],
+        Refused::Literal(0),
+    );
+    // A decimal spelt as a JSON number is no spelling at all.
+    support_case("p", vec![literal("decimal", json!(5))], Refused::Literal(0));
+}
+
+/// FR-369-AC-29: the strict read parses the coefficient of a decimal support
+/// value through its read-storage reservation, so a work limit one short of the
+/// read stops it as incomplete and the read's work grows with the digits.
+#[trace("TC-476", "FR-369-AC-29")]
+#[test]
+fn the_public_reader_charges_the_parse_of_a_decimal_support_value() {
+    let work = |text: &str| {
+        let value = package_of("withdraw", "p", decimals(&[text]));
+        let least = least_work(&value, 0);
+        // Exactly the least work admits and one unit less is incomplete.
+        let evidence = evidence_with_document(&value, PACKAGE, &document_with(0));
+        let bytes = canonical(&value);
+        let mut limits = CheckedPackageReadLimits::bounded();
+        limits.work = least;
+        assert!(matches!(
+            CheckedPackageV2::read(&bytes, limits, &evidence),
+            CheckedPackageV2ReadResult::Admitted(_)
+        ));
+        limits.work = least - 1;
+        assert!(matches!(
+            CheckedPackageV2::read(&bytes, limits, &evidence),
+            CheckedPackageV2ReadResult::Incomplete(_)
+        ));
+        least
+    };
+    let short = work("1.5");
+    let long = work("1.500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000");
+    assert!(long > short, "{long} {short}");
 }
 
 /// A reward whose function has the root node `root` of type `root_type` as

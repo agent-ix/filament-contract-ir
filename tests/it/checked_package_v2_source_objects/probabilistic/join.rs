@@ -1055,6 +1055,21 @@ fn support_values_are_checked_against_the_entry_type_node() {
         Some("builtin/rational"),
         &rational_body,
     );
+    // `Decimal[100, 1250; 2, 2; exact]`: 1.00 to 12.50 at scale 2.
+    let decimal_scalar = id_value("builtin/decimal");
+    let decimal_body = aggregate(vec![
+        bind("coefficient_min", lit("integer", &integer(), "100")),
+        bind("coefficient_max", lit("integer", &integer(), "1250")),
+        bind("scale_min", lit("integer", &integer(), "2")),
+        bind("scale_max", lit("integer", &integer(), "2")),
+        bind("rounding", lit("text", &text_scalar, "exact")),
+    ]);
+    let decimal_key = crate::support::checked_package::structural_key(
+        "bounded_domain",
+        "decimal_range",
+        Some("builtin/decimal"),
+        &decimal_body,
+    );
     let carried_body = aggregate(vec![
         bind("unit", reference(&id_value("qualified:ms"))),
         bind("carrier", reference(&node_id(&rational_key))),
@@ -1105,6 +1120,24 @@ fn support_values_are_checked_against_the_entry_type_node() {
                 rational_body.clone(),
             ),
         ];
+        added.push(plain(
+            "builtin/decimal",
+            "scalar_type",
+            "decimal",
+            &decimal_scalar,
+            &[],
+            "generated",
+            aggregate(vec![]),
+        ));
+        added.push(plain(
+            &decimal_key,
+            "bounded_domain",
+            "decimal_range",
+            &decimal_scalar,
+            &[&integer(), &text_scalar],
+            "type",
+            decimal_body.clone(),
+        ));
         let mut carried = plain(
             "x",
             "scalar_type",
@@ -1131,6 +1164,7 @@ fn support_values_are_checked_against_the_entry_type_node() {
     let text_node = node_id(&text_key);
     let carried_node = carried_id.clone();
     let rational_node = node_id(&rational_key);
+    let decimal_node = node_id(&decimal_key);
     let entry_rows = |node: &Value| rows(vec![data("k", &range()), data("p", node)], vec![]);
     let boolean = super::super::boolean();
     let ms = id_value("qualified:ms");
@@ -1297,6 +1331,51 @@ fn support_values_are_checked_against_the_entry_type_node() {
             Some(1),
         ),
         (
+            "decimals in the bounds at any written scale",
+            decimal_node.clone(),
+            vec![
+                lit("decimal", &decimal_scalar, "1"),
+                lit("decimal", &decimal_scalar, "1.00"),
+                lit("decimal", &decimal_scalar, "12.5"),
+                lit("decimal", &decimal_scalar, "12.500"),
+                lit("decimal", &decimal_scalar, "2.25"),
+            ],
+            None,
+        ),
+        (
+            "a decimal below the bound",
+            decimal_node.clone(),
+            vec![
+                lit("decimal", &decimal_scalar, "1.5"),
+                lit("decimal", &decimal_scalar, "0.99"),
+            ],
+            Some(1),
+        ),
+        (
+            "a decimal above the bound",
+            decimal_node.clone(),
+            vec![lit("decimal", &decimal_scalar, "12.51")],
+            Some(0),
+        ),
+        (
+            "a decimal with more scale than the type holds",
+            decimal_node.clone(),
+            vec![lit("decimal", &decimal_scalar, "1.001")],
+            Some(0),
+        ),
+        (
+            "a decimal that is not canonically spelt",
+            decimal_node.clone(),
+            vec![lit("decimal", &decimal_scalar, "01.5")],
+            Some(0),
+        ),
+        (
+            "a decimal given as an integer literal",
+            decimal_node.clone(),
+            vec![int_literal(&integer(), "5")],
+            Some(0),
+        ),
+        (
             "a type node that has no literal kind",
             id_value("qualified:Order"),
             vec![int_literal(&integer(), "1")],
@@ -1344,6 +1423,37 @@ fn support_values_are_checked_against_the_entry_type_node() {
         budget.consumed().storage
     };
     assert_eq!(storage("1/3"), storage("1") + 2 + 2);
+    // A decimal costs what the parse of its coefficient as an integer costs:
+    // one number and one unit for each nine digits, whether the value is a
+    // member or not, and the same as the integer the digits spell.
+    let storage_of = |node: &Value, kind: &str, scalar: &Value, value: &str| {
+        let package = with_support(vec![lit(kind, scalar, value)]);
+        let mut budget = NativeJoinBudget::unlimited();
+        let _ = joined(&package, entry_rows(node), &mut budget);
+        budget.consumed().storage
+    };
+    let decimal_storage = |value: &str| storage_of(&decimal_node, "decimal", &decimal_scalar, value);
+    let integer_storage =
+        |value: &str| storage_of(&rational_node, "rational", &rational_scalar, value);
+    // Both are members: one number of two digits against one of one digit.
+    assert_eq!(decimal_storage("1.5"), integer_storage("1"));
+    assert_eq!(decimal_storage("-1.5"), integer_storage("-15"));
+    assert_eq!(
+        decimal_storage("123456789.0123456789"),
+        integer_storage("1234567890123456789")
+    );
+    assert!(decimal_storage("123456789.0123456789") > decimal_storage("1.5"));
+    // One storage unit short of the parse stops the join as incomplete at the
+    // value.
+    let package = with_support(vec![lit("decimal", &decimal_scalar, "123456789.0123456789")]);
+    let paid = decimal_storage("123456789.0123456789");
+    let mut short = NativeJoinBudget::new(u64::MAX, paid - 1);
+    let error = joined(&package, entry_rows(&decimal_node), &mut short).expect_err("short");
+    assert_eq!(error.code, RowError::Incomplete);
+    assert_eq!(
+        locus_of(&error),
+        format!("{}/members/0/members/0/value", member_at(&package, "random_k", 3))
+    );
 }
 
 /// A source enumeration `name` with the `cases`, as the package node and the
