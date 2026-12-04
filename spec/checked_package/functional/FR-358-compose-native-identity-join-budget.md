@@ -13,6 +13,8 @@ relationships:
     type: references
   - target: ix://agent-ix/filament-contract-ir/FR-019
     type: references
+  - target: ix://agent-ix/filament-exact/FR-419
+    type: references
 ---
 # FR-358: Compose native selected-identity joins within one work and storage budget
 
@@ -277,6 +279,7 @@ limit or compatibility entry point is permitted.
 | FR-358-AC-18 | A refused join publishes nothing and the receiver is unchanged; consumption already charged stays charged, a later begin does not clear it, and a zero budget refuses before any row is retained. | Test |
 | FR-358-AC-19 | An exhausted common-pass or row-join charge reports the attempted amount and a locus naming the channel, the original sidecar index and the form, so that the first unpaid charge is identifiable in both channels; a closure-edge charge walks package nodes, not sidecar rows, and is located as FR-358-AC-17 states. | Test |
 | FR-358-AC-20 | The structural node allocated for a payload form is charged before it is made, so a budget refused at that charge allocates nothing. | Test |
+| FR-358-AC-21 | In [FR-419](ix://agent-ix/filament-exact/FR-419)'s terms, `CheckedTraversalCharge::Work` is Work, `Storage` is Retain and `AllocationReservation` is Capacity; `NativeJoinChargeKind::Work` and `Storage` are the counters that Work and Retain events charge, and a Capacity event charges neither; the strict reader's read-storage limit is the allocation bytes of its Capacity requests. The recorded events of a real traversal owner, with every event permitted, denied one at a time, and under limits measured from that run, behave as FR-419-AC-1 and FR-419-AC-2 state, and `NativeJoinCharge` and `NativeJoinChargeKind` are unchanged (FR-358-AC-14). | Test |
 
 ## Dependencies
 
