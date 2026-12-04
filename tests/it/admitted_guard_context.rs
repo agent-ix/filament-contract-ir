@@ -186,7 +186,7 @@ fn guard_source() -> Value {
                             "role": occurrence["role"],
                             "ordinal": occurrence["ordinal"],
                             "regions": [{"source": source_ref,
-                                "start": start, "end": start + 1}],
+                                "start": start, "end": start + 2}],
                         })
                     }
                 })

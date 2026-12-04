@@ -9177,6 +9177,8 @@ fn await_clock_row_is_admitted_and_round_trips() {
         .clone();
     crate::support::checked_package::refresh_temporal_bindings(&mut package);
     crate::support::checked_package::refresh_temporal_bindings(&mut package);
+    crate::support::checked_package::recompute_declaration_regions(&mut package);
+    crate::support::checked_package::rebuild_use_locations(&mut package);
     assert_eq!(
         package["temporal_bindings"]
             .as_array()
