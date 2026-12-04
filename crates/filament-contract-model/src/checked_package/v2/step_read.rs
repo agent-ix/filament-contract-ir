@@ -117,7 +117,7 @@ fn option_over_identity(
 /// `ill_typed`/`operator-ineligible`, each at the carrier's `/body/target` or
 /// `/semantic_type`; a node id that is not the derived id refuses
 /// `invalid_package`/`invalid-derived-shape` at `/node_id`.
-#[implements("FR-322-AC-480", "FR-322-AC-481")]
+#[implements("FR-322-AC-480")]
 pub(super) fn validate(
     nodes: &[RawSemanticNodeV2],
     kinds: &[CheckedNodeKind],
@@ -272,10 +272,11 @@ impl CheckedPackageV2 {
     ///
     /// A clause has three kinds of read roots: its formula, each capture's
     /// value term and its activation guard. The set holds the target of every
-    /// `step_read` carrier reachable from a root through the references of
-    /// formula and expression nodes (FR-322 "Where a carrier may be
-    /// reached"); targets are the structural node ids of this package. A
-    /// clause that reads nothing yields empty sets.
+    /// `step_read` carrier reachable from a root through references
+    /// (FR-322 "Where a carrier may be reached"); targets are the structural
+    /// node ids of this package. The walk follows the references of every node kind it reaches, so the set
+    /// over-approximates the reads of the clause. A clause that reads nothing
+    /// yields empty sets.
     ///
     /// A clause that is absent, is no temporal clause, or whose references do
     /// not resolve yields the conservative fallback of
@@ -352,13 +353,15 @@ impl CheckedPackageV2 {
                     let key = self.structural_key(target)?;
                     set.of_field(*field).insert(key.clone());
                 }
-                CheckedNodeKind::Temporal(TemporalForm::Formula)
-                | CheckedNodeKind::Expression(_) => {
+                // Every other node reached is followed through its references,
+                // whatever its kind: a read can sit behind a function body, a
+                // temporal term or a protocol node, and an over-wide set is only
+                // incompleteness.
+                _ => {
                     if let Some(term) = self.term_at(position) {
                         reach(term, &mut pending);
                     }
                 }
-                _ => {}
             }
         }
         if unresolved {

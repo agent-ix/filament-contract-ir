@@ -7,8 +7,24 @@
 use super::*;
 use crate::support::checked_package::rebuild_complete_source_map;
 use filament_contract_model::{CheckedNodeKind, ProtocolForm, StepIdentityField};
+use std::collections::BTreeSet;
 
 const PACKAGE: &str = "test/families";
+
+/// Where the clause reaches the presence expression that holds a carrier.
+#[derive(Clone, Copy)]
+enum Root {
+    /// The `holds` formula references it.
+    Formula,
+    /// A capture value references it.
+    Capture,
+    /// The activation guard references it.
+    Guard,
+    /// A capture value and the guard both reference it.
+    CaptureAndGuard,
+    /// The formula references an obligation whose constraint reads it.
+    ControlNode,
+}
 
 /// Positions of the nodes one added read creates.
 struct Added {
@@ -48,6 +64,16 @@ fn kind_of(field: &str) -> &'static str {
 /// `target`, and a `present` application over the carrier that the clause's
 /// `holds` formula reads. The carrier carries two `expression` occurrences.
 fn add_read(package: &mut Value, field: &str, kind: &str, target: usize) -> Added {
+    add_read_at(package, field, kind, target, Root::Formula)
+}
+
+fn add_read_at(
+    package: &mut Value,
+    field: &str,
+    kind: &str,
+    target: usize,
+    root: Root,
+) -> Added {
     let target_id = nodes(package)[target]["node_id"].clone();
     let boolean = node_id(&family_key("aaaa"));
     let identity = nodes(package).len();
@@ -123,7 +149,13 @@ fn add_read(package: &mut Value, field: &str, kind: &str, target: usize) -> Adde
         .as_array_mut()
         .expect("nodes");
     graph.extend(added);
-    // The clause's `holds` formula reads the presence.
+    let reach = json!({"term": "reference", "target": expression_id});
+    let position_of = |graph: &[Value], form: &str, tag: &str| {
+        graph
+            .iter()
+            .position(|node| node["node_tag"] == tag && node["semantic_form"] == form)
+            .unwrap_or_else(|| panic!("a {tag}/{form} node"))
+    };
     let holds = graph
         .iter()
         .position(|node| {
@@ -132,7 +164,53 @@ fn add_read(package: &mut Value, field: &str, kind: &str, target: usize) -> Adde
                 && node["body"]["operation"]["identity"] == "filament.op.temporal.holds"
         })
         .expect("holds formula");
-    graph[holds]["body"]["arguments"] = json!([{"term": "reference", "target": expression_id}]);
+    let clause = position_of(graph, "temporal_clause", "temporal");
+    let capture = json!({"term": "binding", "name": "seen", "value": reach});
+    let guard = json!({"term": "binding", "name": "guard", "value": reach});
+    match root {
+        Root::Formula => graph[holds]["body"]["arguments"] = json!([reach]),
+        Root::Capture => {
+            graph[clause]["body"]["arguments"][3]["members"] = json!([capture]);
+        }
+        Root::Guard => {
+            let members = graph[clause]["body"]["arguments"][2]["members"]
+                .as_array_mut()
+                .expect("activation members");
+            members.push(guard);
+        }
+        Root::CaptureAndGuard => {
+            graph[clause]["body"]["arguments"][3]["members"] = json!([capture]);
+            let members = graph[clause]["body"]["arguments"][2]["members"]
+                .as_array_mut()
+                .expect("activation members");
+            members.push(guard);
+        }
+        Root::ControlNode => {
+            // The formula reaches an obligation whose constraint reads the
+            // presence expression; no formula or expression node lies between
+            // the formula and the obligation.
+            let holder = graph
+                .iter()
+                .position(|node| {
+                    node["node_tag"] == "protocol"
+                        && node["semantic_form"] == "obligation"
+                })
+                .expect("an obligation");
+            let control = graph[holder]["node_id"].clone();
+            let constraint = graph[holder]["body"]["arguments"]
+                .as_array_mut()
+                .expect("control arguments")
+                .iter_mut()
+                .find(|argument| argument["name"] == "constraint")
+                .expect("constraint binding");
+            constraint["value"] = reach.clone();
+            graph[holder]["dependencies"]
+                .as_array_mut()
+                .expect("dependencies")
+                .push(expression_id.clone());
+            graph[holds]["body"]["arguments"] = json!([{"term": "reference", "target": control}]);
+        }
+    }
     settle(package);
     rebuild_complete_source_map(package);
     Added {
@@ -209,7 +287,6 @@ fn carrier_key(package: &CheckedPackageV2) -> CheckedNodeId {
     package.structural_key_at(position).expect("key").clone()
 }
 
-/// Trace: FR-322-AC-480, FR-828-AC-7
 #[trace("FR-322-AC-480", "FR-828-AC-7", "TC-2068")]
 #[test]
 fn a_delivery_read_is_one_carrier_with_the_derived_shape() {
@@ -259,7 +336,6 @@ fn a_delivery_read_is_one_carrier_with_the_derived_shape() {
     );
 }
 
-/// Trace: FR-322-AC-480, FR-828-AC-7
 #[trace("FR-322-AC-480", "FR-828-AC-7", "TC-2068")]
 #[test]
 fn field_and_target_change_the_carrier_id_but_not_the_clause_or_protocol() {
@@ -281,7 +357,6 @@ fn field_and_target_change_the_carrier_id_but_not_the_clause_or_protocol() {
     }
 }
 
-/// Trace: FR-322-AC-481
 #[trace("FR-322-AC-481", "TC-2068")]
 #[test]
 fn a_carrier_target_of_the_wrong_kind_refuses_at_the_target() {
@@ -300,7 +375,6 @@ fn a_carrier_target_of_the_wrong_kind_refuses_at_the_target() {
     }
 }
 
-/// Trace: FR-322-AC-481
 #[trace("FR-322-AC-481", "TC-2068")]
 #[test]
 fn a_carrier_with_an_absent_target_or_wrong_option_refuses() {
@@ -328,7 +402,6 @@ fn a_carrier_with_an_absent_target_or_wrong_option_refuses() {
     );
 }
 
-/// Trace: FR-322-AC-481
 #[trace("FR-322-AC-481", "TC-2068")]
 #[test]
 fn a_carrier_whose_dependencies_are_not_its_target_refuses() {
@@ -343,8 +416,7 @@ fn a_carrier_whose_dependencies_are_not_its_target_refuses() {
     );
 }
 
-/// Trace: FR-828-AC-5
-#[trace("FR-828-AC-5", "TC-2068")]
+#[trace("TC-2068")]
 #[test]
 fn an_effect_read_yields_the_effect_node_as_the_clause_effect_target() {
     let (mut package, effect, _) = package_with_admitted_effect();
@@ -364,8 +436,7 @@ fn an_effect_read_yields_the_effect_node_as_the_clause_effect_target() {
     assert!(reads.delivery_targets().is_empty());
 }
 
-/// Trace: FR-828-AC-7
-#[trace("FR-828-AC-7", "TC-2068")]
+#[trace("TC-2068")]
 #[test]
 fn message_and_delivery_reads_are_separate_target_sets() {
     let (mut package, receive) = receive_package();
@@ -381,8 +452,7 @@ fn message_and_delivery_reads_are_separate_target_sets() {
     assert!(reads.effect_targets().is_empty());
 }
 
-/// Trace: FR-828-AC-5
-#[trace("FR-828-AC-5", "TC-2068")]
+#[trace("TC-2068")]
 #[test]
 fn a_clause_with_no_read_has_empty_exact_sets() {
     let (package, ..) = package_with_admitted_effect();
@@ -394,15 +464,100 @@ fn a_clause_with_no_read_has_empty_exact_sets() {
     assert!(reads.delivery_targets().is_empty());
 }
 
-/// Trace: FR-828-AC-5
-#[trace("FR-828-AC-5", "TC-2068")]
+#[trace("TC-2068")]
 #[test]
-fn an_unreadable_clause_yields_every_effect_node() {
-    let (package, effect, _) = package_with_admitted_effect();
-    let admitted = admit(&package);
-    let key = admitted.structural_key_at(effect).expect("key").clone();
+fn an_unreadable_clause_yields_every_step_node_in_each_field_set() {
     // The protocol clause is no temporal clause: its reads cannot be resolved.
+    let (package, ..) = receive_package();
+    let admitted = admit(&package);
+    let keys = |operators: &[&str]| -> BTreeSet<CheckedNodeId> {
+        (0..nodes(&package).len())
+            .filter(|position| {
+                nodes(&package)[*position]["body"]["operation"]["member"]["operator"]
+                    .as_str()
+                    .is_some_and(|operator| operators.contains(&operator))
+                    && nodes(&package)[*position]["semantic_form"] == "control"
+            })
+            .map(|position| admitted.structural_key_at(position).expect("key").clone())
+            .collect()
+    };
     let reads = admitted.step_reads_of_clause(&protocol_clause_key(&admitted));
     assert!(!reads.is_exact());
-    assert!(reads.effect_targets().contains(&key));
+    assert_eq!(reads.message_targets(), &keys(&["send", "receive"]));
+    assert_eq!(reads.delivery_targets(), &keys(&["receive"]));
+    assert_eq!(reads.effect_targets(), &keys(&["effect"]));
+    assert_eq!(reads.message_targets().len(), 2);
+    assert_eq!(reads.delivery_targets().len(), 1);
+    assert!(reads.effect_targets().is_empty());
+
+    let (package, effect, _) = package_with_admitted_effect();
+    let admitted = admit(&package);
+    let reads = admitted.step_reads_of_clause(&protocol_clause_key(&admitted));
+    let paid = admitted.structural_key_at(effect).expect("key").clone();
+    assert!(!reads.is_exact());
+    assert_eq!(reads.effect_targets(), &BTreeSet::from([paid]));
+}
+
+/// One effect read, reached from `root`, must give exactly the effect node.
+fn assert_effect_read_reached_from(root: Root) {
+    let (mut package, effect, _) = package_with_admitted_effect();
+    add_read_at(&mut package, "effect", "effect-occurrence", effect, root);
+    let admitted = admit(&package);
+    let reads = admitted.step_reads_of_clause(&clause_key(&admitted));
+    let paid = admitted.structural_key_at(effect).expect("key").clone();
+    assert!(reads.is_exact());
+    assert_eq!(reads.effect_targets(), &BTreeSet::from([paid]));
+    assert!(reads.message_targets().is_empty());
+    assert!(reads.delivery_targets().is_empty());
+}
+
+#[trace("TC-2068")]
+#[test]
+fn a_read_reached_only_through_a_capture_value_is_in_the_set() {
+    assert_effect_read_reached_from(Root::Capture);
+}
+
+#[trace("TC-2068")]
+#[test]
+fn a_read_reached_only_through_the_activation_guard_is_in_the_set() {
+    assert_effect_read_reached_from(Root::Guard);
+}
+
+#[trace("TC-2068")]
+#[test]
+fn a_read_shared_by_a_capture_and_the_guard_is_in_the_set_once() {
+    assert_effect_read_reached_from(Root::CaptureAndGuard);
+}
+
+#[trace("TC-2068")]
+#[test]
+fn a_read_behind_a_protocol_node_the_formula_references_is_in_the_set() {
+    // formula -> obligation -> constraint expression -> carrier of the receive.
+    let (mut package, receive) = receive_package();
+    add_read_at(&mut package, "delivery", "delivery", receive, Root::ControlNode);
+    let admitted = admit(&package);
+    let reads = admitted.step_reads_of_clause(&clause_key(&admitted));
+    let key = admitted.structural_key_at(receive).expect("key").clone();
+    assert!(reads.is_exact());
+    assert_eq!(reads.delivery_targets(), &BTreeSet::from([key]));
+    assert!(reads.message_targets().is_empty());
+    assert!(reads.effect_targets().is_empty());
+}
+
+#[trace("FR-322-AC-480")]
+#[test]
+fn a_carrier_id_that_is_not_the_derived_one_refuses_at_the_node_id() {
+    let (mut package, receive) = receive_package();
+    let added = add_read(&mut package, "delivery", "delivery", receive);
+    let derived = package["semantic_graph"]["nodes"][added.carrier]["node_id"].clone();
+    let other = node_id("step-read-not-derived");
+    let text = package.to_string().replace(&derived.to_string(), &other.to_string());
+    let package: Value = serde_json::from_str(&text).expect("package text");
+    let refusal = refusal_of(&package);
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage, "{refusal:?}");
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(ToString::to_string),
+        Some(format!("/semantic_graph/nodes/{}/node_id", added.carrier)),
+        "{refusal:?}"
+    );
 }
