@@ -1260,33 +1260,33 @@ fn original_contract_and_guard_roles_are_not_effective_invariants() {
     let evidence = evidence_with_document(&wire, IDENTITY, &model);
     let _ = admit(&wire, &evidence);
     // The guard is a clause id string (FR-208); its clause carries the language.
-    for (case, guard, code) in [
+    for (guard, code, cause) in [
         (
-            "unknown clause id",
             json!("Missing"),
             CheckedPackageRefusalCode::MissingDeclaration,
+            CheckedPackageRefusalCause::MissingName,
         ),
         (
-            "object form",
             json!({"language":"filament","clauseId":"Guard"}),
             CheckedPackageRefusalCode::InvalidModelBinding,
+            CheckedPackageRefusalCause::MalformedDeclaration,
         ),
     ] {
         let mut altered = model.clone();
         let machine = altered["types"].as_array_mut().unwrap().last_mut().unwrap();
         machine["transitions"][0]["guard"] = guard;
         let evidence = evidence_with_document(&wire, IDENTITY, &altered);
-        match CheckedPackageV2::read(
-            &canonical(&wire),
-            CheckedPackageReadLimits::bounded(),
+        // The refusal locus is the owning declaration node; the strict reader
+        // carries no pointer into the model document body.
+        refusal(
+            &wire,
             &evidence,
-        ) {
-            CheckedPackageV2ReadResult::Refused(refused) => assert_eq!(refused.code, code, "{case}"),
-            other => panic!("{case} guard must refuse: {other:?}"),
-        }
+            code,
+            Some(cause),
+            "/semantic_graph/nodes/2/owner",
+        );
     }
     for language in ["quire", "ocl"] {
-        let member = "clause";
         let mut altered = model.clone();
         let machine = altered["types"].as_array_mut().unwrap().last_mut().unwrap();
         machine["clauses"][0]["language"] = json!(language);
@@ -1303,7 +1303,7 @@ fn original_contract_and_guard_roles_are_not_effective_invariants() {
                     Some(CheckedPackageRefusalCause::MalformedDeclaration)
                 );
             }
-            other => panic!("{member} with {language} guard language must refuse: {other:?}"),
+            other => panic!("clause with {language} language must refuse: {other:?}"),
         }
     }
     for role in ["Guard", "Contract"] {
