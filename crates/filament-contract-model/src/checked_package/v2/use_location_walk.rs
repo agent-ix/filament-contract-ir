@@ -1133,9 +1133,9 @@ mod tests {
                 let unpaid_at = budget.first_unpaid_locus().unwrap();
                 assert_eq!(
                     unpaid_at.source,
-                    NativeJoinLocusSource::PackageRead(PackageReadStage::CheckedTermData, 0)
+                    NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 19)
                 );
-                assert_eq!(unpaid_at.form, "checked_term_data");
+                assert_eq!(unpaid_at.form, "use_locations");
             }
         }
     }

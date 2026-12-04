@@ -5,7 +5,6 @@
 use super::stage_storage::{Position, Site};
 use super::WorkMeter;
 use crate::checked_package::common::ValidationFailure;
-#[cfg(test)]
 use crate::checked_package::shared::JsonPointer;
 use filament_exact::Integer;
 use ix_trace_rs::implements;
@@ -20,15 +19,44 @@ pub(super) fn site<'a>(meter: &WorkMeter, at: impl Into<Position<'a>>) -> Site<'
 }
 
 /// Charges work at the caller's original active locus, preserving its amount
-/// and denial accounting. Only the denied outcome's borrowed pointer is paid
-/// and materialized here; an admitted charge allocates nothing.
+/// and denial accounting. A charge made with no active locus records `site`
+/// as its locus instead, so a denial never loses where it happened. Only the
+/// denied outcome's borrowed pointer is paid and materialized here; an admitted
+/// charge allocates nothing.
 #[implements("FR-038-AC-508", "FR-358-AC-11")]
 pub(super) fn work_at(
     meter: &mut WorkMeter,
     site: Site<'_>,
     amount: u64,
 ) -> Result<(), ValidationFailure> {
-    super::stage_storage::work(meter, &site, amount)
+    if meter.budget_mut().is_none() {
+        return meter.charge(amount, || site.at.build());
+    }
+    // The original charge records its first-unpaid locus before any diagnostic
+    // reservation. Its temporary empty pointer owns no heap.
+    let borrowed = meter.budget_mut().is_some_and(|budget| {
+        let unlocated = budget.active_locus().is_none();
+        if unlocated {
+            budget.set_active_locus(Some(site.locus(site.form)));
+        }
+        unlocated
+    });
+    let charged = meter.charge(amount, JsonPointer::root);
+    if borrowed {
+        if let Some(budget) = meter.budget_mut() {
+            budget.set_active_locus(None);
+        }
+    }
+    match charged {
+        Err(ValidationFailure::Budget(mut stop)) => {
+            let paid = meter
+                .budget_mut()
+                .is_some_and(|budget| budget.prepay_diagnostic(site.at.pointer_len() as u128));
+            stop.path = paid.then(|| site.at.build());
+            Err(ValidationFailure::Budget(stop))
+        }
+        outcome => outcome,
+    }
 }
 
 /// The decimal parse cannot touch more than this many 32-bit limbs per digit:

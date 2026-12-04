@@ -262,7 +262,15 @@ fn normal_prerequisite_propagates_command_and_input_failures() {
     let binary = scanner();
     let missing = fixture.run(&fixture.0.join("missing-scanner"));
     assert!(!missing.status.success(), "{}", diagnostic(&missing));
-    assert!(diagnostic(&missing).contains("Error 127"));
+    // Command-not-found: GNU Make 4 reports `Error 127`; GNU Make 3.81 reports
+    // the missing file and `Error 1`.
+    let missing_diagnostic = diagnostic(&missing);
+    assert!(
+        missing_diagnostic.contains("Error 127")
+            || (missing_diagnostic.contains("No such file or directory")
+                && missing_diagnostic.contains("missing-scanner")),
+        "{missing_diagnostic}"
+    );
     fixture.write("string-edge-rules.json", "{");
     assert_command_error(&fixture.run(&binary));
     fixture.write("string-edge-rules.json", "{\"allow_list\":[]}");
