@@ -6,13 +6,13 @@ use super::super::natural;
 use super::super::traversal_budget::{self, CheckedTraversalBudget};
 use super::super::NativeJoinLocus;
 use super::{CheckedJson, CheckedLiteralRead, CheckedLiteralValue, CheckedTerm, LiteralKind};
-use filament_canonical::{
-    Reservation as CanonicalReservation, ReservationDenied as CanonicalReservationDenied,
-};
 use filament_exact::{
     Integer, IntegerParseError, IntegerReserveError, Reservation, ReservationDenied,
 };
 use ix_trace_rs::implements;
+use filament_canonical::{
+    Reservation as CanonicalReservation, ReservationDenied as CanonicalReservationDenied,
+};
 use std::convert::Infallible;
 use std::mem::size_of;
 
@@ -194,8 +194,7 @@ impl<B: CheckedTraversalBudget + ?Sized> Cost for Funded<'_, B> {
     fn json_object(&mut self, text: &str) -> Result<bool, Self::Error> {
         let max_input_bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
         let document =
-            match filament_canonical::read_with_reservation(text.as_bytes(), max_input_bytes, self)
-            {
+            match filament_canonical::read_with_reservation(text.as_bytes(), max_input_bytes, self) {
                 Ok(document) => document,
                 Err(filament_canonical::ReadError::Allocation { requested }) => {
                     return Err(CheckedLiteralReadError::Buffer { requested });

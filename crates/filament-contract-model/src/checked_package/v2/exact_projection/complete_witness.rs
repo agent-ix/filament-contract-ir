@@ -8,11 +8,11 @@ use super::super::{
     CheckedTerm, CompositeTypeForm, NativeJoinBudget, NativeJoinLocusSource, ScalarTypeForm,
 };
 use super::{
+    ExactTypeProjectionError, ExactTypeProjectionErrorCode, SelectedExactIdentities,
+    SelectedExactIdentity, SelectedSourceUnitRow, SelectedTupleDeclarationRow,
     charge_native_storage, charge_native_text_pair, charge_native_work, charge_source_union_text,
     exact_collection_kind, selected_declaration_error, selected_declaration_error_budgeted,
-    witness_error, witness_error_with_budget, ExactTypeProjectionError,
-    ExactTypeProjectionErrorCode, SelectedExactIdentities, SelectedExactIdentity,
-    SelectedSourceUnitRow, SelectedTupleDeclarationRow,
+    witness_error, witness_error_with_budget,
 };
 use filament_exact::{NodeKey, UnitId};
 use std::{collections::BTreeMap, sync::Arc};

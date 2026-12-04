@@ -1065,8 +1065,8 @@ fn plan_node<'a>(stack: &mut Vec<Step<'a>>, kind: &'a ExpressionKind) {
 
 #[cfg(test)]
 mod tests {
-    use filament_canonical::{LimitExceeded, LimitKind, ProtocolViolation};
     use ix_trace_rs::trace;
+    use filament_canonical::{LimitExceeded, LimitKind, ProtocolViolation};
 
     use super::*;
 

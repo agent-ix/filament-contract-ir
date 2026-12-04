@@ -17,8 +17,8 @@ use crate::checked_package::shared::{
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageRefusalCode, JsonPointer,
 };
-use filament_canonical::{Document, ReadError, Reservation, ReservationDenied};
 use ix_trace_rs::{implements, trace};
+use filament_canonical::{Document, ReadError, Reservation, ReservationDenied};
 
 /// Inputs to the test-only strict read against a pre-read catalog result.
 #[cfg(test)]
@@ -937,8 +937,7 @@ pub(in crate::checked_package) fn read_envelope(
     }
     at_stage(budget, PackageReadStage::Envelope, "package_bytes");
     let mut reservation = RecordingReservation::new(budget);
-    let read =
-        filament_canonical::read_exact_with_reservation(bytes, limits.bytes, &mut reservation);
+    let read = filament_canonical::read_exact_with_reservation(bytes, limits.bytes, &mut reservation);
     let admitted = reservation.last_admitted;
     let document = match read {
         Ok(document) => document,

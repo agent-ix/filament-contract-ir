@@ -24,8 +24,8 @@ use crate::checked_package::shared::{
     CheckedNodeId, CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageRefusal,
     CheckedSelection, CheckedSourceMapEntry,
 };
-use filament_canonical::{Encode, Error, FixedShape, LimitKind, Limits, Sink, Writer};
 use ix_trace_rs::implements;
+use filament_canonical::{Encode, Error, FixedShape, LimitKind, Limits, Sink, Writer};
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 

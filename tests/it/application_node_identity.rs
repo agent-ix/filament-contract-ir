@@ -3,7 +3,6 @@
 
 //! External construction and admission of structural checked-package identities.
 
-use filament_canonical::Limits;
 use filament_contract_model::{
     encode_checked_package_v2, CheckedArtifactRef, CheckedDiagnosticsV2, CheckedNodeId,
     CheckedNodePathSegment, CheckedPackageEvidence, CheckedPackageLockV2, CheckedPackageReadLimits,
@@ -11,6 +10,7 @@ use filament_contract_model::{
     CheckedSemanticGraphV2, CheckedSourceMapEntry,
 };
 use ix_trace_rs::trace;
+use filament_canonical::Limits;
 use serde_json::{json, Value};
 
 fn structural_id() -> CheckedNodeId {

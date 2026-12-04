@@ -8,9 +8,9 @@
 
 use super::charged::{declaration_id_bytes, node_id_bytes};
 use super::{
-    declaration_id, Budget, CollectionKind, DeclarationForm, DomainModel, FieldDecl, MemberType,
-    Multiplicity, NativeTypeRef, RationalBounds, SelectedTypeDefinition, SelectedTypeRef,
-    TextBounds, TypedSlot, ValueBounds, DURATION_RESOLVED_PREFIX,
+    Budget, CollectionKind, DURATION_RESOLVED_PREFIX, DeclarationForm, DomainModel, FieldDecl,
+    MemberType, Multiplicity, NativeTypeRef, RationalBounds, SelectedTypeDefinition,
+    SelectedTypeRef, TextBounds, TypedSlot, ValueBounds, declaration_id,
 };
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::v2::ValidationFailure;

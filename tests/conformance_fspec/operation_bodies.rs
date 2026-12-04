@@ -5,13 +5,13 @@ use super::operation_effects::{expand_document, normalize_relationship, patch};
 use super::{
     cause_word, code_word, fixture_support as fixture, fixtures_dir, proposal_dir_of, read_json,
 };
-use filament_canonical::Limits;
 use filament_contract_model::{
     encode_checked_package_v2, CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits,
     CheckedPackageSidecarsRef, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
     CheckedPackageV2ReadResult, OperationBody, OperationBodyRow,
 };
 use ix_trace_rs::trace;
+use filament_canonical::Limits;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 

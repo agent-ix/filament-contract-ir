@@ -104,7 +104,7 @@ pub(super) fn validate_shape<Body>(
 #[cfg(test)]
 mod tests {
     use super::super::native_join_budget::{NativeJoinBudget, NativeJoinLocusSource};
-    use super::super::{test_support::node_id, CheckedJson};
+    use super::super::{CheckedJson, test_support::node_id};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;

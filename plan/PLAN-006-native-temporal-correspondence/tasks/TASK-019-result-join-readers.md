@@ -34,5 +34,5 @@ Compare only constructor-private formula-wide native and TL result views, preser
 
 ## Notes
 
-- Quire Protocol predicate results remain leaf-valuation inputs only.
+- Filament Protocol predicate results remain leaf-valuation inputs only.
 - Unblocks TASK-020.

@@ -5,8 +5,8 @@
 
 use super::CheckedRational;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceRegion};
-use filament_canonical::{Encode, FixedShape, Sink, Writer};
 use ix_trace_rs::implements;
+use filament_canonical::{Encode, FixedShape, Sink, Writer};
 use serde::{Deserialize, Serialize};
 
 /// The required decision arrays and optional exact consuming-use facts.

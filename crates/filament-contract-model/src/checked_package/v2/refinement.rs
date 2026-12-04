@@ -15,8 +15,8 @@ use crate::checked_package::shared::{
 };
 use crate::checked_package::shared::{CheckedPackageRefusalCause, CheckedPackageRefusalCode};
 use crate::checked_package::terms::TermSource;
-use filament_canonical::{Encode, Error, FixedShape, Sink, Writer};
 use ix_trace_rs::implements;
+use filament_canonical::{Encode, Error, FixedShape, Sink, Writer};
 #[cfg(test)]
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};

@@ -7,7 +7,6 @@ use crate::support::checked_package::{
     canonical, evidence_for, evidence_with_document, family_model_document, node_id,
     v2_all_families,
 };
-use filament_canonical::Limits;
 use filament_contract_model::{
     encode_checked_package_v2, CheckedFrameModification, CheckedOperationEffectRow,
     CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
@@ -15,6 +14,7 @@ use filament_contract_model::{
     CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
 };
 use ix_trace_rs::trace;
+use filament_canonical::Limits;
 use serde_json::{json, Value};
 
 fn empty_row(operation: &str) -> Value {

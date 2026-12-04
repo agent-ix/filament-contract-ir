@@ -8,7 +8,6 @@ use crate::support::checked_package::{
     canonical, evidence_for, family_key, fixture_source, index_fixture_node_ids, node_id,
     reassign_node_id, settle, structural_key, v2_all_families,
 };
-use filament_canonical::Limits;
 use filament_contract_model::{
     encode_checked_package_v2, CheckedNodeId, CheckedNodeOwner, CheckedOperationEffectOrigin,
     CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause as Cause,
@@ -24,6 +23,7 @@ use filament_contract_model::{
     SelectedOperationMembers, SelectedSourceOperationRow, SelectedSourceOperations,
 };
 use ix_trace_rs::trace;
+use filament_canonical::Limits;
 use serde_json::{json, Value};
 
 pub(crate) mod clock;

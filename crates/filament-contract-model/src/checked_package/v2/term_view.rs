@@ -27,8 +27,8 @@ use super::{
 use crate::checked_package::common::{TermField, TermTag, ValidationFailure};
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::identity::ExecutionPoint;
-use filament_canonical::{Document, Items, Members, Node, NodeRef};
 use ix_trace_rs::implements;
+use filament_canonical::{Document, Items, Members, Node, NodeRef};
 use serde::Deserialize;
 use serde_json::error::Category;
 use std::sync::Arc;

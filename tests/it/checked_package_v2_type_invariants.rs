@@ -176,8 +176,7 @@ fn original_inherited_invariant_is_lent_without_source_or_a_second_graph() {
         panic!("original Boolean comparison body");
     };
     assert_eq!(operation.identity(), Some("filament.op.integer.ge"));
-    let filament_canonical::Node::String(identity) =
-        first[0].clause.get("clauseId").unwrap().node()
+    let filament_canonical::Node::String(identity) = first[0].clause.get("clauseId").unwrap().node()
     else {
         panic!("original clause identity");
     };

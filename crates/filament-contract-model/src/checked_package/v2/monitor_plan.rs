@@ -895,8 +895,11 @@ fn outcome<Body>(
             return Some(false);
         }
         let instance_fields = graph.fields::<3>(*instance)?;
-        let [("subject", subject), ("subformula", subformula), ("origin", origin)] =
-            instance_fields.as_slice()
+        let [
+            ("subject", subject),
+            ("subformula", subformula),
+            ("origin", origin),
+        ] = instance_fields.as_slice()
         else {
             return Some(false);
         };
@@ -986,7 +989,11 @@ fn activation_type<Body>(
             return Some(false);
         }
         let fields = graph.fields::<3>(*record)?;
-        let [("subformula", subformula), ("origin", origin), ("status", _)] = fields.as_slice()
+        let [
+            ("subformula", subformula),
+            ("origin", origin),
+            ("status", _),
+        ] = fields.as_slice()
         else {
             return Some(false);
         };
@@ -1364,7 +1371,7 @@ pub(super) fn validate_dependencies<Body>(
 
 #[cfg(test)]
 mod admission_storage_tests {
-    use super::super::{test_support::node_id, CheckedJson};
+    use super::super::{CheckedJson, test_support::node_id};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;

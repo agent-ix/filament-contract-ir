@@ -4,11 +4,11 @@
 //! Timed-model wire evidence read from the owning FSpec checkout.
 //! Clause and aggregate-order controls exercise the public V2 reader.
 use super::*;
-use filament_canonical::Limits;
 use filament_contract_model::{
     encode_checked_package_v2, CheckedCollectionKind, CheckedMemberType, CheckedNodeId,
     CheckedOccurrenceRole, CheckedTerm,
 };
+use filament_canonical::Limits;
 
 fn published() -> Value {
     read_json(&fixtures_dir().join("positive-timed-model-nodes.json"))

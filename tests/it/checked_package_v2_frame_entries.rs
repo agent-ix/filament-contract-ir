@@ -16,7 +16,6 @@ use crate::support::checked_package::{
     source_owner, structural_id, structural_key, typed_node_id, v2_all_families, BOOLEAN_KEY,
     INTEGER_KEY,
 };
-use filament_canonical::Limits;
 use filament_contract_model::{
     encode_checked_package_v2, CheckedApplicationOperation, CheckedCallableIdentity,
     CheckedCallableReadErrorCode, CheckedComparisonPath, CheckedComparisonRefusal,
@@ -32,6 +31,7 @@ use filament_contract_model::{
 };
 use filament_exact::{EffectiveId, OriginalDeclarationKey};
 use ix_trace_rs::trace;
+use filament_canonical::Limits;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 

@@ -7,12 +7,12 @@ use super::{
     fixtures_dir, positive_document, proposal_dir_of, read_json, read_package,
     read_package_with_document, vector_selected_documents, POSITIVE_ALL,
 };
-use filament_canonical::Limits;
 use filament_contract_model::{
     encode_checked_package_v2, CheckedPackageRefusalCode, CheckedPackageV2,
     CheckedPackageV2ReadResult,
 };
 use ix_trace_rs::trace;
+use filament_canonical::Limits;
 use serde_json::{json, Value};
 
 fn fixture(name: &str) -> Value {

@@ -669,8 +669,7 @@ fn canonical_term_bytes(
     let site = super::natural::site(meter, Path::root());
     let mut count = Count(0);
     let mut charges = super::stage_storage::WriterCharges::new(meter, site);
-    let counted =
-        filament_canonical::encode_with_reservation(&mut count, term, limits, &mut charges);
+    let counted = filament_canonical::encode_with_reservation(&mut count, term, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
         return Err(failure);
     }

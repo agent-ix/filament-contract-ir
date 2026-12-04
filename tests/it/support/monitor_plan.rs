@@ -5,7 +5,7 @@
 #![allow(dead_code)] // Public-consumer and conformance binaries use different subsets.
 
 use super::{fixture_support, fixtures_dir, proposal_dir_of, read_json};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub(super) fn recipes() -> Value {

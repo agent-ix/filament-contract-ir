@@ -8,14 +8,14 @@
 //! into one document holding only their subtrees, so the package document is
 //! dropped. Implements: FR-038 "The `CheckedJson` payload type".
 
-use super::read_charge;
 use super::NativeJoinBudget;
+use super::read_charge;
 use crate::checked_package::common::ValidationFailure;
+use ix_trace_rs::implements;
 use filament_canonical::{
     Document, Encode, Error as CanonicalError, Items, Limits, Members, Node, NodeId, NodeRef,
     ReadError, Reservation, Sink, Writer,
 };
-use ix_trace_rs::implements;
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[cfg(test)]
@@ -233,8 +233,7 @@ impl CheckedJson {
     /// and [`CheckedJsonError::Read`] when the reader refuses its encoding.
     pub fn from_serializable(value: &impl Serialize) -> Result<Self, CheckedJsonError> {
         let bytes = serde_json::to_vec(value).map_err(CheckedJsonError::Serialize)?;
-        let document =
-            filament_canonical::read(&bytes, u64::MAX).map_err(CheckedJsonError::Read)?;
+        let document = filament_canonical::read(&bytes, u64::MAX).map_err(CheckedJsonError::Read)?;
         let node = document.root().id();
         let source = Self::new(Arc::new(document), node);
         let canonical = filament_canonical::to_vec(&source, Limits::new(u64::MAX))

@@ -4,13 +4,13 @@
 //! External writer checks for the optional producer-captured V2 sidecar.
 
 use crate::support::checked_package::{canonical, v2_all_families};
-use filament_canonical::{Error, Limits};
 use filament_contract_model::{
     encode_checked_package_v2, CheckedCapability, CheckedDiagnosticsV2, CheckedPackageLockV2,
     CheckedPackageSourceCorrespondenceRef, CheckedProbabilisticClaim, CheckedSemanticGraphV2,
     CheckedSourceMapEntry, CheckedTermDataV2,
 };
 use ix_trace_rs::trace;
+use filament_canonical::{Error, Limits};
 use serde_json::{json, Value};
 
 fn encode(
