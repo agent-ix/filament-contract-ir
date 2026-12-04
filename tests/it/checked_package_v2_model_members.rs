@@ -80,6 +80,18 @@ fn node_id(path: &str) -> Value {
         let (form, element) = rest.split_once('/').expect("collection form and element");
         return json!({"package": FIXTURE_PACKAGE, "path": ["composite_type", form, node_id(element)], "ordinal": 0});
     }
+    if let Some(rest) = path.strip_prefix("decimal/") {
+        let [lower, upper, scale] = rest.splitn(3, '/').collect::<Vec<_>>()[..] else {
+            panic!("decimal key is decimal/<lo>/<hi>/<scale>");
+        };
+        return json!({"package": FIXTURE_PACKAGE, "path": [
+            "bounded_domain", "decimal_range",
+            "coefficient_min", node_id("scalar/integer"), lower,
+            "coefficient_max", upper,
+            "scale_min", scale, "scale_max", scale,
+            "rounding", node_id("scalar/text"), "exact",
+            node_id("scalar/decimal")], "ordinal": 0});
+    }
     if let Some(declared) = path.strip_prefix("bounds/ix://") {
         let declared = format!("ix://{declared}");
         let sequence = node_id(&format!("composite/sequence/{declared}"));
@@ -4741,4 +4753,141 @@ fn a_denied_relationship_destination_read_is_refused_not_a_double_borrow() {
             assert_eq!(outcome_locus, first_unpaid_locus);
         }
     }
+}
+
+/// [`domain_document`] with a decimal value type `Soc` over `policy` and
+/// `constraints`, and `total` taking and returning `Soc` (FR-322 step 4,
+/// "decimal subject").
+fn decimal_subject_document(policy: Option<Value>, constraints: Value) -> Value {
+    let mut document = domain_document(json!({}));
+    document["constructs"]
+        .as_array_mut()
+        .expect("constructs")
+        .push(json!({
+            "kind": {"module": "acme/orders", "name": "decimal_value"},
+            "construct": {"meaning": "filament.meaning.model.value-type/v1"},
+        }));
+    let mut soc = json!({
+        "identity": "ix://acme/orders/Soc", "displayName": "Soc",
+        "kind": {"module": "acme/orders", "name": "decimal_value"},
+        "roles": [], "extensions": [], "unknownPolicy": "reject", "scalar": "decimal",
+        "constraints": constraints,
+    });
+    if let Some(policy) = policy {
+        soc["decimal"] = policy;
+    }
+    document["types"].as_array_mut().expect("types").push(soc);
+    document["types"][0]["operations"][0]["params"] = json!([slot(None, "ix://acme/orders/Soc")]);
+    document["types"][0]["operations"][0]["returns"] = slot(None, "ix://acme/orders/Soc");
+    document
+}
+
+/// The package that reads `total` over `document`, its parameter and result
+/// typed by the decimal node `key` with the coefficient bounds in `key`.
+fn decimal_subject_package(
+    document: &Value,
+    key: &str,
+) -> (Value, filament_contract_model::CheckedPackageEvidence) {
+    let (mut package, evidence) = package_over(document, "total");
+    let (_, argument) = parameter("argument", "1", key);
+    let parts = key.strip_prefix("decimal/").expect("decimal key");
+    let [lower, upper, scale] = parts.splitn(3, '/').collect::<Vec<_>>()[..] else {
+        panic!("decimal key is decimal/<lo>/<hi>/<scale>");
+    };
+    let body = json!({"term": "aggregate", "members": [
+        {"term": "binding", "name": "coefficient_min", "value": literal(&INTEGER, "integer", lower)},
+        {"term": "binding", "name": "coefficient_max", "value": literal(&INTEGER, "integer", upper)},
+        {"term": "binding", "name": "scale_min", "value": literal(&INTEGER, "integer", scale)},
+        {"term": "binding", "name": "scale_max", "value": literal(&INTEGER, "integer", scale)},
+        {"term": "binding", "name": "rounding", "value": literal(&TEXT, "text", "exact")},
+    ]});
+    let nodes = package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes");
+    nodes[5] = argument;
+    nodes[CALL]["body"]["arguments"][1] = reference("parameter/argument");
+    nodes[CALL]["body"]["result_type"] = node_id(key);
+    nodes[CALL]["semantic_type"] = node_id(key);
+    nodes.push(wire_node(
+        "scalar/decimal",
+        "scalar_type",
+        "decimal",
+        "scalar/decimal",
+        &[],
+        empty(),
+    ));
+    nodes.push(wire_node(
+        key,
+        "bounded_domain",
+        "decimal_range",
+        "scalar/decimal",
+        &["scalar/integer", "scalar/text", "scalar/decimal"],
+        body,
+    ));
+    settle(&mut package);
+    (package, evidence)
+}
+
+/// A decimal value type with a policy and bounds types its member as
+/// `Decimal[lo, hi; s, s; exact]`, scaled exactly: `Soc` (5, 2) with `min` 0
+/// and `max` 1 is `Decimal[0, 100; 2, 2; exact]`, and `exclusiveMin` and
+/// `exclusiveMax` narrow by one coefficient.
+#[trace("TC-2056", "FR-322-AC-478")]
+#[test]
+fn a_policy_bearing_decimal_value_type_is_a_decimal_subject_with_scaled_bounds() {
+    let bound = |keyword: &str, value: &str| json!({"keyword": keyword, "operands": {"value": value}});
+    for (policy, constraints, key) in [
+        (
+            json!({"precision": 5, "scale": 2}),
+            json!([bound("min", "0"), bound("max", "1")]),
+            "decimal/0/100/2",
+        ),
+        (
+            json!({"precision": 10, "scale": 2}),
+            json!([]),
+            "decimal/-9999999999/9999999999/2",
+        ),
+        (
+            json!({"precision": 4, "scale": 1}),
+            json!([bound("exclusiveMin", "-1"), bound("exclusiveMax", "1")]),
+            "decimal/-9/9/1",
+        ),
+    ] {
+        let document = decimal_subject_document(Some(policy), constraints);
+        let (package, evidence) = decimal_subject_package(&document, key);
+        let CheckedPackageV2ReadResult::Admitted(admitted) = read(&package, &evidence) else {
+            panic!("{key} refused: {:?}", read(&package, &evidence));
+        };
+        // The admitted node id indexes its node operands; its named segments
+        // are the structural path of `Decimal[lo, hi; s, s; exact]`.
+        let admitted_id =
+            serde_json::to_value(&admitted.resolved_graph().nodes[CALL].semantic_type)
+                .expect("node id");
+        let named = |id: &Value| {
+            id["path"]
+                .as_array()
+                .expect("path")
+                .iter()
+                .filter_map(|segment| segment.as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(named(&admitted_id), named(&node_id(key)), "{key}");
+    }
+}
+
+/// A decimal value type with no policy keeps no type: the member refuses
+/// `ill_typed`/`operator-ineligible`.
+#[trace("TC-280", "FR-322-AC-183")]
+#[test]
+fn a_policy_less_decimal_value_type_keeps_no_member_type() {
+    let document = decimal_subject_document(None, json!([]));
+    let (package, evidence) = decimal_subject_package(&document, "decimal/0/100/2");
+    let refusal = refused(&package, &evidence);
+    assert_eq!(
+        (refusal.code, refusal.cause),
+        (
+            CheckedPackageRefusalCode::IllTyped,
+            Some(CheckedPackageRefusalCause::OperatorIneligible)
+        )
+    );
 }

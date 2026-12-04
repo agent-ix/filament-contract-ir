@@ -1005,6 +1005,9 @@ fn ty_of(member: &CheckedMemberType) -> Ty {
             upper,
             profile,
         } => Ty::TextBounds(*lower, *upper, profile.to_string()),
+        CheckedMemberType::DecimalRange { .. } => {
+            unreachable!("this fixture declares no decimal member types")
+        }
         CheckedMemberType::Reference(target) => Ty::Reference(path_label(target)),
         CheckedMemberType::Record(target) => Ty::Record(path_label(target)),
         CheckedMemberType::Tuple(target) => Ty::Tuple(path_label(target)),
@@ -6438,6 +6441,7 @@ fn tc_227_the_public_shape_is_closed_and_takes_one_node_id() {
             CheckedMemberType::ClockReference => 21,
             CheckedMemberType::IntRange { .. } => 2,
             CheckedMemberType::RationalRange { .. } => 19,
+            CheckedMemberType::DecimalRange { .. } => 22,
             CheckedMemberType::TextBounds { .. } => 13,
             CheckedMemberType::Reference(_) => 3,
             CheckedMemberType::Record(_) => 6,

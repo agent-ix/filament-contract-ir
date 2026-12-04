@@ -147,6 +147,7 @@ impl DomainModel {
         if let Some(bounds) = self.value_types.get(name) {
             return Ok(bounds.as_ref().map(|bounds| match bounds {
                 ValueBounds::Integer(range) => Leaf::Plain(MemberType::IntRange(*range)),
+                ValueBounds::Decimal(bounds) => Leaf::Plain(MemberType::DecimalRange(*bounds)),
                 ValueBounds::Rational(bounds, None) => {
                     Leaf::Plain(MemberType::RationalRange(*bounds))
                 }

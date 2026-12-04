@@ -656,9 +656,20 @@ pub(super) struct RationalBounds {
     pub(super) denominator_max: i128,
 }
 
+/// Exact limits of a selected `Decimal[lo, hi; s1, s2; exact]`: coefficient
+/// bounds and the scale range (FR-322 step 4, "decimal subject").
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct DecimalBounds {
+    pub(super) coefficient_min: i128,
+    pub(super) coefficient_max: i128,
+    pub(super) scale_min: i128,
+    pub(super) scale_max: i128,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum ValueBounds {
     Integer(IntegerBounds),
+    Decimal(DecimalBounds),
     Rational(RationalBounds, Option<CheckedNodeId>),
     Text(TextBounds),
 }
@@ -913,6 +924,8 @@ pub(super) enum MemberType {
     IntRange(IntegerBounds),
     /// `Rational[n1, n2; d1, d2]`.
     RationalRange(RationalBounds),
+    /// `Decimal[lo, hi; s1, s2; exact]`.
+    DecimalRange(DecimalBounds),
     /// `Quantity<u, Rational[n1, n2; d1, d2]>`.
     CarriedRational(RationalBounds, CheckedNodeId),
     /// `Text[min, max; profile]`.
@@ -1088,6 +1101,31 @@ impl MemberType {
             ];
             derived(package, "bounded_domain", "rational_range", extra, b)
         }
+        fn decimal<A: NodeAlloc>(
+            package: &str,
+            bounds: DecimalBounds,
+            b: &mut A,
+        ) -> Result<CheckedNodeId, A::Error> {
+            let integer = derived(package, "scalar_type", "integer", [], b)?;
+            let text = derived(package, "scalar_type", "text", [], b)?;
+            let scalar = derived(package, "scalar_type", "decimal", [], b)?;
+            let extra = [
+                name("coefficient_min", b)?,
+                node(integer, b)?,
+                number(bounds.coefficient_min, b)?,
+                name("coefficient_max", b)?,
+                number(bounds.coefficient_max, b)?,
+                name("scale_min", b)?,
+                number(bounds.scale_min, b)?,
+                name("scale_max", b)?,
+                number(bounds.scale_max, b)?,
+                name("rounding", b)?,
+                node(text, b)?,
+                name("exact", b)?,
+                node(scalar, b)?,
+            ];
+            derived(package, "bounded_domain", "decimal_range", extra, b)
+        }
         let mut wrappers = Vec::new();
         let mut current = self;
         loop {
@@ -1123,6 +1161,7 @@ impl MemberType {
                 budget,
             )?,
             Self::RationalRange(bounds) => rational(package, *bounds, budget)?,
+            Self::DecimalRange(bounds) => decimal(package, *bounds, budget)?,
             Self::CarriedRational(bounds, unit) => {
                 let carrier = rational(package, *bounds, budget)?;
                 let unit = budget.clone_id(unit, "member_type")?;
@@ -1264,6 +1303,36 @@ impl MemberType {
                         CheckedNodePathSegment::Name(bounds.denominator_max.to_string().into()),
                     ],
                 )),
+                Task::Read(Self::DecimalRange(bounds)) => {
+                    let scalar = |form: &str| {
+                        CheckedNodePathSegment::Node(std::sync::Arc::new(derived_id(
+                            package,
+                            "scalar_type",
+                            form,
+                            Vec::new(),
+                        )))
+                    };
+                    ids.push(derived_id(
+                        package,
+                        "bounded_domain",
+                        "decimal_range",
+                        vec![
+                            CheckedNodePathSegment::Name("coefficient_min".into()),
+                            scalar("integer"),
+                            CheckedNodePathSegment::Name(bounds.coefficient_min.to_string().into()),
+                            CheckedNodePathSegment::Name("coefficient_max".into()),
+                            CheckedNodePathSegment::Name(bounds.coefficient_max.to_string().into()),
+                            CheckedNodePathSegment::Name("scale_min".into()),
+                            CheckedNodePathSegment::Name(bounds.scale_min.to_string().into()),
+                            CheckedNodePathSegment::Name("scale_max".into()),
+                            CheckedNodePathSegment::Name(bounds.scale_max.to_string().into()),
+                            CheckedNodePathSegment::Name("rounding".into()),
+                            scalar("text"),
+                            CheckedNodePathSegment::Name("exact".into()),
+                            scalar("decimal"),
+                        ],
+                    ));
+                }
                 Task::Read(Self::CarriedRational(bounds, unit)) => {
                     let carrier = Self::RationalRange(*bounds).node_id(package)?;
                     ids.push(derived_id(
@@ -2641,6 +2710,10 @@ impl DomainModel {
                 ValueBounds::Integer(range) => {
                     runtime_storage(budget, 1)?;
                     MemberType::IntRange(*range)
+                }
+                ValueBounds::Decimal(bounds) => {
+                    runtime_storage(budget, 1)?;
+                    MemberType::DecimalRange(*bounds)
                 }
                 ValueBounds::Rational(bounds, None) => {
                     runtime_storage(budget, 1)?;
@@ -4214,6 +4287,82 @@ fn rational_value_type(
     Ok(bounds.map(|bounds| ValueBounds::Rational(bounds, unit)))
 }
 
+/// `10^exponent`, or `None` past `i128`.
+fn ten_pow(exponent: u32) -> Option<i128> {
+    10_i128.checked_pow(exponent)
+}
+
+/// The coefficient of the decimal text `text` at exactly `scale` fractional
+/// digits (`m x 10^s`), or `None` when the text is not a plain decimal
+/// numeral or has a non-zero digit past `scale`.
+fn scaled_coefficient(text: &str, scale: u32) -> Option<i128> {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let scale = usize::try_from(scale).ok()?;
+    let (kept, dropped) = fraction.split_at(fraction.len().min(scale));
+    if dropped.bytes().any(|byte| byte != b'0') {
+        return None;
+    }
+    let mut magnitude: i128 = 0;
+    for byte in whole.bytes().chain(kept.bytes()) {
+        magnitude = magnitude
+            .checked_mul(10)?
+            .checked_add(i128::from(byte - b'0'))?;
+    }
+    for _ in kept.len()..scale {
+        magnitude = magnitude.checked_mul(10)?;
+    }
+    Some(if negative { -magnitude } else { magnitude })
+}
+
+/// FR-322 step 4, "decimal subject", for a value type whose `scalar` is
+/// `decimal`: `Decimal[lo, hi; s, s; exact]` from the policy `{precision: p,
+/// scale: s}` and every `min`, `max`, `exclusiveMin` and `exclusiveMax`,
+/// shifted exactly to scale `s`. A value type with no policy, a bound not
+/// exact at scale `s`, or `lo > hi` has no member type.
+fn decimal_value_type(value: View<'_>) -> Option<ValueBounds> {
+    let policy = value.get("decimal")?;
+    let precision = u32::try_from(policy.get("precision")?.as_i64()?).ok()?;
+    let scale = u32::try_from(policy.get("scale")?.as_i64()?).ok()?;
+    if precision == 0 || scale > precision {
+        return None;
+    }
+    let extent = ten_pow(precision)?.checked_sub(1)?;
+    let unit = ten_pow(scale)?;
+    let (mut lower, mut upper) = (-extent, extent);
+    for constraint in list(value, "constraints").ok()? {
+        let keyword = constraint.get("keyword").and_then(View::as_str)?;
+        let operand = constraint.get("operands")?.get("value")?;
+        let coefficient = match operand.node() {
+            quire_canonical::Node::String(text) => scaled_coefficient(text, scale)?,
+            quire_canonical::Node::Number(_) => i128::from(operand.as_i64()?).checked_mul(unit)?,
+            _ => return None,
+        };
+        match keyword {
+            "min" => lower = lower.max(coefficient),
+            "exclusiveMin" => lower = lower.max(coefficient.checked_add(1)?),
+            "max" => upper = upper.min(coefficient),
+            "exclusiveMax" => upper = upper.min(coefficient.checked_sub(1)?),
+            _ => return None,
+        }
+    }
+    (lower <= upper).then_some(ValueBounds::Decimal(DecimalBounds {
+        coefficient_min: lower,
+        coefficient_max: upper,
+        scale_min: i128::from(scale),
+        scale_max: i128::from(scale),
+    }))
+}
+
 /// An FCD value type bound as `Int[lo, hi]`, Rational, or `Text[min, max; profile]`.
 // Reads a selected domain package document's value type.
 #[ix_trace_rs::string_edge]
@@ -4255,6 +4404,7 @@ fn semantic_ir_value_type_charged(
                 (lower <= upper).then_some(ValueBounds::Integer(IntegerBounds { lower, upper }))
             }
             "rational" => rational_value_type(value, unit_refs).ok().flatten(),
+            "decimal" => decimal_value_type(value),
             "string" => {
                 let (lower, upper) = (
                     u64::try_from(integer("minLength")?).ok()?,
@@ -7063,6 +7213,111 @@ mod structural_member_type_tests {
             json!(["bounded_domain","integer_range","min",
                 {"package":"example","path":["scalar_type","integer"],"ordinal":0},
                 "-9","max","9"])
+        );
+    }
+
+    /// Trace: FR-322-AC-478.
+    #[test]
+    fn selected_decimal_policy_and_bounds_name_the_scaled_decimal_range() {
+        let declared = |policy: serde_json::Value, constraints: serde_json::Value| {
+            let mut value = json!({"identity":"ix://example/Soc","scalar":"decimal",
+                "constraints":constraints});
+            if !policy.is_null() {
+                value["decimal"] = policy;
+            }
+            value
+        };
+        let bound = |keyword: &str, value: &str| json!({"keyword":keyword,"appliesTo":"ix://example/Soc","operands":{"value":value}});
+        let unit_refs = crate::checked_package::v2::model_members::UnitRefs::default();
+        let read = |value: serde_json::Value| {
+            super::semantic_ir_value_type(super::view_of(&value), &unit_refs)
+        };
+        let bounds_of = |value: Option<super::ValueBounds>| match value {
+            Some(super::ValueBounds::Decimal(bounds)) => (
+                bounds.coefficient_min,
+                bounds.coefficient_max,
+                bounds.scale_min,
+            ),
+            other => panic!("expected decimal bounds, got {other:?}"),
+        };
+        // `Soc`, `Price`, `Margin` of FR-322-AC-478 and a scale-3 `Tax`.
+        assert_eq!(
+            bounds_of(read(declared(
+                json!({"precision":5,"scale":2}),
+                json!([bound("min", "0"), bound("max", "1")])
+            ))),
+            (0, 100, 2)
+        );
+        assert_eq!(
+            bounds_of(read(declared(json!({"precision":10,"scale":2}), json!([])))),
+            (-9_999_999_999, 9_999_999_999, 2)
+        );
+        assert_eq!(
+            bounds_of(read(declared(
+                json!({"precision":4,"scale":1}),
+                json!([bound("exclusiveMin", "-1"), bound("exclusiveMax", "1")])
+            ))),
+            (-9, 9, 1)
+        );
+        assert_eq!(
+            bounds_of(read(declared(
+                json!({"precision":3,"scale":3}),
+                json!([bound("min", "0.125")])
+            ))),
+            (125, 999, 3)
+        );
+        // The tighter of a bound and the precision wins; trailing zeros beyond
+        // the scale are exact.
+        assert_eq!(
+            bounds_of(read(declared(
+                json!({"precision":3,"scale":1}),
+                json!([bound("max", "1000"), bound("min", "-2.50")])
+            ))),
+            (-25, 999, 1)
+        );
+        // No policy, a bound inexact at the scale, and a reversed range keep
+        // no type.
+        assert!(read(declared(json!(null), json!([]))).is_none());
+        assert!(read(declared(
+            json!({"precision":5,"scale":2}),
+            json!([bound("min", "0.005")])
+        ))
+        .is_none());
+        assert!(read(declared(
+            json!({"precision":5,"scale":2}),
+            json!([bound("min", "2"), bound("max", "1")])
+        ))
+        .is_none());
+        // The node is the structural `decimal_range` of the equal source form.
+        let id = MemberType::DecimalRange(super::DecimalBounds {
+            coefficient_min: 0,
+            coefficient_max: 100,
+            scale_min: 2,
+            scale_max: 2,
+        })
+        .node_id("example")
+        .expect("decimal range");
+        let scalar =
+            |form: &str| json!({"package":"example","path":["scalar_type",form],"ordinal":0});
+        assert_eq!(
+            serde_json::to_value(&id).expect("encode decimal range")["path"],
+            json!([
+                "bounded_domain",
+                "decimal_range",
+                "coefficient_min",
+                scalar("integer"),
+                "0",
+                "coefficient_max",
+                "100",
+                "scale_min",
+                "2",
+                "scale_max",
+                "2",
+                "rounding",
+                scalar("text"),
+                "exact",
+                scalar("decimal")
+            ])
         );
     }
 

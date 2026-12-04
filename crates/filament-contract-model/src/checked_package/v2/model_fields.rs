@@ -1697,6 +1697,17 @@ pub enum CheckedMemberType {
         /// Inclusive maximum denominator.
         denominator_max: i128,
     },
+    /// `Decimal[coefficient_min, coefficient_max; scale_min, scale_max; exact]`.
+    DecimalRange {
+        /// Inclusive minimum coefficient.
+        coefficient_min: i128,
+        /// Inclusive maximum coefficient.
+        coefficient_max: i128,
+        /// Minimum scale.
+        scale_min: i128,
+        /// Maximum scale.
+        scale_max: i128,
+    },
     /// A bounded Rational magnitude carried by an exact unit.
     CarriedRational {
         /// The checked unit node.
@@ -1783,6 +1794,12 @@ impl From<&MemberType> for CheckedMemberType {
                 numerator_max: bounds.numerator_max,
                 denominator_min: bounds.denominator_min,
                 denominator_max: bounds.denominator_max,
+            },
+            MemberType::DecimalRange(bounds) => Self::DecimalRange {
+                coefficient_min: bounds.coefficient_min,
+                coefficient_max: bounds.coefficient_max,
+                scale_min: bounds.scale_min,
+                scale_max: bounds.scale_max,
             },
             MemberType::CarriedRational(bounds, unit) => Self::CarriedRational {
                 unit: unit.clone(),
@@ -2246,6 +2263,17 @@ pub enum CheckedMemberTypeView<'a> {
         /// Maximum denominator.
         denominator_max: i128,
     },
+    /// Inclusive decimal coefficient bounds at an exact scale range.
+    DecimalRange {
+        /// Minimum coefficient.
+        coefficient_min: i128,
+        /// Maximum coefficient.
+        coefficient_max: i128,
+        /// Minimum scale.
+        scale_min: i128,
+        /// Maximum scale.
+        scale_max: i128,
+    },
     /// A rational carrier and its original unit.
     CarriedRational {
         /// Original checked unit node.
@@ -2322,6 +2350,12 @@ impl<'a> CheckedMemberTypeReader<'a> {
                 numerator_max: bounds.numerator_max,
                 denominator_min: bounds.denominator_min,
                 denominator_max: bounds.denominator_max,
+            },
+            MemberType::DecimalRange(bounds) => CheckedMemberTypeView::DecimalRange {
+                coefficient_min: bounds.coefficient_min,
+                coefficient_max: bounds.coefficient_max,
+                scale_min: bounds.scale_min,
+                scale_max: bounds.scale_max,
             },
             MemberType::CarriedRational(bounds, unit) => CheckedMemberTypeView::CarriedRational {
                 unit,
