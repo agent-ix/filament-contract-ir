@@ -9,10 +9,10 @@ use super::{CheckedJson, CheckedLiteralRead, CheckedLiteralValue, CheckedTerm, L
 use filament_exact::{
     Integer, IntegerParseError, IntegerReserveError, Reservation, ReservationDenied,
 };
+use ix_trace_rs::implements;
 use quire_canonical::{
     Reservation as CanonicalReservation, ReservationDenied as CanonicalReservationDenied,
 };
-use ix_trace_rs::implements;
 use std::convert::Infallible;
 use std::mem::size_of;
 
@@ -193,22 +193,19 @@ impl<B: CheckedTraversalBudget + ?Sized> Cost for Funded<'_, B> {
 
     fn json_object(&mut self, text: &str) -> Result<bool, Self::Error> {
         let max_input_bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
-        let document = match quire_canonical::read_with_reservation(
-            text.as_bytes(),
-            max_input_bytes,
-            self,
-        ) {
-            Ok(document) => document,
-            Err(quire_canonical::ReadError::Allocation { requested }) => {
-                return Err(CheckedLiteralReadError::Buffer { requested });
-            }
-            Err(_) => {
-                return match self.failure.take() {
-                    Some(error) => Err(CheckedLiteralReadError::Budget(error)),
-                    None => Ok(false),
-                };
-            }
-        };
+        let document =
+            match quire_canonical::read_with_reservation(text.as_bytes(), max_input_bytes, self) {
+                Ok(document) => document,
+                Err(quire_canonical::ReadError::Allocation { requested }) => {
+                    return Err(CheckedLiteralReadError::Buffer { requested });
+                }
+                Err(_) => {
+                    return match self.failure.take() {
+                        Some(error) => Err(CheckedLiteralReadError::Budget(error)),
+                        None => Ok(false),
+                    };
+                }
+            };
         let mut sink = ComparingSink::new(text.as_bytes());
         match quire_canonical::encode_in_order_with_reservation(
             &mut sink,
@@ -263,15 +260,17 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
+#[implements("FSpec-FR-091-AC-56")]
 fn is_lower_hex(text: &str) -> bool {
-    text.len() % 2 == 0 && text.bytes().all(|byte| hex_nibble(byte).is_some())
+    text.len().is_multiple_of(2) && text.bytes().all(|byte| hex_nibble(byte).is_some())
 }
 
+#[implements("FSpec-FR-091-AC-56")]
 fn decode_lower_hex(text: &str, output: &mut Vec<u8>) -> bool {
     if !is_lower_hex(text) {
         return false;
     }
-    for pair in text.as_bytes().chunks_exact(2) {
+    for pair in text.as_bytes().as_chunks::<2>().0 {
         let (Some(high), Some(low)) = (hex_nibble(pair[0]), hex_nibble(pair[1])) else {
             return false;
         };

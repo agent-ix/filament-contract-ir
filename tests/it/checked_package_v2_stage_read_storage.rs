@@ -758,9 +758,10 @@ fn operation_effect_tables_are_charged_at_their_rows() {
 #[test]
 fn checked_term_data_tables_are_charged_at_the_checked_term_data() {
     let mut wire = v2_all_families();
+    let use_locations = wire["checked_term_data"]["use_locations"].take();
     wire["checked_term_data"] = json!({
         "equality_decisions": [], "protocol_locations": [], "dispatch_tables": [],
-        "body_locations": [], "probabilistic_claims": []
+        "body_locations": [], "probabilistic_claims": [], "use_locations": use_locations
     });
     check_stage(
         &wire,

@@ -420,109 +420,105 @@ fn find_root<C: Charge>(
 
 #[implements("FR-038-AC-657")]
 #[implements("FR-038-AC-659")]
+#[implements("FR-038-AC-612", "FR-038-AC-663")]
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-665", "FSpec-FR-322-AC-666")]
 fn source_region<C: Charge>(
     entries: &[CheckedSourceMapEntry],
-    index: &[(usize, usize)],
-    application: usize,
+    index: &super::source_map::ValidatedSources<'_>,
     row: &CheckedUseSemanticLocation,
     cost: &mut C,
 ) -> Result<(bool, bool), C::Error> {
-    // Resolve original source IDs once; this private position index then pays
-    // each tuple comparison and selected source reference/interval inspection.
-    let mut low = 0;
-    let mut high = index.len();
-    while low < high {
-        let mid = low + (high - low) / 2;
-        let (position, original) = index[mid];
+    let original = index.find_using(|(id, role, ordinal), original| {
         let at = Locus::Source(original);
         cost.work(at, 3)?;
-        let entry = &entries[original];
-        let order = position
-            .cmp(&application)
-            .then(entry.role.cmp(&row.occurrence.role))
-            .then(entry.ordinal.cmp(&row.occurrence.ordinal));
-        match order {
-            Ordering::Less => low = mid + 1,
-            Ordering::Greater => high = mid,
-            Ordering::Equal => {
-                if matches!(row.root.slot, Slot::TemporalInterval { .. }) {
-                    if entry.temporal_intervals.is_none() {
-                        return Ok((true, true));
-                    }
-                    for pair in entry.temporal_intervals.iter().flatten() {
-                        if super::temporal_intervals::same(&pair.region, &row.region, at, cost)? {
-                            return Ok((true, true));
-                        }
-                    }
-                    return Ok((true, false));
-                }
-                for region in &entry.regions {
-                    cost.work(at, 1)?;
-                    cost.work(
-                        at,
-                        walk::count(region.source.authority.len())
-                            .saturating_add(walk::count(region.source.identity.len()))
-                            .saturating_add(walk::count(row.region.source.authority.len()))
-                            .saturating_add(walk::count(row.region.source.identity.len())),
-                    )?;
-                    if region == &row.region {
-                        return Ok((true, true));
-                    }
-                }
-                return Ok((true, false));
+        Ok(walk::cmp_ids(id, &row.application, at, cost)?
+            .then(role.cmp(&row.occurrence.role))
+            .then(ordinal.cmp(&row.occurrence.ordinal)))
+    })?;
+    let Some(original) = original else {
+        return Ok((false, false));
+    };
+    let entry = &entries[original];
+    let at = Locus::Source(original);
+    if matches!(row.root.slot, Slot::TemporalInterval { .. }) {
+        if entry.temporal_intervals.is_none() {
+            return Ok((true, true));
+        }
+        for pair in entry.temporal_intervals.iter().flatten() {
+            if super::temporal_intervals::same(&pair.region, &row.region, at, cost)? {
+                return Ok((true, true));
             }
         }
+        return Ok((true, false));
     }
-    Ok((false, false))
+    for region in &entry.regions {
+        cost.work(at, 1)?;
+        cost.work(
+            at,
+            walk::count(region.source.authority.len())
+                .saturating_add(walk::count(region.source.identity.len()))
+                .saturating_add(walk::count(row.region.source.authority.len()))
+                .saturating_add(walk::count(row.region.source.identity.len())),
+        )?;
+        if region == &row.region {
+            return Ok((true, true));
+        }
+    }
+    Ok((true, false))
+}
+
+/// The original graph and source-occurrence indexes paid by this read.
+#[derive(Clone, Copy)]
+pub(super) struct AdmissionIndexes<'read, 'wire> {
+    pub(super) graph: &'read super::graph_storage::GraphIndex<'wire>,
+    pub(super) sources: &'read super::source_map::ValidatedSources<'wire>,
 }
 
 /// Join the formula's exact expression occurrence and selected whole operator.
+#[implements("FR-038-AC-612", "FR-038-AC-663")]
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-665", "FSpec-FR-322-AC-666")]
 fn selected_pair<C: Charge>(
     entries: &[CheckedSourceMapEntry],
-    index: &[(usize, usize)],
+    index: &super::source_map::ValidatedSources<'_>,
     application: Option<usize>,
     formula: &CheckedUseSemanticLocation,
     cost: &mut C,
 ) -> Result<(Option<usize>, Option<usize>), C::Error> {
-    let Some(application) = application else {
+    let Some(_) = application else {
         return Ok((None, None));
     };
-    let (mut low, mut high) = (0, index.len());
-    while low < high {
-        let mid = low + (high - low) / 2;
-        let (position, original) = index[mid];
-        cost.work(Locus::Source(original), 3)?;
-        let entry = &entries[original];
-        match (position, &entry.role, entry.ordinal).cmp(&(
-            application,
-            &formula.occurrence.role,
-            formula.occurrence.ordinal,
-        )) {
-            Ordering::Less => low = mid + 1,
-            Ordering::Greater => high = mid,
-            Ordering::Equal => {
-                for (pair, captured) in entry.temporal_intervals.iter().flatten().enumerate() {
-                    if super::temporal_intervals::same(
-                        &captured.operator_region,
-                        &formula.region,
-                        Locus::Source(original),
-                        cost,
-                    )? {
-                        return Ok((Some(original), Some(pair)));
-                    }
-                }
-                return Ok((Some(original), None));
-            }
+    let original = index.find_using(|(id, role, ordinal), original| {
+        let at = Locus::Source(original);
+        cost.work(at, 3)?;
+        Ok(walk::cmp_ids(id, &formula.application, at, cost)?
+            .then(role.cmp(&formula.occurrence.role))
+            .then(ordinal.cmp(&formula.occurrence.ordinal)))
+    })?;
+    let Some(original) = original else {
+        return Ok((None, None));
+    };
+    for (pair, captured) in entries[original]
+        .temporal_intervals
+        .iter()
+        .flatten()
+        .enumerate()
+    {
+        if super::temporal_intervals::same(
+            &captured.operator_region,
+            &formula.region,
+            Locus::Source(original),
+            cost,
+        )? {
+            return Ok((Some(original), Some(pair)));
         }
     }
-    Ok((None, None))
+    Ok((Some(original), None))
 }
 
 /// Missing formula rows must not erase an authored member on the formula
 /// application reached by this root. This retains eligibility only; lending
 /// still requires the exact formula/use/member join.
+#[implements("FR-038-AC-612", "FR-038-AC-663")]
 #[implements(
     "FR-038-AC-677",
     "FSpec-FR-322-AC-664",
@@ -531,24 +527,19 @@ fn selected_pair<C: Charge>(
 )]
 fn has_captured_interval<C: Charge>(
     entries: &[CheckedSourceMapEntry],
-    index: &[(usize, usize)],
-    application: usize,
+    index: &super::source_map::ValidatedSources<'_>,
+    application: &CheckedNodeId,
     cost: &mut C,
 ) -> Result<bool, C::Error> {
-    let (mut low, mut high) = (0, index.len());
-    while low < high {
-        let mid = low + (high - low) / 2;
-        let (position, original) = index[mid];
-        cost.work(Locus::Source(original), 1)?;
-        if position < application {
-            low = mid + 1
-        } else {
-            high = mid
-        }
-    }
-    for &(position, original) in &index[low..] {
-        cost.work(Locus::Source(original), 3)?;
-        if position != application {
+    let tail = index.at_or_after_using(|(id, _, _), original| {
+        let at = Locus::Source(original);
+        cost.work(at, 1)?;
+        walk::cmp_ids(id, application, at, cost)
+    })?;
+    for &((id, _, _), original) in tail {
+        let at = Locus::Source(original);
+        cost.work(at, 3)?;
+        if walk::cmp_ids(id, application, at, cost)? != Ordering::Equal {
             break;
         }
         let entry = &entries[original];
@@ -584,7 +575,7 @@ pub(super) fn validate<Body>(
     terms: &[CheckedTerm],
     rows: &[CheckedUseSemanticLocation],
     keys: &[std::sync::Arc<CheckedNodeId>],
-    graph_index: &super::graph_storage::GraphIndex<'_>,
+    indexes: AdmissionIndexes<'_, '_>,
     own_claim_rows: &[bool],
     meter: &mut WorkMeter,
 ) -> Result<Retained, ValidationFailure> {
@@ -618,7 +609,7 @@ pub(super) fn validate<Body>(
                 kind: *kind,
                 term,
             }),
-        graph_index,
+        indexes.graph,
         &mut cost,
     )?;
     let mut named = Vec::new();
@@ -649,33 +640,6 @@ pub(super) fn validate<Body>(
         named.len().saturating_mul(std::mem::size_of::<Named<'_>>()),
     )?;
     let named: Vec<_> = order.into_iter().map(|at| named[at]).collect();
-    let mut source_positions = Vec::new();
-    for (original, entry) in wire.source_map.iter().enumerate() {
-        let position = graph.find(&entry.node_id, &mut cost)?.unwrap_or(usize::MAX);
-        walk::push(
-            &mut source_positions,
-            (position, original),
-            Locus::Source(original),
-            &mut cost,
-        )?;
-    }
-    let order = walk::sort_indices(source_positions.len(), &mut cost, |a, b, cost| {
-        cost.work(Locus::Root, 3)?;
-        let (a_pos, a) = source_positions[a];
-        let (b_pos, b) = source_positions[b];
-        Ok(a_pos
-            .cmp(&b_pos)
-            .then(wire.source_map[a].role.cmp(&wire.source_map[b].role))
-            .then(wire.source_map[a].ordinal.cmp(&wire.source_map[b].ordinal)))
-    })?;
-    cost.work(Locus::Root, walk::count(source_positions.len()))?;
-    cost.storage(
-        Locus::Root,
-        source_positions
-            .len()
-            .saturating_mul(std::mem::size_of::<(usize, usize)>()),
-    )?;
-    let sources: Vec<_> = order.into_iter().map(|at| source_positions[at]).collect();
     let mut resolved = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         cost.work(Locus::Row(index), 1)?;
@@ -765,7 +729,7 @@ pub(super) fn validate<Body>(
             let captured = if let Some(at) = join {
                 selected_pair(
                     &wire.source_map,
-                    &sources,
+                    indexes.sources,
                     resolved[at].application,
                     &rows[at],
                     &mut cost,
@@ -773,7 +737,12 @@ pub(super) fn validate<Body>(
                 .1
                 .is_some()
             } else if let walk::Mode::Interval(application) = root.mode {
-                has_captured_interval(&wire.source_map, &sources, application, &mut cost)?
+                has_captured_interval(
+                    &wire.source_map,
+                    indexes.sources,
+                    &wire.semantic_graph.nodes[application].node_id,
+                    &mut cost,
+                )?
             } else {
                 false
             };
@@ -890,7 +859,7 @@ pub(super) fn validate<Body>(
             return Err(invalid(cost.meter, row_index, at.key("application")));
         }
         let (occurrence, region) =
-            source_region(&wire.source_map, &sources, application, row, &mut cost)?;
+            source_region(&wire.source_map, indexes.sources, row, &mut cost)?;
         if !occurrence {
             return Err(invalid(cost.meter, row_index, at.key("occurrence")));
         }
@@ -967,7 +936,7 @@ pub(super) fn validate<Body>(
                 }
                 let (source, pair) = selected_pair(
                     &wire.source_map,
-                    &sources,
+                    indexes.sources,
                     Some(application),
                     formula,
                     &mut cost,
