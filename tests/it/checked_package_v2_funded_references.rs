@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 //! Funded reference-only traversal shares the original iterative term owner.
 
+use crate::support::funding_replay::{assert_observed_step_order, Replay};
 use filament_contract_model::{
     ApplicationOperator, CheckedApplicationOperation, CheckedArtifactRef, CheckedDeclaredNodeId,
     CheckedDimensionOperand, CheckedJson, CheckedNativeTraversalBudget, CheckedNodeId,
@@ -12,6 +13,7 @@ use filament_contract_model::{
     RefinementField, RefinementHistory, RefinementHistoryUpdate, RefinementKey, RefinementObject,
     RefinementOpen, RefinementStep, RefinementStepArgument, RefinementStepTarget,
 };
+use filament_exact::funding_replay::assert_deny_each;
 use ix_trace_rs::trace;
 use serde_json::json;
 
@@ -310,10 +312,10 @@ impl CheckedTraversalBudget for Ledger {
         Ok(())
     }
 }
-fn collect<'a>(
+fn collect<'a, B: CheckedTraversalBudget + ?Sized>(
     term: &'a CheckedTerm,
-    ledger: &mut Ledger,
-) -> Result<Vec<&'a CheckedNodeId>, CheckedReferenceTraversalError<&'static Original>> {
+    ledger: &mut B,
+) -> Result<Vec<&'a CheckedNodeId>, CheckedReferenceTraversalError<B::Error>> {
     let mut targets = Vec::new();
     term.visit_reference_targets_with_budget(ledger, locus(), |target, _| {
         targets.push(target);
@@ -372,7 +374,13 @@ fn funded_reference_targets_preserve_all_closed_specialized_orders_and_exclusion
     assert!(std::ptr::eq(actual[21], target));
 }
 
-#[trace("FR-038-AC-667", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
+#[trace(
+    "FR-038-AC-667",
+    "FR-038-AC-669",
+    "FR-358-AC-2",
+    "FR-358-AC-3",
+    "FR-358-AC-21"
+)]
 #[test]
 fn funded_reference_targets_use_exact_remaining_original_bounds_and_paid_callback_prefixes() {
     let term = CheckedTerm::aggregate(vec![
@@ -412,21 +420,31 @@ fn funded_reference_targets_use_exact_remaining_original_bounds_and_paid_callbac
             assert_eq!(denied.denied, first);
         }
     }
-    for index in 0..measured.events.len() {
-        let mut denied = Ledger::unlimited();
-        denied.deny_at = Some(index);
-        let mut prefix = Vec::new();
-        original(
-            term.visit_reference_targets_with_budget(&mut denied, locus(), |target, _| {
-                prefix.push(target);
-                Ok(())
+    assert_deny_each(
+        |gate| {
+            let mut prefix = Vec::new();
+            let result = term.visit_reference_targets_with_budget(
+                &mut Replay(gate),
+                locus(),
+                |target, _| {
+                    prefix.push(target);
+                    Ok(())
+                },
+            );
+            match result {
+                Ok(()) => assert_eq!(prefix, expected),
+                Err(_) => assert_eq!(prefix, expected[..prefix.len()]),
+            }
+            result.map_err(|error| match error {
+                CheckedReferenceTraversalError::Budget(index) => index,
+                other => panic!("original caller denial required: {other:?}"),
             })
-            .unwrap_err(),
-        );
-        assert_eq!(prefix, expected[..prefix.len()]);
-        assert_eq!(denied.events, measured.events[..index]);
-        assert_eq!(denied.denied, Some(measured.events[index]));
-    }
+        },
+        |index| index,
+    );
+    assert_observed_step_order(|gate| {
+        term.visit_reference_targets_with_budget(&mut Replay(gate), locus(), |_, _| Ok(()))
+    });
 }
 
 #[trace("FR-038-AC-667", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
@@ -501,20 +519,31 @@ fn funded_reference_walk_is_iterative_and_revisits_repeated_shared_identity_edge
     }
 }
 
-#[trace("FR-038-AC-667", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
+#[trace(
+    "FR-038-AC-667",
+    "FR-038-AC-669",
+    "FR-358-AC-2",
+    "FR-358-AC-3",
+    "FR-358-AC-21"
+)]
 #[test]
 fn funded_reference_skipped_nominal_foreign_and_open_argument_inspections_are_paid() {
     let term = equivalence(false);
     let mut ledger = Ledger::unlimited();
     assert!(collect(&term, &mut ledger).unwrap().is_empty());
-    let mut seen_denials = 0;
-    for index in 0..ledger.events.len() {
-        let mut denied = Ledger::unlimited();
-        denied.deny_at = Some(index);
-        original(collect(&term, &mut denied).unwrap_err());
-        assert_eq!(denied.events, ledger.events[..index]);
-        seen_denials += 1;
-    }
+    let seen_denials = assert_deny_each(
+        |gate| {
+            collect(&term, &mut Replay(gate))
+                .map(drop)
+                .map_err(|error| match error {
+                    CheckedReferenceTraversalError::Budget(index) => index,
+                    other => panic!("original caller denial required: {other:?}"),
+                })
+        },
+        |index| index,
+    )
+    .events
+    .len();
     let empty = CheckedTerm::NominalBody(Box::new(
         NominalBody::try_enum(false, vec!["Case".into()]).unwrap(),
     ));

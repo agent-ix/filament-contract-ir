@@ -951,11 +951,24 @@ fn model_enum_runtime_field_copies_pay_for_every_variant_and_case_byte() {
             storage: 54
         }
     );
-    let mut exact = NativeJoinBudget::new(48, 54);
+    let paid = ample.consumed();
+    let mut exact = NativeJoinBudget::new(paid.work, paid.storage);
     assert_eq!(read(&mut exact).unwrap(), values);
+    filament_exact::funding_replay::assert_limit_sweep(
+        paid.work,
+        |limit| read(&mut NativeJoinBudget::new(limit, paid.storage)),
+        |error| error.denied.is_some_and(|d| d.kind == NativeJoinChargeKind::Work),
+        &values,
+    );
+    filament_exact::funding_replay::assert_limit_sweep(
+        paid.storage,
+        |limit| read(&mut NativeJoinBudget::new(paid.work, limit)),
+        |error| error.denied.is_some_and(|d| d.kind == NativeJoinChargeKind::Storage),
+        &values,
+    );
     for (work, storage, kind) in [
-        (47, 54, NativeJoinChargeKind::Work),
-        (48, 53, NativeJoinChargeKind::Storage),
+        (paid.work - 1, paid.storage, NativeJoinChargeKind::Work),
+        (paid.work, paid.storage - 1, NativeJoinChargeKind::Storage),
     ] {
         let mut short = NativeJoinBudget::new(work, storage);
         let error =

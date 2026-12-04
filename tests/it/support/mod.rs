@@ -11,5 +11,6 @@
 pub mod cargo_graph;
 pub mod checked_package;
 pub mod corpus;
+pub mod funding_replay;
 
 use crate::read_and_account as fixture_read;

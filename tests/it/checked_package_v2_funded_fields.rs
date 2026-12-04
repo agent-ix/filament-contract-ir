@@ -3,12 +3,14 @@
 //! Child of the real admitted-package model-field fixture module.
 
 use super::*;
+use crate::support::funding_replay::{assert_observed_step_order, Replay};
 use filament_contract_model::{
     CheckedBorrowedModelField, CheckedBorrowedModelRecordField, CheckedMemberTypeView,
     CheckedModelFieldReadError, CheckedNativeTraversalBudget, CheckedNodeComparisonError,
     CheckedTraversalBudget, CheckedTraversalBudgetError, CheckedTraversalCharge, NativeJoinBudget,
     NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
 };
+use filament_exact::funding_replay::{assert_deny_each, Gate};
 use std::mem::size_of;
 
 fn at() -> NativeJoinLocus {
@@ -311,7 +313,13 @@ fn funded_record_fields_borrow_presence_nested_types_profiles_and_target_ids() {
     assert_eq!(ledger.paid, before);
 }
 
-#[trace("FR-038-AC-669", "FR-038-AC-670", "FR-358-AC-2", "FR-358-AC-3")]
+#[trace(
+    "FR-038-AC-669",
+    "FR-038-AC-670",
+    "FR-358-AC-2",
+    "FR-358-AC-3",
+    "FR-358-AC-21"
+)]
 #[test]
 fn funded_field_ownership_is_only_vector_header_and_initialized_borrowed_rows() {
     let package = object_fixture();
@@ -395,17 +403,20 @@ fn funded_fields_keep_exact_original_remaining_bounds_and_every_denied_prefix() 
             assert_eq!(denied.denied, first);
         }
     }
-    for index in 0..measured.events.len() {
-        let mut denied = Ledger::unlimited();
-        denied.deny_at = Some(index);
-        original(
-            package
-                .model_object_fields_with_budget(&node, &mut denied, at())
-                .unwrap_err(),
-        );
-        assert_eq!(denied.events, measured.events[..index]);
-        assert_eq!(denied.denied, Some(measured.events[index]));
-    }
+    let owner = |gate: &mut Gate<'_, CheckedTraversalCharge>| {
+        package
+            .model_object_fields_with_budget(&node, &mut Replay(gate), at())
+            .map(drop)
+            .map_err(|error| match error {
+                CheckedModelFieldReadError::Budget(index)
+                | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(
+                    index,
+                )) => index,
+                other => panic!("original caller denial required: {other:?}"),
+            })
+    };
+    assert_deny_each(owner, |index| index);
+    assert_observed_step_order(owner);
 }
 
 #[trace("FR-038-AC-669", "FR-038-AC-670", "FR-038-AC-372")]
@@ -724,11 +735,11 @@ type GetterValue<'a> = (
     Option<&'a CheckedNodeId>,
 );
 
-fn getter_values<'a>(
+fn getter_values<'a, B: CheckedTraversalBudget + ?Sized>(
     package: &'a CheckedPackageV2,
     queries: &[CheckedNodeId],
-    ledger: &mut Ledger,
-) -> Result<Vec<GetterValue<'a>>, CheckedNodeComparisonError<&'static Original>> {
+    ledger: &mut B,
+) -> Result<Vec<GetterValue<'a>>, CheckedNodeComparisonError<B::Error>> {
     queries
         .iter()
         .map(|query| {
@@ -864,7 +875,13 @@ fn funded_native_getters_match_actual_admitted_coordinates_and_borrow_original_k
     );
 }
 
-#[trace("FR-038-AC-666", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
+#[trace(
+    "FR-038-AC-666",
+    "FR-038-AC-669",
+    "FR-358-AC-2",
+    "FR-358-AC-3",
+    "FR-358-AC-21"
+)]
 #[test]
 fn funded_native_getters_compose_on_exact_original_allowance_and_keep_denied_prefixes() {
     let package = getter_fixture();
@@ -900,14 +917,17 @@ fn funded_native_getters_compose_on_exact_original_allowance_and_keep_denied_pre
         assert_eq!(denied.paid, paid);
         assert_eq!(denied.denied, first);
     }
-    for index in 0..measured.events.len() {
-        let mut denied = Ledger::unlimited();
-        denied.paid = preconsumed;
-        denied.deny_at = Some(index);
-        original_comparison(getter_values(&package, &queries, &mut denied).unwrap_err());
-        assert_eq!(denied.events, measured.events[..index]);
-        assert_eq!(denied.denied, Some(measured.events[index]));
-    }
+    assert_deny_each(
+        |gate| {
+            getter_values(&package, &queries, &mut Replay(gate))
+                .map(drop)
+                .map_err(|error| match error {
+                    CheckedNodeComparisonError::Budget(index) => index,
+                    other => panic!("original caller denial required: {other:?}"),
+                })
+        },
+        |index| index,
+    );
 }
 
 #[trace("FR-038-AC-666", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]

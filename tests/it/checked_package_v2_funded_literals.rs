@@ -2,11 +2,13 @@
 // Copyright (C) 2026 Agent-IX
 //! Literal ownership stays with the original native decoder and caller ledger.
 
+use crate::support::funding_replay::{assert_observed_step_order, Replay};
 use filament_contract_model::{
     CheckedJson, CheckedLiteralReadError, CheckedLiteralValue, CheckedNativeTraversalBudget,
     CheckedNodeId, CheckedTerm, CheckedTraversalBudget, CheckedTraversalCharge, LiteralKind,
     NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
 };
+use filament_exact::funding_replay::{assert_deny_each, Gate};
 use filament_exact::{Cancel, CancelCause, Integer};
 use ix_trace_rs::trace;
 use serde_json::json;
@@ -291,25 +293,33 @@ fn funded_literals_use_exact_remaining_original_allowances_without_refunds() {
     }
 }
 
-#[trace("FR-038-AC-668", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
+#[trace(
+    "FR-038-AC-668",
+    "FR-038-AC-669",
+    "FR-358-AC-2",
+    "FR-358-AC-3",
+    "FR-358-AC-21"
+)]
 #[test]
 fn funded_literal_reservation_denial_returns_original_error_and_paid_prefix() {
     let term = literal(LiteralKind::Integer, json!("9".repeat(200)));
-    let mut measured = Ledger::unlimited();
-    term.literal_read_with_budget(&mut measured, locus())
-        .unwrap();
-    for (index, event) in measured.events.iter().enumerate() {
-        let mut denied = Ledger::unlimited();
-        denied.deny_at = Some(index);
-        let error = term
-            .literal_read_with_budget(&mut denied, locus())
-            .unwrap_err();
-        assert!(
-            matches!(error, CheckedLiteralReadError::Budget(original) if std::ptr::eq(original, &ORIGINAL))
-        );
-        assert_eq!(denied.denied, Some(*event));
-        assert_eq!(denied.events, measured.events[..index]);
-    }
+    assert_deny_each_literal_event(&term);
+}
+
+/// Every event of the literal read, denied in turn, returns the original denial
+/// at the all-permit prefix (FR-419-AC-1), and its real events and allocations
+/// keep FR-419's step order (FR-419-AC-3).
+fn assert_deny_each_literal_event(term: &CheckedTerm) {
+    let owner = |gate: &mut Gate<'_, CheckedTraversalCharge>| {
+        term.literal_read_with_budget(&mut Replay(gate), locus())
+            .map(drop)
+            .map_err(|error| match error {
+                CheckedLiteralReadError::Budget(index) => index,
+                other => panic!("original caller denial required: {other:?}"),
+            })
+    };
+    assert_deny_each(owner, |index| index);
+    assert_observed_step_order(owner);
 }
 
 #[trace(
@@ -317,6 +327,7 @@ fn funded_literal_reservation_denial_returns_original_error_and_paid_prefix() {
     "FR-038-AC-669",
     "FR-358-AC-2",
     "FR-358-AC-3",
+    "FR-358-AC-21",
     "FSpec-TC-1231"
 )]
 #[test]
@@ -331,20 +342,7 @@ fn funded_json_object_validation_uses_original_reservations() {
         event,
         CheckedTraversalCharge::AllocationReservation { .. }
     )));
-
-    for (index, event) in measured.events.iter().enumerate() {
-        let mut denied = Ledger::unlimited();
-        denied.deny_at = Some(index);
-        let error = term
-            .literal_read_with_budget(&mut denied, locus())
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            CheckedLiteralReadError::Budget(original) if std::ptr::eq(original, &ORIGINAL)
-        ));
-        assert_eq!(denied.denied, Some(*event));
-        assert_eq!(denied.events, measured.events[..index]);
-    }
+    assert_deny_each_literal_event(&term);
 }
 
 #[trace("FR-038-AC-668", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
