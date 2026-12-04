@@ -267,21 +267,75 @@ fn padded(wire: &Value, count: usize) -> Value {
     wire
 }
 
+/// The pointer of the first delay quantity of the last node of `wire`, where
+/// the join charges its validation visit (FR-369-AC-22).
+fn first_quantity_pointer(wire: &Value) -> String {
+    let last = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .len()
+        - 1;
+    format!("/semantic_graph/nodes/{last}/body/members/3/value/members/0/members/0/value")
+}
+
+/// How many work units the join charges at the delay node's own pointer
+/// before it charges the first delay quantity: the nodes its dense root scan
+/// passes. Each work limit below the least admitting one stops the read at the
+/// pointer of the unit the limit refuses, so the units charged at the delay's
+/// pointer are the work limits that stop there, and the run ends at the
+/// quantity's own charge. Later stages (source map, use locations) charge more
+/// work than the join and shift with the source rows, so the cost of the scan
+/// is read at its own locus rather than as a difference of totals.
+fn dense_scan_units(proposal: &std::path::Path, wire: &Value) -> u64 {
+    let evidence = evidence_for_published(
+        wire,
+        "checked package",
+        &proposal.join(DOMAIN_DOCUMENT),
+        true,
+        None,
+        &proposal.join("fixtures"),
+    )
+    .expect("evidence");
+    let bytes = canonical(wire);
+    let holder = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .len()
+        - 1;
+    let holder_at = format!("/semantic_graph/nodes/{holder}");
+    let quantity_at = first_quantity_pointer(wire);
+    let mut run = 0_u64;
+    for work in 0..least_work(proposal, wire) {
+        let mut limits = CheckedPackageReadLimits::bounded();
+        limits.work = work;
+        let CheckedPackageV2ReadResult::Incomplete(stop) =
+            CheckedPackageV2::read(&bytes, limits, &evidence)
+        else {
+            continue;
+        };
+        match stop.path.as_ref().map(|path| path.as_str()) {
+            Some(path) if path == quantity_at => return run,
+            Some(path) if path == holder_at => run += 1,
+            _ => run = 0,
+        }
+    }
+    panic!("no budget stops at the first delay quantity {quantity_at}");
+}
+
 /// FR-369-AC-17: the join charges one work unit for each node it scans for a
-/// delay's `dense` root, so a longer scan costs more work. The cost of the
-/// delay is the work the package needs with it less the work it needs without,
-/// and it grows by at least the nodes the scan passes.
+/// delay's `dense` root, so a longer scan costs more work. The units charged
+/// at the delay's own pointer before its first quantity are the nodes the scan
+/// passes, and with a longer scan they grow by at least the nodes it passes.
 #[trace("TC-476", "FR-369-AC-17")]
 #[test]
 fn the_join_charges_the_dense_root_scan() {
     let Some(proposal) = proposal() else { return };
-    let without = with_delays(&proposal, &[]);
     let with = with_delays(&proposal, &[("a", "discrete", discrete())]);
     let cost = |count: usize| {
-        let (with, without) = if count == 0 {
-            (with.clone(), without.clone())
+        let with = if count == 0 {
+            with.clone()
         } else {
-            (padded(&with, count), padded(&without, count))
+            padded(&with, count)
         };
         assert!(
             matches!(
@@ -291,10 +345,14 @@ fn the_join_charges_the_dense_root_scan() {
             "the padded package admits: {:?}",
             read(&proposal, &with)
         );
-        least_work(&proposal, &with) - least_work(&proposal, &without)
+        dense_scan_units(&proposal, &with)
     };
     let pad = 40;
     let (short, long) = (cost(0), cost(pad));
+    assert!(
+        short > 0,
+        "the scan is charged at the delay's pointer: {short}"
+    );
     assert!(
         long >= short + u64::try_from(pad).expect("pad"),
         "the scan is charged: {short} then {long}"
@@ -399,27 +457,38 @@ fn the_join_charges_each_delay_quantity() {
     .expect("evidence");
     let bytes = canonical(&wire);
     let top = least_work(&proposal, &wire);
-    let stopped: Vec<String> = (top - 40..top)
-        .filter_map(|work| {
-            let mut limits = CheckedPackageReadLimits::bounded();
-            limits.work = work;
-            match CheckedPackageV2::read(&bytes, limits, &evidence) {
-                CheckedPackageV2ReadResult::Incomplete(stop) => {
-                    stop.path.map(|path| path.as_str().to_owned())
-                }
-                _ => None,
-            }
-        })
-        .collect();
     let node = wire["semantic_graph"]["nodes"]
         .as_array()
         .expect("nodes")
         .len()
         - 1;
-    for row in 0..3 {
-        let pointer = format!(
-            "/semantic_graph/nodes/{node}/body/members/3/value/members/{row}/members/0/value"
-        );
+    // The join runs ahead of the source-map and use-location stages, which
+    // take the last work units of the read, so every work limit below the
+    // least admitting one is inspected, not a window at its end.
+    let pointers: Vec<String> = (0..3)
+        .map(|row| {
+            format!(
+                "/semantic_graph/nodes/{node}/body/members/3/value/members/{row}/members/0/value"
+            )
+        })
+        .collect();
+    let mut stopped: Vec<String> = Vec::new();
+    for work in 0..top {
+        let mut limits = CheckedPackageReadLimits::bounded();
+        limits.work = work;
+        if let CheckedPackageV2ReadResult::Incomplete(stop) =
+            CheckedPackageV2::read(&bytes, limits, &evidence)
+        {
+            let path = stop.path.map(|path| path.as_str().to_owned());
+            if let Some(path) = path.filter(|path| pointers.contains(path)) {
+                stopped.push(path);
+            }
+        }
+        if pointers.iter().all(|pointer| stopped.contains(pointer)) {
+            break;
+        }
+    }
+    for pointer in &pointers {
         assert!(
             stopped.contains(&pointer),
             "no budget stops at {pointer}: {stopped:?}"
