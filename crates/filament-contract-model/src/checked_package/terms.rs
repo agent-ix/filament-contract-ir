@@ -59,6 +59,8 @@ pub(super) fn subterms_of(wire: WireTerm<'_>) -> impl Iterator<Item = Subterm<'_
             | BodyTerm::AbstractionRelation
             | BodyTerm::ImplementationGuarantee
             | BodyTerm::ComponentComposition
+            | BodyTerm::StepRead
+            | BodyTerm::StepIdentityType
             | BodyTerm::ModelCorrespondence,
         )
         | None => ("", &[][..], None),

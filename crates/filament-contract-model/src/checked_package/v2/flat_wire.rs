@@ -216,7 +216,12 @@ pub(super) fn check(
             }
         })?;
         if let CheckedNodeKind::Protocol(form) = kind {
-            if form != super::ProtocolForm::ProtocolReference {
+            if !matches!(
+                form,
+                super::ProtocolForm::ProtocolReference
+                    | super::ProtocolForm::StepRead
+                    | super::ProtocolForm::StepIdentityType
+            ) {
                 let expected_role = if form == super::ProtocolForm::Queue {
                     crate::checked_package::shared::CheckedOccurrenceRole::Generated
                 } else {
@@ -1124,7 +1129,9 @@ impl<'a, V: TermSource<'a>> Walk for Flat<'a, '_, V> {
                 | BodyTerm::AbstractionRelation
                 | BodyTerm::ModelCorrespondence
                 | BodyTerm::ImplementationGuarantee
-                | BodyTerm::ComponentComposition,
+                | BodyTerm::ComponentComposition
+                | BodyTerm::StepRead
+                | BodyTerm::StepIdentityType,
             )
             | None => return ControlFlow::Continue(()),
         };
@@ -1177,7 +1184,9 @@ fn aggregate_stratum<'a>(aggregate: impl TermSource<'a>) -> Place {
                 | BodyTerm::AbstractionRelation
                 | BodyTerm::ModelCorrespondence
                 | BodyTerm::ImplementationGuarantee
-                | BodyTerm::ComponentComposition,
+                | BodyTerm::ComponentComposition
+                | BodyTerm::StepRead
+                | BodyTerm::StepIdentityType,
             )
             | None => None,
         })

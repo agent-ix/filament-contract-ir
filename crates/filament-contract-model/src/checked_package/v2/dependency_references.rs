@@ -597,6 +597,8 @@ impl<'a> DependencyReferences<'a> {
                 | CheckedTerm::ModelCorrespondence { .. }
                 | CheckedTerm::ImplementationGuarantee { .. }
                 | CheckedTerm::ComponentComposition { .. }
+                | CheckedTerm::StepRead { .. }
+                | CheckedTerm::StepIdentityType { .. }
                 | CheckedTerm::Refinement { .. }
                 | CheckedTerm::ExtensionForm { .. }
                 | CheckedTerm::NominalBody(_) => {}
@@ -968,6 +970,8 @@ pub(super) fn selected_reference_targets(body: &CheckedTerm) -> Vec<(Box<str>, C
             | CheckedTerm::ModelCorrespondence { .. }
             | CheckedTerm::ImplementationGuarantee { .. }
             | CheckedTerm::ComponentComposition { .. }
+            | CheckedTerm::StepRead { .. }
+            | CheckedTerm::StepIdentityType { .. }
             | CheckedTerm::Refinement { .. }
             | CheckedTerm::ExtensionForm { .. }
             | CheckedTerm::NominalBody(_) => {}

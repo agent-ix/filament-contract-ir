@@ -393,9 +393,12 @@ fn walk<'a, C: Cost<'a>>(
             CheckedTerm::Literal { type_id, .. } => cost.event(SelectedTermTraversal::Visit(
                 SelectedTermVisit::Edge(SelectedTermEdge::Type, type_id),
             ))?,
-            CheckedTerm::Reference { target } => cost.event(SelectedTermTraversal::Visit(
-                SelectedTermVisit::Edge(SelectedTermEdge::Reference, target),
-            ))?,
+            CheckedTerm::Reference { target } | CheckedTerm::StepRead { target, .. } => cost
+                .event(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
+                    SelectedTermEdge::Reference,
+                    target,
+                )))?,
+            CheckedTerm::StepIdentityType { .. } => {}
             CheckedTerm::Application {
                 operation,
                 result_type,

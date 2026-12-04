@@ -1245,6 +1245,8 @@ fn term_uses_type(
             | CheckedTerm::ModelCorrespondence { .. }
             | CheckedTerm::ImplementationGuarantee { .. }
             | CheckedTerm::ComponentComposition { .. }
+            | CheckedTerm::StepRead { .. }
+            | CheckedTerm::StepIdentityType { .. }
             | CheckedTerm::Refinement { .. }
             | CheckedTerm::NominalBody(_) => {}
         }

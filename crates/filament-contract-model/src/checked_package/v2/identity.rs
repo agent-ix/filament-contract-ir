@@ -1396,6 +1396,8 @@ impl NominalKind {
             K::Protocol(
                 ProtocolForm::ProtocolClause
                 | ProtocolForm::ProtocolReference
+                | ProtocolForm::StepRead
+                | ProtocolForm::StepIdentityType
                 | ProtocolForm::Role
                 | ProtocolForm::Channel
                 | ProtocolForm::Queue

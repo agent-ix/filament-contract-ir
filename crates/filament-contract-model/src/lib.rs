@@ -284,7 +284,8 @@ pub use checked_package::{
     SelectedTypeDeclarationsError, SelectedTypeDimension, SelectedTypeModelUnit,
     SelectedTypeObject, SelectedTypeObjectField, SelectedTypeObjectOperation,
     SelectedTypeOperationParameter, SelectedTypeRecord, SelectedTypeTuple, SelectedTypeUnit,
-    SelectedUnionClockPayloadRow, SelectedUnionMemberRow, StateForm, TemporalBinding,
+    SelectedUnionClockPayloadRow, SelectedUnionMemberRow, StateForm, StepIdentityField,
+    StepIdentityKind, StepReadSet, TemporalBinding,
     TemporalClauseName, TemporalForm, TerminalDeclaration, TerminalRow, TimedModelForm,
     TypeInvariantFormRow, ValueForm, CHECKED_PACKAGE_V2, CONTRACT_PACKAGE_VERSION,
 };
