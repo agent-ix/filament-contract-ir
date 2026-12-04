@@ -129,7 +129,7 @@ fn source_enum_row(package: &CheckedPackageV2, ordered: bool) -> SelectedSourceE
 }
 
 /// Trace: FR-352-AC-19.
-#[trace("FR-352-AC-19", "FR-358-AC-2")]
+#[trace("FR-352-AC-19", "FR-358-AC-2", "FR-358-AC-21")]
 #[test]
 fn source_enum_exact_projection_requires_complete_canonical_rows() {
     for ordered in [false, true] {

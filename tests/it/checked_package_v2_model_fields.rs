@@ -7600,7 +7600,7 @@ fn source_collection_fixture() -> (
 }
 
 /// Trace: FR-352-AC-20.
-#[trace("FR-352-AC-20", "FR-358-AC-2")]
+#[trace("FR-352-AC-20", "FR-358-AC-2", "FR-358-AC-21")]
 #[test]
 fn source_collection_rows_project_all_kinds_and_bounds() {
     let (package, rows) = source_collection_fixture();

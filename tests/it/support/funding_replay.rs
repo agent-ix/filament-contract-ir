@@ -51,11 +51,16 @@ pub fn observed_class(entry: &Observed) -> Option<StepClass> {
 /// The owner's events interleaved with the allocations the allocator really saw.
 ///
 /// IR's traversal events carry no allocation or write marker, so the markers
-/// are measured: the owner reruns once per event with that event denied, and
-/// the allocation count at each denial places allocations between events. The
-/// owner must not allocate outside its own steps (no allocating callback).
-pub fn observed_trace<T, Er>(
-    mut owner: impl FnMut(&mut Gate<'_, CheckedTraversalCharge>) -> Result<T, Er>,
+/// are measured. `allocation_counter` has no running-count read, so the owner
+/// reruns once per event with that event denied: the count of allocations made
+/// from the start of the owner's run up to that denial places each allocation
+/// before the denied event, one marker per allocation. Allocations made before
+/// the first event are marked too. The owner's error is the denied event's
+/// index, so the path after a denial only returns it and allocates nothing;
+/// the counts must never decrease, which the function asserts. The owner must
+/// not allocate outside its own steps (no allocating callback).
+pub fn observed_trace<T>(
+    mut owner: impl FnMut(&mut Gate<'_, CheckedTraversalCharge>) -> Result<T, usize>,
 ) -> Vec<Observed> {
     let events = record_all_permit(&mut owner).events;
     let mut counts = Vec::with_capacity(events.len() + 1);
@@ -75,18 +80,18 @@ pub fn observed_trace<T, Er>(
         });
         counts.push(info.count_total);
     }
+    assert!(
+        counts.windows(2).all(|pair| pair[0] <= pair[1]),
+        "allocation counts must not decrease with later denials: {counts:?}"
+    );
     let mut trace = Vec::new();
-    let mut previous = counts[0];
+    let mut previous = 0;
     for (index, event) in events.iter().enumerate() {
-        if counts[index] > previous {
-            trace.push(Observed::Allocate);
-        }
+        trace.extend((previous..counts[index]).map(|_| Observed::Allocate));
         previous = counts[index];
         trace.push(Observed::Event(*event));
     }
-    if counts[events.len()] > previous {
-        trace.push(Observed::Allocate);
-    }
+    trace.extend((previous..counts[events.len()]).map(|_| Observed::Allocate));
     trace
 }
 
@@ -95,8 +100,8 @@ pub fn observed_trace<T, Er>(
 /// The trace must hold a Capacity event and an allocation, so a trace with no
 /// growth cannot pass. Write markers are not observable here, so the rule's
 /// write-after-Retain-and-Work check does not apply to this trace.
-pub fn assert_observed_step_order<T, Er>(
-    owner: impl FnMut(&mut Gate<'_, CheckedTraversalCharge>) -> Result<T, Er>,
+pub fn assert_observed_step_order<T>(
+    owner: impl FnMut(&mut Gate<'_, CheckedTraversalCharge>) -> Result<T, usize>,
 ) {
     let trace = observed_trace(owner);
     assert!(

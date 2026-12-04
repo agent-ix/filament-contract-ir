@@ -379,7 +379,8 @@ fn funded_reference_targets_preserve_all_closed_specialized_orders_and_exclusion
     "FR-038-AC-669",
     "FR-358-AC-2",
     "FR-358-AC-3",
-    "FR-358-AC-21"
+    "FR-358-AC-21",
+    "FR-358-AC-22"
 )]
 #[test]
 fn funded_reference_targets_use_exact_remaining_original_bounds_and_paid_callback_prefixes() {
@@ -444,6 +445,10 @@ fn funded_reference_targets_use_exact_remaining_original_bounds_and_paid_callbac
     );
     assert_observed_step_order(|gate| {
         term.visit_reference_targets_with_budget(&mut Replay(gate), locus(), |_, _| Ok(()))
+            .map_err(|error| match error {
+                CheckedReferenceTraversalError::Budget(index) => index,
+                other => panic!("original caller denial required: {other:?}"),
+            })
     });
 }
 

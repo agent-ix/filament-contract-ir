@@ -318,7 +318,8 @@ fn funded_record_fields_borrow_presence_nested_types_profiles_and_target_ids() {
     "FR-038-AC-670",
     "FR-358-AC-2",
     "FR-358-AC-3",
-    "FR-358-AC-21"
+    "FR-358-AC-21",
+    "FR-358-AC-22"
 )]
 #[test]
 fn funded_field_ownership_is_only_vector_header_and_initialized_borrowed_rows() {

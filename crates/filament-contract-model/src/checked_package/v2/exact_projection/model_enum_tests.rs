@@ -903,7 +903,7 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
     assert_eq!(projected.value_type(), &ValueType::Enum(row.shape));
 }
 
-#[trace("FR-358-AC-3", "FR-354-AC-1", "FR-354-AC-7", "FR-352-AC-30")]
+#[trace("FR-358-AC-3", "FR-354-AC-1", "FR-354-AC-7", "FR-352-AC-30", "FR-358-AC-21")]
 #[test]
 fn model_enum_runtime_field_copies_pay_for_every_variant_and_case_byte() {
     use crate::SelectedModelEnumRows;

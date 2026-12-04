@@ -298,7 +298,8 @@ fn funded_literals_use_exact_remaining_original_allowances_without_refunds() {
     "FR-038-AC-669",
     "FR-358-AC-2",
     "FR-358-AC-3",
-    "FR-358-AC-21"
+    "FR-358-AC-21",
+    "FR-358-AC-22"
 )]
 #[test]
 fn funded_literal_reservation_denial_returns_original_error_and_paid_prefix() {
@@ -308,7 +309,9 @@ fn funded_literal_reservation_denial_returns_original_error_and_paid_prefix() {
 
 /// Every event of the literal read, denied in turn, returns the original denial
 /// at the all-permit prefix (FR-419-AC-1), and its real events and allocations
-/// keep FR-419's step order (FR-419-AC-3).
+/// keep Retain before Capacity and allocation after Capacity (FR-358-AC-22).
+/// Write markers are not observable, so the write-order part of FR-419-AC-3
+/// is not checked.
 fn assert_deny_each_literal_event(term: &CheckedTerm) {
     let owner = |gate: &mut Gate<'_, CheckedTraversalCharge>| {
         term.literal_read_with_budget(&mut Replay(gate), locus())
@@ -328,6 +331,7 @@ fn assert_deny_each_literal_event(term: &CheckedTerm) {
     "FR-358-AC-2",
     "FR-358-AC-3",
     "FR-358-AC-21",
+    "FR-358-AC-22",
     "FSpec-TC-1231"
 )]
 #[test]
