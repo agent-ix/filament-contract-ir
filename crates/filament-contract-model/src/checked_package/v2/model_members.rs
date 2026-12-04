@@ -4372,8 +4372,8 @@ fn decimal_value_type(value: View<'_>) -> Option<ValueBounds> {
         };
         let operand = constraint.get("operands")?.get("value")?;
         let coefficient = match operand.node() {
-            quire_canonical::Node::String(text) => scaled_coefficient(text, scale)?,
-            quire_canonical::Node::Number(_) => i128::from(operand.as_i64()?).checked_mul(unit)?,
+            filament_canonical::Node::String(text) => scaled_coefficient(text, scale)?,
+            filament_canonical::Node::Number(_) => i128::from(operand.as_i64()?).checked_mul(unit)?,
             _ => return None,
         };
         match keyword {
