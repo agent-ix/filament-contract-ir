@@ -16,14 +16,18 @@
 //! attributing each charge, and the live peak reached while its stage was
 //! active, through the native budget observer.
 
-#[path = "it/support/mod.rs"]
-#[allow(dead_code)] // This binary uses only some of the shared support helpers.
-mod support;
+// Only the package fixtures: the shared `support` module also declares the
+// funding replay helpers, which link `allocation_counter` and its global
+// allocator, and this binary installs its own counting allocator.
+#[path = "it/support/checked_package.rs"]
+#[allow(dead_code)] // This binary uses only some of the shared fixtures.
+mod checked_package;
 
 #[path = "it/support/fspec_read_proof.rs"]
 #[allow(dead_code)] // This binary uses only some of the shared read-proof helpers.
 mod fspec_read_proof;
 use fspec_read_proof::read_and_account;
+use read_and_account as fixture_read;
 
 use filament_contract_model::{
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
@@ -34,7 +38,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Mutex;
-use support::checked_package::{evidence_for, v2_all_families, v2_reference_chain};
+use checked_package::{evidence_for, v2_all_families, v2_reference_chain};
 
 /// Net bytes the armed thread allocated: a block allocated before arming and
 /// released while armed counts negative.
