@@ -2228,7 +2228,7 @@ fn the_public_reader_stops_at_a_decimal_support_values_copy_and_visit() {
         .expect("the coefficient copy");
     assert_eq!(copy.resource, NativeBudgetResource::ReadStorage);
     assert_eq!(copy.amount, 2);
-    let mut short = NativeJoinBudget::unlimited().with_read_storage_limit(copy.consumed_before + 1);
+    let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(copy.consumed_before + 1);
     let result = CheckedPackageV2::read_with_budget(
         &bytes,
         CheckedPackageReadLimits::bounded(),
