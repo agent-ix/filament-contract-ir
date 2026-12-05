@@ -4022,7 +4022,7 @@ impl CheckedPackageV2 {
         }
     }
 
-    #[implements("FR-352-AC-47")]
+    #[implements("FR-352-AC-47", "FR-352-AC-48", "FR-352-AC-7")]
     fn project_exact_type_inner(
         &self,
         requested: &CheckedNodeId,
@@ -4053,8 +4053,38 @@ impl CheckedPackageV2 {
                 form: "exact_projection_type",
             }));
         }
-        let type_id = &node.semantic_type;
-        charge_work(requested, type_id, "semantic_type", work, work_limit)?;
+        let original_type_id = &node.semantic_type;
+        let mut type_id = original_type_id;
+        let mut option_depth = 0_u64;
+        loop {
+            charge_work(requested, type_id, "semantic_type", work, work_limit)?;
+            if self.node_kind(type_id)
+                != Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Option))
+            {
+                break;
+            }
+            let inner = self
+                .term(type_id)
+                .and_then(typed_aggregate)
+                .and_then(|members| {
+                    let [inner] = members else { return None };
+                    typed_reference(inner)
+                })
+                .ok_or_else(|| {
+                    exact_diagnostic(
+                        work,
+                        ExactTypeProjectionErrorCode::UnsupportedExactType,
+                        requested,
+                        Some(type_id),
+                        ExactDiagnosticForm::Literal("composite_type/option"),
+                    )
+                })?;
+            charge_native_storage(work, requested, type_id, "option_value", 1)?;
+            // Every layer has already paid one work unit, so the depth cannot
+            // overflow before the finite shared work allowance is exhausted.
+            option_depth += 1;
+            type_id = inner;
+        }
         let type_node = self.node(type_id).ok_or_else(|| {
             exact_diagnostic(
                 work,
@@ -4618,15 +4648,25 @@ impl CheckedPackageV2 {
         charge_native_storage(
             work,
             requested,
-            type_id,
+            original_type_id,
             "exact_projection_result",
             storage::node(requested)
-                .saturating_add(storage::node(type_id))
+                .saturating_add(storage::node(original_type_id))
                 .saturating_add(1),
         )?;
+        let mut value_type = value_type;
+        for _ in 0..option_depth {
+            value_type = ValueType::option(value_type);
+        }
+        if option_depth != 0 {
+            record_view = None;
+            source_record_view = None;
+            source_tuple_view = None;
+            source_enum_view = None;
+        }
         Ok(ExactTypeProjection {
             node: requested.clone(),
-            type_node: type_id.clone(),
+            type_node: original_type_id.clone(),
             value_type,
             record_view,
             source_record_view,

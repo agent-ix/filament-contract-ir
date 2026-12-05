@@ -12134,3 +12134,118 @@ mod funded_fields;
 
 #[path = "checked_package_v2_type_invariants.rs"]
 mod type_invariants;
+
+#[trace("FR-352-AC-48", "FR-352-AC-3")]
+#[test]
+fn nested_option_reference_projection_keeps_each_target_and_missing_child_authority() {
+    use filament_contract_model::NativeJoinBudget;
+    let selected = document(vec![
+        object("Node", &[], &[]),
+        object("OtherNode", &[], &[]),
+    ]);
+    let (mut wire, evidence, _) =
+        package(&selected, &[("Node", OBJECT), ("OtherNode", OBJECT)], &[]);
+    let mut optional_keys = Vec::new();
+    for name in ["Node", "OtherNode"] {
+        let target = declaration_key(name, OBJECT);
+        let reference_key = format!("composite_type/reference/{target}");
+        wire["semantic_graph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(wire_node(
+                &reference_key,
+                "composite_type",
+                "reference",
+                &reference_key,
+                &[&target],
+                json!({"term":"aggregate","members":[reference(&target)]}),
+            ));
+        let mut inner = reference_key;
+        for _ in 0..2 {
+            let key = format!("composite_type/option/{inner}");
+            wire["semantic_graph"]["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .push(wire_node(
+                    &key,
+                    "composite_type",
+                    "option",
+                    &key,
+                    &[&inner],
+                    json!({"term":"aggregate","members":[reference(&inner)]}),
+                ));
+            inner = key;
+        }
+        optional_keys.push(inner);
+    }
+    settle(&mut wire);
+    index_fixture_node_ids(&mut wire);
+    let admitted = match read_with(&wire, &evidence, CheckedPackageReadLimits::bounded()) {
+        CheckedPackageV2ReadResult::Admitted(package) => package,
+        other => panic!("nested reference fixture must admit: {other:?}"),
+    };
+    let rows = ["Node", "OtherNode"].map(|name| {
+        SelectedExactDeclarationRow::new(
+            serde_json::from_value(node_id(&declaration_key(name, OBJECT))).unwrap(),
+            IDENTITY,
+            SelectedExactDeclarationForm::ObjectType,
+            orders(name),
+            SelectedExactIdentity::Object(EffectiveId::new(
+                None,
+                OriginalDeclarationKey::new(IDENTITY, orders(name)),
+            )),
+        )
+    });
+    let identities = SelectedExactIdentities::from_stage_rows(
+        &admitted,
+        rows.clone(),
+        [],
+        &mut NativeJoinBudget::new(100_000, 100_000),
+    )
+    .unwrap();
+    for (index, key) in optional_keys.iter().enumerate() {
+        let requested: CheckedNodeId = serde_json::from_value(node_id(key)).unwrap();
+        let SelectedExactIdentity::Object(effective) = &rows[index].exact_identity else {
+            panic!("object identity")
+        };
+        let mut ample = NativeJoinBudget::new(100_000, 100_000);
+        let projected = admitted
+            .project_exact_type(&requested, &identities, &mut ample)
+            .unwrap();
+        assert_eq!(
+            projected.value_type(),
+            &ValueType::option(ValueType::option(ValueType::Reference(effective.clone())))
+        );
+        assert_eq!(projected.node(), &requested);
+        assert_eq!(projected.type_node(), &requested);
+        let required = ample.consumed();
+        let mut exact = NativeJoinBudget::new(required.work, required.storage);
+        assert_eq!(
+            admitted
+                .clone()
+                .project_exact_type(&requested, &identities, &mut exact),
+            Ok(projected)
+        );
+        let missing = SelectedExactIdentities::from_stage_rows(
+            &admitted,
+            [rows[1 - index].clone()],
+            [],
+            &mut NativeJoinBudget::new(100_000, 100_000),
+        )
+        .unwrap();
+        let error = admitted
+            .project_exact_type(
+                &requested,
+                &missing,
+                &mut NativeJoinBudget::new(100_000, 100_000),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            ExactTypeProjectionErrorCode::UnavailableIdentityWitness
+        );
+        assert_eq!(error.requested.as_deref(), Some(&requested));
+        assert_eq!(error.at.as_deref(), Some(&rows[index].structural_node));
+        assert_eq!(error.form.as_deref(), Some("model/object_type"));
+    }
+}
