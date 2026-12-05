@@ -4445,7 +4445,7 @@ fn decimal_value_type(value: View<'_>) -> Option<ValueBounds> {
 
 /// `Decimal[-(10^p - 1), 10^p - 1; s, s; exact]` of the policy `{precision: p,
 /// scale: s}` the declaration `value` carries; `None` with no policy or one
-/// that is not `0 < s <= p`-shaped.
+/// that is not `0 <= s <= p`-shaped.
 #[implements("FR-322-AC-478")]
 fn decimal_policy(value: View<'_>) -> Option<DecimalBounds> {
     let policy = value.get("decimal")?;
