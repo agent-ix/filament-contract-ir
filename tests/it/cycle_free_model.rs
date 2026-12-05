@@ -1051,6 +1051,7 @@ impl<'ast> Visit<'ast> for Boundary {
     }
 }
 
+#[implements("FR-028-AC-5")]
 fn boundary(source: &str) -> BTreeSet<String> {
     let mut check = Boundary::default();
     check.visit_file(&production_scope::project(

@@ -4,6 +4,7 @@
 //! Production source scope shared by structural audits. Platform and unknown
 //! feature conditions remain possible; only proven test/dev conditions disappear.
 
+use ix_trace_rs::implements;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -20,6 +21,7 @@ enum Presence {
     Conditional,
 }
 
+#[implements("FR-019-AC-13", "FR-028-AC-5")]
 fn presence(meta: &Meta) -> Presence {
     match meta {
         Meta::Path(path) if path.is_ident("test") => Presence::Absent,
@@ -70,6 +72,7 @@ fn presence(meta: &Meta) -> Presence {
     }
 }
 
+#[implements("FR-019-AC-13", "FR-028-AC-5")]
 fn included(attrs: &[Attribute]) -> bool {
     attrs
         .iter()
@@ -103,6 +106,7 @@ fn attributes(item: &Item) -> &[Attribute] {
 
 struct Production;
 impl VisitMut for Production {
+    #[implements("FR-019-AC-13", "FR-028-AC-5")]
     fn visit_item_mut(&mut self, item: &mut Item) {
         if included(attributes(item)) {
             syn::visit_mut::visit_item_mut(self, item);
@@ -110,6 +114,7 @@ impl VisitMut for Production {
             *item = Item::Verbatim(Default::default());
         }
     }
+    #[implements("FR-019-AC-13", "FR-028-AC-5")]
     fn visit_file_mut(&mut self, file: &mut syn::File) {
         if !included(&file.attrs) {
             file.items.clear();
@@ -118,12 +123,14 @@ impl VisitMut for Production {
         file.items.retain(|item| included(attributes(item)));
         syn::visit_mut::visit_file_mut(self, file);
     }
+    #[implements("FR-019-AC-13", "FR-028-AC-5")]
     fn visit_item_mod_mut(&mut self, module: &mut syn::ItemMod) {
         if let Some((_, items)) = &mut module.content {
             items.retain(|item| included(attributes(item)));
         }
         syn::visit_mut::visit_item_mod_mut(self, module);
     }
+    #[implements("FR-019-AC-13", "FR-028-AC-5")]
     fn visit_item_impl_mut(&mut self, implementation: &mut syn::ItemImpl) {
         implementation.items.retain(|item| {
             included(match item {
@@ -136,6 +143,7 @@ impl VisitMut for Production {
         });
         syn::visit_mut::visit_item_impl_mut(self, implementation);
     }
+    #[implements("FR-019-AC-13", "FR-028-AC-5")]
     fn visit_item_trait_mut(&mut self, declaration: &mut syn::ItemTrait) {
         declaration.items.retain(|item| {
             included(match item {
@@ -148,6 +156,7 @@ impl VisitMut for Production {
         });
         syn::visit_mut::visit_item_trait_mut(self, declaration);
     }
+    #[implements("FR-019-AC-13", "FR-028-AC-5")]
     fn visit_item_enum_mut(&mut self, enumeration: &mut syn::ItemEnum) {
         enumeration.variants = std::mem::take(&mut enumeration.variants)
             .into_iter()
@@ -155,6 +164,7 @@ impl VisitMut for Production {
             .collect();
         syn::visit_mut::visit_item_enum_mut(self, enumeration);
     }
+    #[implements("FR-019-AC-13", "FR-028-AC-5")]
     fn visit_fields_named_mut(&mut self, fields: &mut syn::FieldsNamed) {
         fields.named = std::mem::take(&mut fields.named)
             .into_iter()
@@ -162,6 +172,7 @@ impl VisitMut for Production {
             .collect();
         syn::visit_mut::visit_fields_named_mut(self, fields);
     }
+    #[implements("FR-019-AC-13", "FR-028-AC-5")]
     fn visit_fields_unnamed_mut(&mut self, fields: &mut syn::FieldsUnnamed) {
         fields.unnamed = std::mem::take(&mut fields.unnamed)
             .into_iter()
@@ -171,12 +182,14 @@ impl VisitMut for Production {
     }
 }
 
+#[implements("FR-019-AC-13", "FR-028-AC-5")]
 pub fn project(file: &syn::File) -> syn::File {
     let mut file = file.clone();
     Production.visit_file_mut(&mut file);
     file
 }
 
+#[implements("FR-056-AC-8")]
 pub fn source_roots(repository: &Path) -> [PathBuf; 2] {
     [
         repository.join("src"),
@@ -189,6 +202,7 @@ pub struct Source {
     pub syntax: syn::File,
 }
 
+#[implements("FR-019-AC-13", "FR-028-AC-5")]
 pub fn sources(root: &Path) -> Vec<Source> {
     let mut pending = vec![(root.join("lib.rs"), root.to_path_buf())];
     let bins = root.join("bin");
@@ -225,6 +239,7 @@ pub fn sources(root: &Path) -> Vec<Source> {
     found.into_values().collect()
 }
 
+#[implements("FR-019-AC-13", "FR-028-AC-5")]
 fn modules(
     items: &[Item],
     containing_dir: &Path,

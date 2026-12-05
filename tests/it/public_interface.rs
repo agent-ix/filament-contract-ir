@@ -149,6 +149,7 @@ enum PublicDeclaration {
     Item(String),
 }
 
+#[implements("FR-019-AC-5", "FR-019-AC-13", "FR-019-AC-16")]
 fn public_declarations(file: &syn::File) -> Vec<PublicDeclaration> {
     use syn::{Item, Visibility};
     let mut out = Vec::new();
@@ -898,6 +899,7 @@ fn inventory_violations(names: &[PublicName]) -> Vec<String> {
     violations
 }
 
+#[implements("FR-019-AC-13", "NFR-002-AC-1")]
 fn model_source_inventory(root: &std::path::Path) -> Vec<PublicName> {
     production_scope::sources(root)
         .into_iter()
@@ -957,6 +959,7 @@ fn tc_058_planned_items_are_excluded_from_the_exact_inventory() {
     );
 }
 
+#[implements("FR-019-AC-5", "FR-019-AC-16")]
 fn exported_items() -> BTreeMap<String, BTreeSet<String>> {
     let mut items = BTreeMap::<String, BTreeSet<String>>::new();
     let root = parse_model_source(MODEL_ROOT, "model crate root");
