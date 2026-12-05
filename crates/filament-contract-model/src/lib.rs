@@ -134,11 +134,11 @@ mod expression;
 mod identity;
 mod limits;
 mod output_mapping;
-#[cfg(feature = "test-support")]
-pub mod test_support;
 pub mod selected_population;
 mod shared_reference;
 pub mod source_obligation;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 pub use shared_reference::{ArtifactRef, LanguageRef, SemanticProfileRef, SemanticRef, WireRef};
 mod wire;
 
@@ -287,9 +287,9 @@ pub use checked_package::{
     SelectedTypeObject, SelectedTypeObjectField, SelectedTypeObjectOperation,
     SelectedTypeOperationParameter, SelectedTypeRecord, SelectedTypeTuple, SelectedTypeUnit,
     SelectedUnionClockPayloadRow, SelectedUnionMemberRow, StateForm, StepIdentityField,
-    StepIdentityKind, StepReadSet, TemporalBinding,
-    TemporalClauseName, TemporalForm, TerminalDeclaration, TerminalRow, TimedModelForm,
-    TypeInvariantFormRow, ValueForm, CHECKED_PACKAGE_V2, CONTRACT_PACKAGE_VERSION,
+    StepIdentityKind, StepReadSet, TemporalBinding, TemporalClauseName, TemporalForm,
+    TerminalDeclaration, TerminalRow, TimedModelForm, TypeInvariantFormRow, ValueForm,
+    CHECKED_PACKAGE_V2, CONTRACT_PACKAGE_VERSION,
 };
 pub use checked_package::{
     read_checked_package_structural, read_checked_package_with_catalog,
