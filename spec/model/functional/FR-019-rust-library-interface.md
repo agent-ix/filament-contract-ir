@@ -387,6 +387,20 @@ With the separate `test-support` feature the crate root also exports
 the default-feature stable surface. Enabling both features adds the union of
 their independent exports.
 
+The same default-off `test-support` feature exposes module `test_support`
+with its sole public function `author_use_locations`. It authors consuming-use
+rows in downstream fixture JSON, taking a mutable fixture document and a
+caller translation from an authored declaration to `CheckedNodeId`. This
+fixture-only API remains outside the production semantic surface; its
+implementation lives in the model crate's `tests/support/` directory and is
+reached only through the feature-gated module declaration. Production source
+audits exclude only proven test/dev branches, while retaining unknown
+platform or production-feature branches. The shared authoritative string-edge
+invocation continues to scan both complete production `src` roots.
+Known-active conditional module paths are resolved; an uncertain conditional
+path fails scope extraction rather than selecting a potentially wrong file.
+The scope includes both direct binary files and `bin/<name>/main.rs` roots.
+
 The public `CheckedPackageV2::lower_independent_records` method is defined on
 the `CheckedPackageV2` type listed above; it is not a separate crate-root export.
 The public `CheckedPackageV2::clause_execution_point` method is likewise on

@@ -38,6 +38,13 @@ split of the model crate can arise in this repository's `Cargo.lock`: the
 workspace path model is the only copy. Test-only dependencies cannot enter
 production code.
 
+The production admission boundary excludes FR-019's default-off fixture APIs
+under `test-support` and `fault-injection`. Audit scope follows reachable Rust
+modules and their test/dev conditions; an unknown platform or production
+feature condition remains potentially production. Fixture authoring code is
+kept outside the production source roots, without adding a production callback
+or weakening any production admission check.
+
 ## Dependency and admission rules
 
 The workspace Cargo graph SHALL have these directions:

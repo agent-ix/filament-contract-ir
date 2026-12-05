@@ -8,7 +8,7 @@ use std::{
     process::Command,
 };
 
-use crate::support::cargo_graph::production_graph;
+use crate::support::{cargo_graph::production_graph, production_scope};
 use filament_contract_model::{CheckedNodeId, CheckedNodePathSegment, DiagnosticCode, Std001Code};
 use ix_trace_rs::{implements, trace};
 use serde_json::{json, Value};
@@ -149,9 +149,11 @@ enum PublicDeclaration {
     Item(String),
 }
 
+#[implements("FR-019-AC-5", "FR-019-AC-13", "FR-019-AC-16")]
 fn public_declarations(file: &syn::File) -> Vec<PublicDeclaration> {
     use syn::{Item, Visibility};
     let mut out = Vec::new();
+    let file = production_scope::project(file);
     for item in &file.items {
         let (visibility, name) = match item {
             Item::Use(item) => {
@@ -169,7 +171,8 @@ fn public_declarations(file: &syn::File) -> Vec<PublicDeclaration> {
             Item::Mod(item) => {
                 if matches!(item.vis, Visibility::Public(_)) {
                     assert!(
-                        !item.attrs.iter().any(|attr| attr.path().is_ident("path")),
+                        production_scope::redirected_module(&item.attrs, std::path::Path::new(""))
+                            .is_none(),
                         "public module {} redirected by #[path]",
                         item.ident
                     );
@@ -897,24 +900,12 @@ fn inventory_violations(names: &[PublicName]) -> Vec<String> {
     violations
 }
 
+#[implements("FR-019-AC-13", "NFR-002-AC-1")]
 fn model_source_inventory(root: &std::path::Path) -> Vec<PublicName> {
-    let mut pending = vec![root.to_path_buf()];
-    let mut names = Vec::new();
-    while let Some(path) = pending.pop() {
-        for entry in fs::read_dir(path).expect("model source directory") {
-            let path = entry.expect("model source entry").path();
-            if path.is_dir() {
-                pending.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
-                let source = fs::read_to_string(&path).expect("model source file");
-                names.extend(source_items(&parse_model_source(
-                    &source,
-                    &path.display().to_string(),
-                )));
-            }
-        }
-    }
-    names
+    production_scope::sources(root)
+        .into_iter()
+        .flat_map(|source| source_items(&source.syntax))
+        .collect()
 }
 
 fn quoted_names(text: &str) -> impl Iterator<Item = &str> {
@@ -969,6 +960,7 @@ fn tc_058_planned_items_are_excluded_from_the_exact_inventory() {
     );
 }
 
+#[implements("FR-019-AC-5", "FR-019-AC-16")]
 fn exported_items() -> BTreeMap<String, BTreeSet<String>> {
     let mut items = BTreeMap::<String, BTreeSet<String>>::new();
     let root = parse_model_source(MODEL_ROOT, "model crate root");
@@ -983,20 +975,6 @@ fn exported_items() -> BTreeMap<String, BTreeSet<String>> {
                 public_modules.insert(module);
             }
             PublicDeclaration::Export { module, name } => {
-                if (module == "output_mapping" && name == "MappingAllocationPoint")
-                    || (module == "checked_package"
-                        && [
-                            "CheckedApplicationOperationFixture",
-                            "CheckedApplicationOperationFixtureError",
-                            "NativeBudgetEvent",
-                            "NativeBudgetResource",
-                            "with_native_allocation_class",
-                            "with_native_budget_observer",
-                        ]
-                        .contains(&name.as_str()))
-                {
-                    continue;
-                }
                 assert!(
                     items
                         .entry(module.clone())
@@ -1010,40 +988,30 @@ fn exported_items() -> BTreeMap<String, BTreeSet<String>> {
             }
         }
     }
-    let mut sources =
-        vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("crates/filament-contract-model/src")];
+    let source_root =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("crates/filament-contract-model/src");
     let mut exported_macros = BTreeSet::new();
-    while let Some(path) = sources.pop() {
-        for entry in fs::read_dir(path).expect("model source directory must be readable") {
-            let path = entry
-                .expect("source directory entry must be readable")
-                .path();
-            if path.is_dir() {
-                sources.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
-                let source = fs::read_to_string(&path).expect("model source file must be readable");
-                for macro_export in source.split("#[macro_export]").skip(1) {
-                    assert_eq!(
-                        path.file_name().and_then(|name| name.to_str()),
-                        Some("code.rs"),
-                        "FR-019 lists exported macros under code"
-                    );
-                    let declaration = macro_export
-                        .trim_start()
-                        .strip_prefix("macro_rules! ")
-                        .expect("exported macro must have an adjacent macro_rules declaration");
-                    let name = declaration
-                        .split(|character: char| {
-                            !character.is_ascii_alphanumeric() && character != '_'
-                        })
-                        .next()
-                        .expect("exported macro must have a name");
-                    assert!(
-                        exported_macros.insert(name.to_owned()),
-                        "duplicate exported macro: {name}"
-                    );
-                }
-            }
+    for source in production_scope::sources(&source_root) {
+        let path = source.path;
+        let source = fs::read_to_string(&path).expect("model source file must be readable");
+        for macro_export in source.split("#[macro_export]").skip(1) {
+            assert_eq!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some("code.rs"),
+                "FR-019 lists exported macros under code"
+            );
+            let declaration = macro_export
+                .trim_start()
+                .strip_prefix("macro_rules! ")
+                .expect("exported macro must have an adjacent macro_rules declaration");
+            let name = declaration
+                .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+                .next()
+                .expect("exported macro must have a name");
+            assert!(
+                exported_macros.insert(name.to_owned()),
+                "duplicate exported macro: {name}"
+            );
         }
     }
     items
@@ -1074,15 +1042,13 @@ fn exported_items() -> BTreeMap<String, BTreeSet<String>> {
 fn tc_058_model_root_exports_exactly_the_documented_public_items() {
     assert_eq!(exported_items(), expected_items());
     assert!(!MODEL_ROOT.contains("PACKAGE_DOMAIN_V2"));
-    assert_eq!(
-        MODEL_ROOT
-            .lines()
-            .filter(|line| line.starts_with("pub ")
-                && !line.starts_with("pub use ")
-                && !line.starts_with("pub mod source_obligation;")
-                && !line.starts_with("pub mod selected_population;"))
-            .count(),
-        0,
+    assert!(
+        public_declarations(&parse_model_source(MODEL_ROOT, "model root"))
+            .iter()
+            .all(|declaration| matches!(
+                declaration,
+                PublicDeclaration::Export { .. } | PublicDeclaration::Module(_)
+            )),
         "model root must expose items only through named exports"
     );
     assert!(MODEL_ROOT
@@ -1091,6 +1057,23 @@ fn tc_058_model_root_exports_exactly_the_documented_public_items() {
     assert!(MODEL_ROOT
         .lines()
         .any(|line| line == "pub mod selected_population;"));
+    for predicate in ["not(test)", "unix"] {
+        let redirected = parse_model_source(
+            &format!("#[cfg_attr({predicate}, path = \"hidden.rs\")] pub mod source_obligation;"),
+            "conditional public-module path",
+        );
+        assert!(
+            std::panic::catch_unwind(|| public_declarations(&redirected)).is_err(),
+            "conditional redirect escaped exact public inventory"
+        );
+    }
+    let inactive = parse_model_source(
+        "#[cfg_attr(test, path = \"hidden.rs\")] pub mod source_obligation;",
+        "inactive test path",
+    );
+    assert!(
+        matches!(public_declarations(&inactive).as_slice(), [PublicDeclaration::Module(name)] if name == "source_obligation")
+    );
 }
 
 #[trace("TC-058", "FR-019-AC-5")]
@@ -1665,6 +1648,106 @@ fn tc_058_test_support_exports_are_independent_of_fault_injection() {
     assert!(MODEL_ROOT.contains(observer_root));
     let observer_module = "#[cfg(feature = \"test-support\")]\nmod native_budget_observer;\n#[cfg(feature = \"test-support\")]\npub use native_budget_observer::{";
     assert!(CHECKED_PACKAGE_V2.contains(observer_module));
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let parsed = parse_model_source(MODEL_ROOT, "feature module declaration");
+    let fixture = parsed
+        .items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Mod(module) if module.ident == "test_support" => Some(module),
+            _ => None,
+        })
+        .expect("documented test-support module");
+    assert!(fixture.attrs.iter().any(|attr| attr.path().is_ident("cfg")
+        && attr.parse_args::<syn::Meta>().is_ok_and(|meta| matches!(meta,
+            syn::Meta::NameValue(value) if value.path.is_ident("feature")
+                && matches!(&value.value, syn::Expr::Lit(value) if matches!(&value.lit, syn::Lit::Str(name) if name.value() == "test-support"))))));
+    assert!(production_scope::project(&parsed)
+        .items
+        .iter()
+        .all(|item| !matches!(item, syn::Item::Mod(module) if module.ident == "test_support")));
+    let implementation = root
+        .join("crates/filament-contract-model/tests/support/use_locations.rs")
+        .canonicalize()
+        .expect("fixture implementation");
+    let redirect = fixture
+        .attrs
+        .iter()
+        .find_map(|attr| {
+            if !attr.path().is_ident("path") {
+                return None;
+            }
+            match &attr.meta {
+                syn::Meta::NameValue(value) => match &value.value {
+                    syn::Expr::Lit(value) => match &value.lit {
+                        syn::Lit::Str(value) => Some(value.value()),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            }
+        })
+        .expect("feature-only module has an explicit fixture path");
+    assert_eq!(
+        root.join("crates/filament-contract-model/src")
+            .join(redirect)
+            .canonicalize()
+            .expect("declared fixture source"),
+        implementation
+    );
+    assert!(production_scope::source_roots(&root)
+        .iter()
+        .all(|source| !implementation.starts_with(source)));
+    let authored = parse_model_source(
+        &fs::read_to_string(&implementation).expect("fixture source"),
+        "feature-only API",
+    );
+    assert!(matches!(public_declarations(&authored).as_slice(),
+        [PublicDeclaration::Item(name)] if name == "author_use_locations"));
+    let _: fn(&mut Value, fn(&Value) -> CheckedNodeId) =
+        filament_contract_model::test_support::author_use_locations::<fn(&Value) -> CheckedNodeId>;
+    let metadata = Command::new(env!("CARGO"))
+        .args([
+            "metadata",
+            "--locked",
+            "--offline",
+            "--format-version",
+            "1",
+            "--no-deps",
+        ])
+        .current_dir(&root)
+        .output()
+        .expect("declared feature metadata");
+    assert!(
+        metadata.status.success(),
+        "{}",
+        String::from_utf8_lossy(&metadata.stderr)
+    );
+    let metadata: Value = serde_json::from_slice(&metadata.stdout).expect("feature metadata JSON");
+    for package in metadata["packages"].as_array().expect("workspace packages") {
+        let mut pending = vec!["default".to_owned()];
+        let mut seen = BTreeSet::new();
+        while let Some(feature) = pending.pop() {
+            if !seen.insert(feature.clone()) {
+                continue;
+            }
+            assert!(
+                !matches!(
+                    feature.rsplit('/').next(),
+                    Some("test-support" | "fault-injection")
+                ),
+                "fixture feature cannot be enabled by default: {feature}"
+            );
+            if let Some(enabled) = package["features"][&feature].as_array() {
+                pending.extend(
+                    enabled
+                        .iter()
+                        .map(|feature| feature.as_str().expect("feature name").to_owned()),
+                );
+            }
+        }
+    }
     assert_eq!(exported_items(), expected_items());
 }
 

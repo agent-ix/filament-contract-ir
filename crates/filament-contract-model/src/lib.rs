@@ -138,6 +138,7 @@ pub mod selected_population;
 mod shared_reference;
 pub mod source_obligation;
 #[cfg(feature = "test-support")]
+#[path = "../tests/support/use_locations.rs"]
 pub mod test_support;
 pub use shared_reference::{ArtifactRef, LanguageRef, SemanticProfileRef, SemanticRef, WireRef};
 mod wire;
