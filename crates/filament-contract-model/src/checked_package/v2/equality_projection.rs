@@ -2308,6 +2308,7 @@ impl CheckedPackageV2 {
         )
     }
 
+    #[implements("FR-353-AC-4")]
     pub(super) fn admitted_equality_metered(
         &self,
         application: &CheckedNodeId,
