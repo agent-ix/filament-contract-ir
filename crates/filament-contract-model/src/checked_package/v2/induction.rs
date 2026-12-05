@@ -344,8 +344,235 @@ pub(super) fn validate(
 
 #[cfg(test)]
 mod tests {
-    use super::super::RelationForm;
+    use super::super::{CheckedDeclaration, CheckedJson, CheckedOccurrence};
+    use super::*;
     use ix_trace_rs::trace;
+
+    fn id(name: &str) -> CheckedNodeId {
+        CheckedNodeId {
+            package: "test/induction".into(),
+            path: vec![CheckedNodePathSegment::Name(name.into())],
+            ordinal: 0,
+        }
+    }
+
+    fn aggregate(members: Vec<CheckedTerm>) -> CheckedTerm {
+        CheckedTerm::Aggregate {
+            members,
+            temporal_profile: None,
+        }
+    }
+
+    fn function(parameters: &[CheckedNodeId], body: &CheckedNodeId) -> CheckedTerm {
+        aggregate(vec![
+            CheckedTerm::Binding {
+                name: "parameters".into(),
+                binder: None,
+                value: Box::new(aggregate(
+                    parameters
+                        .iter()
+                        .cloned()
+                        .map(|target| CheckedTerm::Reference { target })
+                        .collect(),
+                )),
+            },
+            CheckedTerm::Binding {
+                name: "body".into(),
+                binder: None,
+                value: Box::new(CheckedTerm::Reference {
+                    target: body.clone(),
+                }),
+            },
+        ])
+    }
+
+    struct Fixture {
+        nodes: Vec<RawSemanticNodeV2>,
+        kinds: Vec<CheckedNodeKind>,
+        terms: Vec<Option<CheckedTerm>>,
+        keys: Vec<Arc<CheckedNodeId>>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let ids: Vec<_> = [
+                "Boolean", "Integer", "x", "a", "b", "Holds", "IsBase", "Extends", "Measure",
+                "True",
+            ]
+            .into_iter()
+            .map(id)
+            .collect();
+            let mut induction = id("I");
+            induction.path = ["relation", "induction", "I"]
+                .into_iter()
+                .map(|name| CheckedNodePathSegment::Name(name.into()))
+                .chain(
+                    ids[5..9]
+                        .iter()
+                        .cloned()
+                        .map(|target| CheckedNodePathSegment::Node(Arc::new(target))),
+                )
+                .collect();
+            let keys: Vec<_> = ids
+                .iter()
+                .cloned()
+                .chain([induction])
+                .map(Arc::new)
+                .collect();
+            let kinds = vec![
+                CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean),
+                CheckedNodeKind::ScalarType(ScalarTypeForm::Integer),
+                CheckedNodeKind::Value(ValueForm::Parameter),
+                CheckedNodeKind::Value(ValueForm::Parameter),
+                CheckedNodeKind::Value(ValueForm::Parameter),
+                CheckedNodeKind::Function(FunctionForm::Predicate),
+                CheckedNodeKind::Function(FunctionForm::Predicate),
+                CheckedNodeKind::Function(FunctionForm::Predicate),
+                CheckedNodeKind::Function(FunctionForm::PureFunction),
+                CheckedNodeKind::Value(ValueForm::Literal),
+                CheckedNodeKind::Relation(RelationForm::Induction),
+            ];
+            let terms = vec![
+                Some(aggregate(vec![])),
+                Some(aggregate(vec![])),
+                Some(aggregate(vec![])),
+                Some(aggregate(vec![])),
+                Some(aggregate(vec![])),
+                Some(function(&[ids[2].clone()], &ids[9])),
+                Some(function(&[ids[2].clone()], &ids[9])),
+                Some(function(&[ids[3].clone(), ids[4].clone()], &ids[9])),
+                Some(function(&[ids[2].clone()], &ids[2])),
+                Some(CheckedTerm::Literal {
+                    type_id: ids[0].clone(),
+                    value_kind: super::super::LiteralKind::Boolean,
+                    value: CheckedJson::from_serializable(&true).unwrap(),
+                }),
+                Some(CheckedTerm::induction(
+                    ids[5].clone(),
+                    ids[6].clone(),
+                    ids[7].clone(),
+                    ids[8].clone(),
+                )),
+            ];
+            let type_positions = [0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 10];
+            let nodes = kinds
+                .iter()
+                .zip(&terms)
+                .enumerate()
+                .map(|(position, (kind, term))| RawSemanticNodeV2 {
+                    node_id: (*keys[position]).clone(),
+                    schema_version: "filament.checked-semantic-graph/v2".into(),
+                    node_tag: kind.tag().as_wire().into(),
+                    semantic_form: kind.form_wire().into(),
+                    semantic_type: (*keys[type_positions[position]]).clone(),
+                    dependencies: vec![],
+                    occurrences: vec![CheckedOccurrence {
+                        role: CheckedOccurrenceRole::Declaration,
+                        ordinal: 0,
+                    }],
+                    recursion_group: None,
+                    declaration: (position == 10).then(|| CheckedDeclaration {
+                        qualified_name: vec!["I".into()],
+                    }),
+                    owner: None,
+                    owner_model: None,
+                    check_mode: None,
+                    body: CheckedJson::from_serializable(term.as_ref().unwrap()).unwrap(),
+                })
+                .collect();
+            Self {
+                nodes,
+                kinds,
+                terms,
+                keys,
+            }
+        }
+
+        fn check(&self, allowance: u64) -> (Result<(), ValidationFailure>, u64) {
+            let index: GraphIndex<'_> = self
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(position, node)| (&node.node_id, position))
+                .collect();
+            let mut meter = WorkMeter::new(allowance);
+            let result = validate(
+                &self.nodes,
+                &self.kinds,
+                &self.terms,
+                &index,
+                &self.keys,
+                &mut meter,
+            );
+            (result, meter.consumed())
+        }
+    }
+
+    #[test]
+    #[trace("FR-038-AC-683", "FR-322-AC-667")]
+    fn the_shared_body_round_trips_all_four_member_references() {
+        let body = CheckedTerm::induction(id("P"), id("B"), id("S"), id("O"));
+        let wire = serde_json::to_value(&body).unwrap();
+        assert_eq!(
+            wire["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|member| member["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["property", "base", "step", "order"]
+        );
+        let decoded: CheckedTerm = serde_json::from_value(wire).unwrap();
+        let view = decoded.induction_body().unwrap();
+        assert_eq!(
+            [view.property(), view.base(), view.step(), view.order()],
+            [&id("P"), &id("B"), &id("S"), &id("O")]
+        );
+    }
+
+    #[test]
+    #[trace("FR-038-AC-683", "FR-322-AC-667")]
+    fn induction_members_keep_the_original_work_allowance() {
+        let fixture = Fixture::new();
+        let (result, used) = fixture.check(u64::MAX);
+        result.expect("matching predicates and integer order admit");
+        fixture.check(used).0.expect("exact allowance admits");
+        assert!(
+            fixture.check(used - 1).0.is_err(),
+            "one unpaid step cannot publish an induction"
+        );
+    }
+
+    #[test]
+    #[trace("FR-038-AC-683", "FR-322-AC-667")]
+    fn malformed_induction_roles_signatures_and_identity_are_refused() {
+        for defect in 0..6 {
+            let mut fixture = Fixture::new();
+            match defect {
+                0 => {
+                    if let Some(CheckedTerm::Aggregate { members, .. }) = &mut fixture.terms[10] {
+                        members.swap(0, 1);
+                    }
+                }
+                1 => fixture.kinds[5] = CheckedNodeKind::Function(FunctionForm::PureFunction),
+                2 => fixture.terms[7] = Some(function(&[id("a")], &id("True"))),
+                3 => fixture.nodes[4].semantic_type = id("Boolean"),
+                4 => fixture.nodes[8].semantic_type = id("Boolean"),
+                _ => Arc::make_mut(&mut fixture.keys[10]).path.swap(3, 4),
+            }
+            let Err(ValidationFailure::Refused(refusal)) = fixture.check(u64::MAX).0 else {
+                panic!("defect {defect} must refuse")
+            };
+            assert_eq!(
+                refusal.code,
+                CheckedPackageRefusalCode::InvalidSemanticGraph
+            );
+            assert_eq!(
+                refusal.loci[0].path.as_ref().unwrap().as_str(),
+                "/semantic_graph/nodes/10/body"
+            );
+        }
+    }
 
     #[test]
     #[trace("FR-038-AC-683", "FR-322-AC-667")]
