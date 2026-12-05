@@ -1440,6 +1440,9 @@ impl CheckedOperationMember {
                     meter
                 )?),
             },
+            // The wire shape of a delivery component member is not yet read
+            // (IR-1654); the member stays unreadable, so the operation is refused.
+            OperationMemberKind::StepIdentityComponent => return Ok(None),
         }))
     }
 
@@ -1525,6 +1528,7 @@ impl CheckedOperationMember {
                 granularity: serde_json::from_value(value.get("granularity")?.clone()).ok()?,
                 target: CheckedFairnessTarget::from_validated_value(value.get("target")?)?,
             },
+            OperationMemberKind::StepIdentityComponent => return None,
         })
     }
 

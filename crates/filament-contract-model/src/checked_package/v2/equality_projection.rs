@@ -968,7 +968,7 @@ fn float_value_type(
     }
 }
 
-#[implements("FR-353-AC-2", "FR-353-AC-4")]
+#[implements("FR-353-AC-2", "FR-353-AC-4", "FR-322-AC-481")]
 fn operand_type(
     package: &CheckedPackageV2,
     application: &CheckedNodeId,
@@ -1158,6 +1158,9 @@ fn operand_type(
                 package.node_kind(type_id),
                 Some(
                     CheckedNodeKind::CompositeType(_)
+                        // FSpec FR-322 "Equality": a bare step identity is
+                        // compared at its identity type node.
+                        | CheckedNodeKind::Protocol(super::ProtocolForm::StepIdentityType)
                         | CheckedNodeKind::Model(
                             ModelForm::RecordValueType
                                 | ModelForm::TupleValueType

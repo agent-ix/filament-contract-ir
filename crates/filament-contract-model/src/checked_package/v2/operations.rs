@@ -2775,7 +2775,8 @@ fn operation_defect(
             | OperationMemberKind::StateClause
             | OperationMemberKind::TemporalInterval
             | OperationMemberKind::Fairness
-            | OperationMemberKind::History,
+            | OperationMemberKind::History
+            | OperationMemberKind::StepIdentityComponent,
         )
         | None => None,
     };
@@ -3003,6 +3004,7 @@ fn is_clause_application(argument: &CheckedTerm, catalog: &OperationCatalog) -> 
 /// resolves through its semantic type). Exhaustive over every form. An enum
 /// is reported as `enum` here; [`resolve_family`] refines it to
 /// `ordered_enum` from the node's admitted enum body.
+#[implements("FR-322-AC-481")]
 fn operand_family(kind: CheckedNodeKind) -> Option<&'static str> {
     use CheckedNodeKind as K;
     match kind {
@@ -3152,9 +3154,11 @@ fn operand_family(kind: CheckedNodeKind) -> Option<&'static str> {
             | ProtocolForm::Control
             | ProtocolForm::Obligation
             | ProtocolForm::Compensation
-            | ProtocolForm::StepRead
-            | ProtocolForm::StepIdentityType,
+            | ProtocolForm::StepRead,
         ) => None,
+        // FSpec FR-322 "Protocol step identity reads": every identity type
+        // node, whatever its kind, is of the `step_identity` family.
+        K::Protocol(ProtocolForm::StepIdentityType) => Some("step_identity"),
         K::Claim(
             ClaimForm::VerificationClaim
             | ClaimForm::AnalysisClaim
@@ -10166,6 +10170,7 @@ mod tests {
                 ("model", "systems_interface", "object"),
                 ("relation", "population", "population"),
                 ("temporal", "formula", "temporal"),
+                ("protocol", "step_identity_type", "step_identity"),
             ]
         );
         // Type-shaped is the five type families, every form of each, plus

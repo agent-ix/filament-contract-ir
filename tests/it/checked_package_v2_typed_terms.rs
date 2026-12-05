@@ -661,9 +661,14 @@ fn admitted_controls_expose_element_and_fairness_members() {
     ]
     .into_iter()
     .collect();
+    // FSpec FR-322 "Delivery shape": the `step_identity_component` member's
+    // wire shape is not yet read (IR-1654), so it has a refusal control (the
+    // catalogue differential's `step_identity.project`), not an admitted one.
+    let unread: BTreeSet<&str> = ["step_identity_component"].into_iter().collect();
     assert_eq!(
-        member_kinds, covered,
-        "all closed member productions have admitted controls"
+        member_kinds,
+        covered.union(&unread).copied().collect::<BTreeSet<&str>>(),
+        "every closed member production has an admitted control or a named refusal control"
     );
 }
 

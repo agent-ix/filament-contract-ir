@@ -621,6 +621,11 @@ pub(super) fn member_is_well_formed_node(
                     .and_then(TermNode::as_str)
                     .is_some_and(is_identifier)
         }
+        // FSpec FR-322 "Delivery shape": the wire shape of a `delivery`
+        // component member is not yet read here (IR-1654), so no member of
+        // this kind is well formed and `filament.op.step_identity.project`
+        // stays refused at its member, as it was before the catalog named it.
+        OperationMemberKind::StepIdentityComponent => false,
         _ => true,
     }
 }
