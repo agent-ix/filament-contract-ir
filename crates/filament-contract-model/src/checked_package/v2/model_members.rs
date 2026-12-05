@@ -5443,7 +5443,7 @@ pub(super) fn read_semantic_ir_of(
 /// remaining nodes in ascending IR identity; each node's own failures report
 /// in FR-154's table order.
 /// Every node and every member read is charged to `budget`.
-#[implements("FR-322-AC-478")]
+#[implements("FR-322-AC-478", "FR-038-AC-681")]
 pub(super) fn read_semantic_ir(
     document: View<'_>,
     checked_package: &str,
@@ -5916,8 +5916,32 @@ pub(super) fn read_semantic_ir(
     let mut records: Vec<(&str, FieldBearingTypeDecl)> = budget.vec(counts.records, F)?;
     let mut relationships: SortedMap<Box<str>, RelationshipDecl> =
         SortedMap::with_capacity(budget, counts.relationships, F)?;
-    for (node, classified) in classified {
-        let (declared_node, meaning) = match classified {
+    let mut value_declarations = SortedMap::new();
+    if !scope.events.as_slice().is_empty() {
+        value_declarations = SortedMap::with_capacity(
+            budget,
+            counts.records + counts.tuple_types + counts.variant_types + counts.collection_types,
+            F,
+        )?;
+        for (node, classified) in &classified {
+            budget.charge(1)?;
+            if let Ok((declaration, kind)) = classified {
+                if matches!(
+                    kind,
+                    meaning::Kind::RecordValueType
+                        | meaning::Kind::TupleValueType
+                        | meaning::Kind::VariantType
+                        | meaning::Kind::SequenceType
+                        | meaning::Kind::MapType
+                        | meaning::Kind::OptionType
+                ) {
+                    value_declarations.insert(budget, *node, (*declaration, *kind), F)?;
+                }
+            }
+        }
+    }
+    for (node, classified_row) in classified.iter().copied() {
+        let (declared_node, meaning) = match classified_row {
             Ok(value) => value,
             Err(refusal) => {
                 let candidates = declared.group(node);
@@ -5978,14 +6002,11 @@ pub(super) fn read_semantic_ir(
                     declared_node,
                     node,
                     meaning == meaning::Kind::SystemsInterface,
-                    matches!(
-                        meaning,
-                        meaning::Kind::RecordValueType | meaning::Kind::EventType
-                    ),
                     meaning,
                     &References {
                         model: &model,
                         scope: &scope,
+                        value_declarations: &value_declarations,
                     },
                     &relationships,
                     &mut defects,
@@ -6235,11 +6256,11 @@ pub(super) fn read_semantic_ir(
                     declared_node,
                     node,
                     true,
-                    false,
                     meaning,
                     &References {
                         model: &model,
                         scope: &scope,
+                        value_declarations: &value_declarations,
                     },
                     &relationships,
                     &mut defects,
@@ -6432,39 +6453,106 @@ fn is_position_identity(identity: &str, node: &str, ordinal: usize) -> bool {
 struct References<'a> {
     model: &'a DomainModel,
     scope: &'a Scope<'a>,
+    value_declarations: &'a SortedMap<&'a str, (View<'a>, meaning::Kind)>,
 }
 
-enum CheckedTypeRefInput<'a> {
-    MapValue(&'a str),
+enum CheckedTypeRefInput {
     Unit,
     Native,
     Declared,
     Malformed,
 }
 
-impl<'a> CheckedTypeRefInput<'a> {
+impl CheckedTypeRefInput {
+    #[implements("FR-038-AC-682", "FR-154-AC-50")]
     #[ix_trace_rs::string_edge]
-    fn from_wire(value: &'a str) -> Self {
+    fn from_wire(value: &str) -> Self {
         match SelectedTypeRef::admit(value) {
-            Some(Admitted::Map("Text", value)) => Self::MapValue(value),
             Some(Admitted::Map(..)) => Self::Malformed,
             Some(Admitted::Unit(_)) => Self::Unit,
             Some(Admitted::Native) => Self::Native,
-            Some(Admitted::Declared(_)) => Self::Declared,
-            None if value.starts_with(NATIVE_PREFIX)
-                || value
-                    .strip_prefix("Map<")
-                    .and_then(|tail| tail.strip_suffix('>'))
-                    .is_some() =>
-            {
-                Self::Malformed
-            }
-            None => Self::Declared,
+            Some(Admitted::Declared(name)) if valid_semantic_identity(name) => Self::Declared,
+            Some(Admitted::Declared(_)) | None => Self::Malformed,
         }
     }
 }
 
 impl References<'_> {
+    /// Follow authored value edges before per-node validation, so a field's
+    /// meaning refusal keeps its declaration and FR-154 row order. Object
+    /// and reference targets contribute identities, not their target's value.
+    #[implements("FR-038-AC-681")]
+    fn field_holds_event<'a>(
+        &'a self,
+        name: &'a str,
+        budget: &mut Budget<'_, '_>,
+    ) -> Result<bool, ValidationFailure> {
+        if self.scope.events.as_slice().is_empty()
+            || matches!(
+                SelectedTypeRef::admit(name),
+                Some(Admitted::Native | Admitted::Unit(_))
+            )
+        {
+            return Ok(false);
+        }
+        let mut seen = SortedSet::new();
+        let mut pending = budget.vec(1, MODEL)?;
+        pending.push(name);
+        while let Some(name) = pending.pop() {
+            budget.charge(1)?;
+            if !seen.insert(budget, name, MODEL)? {
+                continue;
+            }
+            if self.scope.events.contains(name) {
+                return Ok(true);
+            }
+            if let Some(target) = self.model.aliases.get(name) {
+                budget.push(&mut pending, target.as_ref(), MODEL)?;
+                continue;
+            }
+            let Some(&(declaration, kind)) = self.value_declarations.get(name) else {
+                continue;
+            };
+            let members: &[(&str, Option<&str>)] = match kind {
+                meaning::Kind::RecordValueType => {
+                    &[("fields", Some("typeRef")), ("supertypes", None)]
+                }
+                meaning::Kind::TupleValueType => &[("positions", Some("typeRef"))],
+                meaning::Kind::VariantType => &[("variants", Some("payloadType"))],
+                meaning::Kind::SequenceType
+                | meaning::Kind::OptionType
+                | meaning::Kind::MapType => {
+                    let references: &[&str] = match kind {
+                        meaning::Kind::SequenceType => &["items"],
+                        meaning::Kind::OptionType => &["inner"],
+                        _ => &["keys", "values"],
+                    };
+                    for member in references {
+                        budget.charge(1)?;
+                        if let Some(target) = declaration.get(member).and_then(View::as_str) {
+                            budget.push(&mut pending, target, MODEL)?;
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            for (member, reference) in members {
+                for item in list(declaration, member).unwrap_or_default() {
+                    budget.charge(1)?;
+                    let target = match reference {
+                        Some(reference) => item.get(reference).and_then(View::as_str),
+                        None => item.as_str(),
+                    };
+                    if let Some(target) = target {
+                        budget.push(&mut pending, target, MODEL)?;
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
     fn object_ref(&self, type_ref: &str) -> Result<(), (Row, ModelRefusal)> {
         if self.scope.objects.contains(type_ref) || self.scope.refused.contains(type_ref) {
             Ok(())
@@ -6488,6 +6576,7 @@ impl References<'_> {
     /// native value type, or a type of the document that is not a
     /// relationship.
     // Reads a selected domain package document's type reference prefix.
+    #[implements("FR-038-AC-682")]
     fn check_type_ref(&self, type_ref: &str, path: &[Segment], defects: &mut Defects) {
         let path = joined(path, Segment::Name("typeRef"));
         let resolved = self
@@ -6503,7 +6592,6 @@ impl References<'_> {
             _ => CheckedTypeRefInput::from_wire(resolved_name),
         };
         match input {
-            CheckedTypeRefInput::MapValue(value) => self.check_type_ref(value, &[], defects),
             CheckedTypeRefInput::Unit if self.model.unit_refs.contains_key(resolved_name) => {}
             CheckedTypeRefInput::Unit => {
                 defects.push(Row::Reference, &path, ModelRefusal::missing_name());
@@ -7029,6 +7117,7 @@ fn valid_clause_language(language: &str) -> bool {
 #[implements(
     "FR-038-AC-643",
     "FR-038-AC-680",
+    "FR-038-AC-681",
     "FR-154-AC-12",
     "FR-154-AC-20",
     "FR-379-AC-5"
@@ -7037,7 +7126,6 @@ fn semantic_ir_object_type<'v>(
     value: View<'v>,
     node: &str,
     interface: bool,
-    record: bool,
     meaning: meaning::Kind,
     references: &References<'_>,
     known_relationships: &SortedMap<Box<str>, RelationshipDecl>,
@@ -7127,17 +7215,25 @@ fn semantic_ir_object_type<'v>(
     for (index, field) in field_rows.iter().enumerate() {
         defects.context(field);
         let base = [Segment::Name("fields"), Segment::Index(index)];
-        if record
-            && field
-                .get("typeRef")
-                .and_then(View::as_str)
-                .is_some_and(|name| references.scope.record_field_forbidden.contains(name))
+        if field
+            .get("typeRef")
+            .and_then(View::as_str)
+            .is_some_and(|name| references.scope.record_field_forbidden.contains(name))
         {
             defects.push(
                 Row::Meaning,
                 &joined(&base, Segment::Name("typeRef")),
                 ModelRefusal::malformed(),
             );
+        }
+        if let Some(name) = field.get("typeRef").and_then(View::as_str) {
+            if references.field_holds_event(name, budget)? {
+                defects.push(
+                    Row::Meaning,
+                    &joined(&base, Segment::Name("typeRef")),
+                    ModelRefusal::malformed(),
+                );
+            }
         }
         let optional = match text(field, "presence") {
             Ok("required") => false,

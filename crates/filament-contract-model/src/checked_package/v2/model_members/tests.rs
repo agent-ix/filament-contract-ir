@@ -215,6 +215,121 @@ fn specializing_document(types: Vec<Value>) -> Value {
     selected
 }
 
+#[trace("TC-048", "FR-038-AC-681")]
+#[test]
+fn event_value_field_refusal_keeps_declaration_order() {
+    let mut first = specializing("AlphaHolder", "entity", &[]);
+    first["fields"] = json!([field(
+        "ix://acme/orders/AlphaHolder",
+        "held",
+        "ix://acme/orders/EventSeq"
+    )]);
+    let mut last = specializing("ZetaHolder", "entity", &[]);
+    last["fields"] = json!([field(
+        "ix://acme/orders/ZetaHolder",
+        "missing",
+        "ix://acme/orders/Missing"
+    )]);
+    let selected = specializing_document(vec![
+        first,
+        specializing("Event", "event", &[]),
+        json!({"identity": "ix://acme/orders/EventSeq", "kind": "sequence", "items": "ix://acme/orders/Event"}),
+        last,
+    ]);
+    assert_eq!(
+        located_refusal(&selected),
+        (
+            ModelRefusal::malformed(),
+            "/types/0/fields/0/typeRef".to_owned()
+        )
+    );
+}
+
+#[trace("TC-048", "FR-038-AC-681")]
+#[test]
+fn event_value_field_closure_uses_the_original_work_budget() {
+    let mut holder = specializing("ZetaHolder", "record", &[]);
+    holder["fields"] = json!([field(
+        "ix://acme/orders/ZetaHolder",
+        "held",
+        "ix://acme/orders/Chain"
+    )]);
+    let selected = specializing_document(vec![
+        specializing("AlphaEvent", "event", &[]),
+        json!({"identity": "ix://acme/orders/Chain", "kind": "sequence", "items": "ix://filament/native/Integer"}),
+        holder,
+    ]);
+    let document = view_of(&selected);
+    let read_at = |work| {
+        let mut meter = WorkMeter::new(work);
+        let result = read_semantic_ir(
+            document,
+            "checked",
+            &mut Budget::new(&mut meter, 2, BYTES),
+            &UnitRefs::default(),
+        );
+        (result, meter.consumed())
+    };
+    let (result, used) = read_at(u64::MAX);
+    result.expect("the named sequence holds no event");
+    read_at(used)
+        .0
+        .expect("exact original work allowance admits");
+    match read_at(used - 1).0 {
+        Err(SelectionFailure::Limit(ValidationFailure::Incomplete(record))) => {
+            assert_eq!(
+                record.limit_kind,
+                crate::checked_package::shared::CheckedPackageLimit::Work
+            );
+            assert_eq!(
+                record.path.as_ref().map(|path| path.as_str()),
+                Some("/semantic_graph/nodes/2/owner")
+            );
+        }
+        other => panic!("the first unpaid closure step must refuse without a model: {other:?}"),
+    }
+}
+
+#[trace("TC-048", "FR-038-AC-682")]
+#[test]
+fn rendered_collection_parameter_and_result_refs_are_malformed() {
+    for result in [false, true] {
+        for type_ref in [
+            "ix://filament/native/Integer",
+            "Map<Text, ix://filament/native/Integer>",
+        ] {
+            let slot = json!({"typeRef": type_ref, "multiplicity": multiplicity(1, Some(1))});
+            let mut operation =
+                json!({"identity": format!("{WIDGET}/act"), "name": "act", "params": []});
+            if result {
+                operation["returns"] = slot;
+            } else {
+                let mut parameter = slot;
+                parameter["identity"] = json!(format!("{WIDGET}/act/n"));
+                parameter["name"] = json!("n");
+                operation["params"] = json!([parameter]);
+            }
+            let mut owner = object_type(WIDGET, &[], vec![]);
+            owner["operations"] = json!([operation]);
+            let selected = document(vec![owner]);
+            if type_ref.starts_with("Map<") {
+                let (refusal, pointer) = located_refusal(&selected);
+                assert_eq!(refusal, ModelRefusal::malformed());
+                assert_eq!(
+                    pointer,
+                    if result {
+                        "/types/0/operations/0/returns/typeRef"
+                    } else {
+                        "/types/0/operations/0/params/0/typeRef"
+                    }
+                );
+            } else {
+                read(&selected).expect("a native reference remains admitted");
+            }
+        }
+    }
+}
+
 /// The value definitions of one document, each named `short`: a sequence, a
 /// map, an option and a reference.
 fn value_definitions_named(short: &str) -> [Value; 4] {
