@@ -281,6 +281,7 @@ pub fn sources(root: &Path) -> Vec<Source> {
     found.into_values().collect()
 }
 
+#[implements("FR-019-AC-13", "FR-028-AC-5")]
 fn crate_targets(root: &Path) -> Vec<PathBuf> {
     let manifest = root.parent().expect("crate directory").join("Cargo.toml");
     if manifest.is_file() {
