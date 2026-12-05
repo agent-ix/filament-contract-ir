@@ -968,7 +968,6 @@ impl<'de> Deserialize<'de> for CheckedFairnessTarget {
 
 impl CheckedFairnessTarget {
     #[ix_trace_rs::string_edge]
-    #[implements("FR-038-AC-644", "FR-322-AC-482")]
     pub(super) fn from_validated_node(
         value: super::TermNode<'_>,
         ids: &CheckedOperationMemberIds,
@@ -1277,6 +1276,7 @@ impl CheckedOperationMember {
         Some(())
     }
 
+    #[implements("FR-038-AC-644", "FR-322-AC-482")]
     pub(super) fn from_validated_node(
         value: super::TermNode<'_>,
         ids: &CheckedOperationMemberIds,
