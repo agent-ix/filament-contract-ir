@@ -123,11 +123,15 @@ fn record_chain_work(event: filament_contract_model::NativeBudgetEvent) {
             work.last_work = Some(event);
             if event.admitted {
                 work.admitted += event.amount;
+                // Consuming-use lookups search the retained keys and are paid at the
+                // graph site under form `use_locations`; FR-038-AC-149 prices graph
+                // member, reference, body-term and owner-join visits, which stay affine.
                 if event.locus.is_some_and(|locus| {
-                    matches!(
-                        locus.source,
-                        NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, _)
-                    )
+                    locus.form != "use_locations"
+                        && matches!(
+                            locus.source,
+                            NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, _)
+                        )
                 }) {
                     work.graph += event.amount;
                 }
