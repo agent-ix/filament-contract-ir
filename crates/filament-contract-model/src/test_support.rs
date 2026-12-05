@@ -94,9 +94,7 @@ fn walk(
     result
 }
 
-/// Build explicit source associations for the fixture's invented source unit.
-/// Tests of association selection replace these generated facts with their own.
-/// Build consuming-use rows and their source facts for a fixture package.
+/// Build consuming-use rows and source facts for a fixture package.
 ///
 /// `declaration_id` translates each authored declaration value into the
 /// checked node identity used by the consumer repository's fixture format.
