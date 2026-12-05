@@ -12145,7 +12145,7 @@ fn nested_option_reference_projection_keeps_each_target_and_missing_child_author
     ]);
     let (mut wire, evidence, _) =
         package(&selected, &[("Node", OBJECT), ("OtherNode", OBJECT)], &[]);
-    let mut optional_keys = Vec::new();
+    let mut optional_positions = Vec::new();
     for name in ["Node", "OtherNode"] {
         let target = declaration_key(name, OBJECT);
         let reference_key = format!("composite_type/reference/{target}");
@@ -12176,7 +12176,7 @@ fn nested_option_reference_projection_keeps_each_target_and_missing_child_author
                 ));
             inner = key;
         }
-        optional_keys.push(inner);
+        optional_positions.push(wire["semantic_graph"]["nodes"].as_array().unwrap().len() - 1);
     }
     settle(&mut wire);
     index_fixture_node_ids(&mut wire);
@@ -12203,8 +12203,10 @@ fn nested_option_reference_projection_keeps_each_target_and_missing_child_author
         &mut NativeJoinBudget::new(100_000, 100_000),
     )
     .unwrap();
-    for (index, key) in optional_keys.iter().enumerate() {
-        let requested: CheckedNodeId = serde_json::from_value(node_id(key)).unwrap();
+    for (index, position) in optional_positions.into_iter().enumerate() {
+        let requested: CheckedNodeId =
+            serde_json::from_value(wire["semantic_graph"]["nodes"][position]["node_id"].clone())
+                .unwrap();
         let SelectedExactIdentity::Object(effective) = &rows[index].exact_identity else {
             panic!("object identity")
         };
