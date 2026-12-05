@@ -931,11 +931,18 @@ fn induction_package() -> (Value, Value) {
 #[test]
 #[trace("FR-038-AC-683", "FR-322-AC-667")]
 fn a_public_induction_package_preserves_all_four_roles() {
-    let (package, id) = induction_package();
+    let (package, _) = induction_package();
     let CheckedPackageV2ReadResult::Admitted(admitted) = read(&package) else {
         panic!("induction fixture must admit: {:?}", read(&package));
     };
-    let id = serde_json::from_value(id).unwrap();
+    let id = admitted
+        .graph()
+        .nodes()
+        .find(|node| node.semantic_form().as_ref() == "induction")
+        .unwrap()
+        .resolved_node()
+        .node_id
+        .clone();
     let body = admitted.induction_body(&id).expect("typed induction view");
     assert_eq!(
         [body.property(), body.base(), body.step(), body.order()],

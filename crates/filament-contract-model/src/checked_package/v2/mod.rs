@@ -3590,12 +3590,12 @@ fn declaration_forbidden(kind: CheckedNodeKind) -> bool {
             | ModelForm::SystemsConnection
             | ModelForm::SystemsAllocation,
         ) => false,
+        K::Relation(RelationForm::Induction) => false,
         K::Relation(
             RelationForm::Relationship
             | RelationForm::Population
             | RelationForm::Membership
             | RelationForm::CausalRelation
-            | RelationForm::Induction
             | RelationForm::Refinement,
         ) => true,
         K::State(
@@ -4205,6 +4205,7 @@ fn declaration_name_failure(
             .at_node(id),
     )
 }
+#[implements("FR-038-AC-683")]
 fn validate_declaration_names(
     nodes: &[RawSemanticNodeV2],
     kinds: &[CheckedNodeKind],
@@ -4222,6 +4223,11 @@ fn validate_declaration_names(
         let Some(declaration) = &node.declaration else {
             continue;
         };
+        // Induction keys include four role operands; induction::validate
+        // checks the declaration name and the complete structural path together.
+        if kinds.get(position) == Some(&CheckedNodeKind::Relation(RelationForm::Induction)) {
+            continue;
+        }
         let declared_prefix_matches = node
             .node_id
             .path
