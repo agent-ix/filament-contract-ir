@@ -5757,7 +5757,10 @@ fn check_step_identity_project(
     };
     let identity_kind = |id: &CheckedNodeId| {
         let position = *graph.index.get(id)?;
-        match (graph.kinds.get(position)?, graph.terms.get(position)?.as_ref()?) {
+        match (
+            graph.kinds.get(position)?,
+            graph.terms.get(position)?.as_ref()?,
+        ) {
             (
                 CheckedNodeKind::Protocol(ProtocolForm::StepIdentityType),
                 CheckedTerm::StepIdentityType { kind },
@@ -5776,7 +5779,11 @@ fn check_step_identity_project(
     if operand_kind != Some(super::StepIdentityKind::Delivery) {
         return ineligible();
     }
-    let result_type = match graph.terms.get(application.position).and_then(Option::as_ref) {
+    let result_type = match graph
+        .terms
+        .get(application.position)
+        .and_then(Option::as_ref)
+    {
         Some(CheckedTerm::Application { result_type, .. }) => result_type,
         _ => return ineligible(),
     };

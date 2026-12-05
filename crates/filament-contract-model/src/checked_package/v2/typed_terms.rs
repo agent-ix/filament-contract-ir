@@ -4827,7 +4827,9 @@ mod tests {
                 json!({"kind":"profile_operator","operator":"add"}),
             ),
             (
-                CheckedOperationMember::StepIdentityComponent { name: "index".into() },
+                CheckedOperationMember::StepIdentityComponent {
+                    name: "index".into(),
+                },
                 None,
                 json!({"kind":"step_identity_component","name":"index"}),
             ),
