@@ -196,6 +196,17 @@ fn source_duration_package(
     )
 }
 
+fn source_duration_package_with_position(
+    case: Value,
+    published: Value,
+    bound_unit: Value,
+    include_clause_owner_units: bool,
+) -> (Value, usize) {
+    let package = source_duration_package(case, published, bound_unit, include_clause_owner_units);
+    let position = temporal_formula_position(&package);
+    (package, position)
+}
+
 /// The AG-07 duration package whose `Time`, `s` and `ms` are declared by the
 /// locked source unit `units_owner`.
 fn source_duration_package_in(
@@ -357,6 +368,15 @@ fn package_for(row: &Value, published: &Value) -> (Value, usize) {
     (package, formula_index)
 }
 
+fn temporal_formula_position(package: &Value) -> usize {
+    package["semantic_graph"]["nodes"]
+        .as_array()
+        .expect("semantic nodes")
+        .iter()
+        .position(|node| node["body"]["operation"]["identity"] == "filament.op.temporal.aggregate")
+        .expect("temporal aggregate formula")
+}
+
 /// Trace: FR-038-AC-461, FR-038-AC-462; FSpec FR-370-AC-17/18, TC-303.
 #[trace("TC-048", "FR-038-AC-461", "FR-038-AC-462")]
 #[test]
@@ -372,7 +392,20 @@ fn published_temporal_aggregate_arguments_match_strict_reader() {
     for case in positives.iter().chain(readers) {
         let case_id = case["id"].as_str().expect("case id");
         assert!(ids.insert(case_id), "duplicate {case_id}");
-        let (package, position) = package_for(case, &published);
+        let (package, position) = if case.get("expected").is_none()
+            && case["profile"] == "filament.temporal.timestamped-event.finite-window/v1"
+        {
+            let package = source_duration_package(
+                case.clone(),
+                published.clone(),
+                published["clock_unit"].clone(),
+                true,
+            );
+            let position = temporal_formula_position(&package);
+            (package, position)
+        } else {
+            package_for(case, &published)
+        };
         let result = read_package(&package).expect("complete package read");
         if case.get("expected").is_none() {
             let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
@@ -528,7 +561,12 @@ fn duration_bounds_match_every_occurrence_clock_unit() {
         .iter()
         .find(|case| case["id"] == "AG-07-duration-quantile")
         .expect("published duration case");
-    let (mut package, formula) = package_for(case, &published);
+    let (mut package, formula) = source_duration_package_with_position(
+        case.clone(),
+        published.clone(),
+        published["clock_unit"].clone(),
+        true,
+    );
     let clause = 8;
     let clause_id = package["semantic_graph"]["nodes"][clause]["node_id"].clone();
     package["semantic_graph"]["nodes"][clause]["occurrences"]
@@ -542,8 +580,7 @@ fn duration_bounds_match_every_occurrence_clock_unit() {
         .expect("clause source association");
     let mut second_source = source_rows[source_at].clone();
     second_source["ordinal"] = json!(1);
-    second_source["regions"][0]["start"] = json!(11);
-    second_source["regions"][0]["end"] = json!(12);
+    second_source["regions"][0]["end"] = json!(11);
     let second_region = second_source["regions"][0].clone();
     source_rows.insert(source_at + 1, second_source);
     package["temporal_clause_names"]
@@ -560,11 +597,13 @@ fn duration_bounds_match_every_occurrence_clock_unit() {
     let mut second_binding = bindings[0].clone();
     second_binding["occurrence"] = json!(1);
     bindings.insert(1, second_binding);
-    cover_added_occurrences(&mut package, &clause_id, 2, &second_region);
-    let CheckedPackageV2ReadResult::Admitted(admitted) =
-        read_package(&package).expect("complete package")
-    else {
-        panic!("both claim occurrences using ms must admit");
+    cover_added_occurrences(&mut package, &clause_id, 2);
+    let admitted = match read_package(&package).expect("complete package") {
+        CheckedPackageV2ReadResult::Admitted(admitted) => admitted,
+        other => panic!(
+            "both claim occurrences using ms must admit: {other:?}; row={}; name={}",
+            package["checked_term_data"]["use_locations"][3], package["temporal_clause_names"][1],
+        ),
     };
     assert_eq!(
         serde_json::to_value(
@@ -1019,17 +1058,15 @@ fn with_occurrences(package: &Value, units: &[Value]) -> Value {
                 .insert(source_at + ordinal, region);
         }
     }
-    cover_added_occurrences(&mut package, &clause, units.len(), &source["regions"][0]);
+    cover_added_occurrences(&mut package, &clause, units.len());
     package
 }
 
 /// Gives each claim occurrence `1..count` of `clause` the consuming-use rows
 /// of occurrence 0 (FSpec FR-322 "Consuming-use locations": every covered
-/// claim occurrence has one row per row-bearing visit). Occurrence `k`'s rows
-/// select the region `[8 + 3k, 9 + 3k)` of `template`'s source, which lies
-/// inside that occurrence's declaration region; each reached occurrence's
-/// source entry gains that region.
-fn cover_added_occurrences(package: &mut Value, clause: &Value, count: usize, template: &Value) {
+/// claim occurrence has one row per row-bearing visit. The synthetic claims
+/// share source positions while retaining distinct occurrence ordinals.
+fn cover_added_occurrences(package: &mut Value, clause: &Value, count: usize) {
     let Some(rows) = package["checked_term_data"]["use_locations"]
         .as_array()
         .cloned()
@@ -1043,27 +1080,9 @@ fn cover_added_occurrences(package: &mut Value, clause: &Value, count: usize, te
     };
     let mut added = Vec::new();
     for ordinal in 1..count {
-        let mut region = template.clone();
-        region["start"] = json!(8 + 3 * ordinal);
-        region["end"] = json!(9 + 3 * ordinal);
         for row in rows.iter().filter(|row| is_first(row)) {
             let mut row = row.clone();
             row["root"]["occurrence"] = json!(ordinal);
-            row["region"] = region.clone();
-            let entry = package["source_map"]
-                .as_array_mut()
-                .expect("source map")
-                .iter_mut()
-                .find(|entry| {
-                    entry["node_id"] == row["application"]
-                        && entry["role"] == row["occurrence"]["role"]
-                        && entry["ordinal"] == row["occurrence"]["ordinal"]
-                })
-                .expect("reached occurrence source entry");
-            let regions = entry["regions"].as_array_mut().expect("regions");
-            if !regions.contains(&region) {
-                regions.push(region.clone());
-            }
             added.push(row);
         }
     }

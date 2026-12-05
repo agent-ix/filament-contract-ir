@@ -93,7 +93,7 @@ fn compile_fsl(source: &str, label: &str) -> CheckedPackageV2 {
     }
 }
 
-fn exact_operation<'a>(package: &'a CheckedPackageV2, identity: &str) -> &'a CheckedNodeId {
+fn exact_operation(package: &CheckedPackageV2, identity: &str) -> CheckedNodeId {
     let matches = package
         .graph()
         .nodes()
@@ -111,7 +111,7 @@ fn exact_operation<'a>(package: &'a CheckedPackageV2, identity: &str) -> &'a Che
             matches.len()
         );
     };
-    &node.node_id
+    node.node_id.as_ref().clone()
 }
 
 fn occurrence(package: &CheckedPackageV2, key: &CheckedNodeId) -> ContractOccurrenceKeyV1 {
@@ -205,18 +205,21 @@ fn package_with_profile(
     }
 }
 
-fn endpoints(node: &filament_contract_model::CheckedSemanticNodeV2<Value>) -> (&str, &str) {
+fn endpoints<B: serde::Serialize>(
+    node: &filament_contract_model::CheckedSemanticNodeV2<B>,
+) -> (String, String) {
     assert_eq!(node.node_tag.as_ref(), "bounded_domain");
     assert_eq!(node.semantic_form.as_ref(), "integer_range");
-    let members = node.body["members"].as_array().expect("range members");
+    let body = serde_json::to_value(&node.body).expect("typed range body");
+    let members = body["members"].as_array().expect("range members");
     let [min, max] = members.as_slice() else {
         panic!("integer range must have exactly min and max");
     };
     assert_eq!(min["name"], "min");
     assert_eq!(max["name"], "max");
     (
-        min["value"]["value"].as_str().expect("minimum"),
-        max["value"]["value"].as_str().expect("maximum"),
+        min["value"]["value"].as_str().expect("minimum").to_owned(),
+        max["value"]["value"].as_str().expect("maximum").to_owned(),
     )
 }
 
@@ -232,9 +235,9 @@ fn fsl_pair(source: &CheckedPackageV2, upper: &str) -> (CheckedNodeId, CheckedNo
                 return false;
             }
             source.graph().nodes().any(|bound| {
-                bound.node_id == node.semantic_type
+                bound.node_id.as_ref() == node.semantic_type.as_ref()
                     && bound.node_tag().as_ref() == "bounded_domain"
-                    && serde_json::to_value(&bound.body)
+                    && serde_json::to_value(&bound.resolved_node().body)
                         .ok()
                         .and_then(|body| {
                             body.pointer("/members/1/value/value")
@@ -249,7 +252,7 @@ fn fsl_pair(source: &CheckedPackageV2, upper: &str) -> (CheckedNodeId, CheckedNo
     let [narrow] = narrows.as_slice() else {
         panic!("exactly one FSL narrow has upper bound {upper}");
     };
-    let target = serde_json::to_value(&narrow.body)
+    let target = serde_json::to_value(&narrow.resolved_node().body)
         .expect("typed narrow")
         .pointer("/arguments/0/target")
         .cloned()
@@ -258,7 +261,7 @@ fn fsl_pair(source: &CheckedPackageV2, upper: &str) -> (CheckedNodeId, CheckedNo
         .graph()
         .nodes()
         .filter(|node| {
-            serde_json::to_value(&node.node_id).expect("typed id") == target
+            serde_json::to_value(node.node_id.as_ref()).expect("typed id") == target
                 && serde_json::to_value(&node.wire_body())
                     .expect("typed FSL body")
                     .pointer("/operation/identity")
@@ -269,7 +272,10 @@ fn fsl_pair(source: &CheckedPackageV2, upper: &str) -> (CheckedNodeId, CheckedNo
     let [add] = adds.as_slice() else {
         panic!("one add directly feeds narrow with upper bound {upper}");
     };
-    (add.node_id.clone(), narrow.node_id.clone())
+    (
+        add.node_id.as_ref().clone(),
+        narrow.node_id.as_ref().clone(),
+    )
 }
 
 fn raw_indexes(key: &CheckedNodeId) -> Vec<u64> {
@@ -278,7 +284,10 @@ fn raw_indexes(key: &CheckedNodeId) -> Vec<u64> {
         .iter()
         .filter_map(|segment| match segment {
             CheckedNodePathSegment::Index(index) => Some(*index),
-            CheckedNodePathSegment::Name(_) | CheckedNodePathSegment::Node(_) => None,
+            CheckedNodePathSegment::Name(_)
+            | CheckedNodePathSegment::Node(_)
+            | CheckedNodePathSegment::Operand(_)
+            | CheckedNodePathSegment::Dependency { .. } => None,
         })
         .collect::<Vec<_>>();
     indexes
@@ -346,7 +355,10 @@ fn structural_members(
         .map(|entry| {
             (
                 entry.structural_key.clone(),
-                structural_body(&entry.node.body, &output),
+                structural_body(
+                    &serde_json::to_value(&entry.node.body).expect("typed reached body"),
+                    &output,
+                ),
                 entry
                     .sources
                     .iter()
@@ -372,8 +384,8 @@ fn structural_members(
 fn tc_447_fresh_fsl_source_admits_exact_application_and_narrow_context() {
     let checked = compile_fsl(SOURCE, "single");
     let add_key = exact_operation(&checked, "filament.op.integer.add");
-    let add_request = occurrence(&checked, add_key);
-    let add_key = ContractSourceKeyV1::from_v2_request(&checked, add_key)
+    let add_request = occurrence(&checked, &add_key);
+    let add_key = ContractSourceKeyV1::from_v2_request(&checked, &add_key)
         .expect("FSL add request has a source structural key");
     let narrows = checked
         .graph()
@@ -421,11 +433,13 @@ fn tc_447_fresh_fsl_source_admits_exact_application_and_narrow_context() {
         ContractResultContextV1::IncompleteContext
     );
     assert!(!plain.wire().semantic_graph.nodes.iter().any(|node| {
-        node.body
+        serde_json::to_value(&node.body)
+            .expect("typed output body")
             .pointer("/operation/identity")
             .and_then(Value::as_str)
             == Some("filament.op.numeric.narrow")
-            || (node.node_tag.as_ref() == "bounded_domain" && endpoints(node) == ("0", "10"))
+            || (node.node_tag.as_ref() == "bounded_domain"
+                && endpoints(node) == ("0".to_owned(), "10".to_owned()))
     }));
     let before = contextual.wire().clone();
     let ContractResultViewV1::Lowered(view) = contextual
@@ -459,7 +473,7 @@ fn tc_447_fresh_fsl_source_admits_exact_application_and_narrow_context() {
             && entry.role == narrow.role
             && entry.ordinal == narrow.ordinal
     }));
-    assert_eq!(endpoints(bound.node), ("0", "10"));
+    assert_eq!(endpoints(bound.node), ("0".to_owned(), "10".to_owned()));
     assert!(
         structural_members(&plain, &plain_view.reached)
             == structural_members(&contextual, &view.reached),
@@ -470,7 +484,7 @@ fn tc_447_fresh_fsl_source_admits_exact_application_and_narrow_context() {
         .nodes
         .iter()
         .any(|entry| entry.node.node_tag.as_ref() == "bounded_domain"
-            && endpoints(entry.node) == ("0", "9")));
+            && endpoints(&entry.node) == ("0".to_owned(), "9".to_owned())));
     assert!(!view
         .reached
         .nodes
@@ -499,6 +513,7 @@ fn tc_447_separated_fsl_siblings_keep_source_and_output_frames_distinct() {
         })
         .expect("FSL f1 function root")
         .node_id
+        .as_ref()
         .clone();
     let mut selected_profile = profile();
     selected_profile
@@ -577,7 +592,7 @@ fn tc_447_separated_fsl_siblings_keep_source_and_output_frames_distinct() {
         else {
             panic!("FSL direct narrow must select its own bound");
         };
-        assert_eq!(endpoints(bound.node), ("0", upper));
+        assert_eq!(endpoints(bound.node), ("0".to_owned(), upper.to_owned()));
         assert!(conversion_sources.iter().any(|entry| {
             entry.node_id == conversion.node_id
                 && entry.role == conversion.role
@@ -755,7 +770,7 @@ fn tc_447_separated_fsl_siblings_keep_source_and_output_frames_distinct() {
             let ContractResultContextV1::Narrowed { bound, .. } = view.context else {
                 panic!("direct narrow remains selected");
             };
-            assert_eq!(endpoints(bound.node), ("0", upper));
+            assert_eq!(endpoints(bound.node), ("0".to_owned(), upper.to_owned()));
         }
     }
 }

@@ -549,7 +549,7 @@ fn verify_literal_bodies(bytes: &[u8]) {
         .graph()
         .node(exponent_position)
         .expect("graph position exists");
-    assert_eq!(exponent.node_id, exponent_id);
+    assert_eq!(exponent.node_id.as_ref(), &exponent_id);
     assert_eq!(exponent.node_tag().as_ref(), "value");
     assert_eq!(exponent.semantic_form().as_ref(), "literal");
     assert!(exponent.dependencies.is_empty());
@@ -557,17 +557,20 @@ fn verify_literal_bodies(bytes: &[u8]) {
         type_id,
         value_kind,
         value,
-    } = &exponent.body
+    } = exponent.resolved_body()
     else {
         panic!("Integer literal exponent")
     };
     assert_eq!(*value_kind, LiteralKind::Integer);
-    assert_eq!(*value, json!("2"));
-    assert_eq!(*type_id, exponent.semantic_type);
+    assert_eq!(
+        serde_json::to_value(value).expect("literal value"),
+        json!("2")
+    );
+    assert_eq!(type_id, exponent.semantic_type.as_ref());
     let integer = package
         .graph()
         .nodes()
-        .find(|node| node.node_id == *type_id)
+        .find(|node| node.node_id.as_ref() == type_id)
         .expect("Integer type");
     assert_eq!(integer.semantic_form().as_ref(), "integer");
     assert_eq!(integer.node_tag().as_ref(), "scalar_type");

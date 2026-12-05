@@ -137,14 +137,7 @@ fn item_occurrence(item: &Value, field: &str) -> ContractOccurrenceKeyV1 {
     let occurrence = &item[field];
     assert_eq!(occurrence["role"], "expression");
     ContractOccurrenceKeyV1 {
-        node_id: CheckedNodeId {
-            domain: "filament.checked-semantic-node/v1".into(),
-            digest: occurrence["node"]
-                .as_str()
-                .expect("node digest")
-                .to_owned()
-                .into(),
-        },
+        node_id: serde_json::from_value(occurrence["node"].clone()).expect("typed node identity"),
         role: CheckedOccurrenceRole::Expression,
         ordinal: occurrence["ordinal"].as_u64().expect("ordinal"),
     }
@@ -197,7 +190,7 @@ fn tc_450_fsl_rr13_items_map_their_checked_path_conditions_into_admitted_ir() {
             checked
                 .graph()
                 .nodes()
-                .any(|node| node.node_id == application.node_id)
+                .any(|node| node.node_id.as_ref() == &application.node_id)
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -218,11 +211,11 @@ fn tc_450_fsl_rr13_items_map_their_checked_path_conditions_into_admitted_ir() {
         let application_node = checked
             .graph()
             .nodes()
-            .find(|node| node.node_id == application.node_id)
+            .find(|node| node.node_id.as_ref() == &application.node_id)
             .expect("FSL item application is represented");
         assert_eq!(
-            application_node
-                .body
+            serde_json::to_value(application_node.resolved_body())
+                .expect("typed application body")
                 .pointer("/operation/identity")
                 .and_then(Value::as_str),
             Some("filament.op.rational.div")
