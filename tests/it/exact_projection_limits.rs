@@ -1130,18 +1130,28 @@ fn native_options_and_unwitnessed_maps_keep_cycles_and_bounded_depth_on_the_shar
         let map_node=|name: &str,child: &str| {
             let mut dependencies=["integer",child];
             dependencies.sort_unstable();
-            node(name,"composite_type","map",name,&dependencies,json!({"term":"aggregate","members":[
+            let mut map=node(name,"composite_type","map",name,&dependencies,json!({"term":"aggregate","members":[
                 {"term":"binding","name":"key","value":{"term":"reference","target":node_id("integer")}},
                 {"term":"binding","name":"value","value":{"term":"reference","target":node_id(child)}}
-            ]}))
+            ]}));
+            let id=structural_id("test/families",vec![json!("composite_type"),json!("map"),node_id("integer"),node_id(child)],0);
+            map["node_id"]=id.clone(); map["semantic_type"]=id;
+            map
+        };
+        let read_graph=|nodes| {
+            let mut wire=package(nodes);
+            crate::support::checked_package::index_fixture_node_ids(&mut wire);
+            admitted(&wire)
         };
         let integer=|| node("integer","scalar_type","integer","integer",&[],json!({"term":"aggregate","members":[]}));
         let mut map=map_node("cycle_map","cycle_option");
         map["recursion_group"]=json!("generic-map-option-cycle");
         let mut option=option_node("cycle_option","cycle_map");
         option["recursion_group"]=json!("generic-map-option-cycle");
-        let cyclic=admitted(&package(vec![integer(),map,option]));
-        let requested: CheckedNodeId=serde_json::from_value(node_id("cycle_map")).unwrap();
+        option["dependencies"]=json!([map["node_id"]]);
+        option["body"]["members"][0]["target"]=map["node_id"].clone();
+        let cyclic=read_graph(vec![integer(),map,option]);
+        let requested=cyclic.resolved_graph().nodes.iter().find(|node|node.semantic_form.as_ref()=="map").unwrap().node_id.clone();
         let identities=SelectedExactIdentities::empty();
         let mut bounded=NativeJoinBudget::new(10_000,1_000_000);
         let error=cyclic.project_exact_type(&requested,&identities,&mut bounded).unwrap_err();
@@ -1161,16 +1171,20 @@ fn native_options_and_unwitnessed_maps_keep_cycles_and_bounded_depth_on_the_shar
             let map=format!("generic_map_{depth}");
             let bounds=format!("generic_bounds_{depth}");
             nodes.push(option_node(&option,&child));
-            nodes.push(map_node(&map,&option));
-            nodes.push(node(&bounds,"bounded_domain","collection_bounds",&map,&[&map],json!({"term":"aggregate","members":[
+            let map_node=map_node(&map,&option);
+            let map_id=map_node["node_id"].clone();
+            nodes.push(map_node);
+            let mut bound_node=node(&bounds,"bounded_domain","collection_bounds",&map,&[&map],json!({"term":"aggregate","members":[
                 {"term":"binding","name":"min","value":{"term":"literal","type":node_id("integer"),"value_kind":"integer","value":"0"}},
                 {"term":"binding","name":"max","value":{"term":"literal","type":node_id("integer"),"value_kind":"integer","value":"3"}}
-            ]})));
+            ]}));
+            bound_node["semantic_type"]=map_id.clone(); bound_node["dependencies"]=json!([map_id]);
+            nodes.push(bound_node);
             child_type=ValueType::map(MapType::new(ValueType::Integer,ValueType::option(child_type),Some(CardinalityBound::new(0,3).unwrap())).unwrap());
             child=bounds;
         }
         nodes.push(option_node("generic_root",&child));
-        let package=admitted(&package(nodes));
+        let package=read_graph(nodes);
         let requested: CheckedNodeId=serde_json::from_value(node_id("generic_root")).unwrap();
         let mut ample=NativeJoinBudget::new(100_000_000,100_000_000);
         let projection=package.project_exact_type(&requested,&identities,&mut ample).unwrap();
