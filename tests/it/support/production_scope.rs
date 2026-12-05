@@ -202,6 +202,7 @@ pub struct Source {
     pub syntax: syn::File,
 }
 
+#[implements("FR-019-AC-5", "FR-019-AC-13", "FR-028-AC-5")]
 pub fn redirected_module(attrs: &[Attribute], containing_dir: &Path) -> Option<PathBuf> {
     let mut paths = Vec::new();
     for attr in attrs {
@@ -211,6 +212,7 @@ pub fn redirected_module(attrs: &[Attribute], containing_dir: &Path) -> Option<P
     paths.pop().map(|path| containing_dir.join(path))
 }
 
+#[implements("FR-019-AC-5", "FR-019-AC-13", "FR-028-AC-5")]
 fn module_paths(meta: &Meta, certainty: Presence, paths: &mut Vec<String>) {
     if certainty == Presence::Absent {
         return;
