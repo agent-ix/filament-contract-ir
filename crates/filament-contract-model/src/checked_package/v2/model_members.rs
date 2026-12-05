@@ -5978,10 +5978,6 @@ pub(super) fn read_semantic_ir(
                     declared_node,
                     node,
                     meaning == meaning::Kind::SystemsInterface,
-                    matches!(
-                        meaning,
-                        meaning::Kind::RecordValueType | meaning::Kind::EventType
-                    ),
                     meaning,
                     &References {
                         model: &model,
@@ -6235,7 +6231,6 @@ pub(super) fn read_semantic_ir(
                     declared_node,
                     node,
                     true,
-                    false,
                     meaning,
                     &References {
                         model: &model,
@@ -6410,7 +6405,54 @@ pub(super) fn read_semantic_ir(
     }
     model.relationships = relationships;
     option_types::check_constraints(document, &model, &scope, budget)?;
+    check_field_values(&declared, &model, budget)?;
     Ok(model)
+}
+
+/// Check value closure after every field and named type definition is available.
+fn check_field_values(
+    declared: &Declared<'_>,
+    model: &DomainModel,
+    budget: &mut Budget<'_, '_>,
+) -> Result<(), SelectionFailure> {
+    if model.event_types.is_empty() {
+        return Ok(());
+    }
+    for (node, position, declaration) in &declared.rows {
+        budget.charge(1)?;
+        let Some(owner) = model.field_owner(node) else {
+            continue;
+        };
+        for (index, (field, authored)) in owner
+            .fields
+            .iter()
+            .zip(list(*declaration, "fields")?.iter())
+            .enumerate()
+        {
+            budget.charge(1)?;
+            let holds_event = match field.slot.type_ref.as_ref() {
+                Some(SelectedTypeRef::Native(_) | SelectedTypeRef::Unit(_)) => false,
+                Some(SelectedTypeRef::Declared(name)) => model.holds_event(name, budget)?,
+                Some(SelectedTypeRef::Map(..)) | None => true,
+            };
+            if holds_event {
+                let pointer = JsonPointer::root()
+                    .key("types")
+                    .index(*position)
+                    .key("fields")
+                    .index(index)
+                    .key("typeRef");
+                return Err(option_types::at(
+                    ModelRefusal::malformed(),
+                    authored,
+                    pointer,
+                    budget,
+                )?
+                .into());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether `identity` is the identity of position `ordinal` of tuple `node`,
@@ -6434,19 +6476,17 @@ struct References<'a> {
     scope: &'a Scope<'a>,
 }
 
-enum CheckedTypeRefInput<'a> {
-    MapValue(&'a str),
+enum CheckedTypeRefInput {
     Unit,
     Native,
     Declared,
     Malformed,
 }
 
-impl<'a> CheckedTypeRefInput<'a> {
+impl CheckedTypeRefInput {
     #[ix_trace_rs::string_edge]
-    fn from_wire(value: &'a str) -> Self {
+    fn from_wire(value: &str) -> Self {
         match SelectedTypeRef::admit(value) {
-            Some(Admitted::Map("Text", value)) => Self::MapValue(value),
             Some(Admitted::Map(..)) => Self::Malformed,
             Some(Admitted::Unit(_)) => Self::Unit,
             Some(Admitted::Native) => Self::Native,
@@ -6503,7 +6543,6 @@ impl References<'_> {
             _ => CheckedTypeRefInput::from_wire(resolved_name),
         };
         match input {
-            CheckedTypeRefInput::MapValue(value) => self.check_type_ref(value, &[], defects),
             CheckedTypeRefInput::Unit if self.model.unit_refs.contains_key(resolved_name) => {}
             CheckedTypeRefInput::Unit => {
                 defects.push(Row::Reference, &path, ModelRefusal::missing_name());
@@ -7037,7 +7076,6 @@ fn semantic_ir_object_type<'v>(
     value: View<'v>,
     node: &str,
     interface: bool,
-    record: bool,
     meaning: meaning::Kind,
     references: &References<'_>,
     known_relationships: &SortedMap<Box<str>, RelationshipDecl>,
@@ -7127,11 +7165,10 @@ fn semantic_ir_object_type<'v>(
     for (index, field) in field_rows.iter().enumerate() {
         defects.context(field);
         let base = [Segment::Name("fields"), Segment::Index(index)];
-        if record
-            && field
-                .get("typeRef")
-                .and_then(View::as_str)
-                .is_some_and(|name| references.scope.record_field_forbidden.contains(name))
+        if field
+            .get("typeRef")
+            .and_then(View::as_str)
+            .is_some_and(|name| references.scope.record_field_forbidden.contains(name))
         {
             defects.push(
                 Row::Meaning,

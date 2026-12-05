@@ -11041,9 +11041,9 @@ fn tc_048_an_operand_composite_holding_an_event_type_is_ineligible() {
     assert_ineligible_operand("structural.eq over an alias", &built, 0, 0);
 }
 
-#[trace("TC-048", "FR-038-AC-634")]
+#[trace("TC-048", "FR-038-AC-681")]
 #[test]
-fn tc_048_a_model_record_holding_an_event_sequence_is_an_ineligible_operand() {
+fn tc_048_a_model_record_holding_an_event_sequence_refuses_at_intake() {
     let ledger = || Ty::Record(declaration_key("Ledger", "record_value_type"));
     for (case, ty) in [
         ("a model record", ledger()),
@@ -11065,7 +11065,7 @@ fn tc_048_a_model_record_holding_an_event_sequence_is_an_ineligible_operand() {
             &[comparing("filament.op.structural.eq", [0, 0])],
             |_| {},
         );
-        assert_ineligible_operand(case, &built, 0, 0);
+        assert_model_intake_malformed(case, &built);
     }
 }
 
@@ -11153,12 +11153,9 @@ fn tc_281_equality_over_a_type_reaching_no_event_type_stays_admitted() {
     }
 }
 
-#[trace("TC-048", "FR-038-AC-634")]
+#[trace("TC-048", "FR-038-AC-681", "FR-038-AC-682")]
 #[test]
-fn tc_048_an_event_reached_through_domain_declarations_is_an_ineligible_operand() {
-    // Every route ends at a sequence or map of events: model intake refuses a
-    // field, tuple position, variant payload or option that names the event type
-    // itself.
+fn tc_048_an_event_reached_through_domain_fields_refuses_at_intake() {
     let events = || {
         json!({"identity": orders("EventSeq"), "kind": "sequence",
             "items": orders("OrderPlaced")})
@@ -11241,7 +11238,7 @@ fn tc_048_an_event_reached_through_domain_declarations_is_an_ineligible_operand(
             &[comparing("filament.op.structural.eq", [0, 0])],
             |_| {},
         );
-        assert_ineligible_operand(case, &built, 0, 0);
+        assert_model_intake_malformed(case, &built);
     }
 }
 
@@ -11280,18 +11277,22 @@ fn tc_281_equality_over_a_record_of_identities_and_scalars_stays_admitted() {
 
 #[trace("TC-048", "FR-038-AC-635")]
 #[test]
-fn tc_048_equality_over_a_record_with_inline_maps_of_scalars_stays_admitted() {
+fn tc_048_equality_over_a_record_with_named_maps_of_scalars_stays_admitted() {
     let (package, evidence) = event_package_selecting(
         vec![
             json!({"identity": orders("Flag"), "kind": "alias",
                 "target": "ix://filament/native/Boolean"}),
+            json!({"identity": orders("Flags"), "kind": "map",
+                "keys": "ix://filament/native/Text", "values": "ix://filament/native/Boolean", "bound": {"lower": 0}}),
+            json!({"identity": orders("AliasedFlags"), "kind": "map",
+                "keys": "ix://filament/native/Text", "values": orders("Flag"), "bound": {"lower": 0}}),
             typed_object(
                 "Holder",
                 "record",
                 &[],
                 &[
-                    field("flags", "Map<Text, ix://filament/native/Boolean>"),
-                    field("aliased", &format!("Map<Text, {}>", orders("Flag"))),
+                    field("flags", &orders("Flags")),
+                    field("aliased", &orders("AliasedFlags")),
                 ],
             ),
         ],
@@ -11305,7 +11306,7 @@ fn tc_048_equality_over_a_record_with_inline_maps_of_scalars_stays_admitted() {
     );
     match read_with(&package, &evidence, CheckedPackageReadLimits::bounded()) {
         CheckedPackageV2ReadResult::Admitted(_) => {}
-        other => panic!("equality over a record with inline maps of scalars must admit: {other:?}"),
+        other => panic!("equality over a record with named maps of scalars must admit: {other:?}"),
     }
 }
 
@@ -11704,9 +11705,9 @@ fn tc_048_only_the_event_field_projection_recovers_an_event_type() {
     );
 }
 
-#[trace("TC-048", "FR-038-AC-641")]
+#[trace("TC-048", "FR-038-AC-681")]
 #[test]
-fn tc_048_an_event_field_whose_type_reaches_an_event_is_not_projected() {
+fn tc_048_an_event_holding_field_refuses_before_any_projection() {
     let holder = || Ty::Record(declaration_key("Holder", "record_value_type"));
     let read = |name: &'static str, result: Ty| {
         tick_package(
@@ -11735,21 +11736,12 @@ fn tc_048_an_event_field_whose_type_reaches_an_event_is_not_projected() {
             |_| {},
         )
     };
-    assert_ineligible_operand(
+    assert_model_intake_malformed(
         "held typed as its event-holding record",
         &read("held", holder()),
-        0,
-        0,
     );
-    assert_application_refusal(
-        "held typed Integer",
-        &read("held", Ty::Integer),
-        0,
-        CheckedPackageRefusalCode::IllTyped,
-        CheckedPackageRefusalCause::OperatorIneligible,
-        "result_type",
-    );
-    assert_admits("the sibling field count", &read("count", Ty::Integer));
+    assert_model_intake_malformed("held typed Integer", &read("held", Ty::Integer));
+    assert_model_intake_malformed("the sibling field count", &read("count", Ty::Integer));
 }
 
 /// A position that reads a projection node: the parameters after `e`, the
