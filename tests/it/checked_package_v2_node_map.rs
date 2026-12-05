@@ -332,6 +332,7 @@ fn member_slots(member: &CheckedOperationMember) -> Vec<(&'static str, CheckedNo
         },
         CheckedOperationMember::ProfileOperator { .. }
         | CheckedOperationMember::StateClause { .. }
+        | CheckedOperationMember::StepIdentityComponent { .. }
         | CheckedOperationMember::TemporalInterval { .. } => Vec::new(),
     }
 }

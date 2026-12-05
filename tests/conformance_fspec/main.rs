@@ -929,6 +929,10 @@ fn assert_fspec_operation_record(
             assert_eq!(member["kind"], "state_clause");
             assert_eq!(member["clause"], clause.as_wire());
         }
+        Some(CheckedOperationMember::StepIdentityComponent { name }) => {
+            assert_eq!(member["kind"], "step_identity_component");
+            assert_eq!(member["name"], name.as_ref());
+        }
         Some(CheckedOperationMember::TemporalInterval { interval }) => {
             assert_eq!(member["kind"], "temporal_interval");
             let expected = if member["interval"].is_null() {

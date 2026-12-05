@@ -67,13 +67,7 @@ fn add_read(package: &mut Value, field: &str, kind: &str, target: usize) -> Adde
     add_read_at(package, field, kind, target, Root::Formula)
 }
 
-fn add_read_at(
-    package: &mut Value,
-    field: &str,
-    kind: &str,
-    target: usize,
-    root: Root,
-) -> Added {
+fn add_read_at(package: &mut Value, field: &str, kind: &str, target: usize, root: Root) -> Added {
     let target_id = nodes(package)[target]["node_id"].clone();
     let boolean = node_id(&family_key("aaaa"));
     let identity = nodes(package).len();
@@ -192,8 +186,7 @@ fn add_read_at(
             let holder = graph
                 .iter()
                 .position(|node| {
-                    node["node_tag"] == "protocol"
-                        && node["semantic_form"] == "obligation"
+                    node["node_tag"] == "protocol" && node["semantic_form"] == "obligation"
                 })
                 .expect("an obligation");
             let control = graph[holder]["node_id"].clone();
@@ -297,10 +290,11 @@ fn a_delivery_read_is_one_carrier_with_the_derived_shape() {
     assert_eq!(node.node_tag().as_ref(), "protocol");
     assert_eq!(node.semantic_form().as_ref(), "step_read");
     assert_eq!(node.occurrences().len(), 2);
-    assert!(
-        node.occurrences().iter().all(|occurrence| occurrence.role
-            == filament_contract_model::CheckedOccurrenceRole::Expression)
-    );
+    assert!(node
+        .occurrences()
+        .iter()
+        .all(|occurrence| occurrence.role
+            == filament_contract_model::CheckedOccurrenceRole::Expression));
     let CheckedTerm::StepRead { field, target } = node.resolved_body() else {
         panic!("a step-read body");
     };
@@ -534,7 +528,13 @@ fn a_read_shared_by_a_capture_and_the_guard_is_in_the_set_once() {
 fn a_read_behind_a_protocol_node_the_formula_references_is_in_the_set() {
     // formula -> obligation -> constraint expression -> carrier of the receive.
     let (mut package, receive) = receive_package();
-    add_read_at(&mut package, "delivery", "delivery", receive, Root::ControlNode);
+    add_read_at(
+        &mut package,
+        "delivery",
+        "delivery",
+        receive,
+        Root::ControlNode,
+    );
     let admitted = admit(&package);
     let reads = admitted.step_reads_of_clause(&clause_key(&admitted));
     let key = admitted.structural_key_at(receive).expect("key").clone();
@@ -551,10 +551,16 @@ fn a_carrier_id_that_is_not_the_derived_one_refuses_at_the_node_id() {
     let added = add_read(&mut package, "delivery", "delivery", receive);
     let derived = package["semantic_graph"]["nodes"][added.carrier]["node_id"].clone();
     let other = node_id("step-read-not-derived");
-    let text = package.to_string().replace(&derived.to_string(), &other.to_string());
+    let text = package
+        .to_string()
+        .replace(&derived.to_string(), &other.to_string());
     let package: Value = serde_json::from_str(&text).expect("package text");
     let refusal = refusal_of(&package);
-    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage, "{refusal:?}");
+    assert_eq!(
+        refusal.code,
+        CheckedPackageRefusalCode::InvalidPackage,
+        "{refusal:?}"
+    );
     assert_eq!(
         refusal.loci[0].path.as_ref().map(ToString::to_string),
         Some(format!("/semantic_graph/nodes/{}/node_id", added.carrier)),
@@ -986,26 +992,259 @@ pub(crate) fn step_identity_equality_control(identity: &str) -> Value {
     package
 }
 
-/// A package holding one `step_identity.project` application of the `index`
-/// component of a delivery. Its member wire shape is not yet read (IR-1654),
-/// so the reader refuses it; the position of the application is returned.
-pub(crate) fn step_identity_project_control() -> (Value, usize) {
+/// Where a projection's result type points.
+#[derive(Clone, Copy)]
+enum ProjectResult {
+    /// The `message` identity type node.
+    Message,
+    /// The `scalar_type`/`integer` node.
+    Integer,
+    /// The `delivery` identity type node.
+    Delivery,
+}
+
+/// A package holding one `step_identity.project` application over a read of
+/// `operand` (`delivery` or `message`), naming `member` with the result type
+/// `result`, with `extra` operands appended when set. The position of the
+/// application is returned.
+fn project_package(
+    operand: &str,
+    member: Value,
+    result: ProjectResult,
+    extra: bool,
+) -> (Value, usize) {
     let (mut package, receive) = receive_package();
-    let added = add_read(&mut package, "delivery", "delivery", receive);
-    let kind = identity_type_id(&package, &added);
-    let position = add_identity_application(
+    let read = add_read(&mut package, operand, operand, receive);
+    let kind = identity_type_id(&package, &read);
+    // The result's `message` identity type node: the operand's own when it is
+    // a message read, else a bare identity type node the application names.
+    let message_id = if operand == "message" || !matches!(result, ProjectResult::Message) {
+        kind.clone()
+    } else {
+        let id = structural_id(
+            PACKAGE,
+            vec![
+                json!("protocol"),
+                json!("step_identity_type"),
+                json!("message"),
+            ],
+            0,
+        );
+        package["semantic_graph"]["nodes"]
+            .as_array_mut()
+            .expect("nodes")
+            .push(json!({
+                "schema_version": "filament.checked-semantic-graph/v2", "node_id": id,
+                "node_tag": "protocol", "semantic_form": "step_identity_type",
+                "semantic_type": id, "dependencies": [],
+                "occurrences": [{"role": "generated", "ordinal": 0}],
+                "body": {"term": "step-identity-type", "kind": "message"},
+            }));
+        id
+    };
+    let scalar = |package: &Value, form: &str| {
+        nodes(package)
+            .iter()
+            .find(|node| node["node_tag"] == "scalar_type" && node["semantic_form"] == form)
+            .unwrap_or_else(|| panic!("a {form} scalar type"))["node_id"]
+            .clone()
+    };
+    let result_id = match result {
+        ProjectResult::Message => message_id,
+        ProjectResult::Integer => scalar(&package, "integer"),
+        ProjectResult::Delivery => kind.clone(),
+    };
+    let equality = add_identity_application(
         &mut package,
-        added.carrier,
-        "filament.op.step_identity.project",
+        read.carrier,
+        "filament.op.step_identity.eq",
         [&kind, &kind],
         None,
     );
-    let node = &mut package["semantic_graph"]["nodes"][position];
-    node["body"]["operator"] = json!("query");
-    node["body"]["operation"]["member"] = json!({"kind": "step_identity_component", "name": "index"});
-    let first = node["body"]["arguments"][0].clone();
-    node["body"]["arguments"] = json!([first]);
+    // The projections are compared so the formula still holds a boolean:
+    // `step_identity.eq` over identity results, `integer.eq` over integers.
+    let outer = match result {
+        ProjectResult::Integer => "filament.op.integer.eq",
+        ProjectResult::Message | ProjectResult::Delivery => "filament.op.step_identity.eq",
+    };
+    let values: Vec<Value> = {
+        let eq = &package["semantic_graph"]["nodes"][equality];
+        eq["body"]["arguments"]
+            .as_array()
+            .expect("arguments")
+            .iter()
+            .map(|argument| argument["target"].clone())
+            .collect()
+    };
+    let mut projections = Vec::new();
+    for (ordinal, value) in values.iter().enumerate() {
+        let mut node = package["semantic_graph"]["nodes"][equality].clone();
+        let id = node_id(&format!("identity-project-{ordinal}"));
+        node["node_id"] = id.clone();
+        node["semantic_type"] = result_id.clone();
+        node["body"]["operator"] = json!("query");
+        node["body"]["result_type"] = result_id.clone();
+        node["body"]["operation"]["identity"] = json!("filament.op.step_identity.project");
+        node["body"]["operation"]["member"] = member.clone();
+        let mut arguments = vec![json!({"term": "reference", "target": value})];
+        let mut dependencies = vec![value.clone()];
+        if extra {
+            let other = &values[1 - ordinal];
+            arguments.push(json!({"term": "reference", "target": other}));
+            dependencies.push(other.clone());
+        }
+        node["body"]["arguments"] = json!(arguments);
+        node["dependencies"] = json!(dependencies);
+        projections.push((id, node));
+    }
+    let position = nodes(&package).len();
+    let ids: Vec<Value> = projections.iter().map(|(id, _)| id.clone()).collect();
+    package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .extend(projections.into_iter().map(|(_, node)| node));
+    let eq = &mut package["semantic_graph"]["nodes"][equality];
+    eq["body"]["operation"]["identity"] = json!(outer);
+    eq["body"]["arguments"] = json!([
+        {"term": "reference", "target": ids[0]},
+        {"term": "reference", "target": ids[1]}]);
+    eq["dependencies"] = json!(ids);
     settle(&mut package);
     rebuild_complete_source_map(&mut package);
     (package, position)
+}
+
+/// A package holding a `step_identity.project` application of the `index`
+/// component of a delivery, for the catalogue differential's
+/// constructible-admission control.
+pub(crate) fn step_identity_project_control() -> Value {
+    project_package(
+        "delivery",
+        json!({"kind": "step_identity_component", "name": "index"}),
+        ProjectResult::Integer,
+        false,
+    )
+    .0
+}
+
+fn component(name: &str) -> Value {
+    json!({"kind": "step_identity_component", "name": name})
+}
+
+#[trace("FR-322-AC-482", "TC-2068")]
+#[test]
+fn a_delivery_projection_of_message_and_index_is_admitted() {
+    for (name, result) in [
+        ("message", ProjectResult::Message),
+        ("index", ProjectResult::Integer),
+    ] {
+        let (package, _) = project_package("delivery", component(name), result, false);
+        admit(&package);
+    }
+}
+
+#[trace("FR-322-AC-482", "TC-2068")]
+#[test]
+fn an_admitted_delivery_projection_round_trips_through_the_reader() {
+    for (name, result) in [
+        ("message", ProjectResult::Message),
+        ("index", ProjectResult::Integer),
+    ] {
+        let (package, position) = project_package("delivery", component(name), result, false);
+        let admitted = admit(&package);
+        let wire = serde_json::to_value(admitted.graph().to_owned_wire()).expect("graph wire");
+        let node = &wire["nodes"][position];
+        assert_eq!(node["body"]["operation"]["member"], component(name));
+        assert_eq!(
+            node["body"]["operation"]["identity"],
+            "filament.op.step_identity.project"
+        );
+        assert_eq!(node["body"]["operator"], "query");
+        // The reader admits what it wrote.
+        let mut again = package.clone();
+        again["semantic_graph"]["nodes"][position] = node.clone();
+        admit(&again);
+    }
+}
+
+fn assert_ineligible(package: &Value, position: usize) {
+    assert_refused_at(
+        package,
+        CheckedPackageRefusalCode::IllTyped,
+        Some(CheckedPackageRefusalCause::OperatorIneligible),
+        &format!("/semantic_graph/nodes/{position}"),
+    );
+}
+
+#[trace("FR-322-AC-482", "TC-2068")]
+#[test]
+fn a_projection_over_a_non_delivery_operand_refuses() {
+    for (name, result) in [
+        ("message", ProjectResult::Message),
+        ("index", ProjectResult::Integer),
+    ] {
+        let (package, position) = project_package("message", component(name), result, false);
+        assert_ineligible(&package, position);
+    }
+}
+
+#[trace("FR-322-AC-482", "TC-2068")]
+#[test]
+fn a_projection_of_an_unknown_member_name_refuses() {
+    for name in ["ordinal", "Index", ""] {
+        let (package, position) =
+            project_package("delivery", component(name), ProjectResult::Integer, false);
+        assert_ineligible(&package, position);
+    }
+}
+
+#[trace("FR-322-AC-482", "TC-2068")]
+#[test]
+fn a_projection_with_the_wrong_result_type_refuses() {
+    for (name, result) in [
+        ("message", ProjectResult::Integer),
+        ("message", ProjectResult::Delivery),
+        ("index", ProjectResult::Message),
+        ("index", ProjectResult::Delivery),
+    ] {
+        let (package, position) = project_package("delivery", component(name), result, false);
+        assert_ineligible(&package, position);
+    }
+}
+
+#[trace("FR-322-AC-482", "TC-2068")]
+#[test]
+fn a_projection_with_an_extra_operand_refuses() {
+    let (package, _) =
+        project_package("delivery", component("index"), ProjectResult::Integer, true);
+    let refusal = refusal_of(&package);
+    assert_eq!(
+        refusal.code,
+        CheckedPackageRefusalCode::IllTyped,
+        "{refusal:?}"
+    );
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::OperatorIneligible),
+        "{refusal:?}"
+    );
+}
+
+#[trace("FR-322-AC-482", "TC-2068")]
+#[test]
+fn a_projection_member_of_another_shape_refuses_at_the_member() {
+    for member in [
+        json!({"kind": "step_identity_component"}),
+        json!({"kind": "step_identity_component", "name": 1}),
+        json!({"kind": "step_identity_component", "name": "index", "extra": true}),
+    ] {
+        let (package, position) =
+            project_package("delivery", member, ProjectResult::Integer, false);
+        assert_refused_at(
+            &package,
+            CheckedPackageRefusalCode::InvalidPackage,
+            Some(CheckedPackageRefusalCause::OperationMemberMismatch),
+            &format!("/semantic_graph/nodes/{position}/body/operation/member"),
+        );
+    }
 }
