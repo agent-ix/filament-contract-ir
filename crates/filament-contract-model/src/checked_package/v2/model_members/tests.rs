@@ -2617,3 +2617,199 @@ fn tc_234_bound_value_type_refusals_and_option_over_a_reference() {
         Some(MemberType::Option(Box::new(MemberType::ClockReference)))
     );
 }
+
+/// The decimal member type `Decimal[lo, hi; s, s; exact]` of FR-322 step 4.
+fn decimal_member(lower: i128, upper: i128, scale: i128) -> Option<MemberType> {
+    Some(MemberType::DecimalRange(DecimalBounds {
+        coefficient_min: lower,
+        coefficient_max: upper,
+        scale_min: scale,
+        scale_max: scale,
+    }))
+}
+
+/// The document of FR-322-AC-478: the decimal value type `Soc`, the aliases
+/// `Rate`, `Half` and `Quarter`, and `Widget` with a field per spelling of a
+/// decimal subject.
+fn decimal_walk_document(extra_fields: Vec<Value>) -> Value {
+    let bound =
+        |keyword: &str, value: &str| json!({"keyword": keyword, "operands": {"value": value}});
+    let soc = json!({
+        "identity": "ix://acme/orders/Soc", "displayName": "Soc",
+        "kind": {"module": "acme/orders", "name": "digit"}, "roles": [], "extensions": [],
+        "unknownPolicy": "reject", "scalar": "decimal", "decimal": {"precision": 5, "scale": 2},
+        "constraints": [bound("min", "0"), bound("max", "1")],
+    });
+    let alias = |name: &str, target: &str, policy: Value, constraints: Value| {
+        let mut alias = json!({
+            "identity": format!("ix://acme/orders/{name}"), "kind": "alias", "target": target,
+            "constraints": constraints,
+        });
+        if !policy.is_null() {
+            alias["decimal"] = policy;
+        }
+        alias
+    };
+    let decimal = "ix://filament/native/Decimal";
+    let soc_id = "ix://acme/orders/Soc";
+    let mut fields = vec![];
+    for (name, type_ref) in [
+        ("soc", soc_id),
+        ("rate", "ix://acme/orders/Rate"),
+        ("half", "ix://acme/orders/Half"),
+        ("quarter", "ix://acme/orders/Quarter"),
+        ("plain", "ix://acme/orders/Plain"),
+        ("bare", "ix://acme/orders/Bare"),
+        ("clash", "ix://acme/orders/Clash"),
+        ("reversed", "ix://acme/orders/Reversed"),
+    ] {
+        fields.push(field(WIDGET, name, type_ref));
+    }
+    fields.extend(extra_fields);
+    document(vec![
+        object_type(WIDGET, &[], fields),
+        soc,
+        alias(
+            "Rate",
+            decimal,
+            json!({"precision": 7, "scale": 4}),
+            json!([bound("min", "0.0001"), bound("max", "1")]),
+        ),
+        alias("Half", soc_id, Value::Null, json!([bound("max", "0.5")])),
+        alias(
+            "Quarter",
+            "ix://acme/orders/Half",
+            Value::Null,
+            json!([bound("max", "0.25")]),
+        ),
+        alias("Plain", soc_id, Value::Null, json!([])),
+        alias("Bare", decimal, Value::Null, json!([])),
+        alias(
+            "Clash",
+            soc_id,
+            json!({"precision": 3, "scale": 1}),
+            json!([]),
+        ),
+        alias(
+            "Reversed",
+            decimal,
+            json!({"precision": 5, "scale": 2}),
+            json!([bound("min", "2"), bound("max", "1")]),
+        ),
+    ])
+}
+
+/// FR-322-AC-478: an alias that carries its own policy or bounds is a decimal
+/// subject, and an alias of a decimal subject narrowed by its own bounds
+/// names the narrower type; a walk with no policy, two policies or no room
+/// keeps no type.
+#[trace("TC-2056", "FR-322-AC-478")]
+#[test]
+fn a_decimal_alias_with_its_own_policy_or_bounds_derives_its_member_type() {
+    let model = read(&decimal_walk_document(vec![])).expect("selected model");
+    let type_of = |name: &str| {
+        let Resolved::Field(field) =
+            resolve(&model, WIDGET, MemberKind::Field, name).expect("field resolves")
+        else {
+            panic!("expected a field");
+        };
+        let mut meter = WorkMeter::new(u64::MAX);
+        let charged = model
+            .field_type_charged(field, &mut Budget::new(&mut meter, 0, BYTES), "member_type")
+            .expect("no limit is reached");
+        assert_eq!(charged, model.field_type(field), "{name}");
+        charged
+    };
+    assert_eq!(type_of("soc"), decimal_member(0, 100, 2));
+    assert_eq!(type_of("rate"), decimal_member(1, 10_000, 4));
+    assert_eq!(type_of("half"), decimal_member(0, 50, 2));
+    assert_eq!(type_of("quarter"), decimal_member(0, 25, 2));
+    assert_eq!(type_of("plain"), decimal_member(0, 100, 2));
+    assert_eq!(type_of("bare"), None);
+    assert_eq!(type_of("clash"), None);
+    assert_eq!(type_of("reversed"), None);
+}
+
+/// FR-322-AC-478: a field, an operation parameter and an operation result
+/// typed `ix://filament/native/Decimal` that carry the policy themselves are
+/// decimal subjects, and a policy on a member whose walk already passes one
+/// keeps no type.
+#[trace("TC-2056", "FR-322-AC-478")]
+#[test]
+fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
+    let decimal = "ix://filament/native/Decimal";
+    let with_policy = |mut slot: Value, precision: u32, scale: u32| {
+        slot["decimal"] = json!({"precision": precision, "scale": scale});
+        slot
+    };
+    let fee = with_policy(field(WIDGET, "fee", decimal), 6, 2);
+    let clashing = with_policy(field(WIDGET, "twice", "ix://acme/orders/Soc"), 6, 2);
+    let aliased = with_policy(field(WIDGET, "viaalias", "ix://acme/orders/Bare"), 6, 2);
+    let unpoliced = field(WIDGET, "unpoliced", decimal);
+    let mut document = decimal_walk_document(vec![fee, clashing, aliased, unpoliced]);
+    let slot =
+        |type_ref: &str| json!({"typeRef": type_ref, "multiplicity": multiplicity(1, Some(1))});
+    let named = |name: &str, mut slot: Value| {
+        slot["name"] = json!(name);
+        slot["identity"] = json!(format!("{WIDGET}/act/{name}"));
+        slot
+    };
+    document["types"][0]["operations"] = json!([{
+        "identity": format!("{WIDGET}/act"), "name": "act",
+        "params": [
+            named("a", with_policy(slot(decimal), 5, 1)),
+            named("b", slot(decimal)),
+        ],
+        "returns": with_policy(slot(decimal), 3, 1),
+    }, {
+        "identity": format!("{WIDGET}/noop"), "name": "noop",
+        "params": [], "returns": slot(decimal),
+    }]);
+    let model = read(&document).expect("selected model");
+    let field_type = |name: &str| {
+        let Resolved::Field(field) =
+            resolve(&model, WIDGET, MemberKind::Field, name).expect("field resolves")
+        else {
+            panic!("expected a field");
+        };
+        let mut meter = WorkMeter::new(u64::MAX);
+        let charged = model
+            .field_type_charged(field, &mut Budget::new(&mut meter, 0, BYTES), "member_type")
+            .expect("no limit is reached");
+        assert_eq!(charged, model.field_type(field), "{name}");
+        charged
+    };
+    assert_eq!(field_type("fee"), decimal_member(-999_999, 999_999, 2));
+    assert_eq!(field_type("twice"), None);
+    assert_eq!(field_type("viaalias"), None);
+    assert_eq!(field_type("unpoliced"), None);
+    let operation = |name: &str| {
+        model.object_types[WIDGET]
+            .operations
+            .iter()
+            .find(|operation| operation.identity.ends_with(name))
+            .expect("operation")
+    };
+    let act = operation("/act");
+    let runtime = |slot: &TypedSlot| {
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let element = model
+            .slot_type_runtime(slot, &mut budget)
+            .expect("no limit");
+        assert_eq!(element, model.slot_type(slot));
+        element
+    };
+    assert_eq!(
+        runtime(&act.parameters[0]),
+        decimal_member(-99_999, 99_999, 1)
+    );
+    assert_eq!(runtime(&act.parameters[1]), None);
+    assert_eq!(
+        runtime(act.result.as_ref().expect("result")),
+        decimal_member(-999, 999, 1)
+    );
+    assert_eq!(
+        runtime(operation("/noop").result.as_ref().expect("result")),
+        None
+    );
+}

@@ -5485,6 +5485,7 @@ mod tests {
             slot: TypedSlot {
                 name: Some("v".into()),
                 type_ref: Some(SelectedTypeRef::Native(NativeTypeRef::Clock)),
+                decimal: None,
                 multiplicity: Multiplicity {
                     lower: 1,
                     upper: Some(1),
@@ -5760,6 +5761,7 @@ mod tests {
             slot: TypedSlot {
                 name: Some("v".into()),
                 type_ref: Some(SelectedTypeRef::Native(NativeTypeRef::Clock)),
+                decimal: None,
                 multiplicity: Multiplicity {
                     lower: 0,
                     upper: Some(3),

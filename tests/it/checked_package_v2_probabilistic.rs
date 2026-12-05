@@ -2729,3 +2729,121 @@ fn a_reward_expression_of_another_clause_kind_refuses() {
         &bad_target(4),
     );
 }
+
+/// [`decimal_document`] with the parameter `p` retyped `type_ref`, carrying
+/// `policy` itself, and `extra` types declared.
+fn decimal_variant(type_ref: &str, policy: Option<Value>, extra: Vec<Value>) -> Value {
+    let mut document = decimal_document();
+    let params = document["types"][0]["operations"][1]["params"]
+        .as_array_mut()
+        .expect("params");
+    let parameter = params.last_mut().expect("p");
+    parameter["typeRef"] = json!(type_ref);
+    if let Some(policy) = policy {
+        parameter["decimal"] = policy;
+    }
+    document["types"]
+        .as_array_mut()
+        .expect("types")
+        .extend(extra);
+    document
+}
+
+fn decimal_alias(
+    name: &str,
+    target: &str,
+    policy: Option<Value>,
+    constraints: Vec<Value>,
+) -> Value {
+    let mut alias = json!({
+        "identity": format!("ix://test/families/{name}"), "kind": "alias", "target": target,
+        "constraints": constraints,
+    });
+    if let Some(policy) = policy {
+        alias["decimal"] = policy;
+    }
+    alias
+}
+
+/// FR-322-AC-478 with FR-369-AC-29: a decimal support value is checked by value
+/// against the decimal type of a parameter typed by an alias with its own
+/// policy and bounds, by an alias narrowing a decimal value type, and by the
+/// native `Decimal` under the parameter's own policy: the bounds and values
+/// at either end are admitted, one step outside is refused, and equal values
+/// at different written scales agree.
+#[trace("TC-476", "FR-369-AC-29", "FR-322-AC-478")]
+#[test]
+fn the_public_reader_checks_a_decimal_support_value_against_a_policy_it_derives() {
+    let bound =
+        |keyword: &str, value: &str| json!({"keyword": keyword, "operands": {"value": value}});
+    let native = "ix://filament/native/Decimal";
+    let policy = json!({"precision": 5, "scale": 2});
+    // `Decimal[100, 1250; 2, 2; exact]` of an alias with its own policy.
+    let own = decimal_variant(
+        "ix://test/families/Own",
+        None,
+        vec![decimal_alias(
+            "Own",
+            native,
+            Some(policy.clone()),
+            vec![bound("min", "1.00"), bound("max", "12.50")],
+        )],
+    );
+    // `Decimal[100, 625; 2, 2; exact]` of an alias narrowing `Price`.
+    let narrowed = decimal_variant(
+        "ix://test/families/Narrow",
+        None,
+        vec![decimal_alias(
+            "Narrow",
+            "ix://test/families/Price",
+            None,
+            vec![bound("max", "6.25")],
+        )],
+    );
+    // `Decimal[-99999, 99999; 2, 2; exact]` of the parameter's own policy.
+    let slot = decimal_variant(native, Some(policy), vec![]);
+    for (document, inside, outside) in [
+        (
+            &own,
+            ["1", "1.00", "12.5", "12.500"],
+            ["0.99", "12.51", "13", "1.001"],
+        ),
+        (
+            &narrowed,
+            ["1", "1.0", "6.25", "6.250"],
+            ["0.99", "6.26", "12.5", "6.251"],
+        ),
+        (
+            &slot,
+            ["999.99", "-999.99", "0", "1.50"],
+            ["1000", "-1000", "999.991", "1000.00"],
+        ),
+    ] {
+        for (members, refused) in [(inside, None), (outside, Some(0))] {
+            for member in members {
+                let value = decimal_package(decimals(&[member]));
+                let read = CheckedPackageV2::read(
+                    &canonical(&value),
+                    CheckedPackageReadLimits::bounded(),
+                    &evidence_with_document(&value, PACKAGE, document),
+                );
+                match (read, refused) {
+                    (CheckedPackageV2ReadResult::Admitted(_), None) => {}
+                    (CheckedPackageV2ReadResult::Refused(refusal), Some(row)) => {
+                        assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+                        assert_eq!(
+                            refusal.cause,
+                            Some(CheckedPackageRefusalCause::InvalidValue)
+                        );
+                        assert_eq!(
+                            refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+                            Some(location(&value, &value_at(row)).as_str()),
+                            "{member}"
+                        );
+                    }
+                    (other, expected) => panic!("{member}: expected {expected:?}, read {other:?}"),
+                }
+            }
+        }
+    }
+}
