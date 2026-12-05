@@ -7039,9 +7039,21 @@ fn semantic_ir_object_type<'v>(
     budget: &mut Budget<'_, '_>,
 ) -> Result<(FieldBearingTypeDecl, Vec<(Box<str>, RelationshipDecl)>), ValidationFailure> {
     const F: &str = SET_FORM;
-    // An event type declares fields and supertypes; no other member of it is
-    // read.
     let event = meaning == meaning::Kind::EventType;
+    if event {
+        for member in ["operations", "relationships"] {
+            defects.context(value);
+            if let Some(declaration) = items(value, member, defects).iter().next() {
+                defects.context(declaration);
+                defects.push(
+                    Row::Meaning,
+                    &[Segment::Name(member), Segment::Index(0)],
+                    ModelRefusal::malformed(),
+                );
+            }
+        }
+        defects.context(value);
+    }
     let field_rows = items(value, "fields", defects);
     defects.context(value);
     let operation_rows = if event {
