@@ -5443,7 +5443,7 @@ pub(super) fn read_semantic_ir_of(
 /// remaining nodes in ascending IR identity; each node's own failures report
 /// in FR-154's table order.
 /// Every node and every member read is charged to `budget`.
-#[implements("FR-322-AC-478")]
+#[implements("FR-322-AC-478", "FR-038-AC-681")]
 pub(super) fn read_semantic_ir(
     document: View<'_>,
     checked_package: &str,
@@ -6464,6 +6464,7 @@ enum CheckedTypeRefInput {
 }
 
 impl CheckedTypeRefInput {
+    #[implements("FR-038-AC-682", "FR-154-AC-50")]
     #[ix_trace_rs::string_edge]
     fn from_wire(value: &str) -> Self {
         match SelectedTypeRef::admit(value) {
@@ -6480,6 +6481,7 @@ impl References<'_> {
     /// Follow authored value edges before per-node validation, so a field's
     /// meaning refusal keeps its declaration and FR-154 row order. Object
     /// and reference targets contribute identities, not their target's value.
+    #[implements("FR-038-AC-681")]
     fn field_holds_event<'a>(
         &'a self,
         name: &'a str,
@@ -6574,6 +6576,7 @@ impl References<'_> {
     /// native value type, or a type of the document that is not a
     /// relationship.
     // Reads a selected domain package document's type reference prefix.
+    #[implements("FR-038-AC-682")]
     fn check_type_ref(&self, type_ref: &str, path: &[Segment], defects: &mut Defects) {
         let path = joined(path, Segment::Name("typeRef"));
         let resolved = self
@@ -7114,6 +7117,7 @@ fn valid_clause_language(language: &str) -> bool {
 #[implements(
     "FR-038-AC-643",
     "FR-038-AC-680",
+    "FR-038-AC-681",
     "FR-154-AC-12",
     "FR-154-AC-20",
     "FR-379-AC-5"
