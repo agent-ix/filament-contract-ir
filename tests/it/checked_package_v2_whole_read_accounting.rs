@@ -13,8 +13,7 @@ pub(crate) mod fspec_inputs;
 mod fspec_option_inputs;
 #[path = "support/fspec_protocol_location_inputs.rs"]
 mod fspec_protocol_location_inputs;
-#[path = "support/fspec_text_inputs.rs"]
-mod fspec_text_inputs;
+use crate::support::fspec_text_inputs;
 #[path = "support/fspec_tuple_inputs.rs"]
 mod fspec_tuple_inputs;
 #[path = "support/read_allocation_proof.rs"]

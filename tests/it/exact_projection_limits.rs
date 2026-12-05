@@ -20,8 +20,7 @@ use filament_exact::{
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
-#[path = "support/fspec_text_inputs.rs"]
-mod fspec_text_inputs;
+use crate::support::fspec_text_inputs;
 
 fn node(name: &str, tag: &str, form: &str, ty: &str, dependencies: &[&str], body: Value) -> Value {
     {
@@ -692,10 +691,10 @@ fn standalone_text_bounds_preserve_every_profile_and_exact_paid_limits() {
             .project_exact_type(&requested, &identities, &mut ample)
             .expect("standalone bounded native Text projects");
         assert_eq!(
-            expected.value_type,
-            ValueType::Text(filament_exact::TextType::new(1, 64, profile).unwrap())
+            expected.value_type(),
+            &ValueType::Text(filament_exact::TextType::new(1, 64, profile).unwrap())
         );
-        assert_eq!(expected.node, requested);
+        assert_eq!(expected.node(), &requested);
         let required = ample.consumed();
         assert_eq!(required.work, 2 + 1 + 2 + profile.as_str().len() as u64);
         assert!(required.storage >= 8);
@@ -780,8 +779,8 @@ fn standalone_text_bounds_keep_maximum_length_and_refuse_larger_without_narrowin
             package.project_exact_type(&requested, &SelectedExactIdentities::empty(), &mut budget);
         if upper == u64::MAX.to_string() {
             assert_eq!(
-                result.unwrap().value_type,
-                ValueType::Text(
+                result.unwrap().value_type(),
+                &ValueType::Text(
                     filament_exact::TextType::new(0, u64::MAX, filament_exact::TextProfile::Nfc)
                         .unwrap()
                 )
