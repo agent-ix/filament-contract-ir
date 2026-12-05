@@ -8047,15 +8047,15 @@ fn source_collection_rows_refuse_missing_and_changed_structural_facts() {
 }
 
 /// Trace: FR-352-AC-21.
-#[trace("FR-352-AC-21", "TC-468", "FR-359-AC-4")]
+#[trace("FR-352-AC-21", "FR-352-AC-48", "TC-468", "FR-359-AC-4")]
 #[test]
 fn source_collection_with_unprojectable_option_element_keeps_native_refusal() {
     let selected = document(vec![
-        json!({"identity": orders("OptInt"), "kind": "option", "inner": "ix://filament/native/Integer"}),
+        json!({"identity": orders("OptFloat32"), "kind": "option", "inner": "ix://filament/native/Float32"}),
         object(
             "Collect",
             &[],
-            &[field("xs", &orders("OptInt")).many((0, None, true, false))],
+            &[field("xs", &orders("OptFloat32")).many((0, None, true, false))],
         ),
     ]);
     let package = admit(
@@ -8066,7 +8066,7 @@ fn source_collection_with_unprojectable_option_element_keeps_native_refusal() {
             field: "xs",
             ty: Ty::Collection(
                 Kind::Sequence,
-                Box::new(Ty::Option(Box::new(Ty::Integer))),
+                Box::new(Ty::Option(Box::new(Ty::Float32))),
                 None,
             ),
         }],
@@ -8076,6 +8076,12 @@ fn source_collection_with_unprojectable_option_element_keeps_native_refusal() {
         .iter()
         .find(|node| node.semantic_form.as_ref() == "option")
         .expect("emitted option element")
+        .node_id
+        .clone();
+    let leaf = graph
+        .iter()
+        .find(|node| node.semantic_form.as_ref() == "float32")
+        .expect("unprojectable native Float32 leaf")
         .node_id
         .clone();
     let base = graph
@@ -8101,7 +8107,9 @@ fn source_collection_with_unprojectable_option_element_keeps_native_refusal() {
         element_node: option.clone(),
         value_type: ValueType::collection(CollectionType::new(
             CollectionKind::Sequence,
-            ValueType::option(ValueType::Integer),
+            ValueType::option(ValueType::Float(filament_exact::FloatType::exact(
+                filament_exact::IeeeWidth::Binary32,
+            ))),
             None,
         )),
     };
@@ -8115,12 +8123,12 @@ fn source_collection_with_unprojectable_option_element_keeps_native_refusal() {
     let mut ample = filament_contract_model::NativeJoinBudget::new(500, u64::MAX);
     let refusal = package
         .project_exact_type(&requested, &selected, &mut ample)
-        .expect_err("option element has no general Exact projection yet");
+        .expect_err("unsupported child retains its native refusal through Option");
     assert_eq!(
         refusal.code,
         ExactTypeProjectionErrorCode::UnsupportedExactType
     );
-    assert_eq!(refusal.at.as_deref(), Some(&option));
+    assert_eq!(refusal.at.as_deref(), Some(&leaf));
     let cloned = package.clone();
     let mut repeated_budget = filament_contract_model::NativeJoinBudget::new(500, u64::MAX);
     assert_eq!(
