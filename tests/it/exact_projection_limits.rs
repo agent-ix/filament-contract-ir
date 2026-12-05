@@ -1127,10 +1127,14 @@ fn native_options_and_collections_project_deep_alternating_shared_children_itera
 fn native_options_and_unwitnessed_maps_keep_cycles_and_bounded_depth_on_the_shared_budget() {
     use filament_exact::{CardinalityBound, MapType};
     std::thread::Builder::new().stack_size(256 * 1024).spawn(|| {
-        let map_node=|name: &str,child: &str| node(name,"composite_type","map",name,&["integer",child],json!({"term":"aggregate","members":[
-            {"term":"binding","name":"key","value":{"term":"reference","target":node_id("integer")}},
-            {"term":"binding","name":"value","value":{"term":"reference","target":node_id(child)}}
-        ]}));
+        let map_node=|name: &str,child: &str| {
+            let mut dependencies=["integer",child];
+            dependencies.sort_unstable();
+            node(name,"composite_type","map",name,&dependencies,json!({"term":"aggregate","members":[
+                {"term":"binding","name":"key","value":{"term":"reference","target":node_id("integer")}},
+                {"term":"binding","name":"value","value":{"term":"reference","target":node_id(child)}}
+            ]}))
+        };
         let integer=|| node("integer","scalar_type","integer","integer",&[],json!({"term":"aggregate","members":[]}));
         let mut map=map_node("cycle_map","cycle_option");
         map["recursion_group"]=json!("generic-map-option-cycle");
