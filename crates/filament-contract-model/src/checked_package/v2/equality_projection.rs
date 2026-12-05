@@ -26,8 +26,8 @@ use filament_semantic_value::declaration::{
     EqualityUnitDescriptor, EqualityUnitEdgeDescriptor, EqualityUnitForm,
 };
 use filament_semantic_value::reader_admission::{
-    EqualityMaterializationCode, EqualityMaterializationError, EqualityMaterializationLocus,
-    ReaderSeal, mint_admitted_equality_decision,
+    mint_admitted_equality_decision, EqualityMaterializationCode, EqualityMaterializationError,
+    EqualityMaterializationLocus, ReaderSeal,
 };
 use ix_trace_rs::implements;
 use std::collections::BTreeSet;
@@ -1231,6 +1231,7 @@ fn operand(
     }
 }
 
+#[implements("FR-353-AC-4")]
 fn exact_meter(work_limit: u64) -> Meter {
     Meter::new(ScalarLimits {
         integer_bits: u64::MAX,
@@ -1243,6 +1244,7 @@ fn exact_meter(work_limit: u64) -> Meter {
         value_occurrences: u64::MAX,
         work_units: work_limit,
         result_units: u64::MAX,
+        projection_bytes: 0,
     })
 }
 
@@ -2306,6 +2308,7 @@ impl CheckedPackageV2 {
         )
     }
 
+    #[implements("FR-353-AC-4")]
     pub(super) fn admitted_equality_metered(
         &self,
         application: &CheckedNodeId,
