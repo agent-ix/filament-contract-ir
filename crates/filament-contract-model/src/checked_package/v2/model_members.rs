@@ -5917,7 +5917,7 @@ pub(super) fn read_semantic_ir(
     let mut relationships: SortedMap<Box<str>, RelationshipDecl> =
         SortedMap::with_capacity(budget, counts.relationships, F)?;
     let mut value_declarations = SortedMap::new();
-    if !scope.events.is_empty() {
+    if !scope.events.as_slice().is_empty() {
         value_declarations = SortedMap::with_capacity(
             budget,
             counts.records + counts.tuple_types + counts.variant_types + counts.collection_types,
@@ -6487,7 +6487,7 @@ impl References<'_> {
         name: &'a str,
         budget: &mut Budget<'_, '_>,
     ) -> Result<bool, ValidationFailure> {
-        if self.scope.events.is_empty()
+        if self.scope.events.as_slice().is_empty()
             || matches!(
                 SelectedTypeRef::admit(name),
                 Some(Admitted::Native | Admitted::Unit(_))
