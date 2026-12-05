@@ -726,6 +726,11 @@ fn a_step_identity_equality_over_an_option_operand_refuses() {
         CheckedPackageRefusalCode::IllTyped,
         "{refusal:?}"
     );
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::OperatorIneligible),
+        "{refusal:?}"
+    );
 }
 
 #[trace("FR-322-AC-481", "TC-2068")]
@@ -768,6 +773,206 @@ fn an_equality_of_another_family_over_identity_operands_refuses() {
             "{identity}: {refusal:?}"
         );
     }
+}
+
+/// FR-322-AC-481: `step_identity.eq` over two `message` identity operands is
+/// admitted, an integer ordering over them refuses, and so does a `field`
+/// application (`record.project`).
+#[trace("FR-322-AC-481", "TC-2068")]
+#[test]
+fn a_message_identity_equality_is_admitted_and_ordering_and_field_applications_refuse() {
+    let message_package = |identity: &str| {
+        let (mut package, receive) = receive_package();
+        let added = add_read(&mut package, "message", "message", receive);
+        let kind = identity_type_id(&package, &added);
+        let position =
+            add_identity_application(&mut package, added.carrier, identity, [&kind, &kind], None);
+        (package, position)
+    };
+    for identity in [
+        "filament.op.step_identity.eq",
+        "filament.op.step_identity.ne",
+    ] {
+        admit(&message_package(identity).0);
+    }
+    for identity in ["filament.op.integer.lt", "filament.op.integer.ge"] {
+        let refusal = refusal_of(&message_package(identity).0);
+        assert_eq!(
+            refusal.code,
+            CheckedPackageRefusalCode::IllTyped,
+            "{identity}: {refusal:?}"
+        );
+        assert_eq!(
+            refusal.cause,
+            Some(CheckedPackageRefusalCause::OperatorIneligible),
+            "{identity}: {refusal:?}"
+        );
+    }
+    // The fixture's own `record.project` (operator `query`, a `field` member),
+    // re-aimed at the message identity operand.
+    let (mut package, position) = message_package("filament.op.step_identity.eq");
+    let projection = nodes(&package)
+        .iter()
+        .find(|node| node["body"]["operation"]["identity"] == "filament.op.record.project")
+        .expect("a record projection in the fixture")
+        .clone();
+    let node = &mut package["semantic_graph"]["nodes"][position];
+    let operand = node["body"]["arguments"][0].clone();
+    node["semantic_form"] = projection["semantic_form"].clone();
+    node["body"]["operator"] = projection["body"]["operator"].clone();
+    node["body"]["operation"] = projection["body"]["operation"].clone();
+    node["body"]["arguments"] = json!([operand]);
+    node["dependencies"] = json!([
+        operand["target"].clone(),
+        projection["body"]["operation"]["member"]["declaration"].clone()
+    ]);
+    settle(&mut package);
+    rebuild_complete_source_map(&mut package);
+    let refusal = refusal_of(&package);
+    assert_eq!(
+        refusal.code,
+        CheckedPackageRefusalCode::IllTyped,
+        "{refusal:?}"
+    );
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::OperatorIneligible),
+        "{refusal:?}"
+    );
+}
+
+/// The decision row of a bare identity equality under the Plan schedule: the
+/// operand witness names the identity type node, which the reader admits; a
+/// witness naming any other node refuses `MismatchedEqualityWitness`.
+#[trace("FR-322-AC-481", "TC-2068")]
+#[test]
+fn a_bare_identity_equality_decision_reads_at_its_identity_type_node() {
+    use filament_contract_model::{
+        AdmittedEqualityReadErrorCode, CheckedOccurrence, CheckedOccurrenceRole,
+        EqualityFactWitness, EqualityOperandTypeRole, NativeJoinBudget,
+        SelectedEqualityApplicationRow, SelectedEqualityFactRow,
+    };
+    use filament_exact::{Location, NodeKey, Origin, PathSegment, Role, ValueType};
+
+    let mut package = step_identity_equality_control("filament.op.step_identity.eq");
+    let kind = {
+        let position = nodes(&package)
+            .iter()
+            .position(|node| node["semantic_form"] == "step_identity_type")
+            .expect("identity type node");
+        nodes(&package)[position]["node_id"].clone()
+    };
+    let equality = nodes(&package)
+        .iter()
+        .find(|node| node["body"]["operation"]["identity"] == "filament.op.step_identity.eq")
+        .expect("equality")["node_id"]
+        .clone();
+    let decision = json!({
+        "application": equality,
+        "occurrence": {"role": "expression", "ordinal": 0},
+        "term_path": [], "operator": "equal", "schedule": "plan",
+        "left": {"operand": 0, "source_type": kind, "conversion_target": null},
+        "right": {"operand": 1, "source_type": kind, "conversion_target": null},
+        "units": [], "enum_members": [],
+    });
+    package["checked_term_data"]["equality_decisions"] = json!([decision]);
+    settle(&mut package);
+    rebuild_complete_source_map(&mut package);
+    let admitted = *admit(&package);
+    let application: filament_contract_model::CheckedNodeId =
+        serde_json::from_value(equality.clone()).expect("application id");
+    let occurrence = CheckedOccurrence {
+        role: CheckedOccurrenceRole::Expression,
+        ordinal: 0,
+    };
+    let source_map_entry: filament_contract_model::CheckedSourceMapEntry = package["source_map"]
+        .as_array()
+        .expect("source map")
+        .iter()
+        .find(|entry| entry["node_id"] == equality)
+        .cloned()
+        .map(serde_json::from_value)
+        .expect("equality source row")
+        .expect("source row decodes");
+    let original = NodeKey::new(
+        "identity-equality-reader",
+        vec![PathSegment::Text("identity-equality".into())],
+        0,
+    )
+    .expect("original key");
+    let row = SelectedEqualityApplicationRow::new(
+        application.clone(),
+        occurrence.clone(),
+        source_map_entry,
+        original.clone(),
+        Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+    );
+    let facts = |node: &Value| {
+        let node: filament_contract_model::CheckedNodeId =
+            serde_json::from_value(node.clone()).expect("node id");
+        let operand = |position| SelectedEqualityFactRow {
+            application: original.clone(),
+            checked_application: application.clone(),
+            occurrence: occurrence.clone(),
+            source_map_entry: row.source_map_entry.clone(),
+            structural_key: original.clone(),
+            structural_node: node.clone(),
+            owner: None,
+            value_type: Some(ValueType::Composite(original.clone())),
+            fact: EqualityFactWitness::OperandType {
+                position,
+                role: EqualityOperandTypeRole::Source,
+            },
+        };
+        let plan = |position| SelectedEqualityFactRow {
+            fact: EqualityFactWitness::TextPlanType {
+                position,
+                role: EqualityOperandTypeRole::Source,
+            },
+            ..operand(position)
+        };
+        [operand(0), operand(1), plan(0), plan(1)]
+    };
+    let read = |facts: &[SelectedEqualityFactRow]| {
+        admitted.admitted_equality(
+            &application,
+            &occurrence,
+            std::slice::from_ref(&row),
+            facts,
+            &[],
+            &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+        )
+    };
+    let admitted_decision = read(&facts(&kind)).expect("a bare identity witness is admitted");
+    assert_eq!(
+        admitted_decision.left().source(),
+        &ValueType::Composite(original.clone())
+    );
+    // A witness whose value type is another composite than the identity
+    // type node's own key is a mismatch.
+    let other = NodeKey::new(
+        "identity-equality-reader",
+        vec![PathSegment::Text("another-type".into())],
+        0,
+    )
+    .expect("other key");
+    let mut wrong = facts(&kind);
+    for row in &mut wrong {
+        row.value_type = Some(ValueType::Composite(other.clone()));
+    }
+    let refusal = read(&wrong).expect_err("a mismatched witness refuses");
+    assert_eq!(
+        refusal.code,
+        AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
+        "{refusal:?}"
+    );
+    // No witness rows at all: unavailable, not admitted.
+    let refusal = read(&[]).expect_err("an absent witness refuses");
+    assert_eq!(
+        refusal.code,
+        AdmittedEqualityReadErrorCode::UnavailableEqualityWitness,
+        "{refusal:?}"
+    );
 }
 
 /// A package holding a `identity` application over two same-type delivery
