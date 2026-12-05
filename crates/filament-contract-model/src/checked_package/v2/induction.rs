@@ -288,6 +288,7 @@ pub(super) fn validate(
             return Err(failure(meter, owner, position));
         }
         let mut domain = None;
+        let mut referenced = [0; 4];
         for (role, (target, identity)) in body
             .targets
             .into_iter()
@@ -298,6 +299,7 @@ pub(super) fn validate(
             let Some(function) = index.get_charged(target, meter)? else {
                 return Err(failure(meter, owner, position));
             };
+            referenced[role] = function;
             let Some(target_key) = keys.get(function) else {
                 return Err(failure(meter, owner, position));
             };
@@ -345,6 +347,34 @@ pub(super) fn validate(
                 domain = parameters[0];
             }
             if parameters[0] != domain || (role == 2 && parameters[1] != domain) {
+                return Err(failure(meter, owner, position));
+            }
+        }
+        // Four fixed slots keep sorting and deduplication inside the original
+        // meter without allocating an input-sized dependency table.
+        for right in 1..referenced.len() {
+            let mut cursor = right;
+            while cursor > 0
+                && meter
+                    .compare_ids(&keys[referenced[cursor - 1]], &keys[referenced[cursor]])?
+                    .is_gt()
+            {
+                referenced.swap(cursor - 1, cursor);
+                cursor -= 1;
+            }
+        }
+        let mut distinct = 0;
+        for cursor in 0..referenced.len() {
+            if distinct == 0 || referenced[cursor] != referenced[distinct - 1] {
+                referenced[distinct] = referenced[cursor];
+                distinct += 1;
+            }
+        }
+        if owner.dependencies.len() != distinct {
+            return Err(failure(meter, owner, position));
+        }
+        for (dependency, expected) in owner.dependencies.iter().zip(&referenced[..distinct]) {
+            if index.get_charged(dependency, meter)? != Some(*expected) {
                 return Err(failure(meter, owner, position));
             }
         }
@@ -475,7 +505,11 @@ mod tests {
                     node_tag: kind.tag().as_wire().into(),
                     semantic_form: kind.form_wire().into(),
                     semantic_type: (*keys[type_positions[position]]).clone(),
-                    dependencies: vec![],
+                    dependencies: if position == 10 {
+                        [7, 5, 6, 8].map(|index| ids[index].clone()).to_vec()
+                    } else {
+                        vec![]
+                    },
                     occurrences: vec![CheckedOccurrence {
                         role: CheckedOccurrenceRole::Declaration,
                         ordinal: 0,

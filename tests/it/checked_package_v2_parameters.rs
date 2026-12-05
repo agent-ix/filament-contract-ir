@@ -916,7 +916,9 @@ fn induction_package() -> (Value, Value) {
     );
     node["node_id"] = id.clone();
     node["semantic_type"] = id.clone();
-    node["dependencies"] = json!(targets);
+    let mut dependencies = targets.to_vec();
+    dependencies.sort_by_key(|target| target["path"].to_string());
+    node["dependencies"] = json!(dependencies);
     node["declaration"] = json!({"qualified_name":["I"]});
     node["owner"] = source_owner(&fixture_source());
     extra.push(node);
@@ -975,4 +977,33 @@ fn a_public_induction_package_refuses_swapped_member_roles() {
         refusal.loci[0].path.as_ref().unwrap().as_str(),
         format!("/semantic_graph/nodes/{position}/body")
     );
+}
+
+#[test]
+#[trace("FR-038-AC-683", "FR-322-AC-667")]
+fn a_public_induction_requires_the_exact_sorted_dependency_set() {
+    for defect in 0..3 {
+        let (mut package, _) = induction_package();
+        let nodes = package["semantic_graph"]["nodes"].as_array_mut().unwrap();
+        let position = nodes.len() - 1;
+        match defect {
+            0 => nodes[position]["dependencies"] = json!([]),
+            1 => nodes[position]["dependencies"][0] = node_id(&BOOLEAN),
+            _ => nodes[position]["dependencies"]
+                .as_array_mut()
+                .unwrap()
+                .swap(0, 1),
+        }
+        rebuild_source_map(&mut package);
+        let refusal = refused(&package);
+        assert_eq!(
+            refusal.code,
+            CheckedPackageRefusalCode::InvalidSemanticGraph,
+            "defect {defect}"
+        );
+        assert_eq!(
+            refusal.loci[0].path.as_ref().unwrap().as_str(),
+            format!("/semantic_graph/nodes/{position}/body")
+        );
+    }
 }
