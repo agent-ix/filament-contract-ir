@@ -3861,6 +3861,7 @@ fn compare_source_numeric(
     })
 }
 
+#[implements("FR-352-AC-48", "FR-352-AC-7", "FR-352-AC-20", "FR-352-AC-21")]
 fn project_source_collection(
     package: &CheckedPackageV2,
     identities: &SelectedExactIdentities,
@@ -3902,8 +3903,32 @@ fn project_source_collection(
                 ));
             }
         };
-        let element = &row.element_node;
-        let next_kind = package.node_kind(element);
+        let mut element = &row.element_node;
+        let mut expected = Some(element_value);
+        let mut next_kind = package.node_kind(element);
+        while next_kind == Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Option)) {
+            charge_work(requested, element, "source_collection_option", work, limit)?;
+            element = package
+                .term(element)
+                .and_then(typed_aggregate)
+                .and_then(|members| {
+                    let [inner] = members else { return None };
+                    typed_reference(inner)
+                })
+                .ok_or_else(|| {
+                    source_collection_error(
+                        requested,
+                        element,
+                        ExactTypeProjectionErrorCode::UnsupportedExactType,
+                        work,
+                    )
+                })?;
+            expected = expected.and_then(|value| match value {
+                ValueType::Option(inner) => Some(inner.as_ref()),
+                _ => None,
+            });
+            next_kind = package.node_kind(element);
+        }
         if matches!(
             next_kind,
             Some(CheckedNodeKind::CompositeType(
@@ -3926,13 +3951,16 @@ fn project_source_collection(
             })?;
             charge_exact_value(requested, element, element_value, work, limit)?;
             charge_exact_value(requested, element, &next.value_type, work, limit)?;
-            if !compare_source_collection_value(
-                element_value,
-                &next.value_type,
-                requested,
-                element,
-                work,
-            )? {
+            if match expected {
+                Some(expected) => !compare_source_collection_value(
+                    expected,
+                    &next.value_type,
+                    requested,
+                    element,
+                    work,
+                )?,
+                None => true,
+            } {
                 return Err(source_collection_error(
                     requested,
                     element,
@@ -3946,7 +3974,12 @@ fn project_source_collection(
                 project_collection_element(package, identities, requested, element, work, limit)?;
             charge_exact_value(requested, element, element_value, work, limit)?;
             charge_exact_value(requested, element, &actual, work, limit)?;
-            if !compare_source_collection_value(element_value, &actual, requested, element, work)? {
+            if match expected {
+                Some(expected) => {
+                    !compare_source_collection_value(expected, &actual, requested, element, work)?
+                }
+                None => true,
+            } {
                 return Err(source_collection_error(
                     requested,
                     element,

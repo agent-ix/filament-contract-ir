@@ -1024,3 +1024,100 @@ fn native_options_keep_unsupported_child_refusal_and_prepaid_wrapper_locus() {
     ));
     assert_eq!(short.last_success_delta(), None);
 }
+
+#[trace("FR-352-AC-48", "FR-352-AC-7", "FR-352-AC-21")]
+#[test]
+fn native_options_and_collections_refuse_mixed_cycle_without_recursive_expansion() {
+    use filament_contract_model::SelectedSourceCollectionRow;
+    use filament_exact::{CollectionKind, CollectionType};
+    std::thread::Builder::new().stack_size(256 * 1024).spawn(|| {
+        let mut collection = node("cycle_collection", "composite_type", "sequence", "cycle_collection", &["cycle_option"],
+            json!({"term":"aggregate","members":[{"term":"reference","target":node_id("cycle_option")}]}));
+        collection["recursion_group"] = json!("mixed-native-cycle");
+        let mut option = option_node("cycle_option", "cycle_collection");
+        option["recursion_group"] = json!("mixed-native-cycle");
+        let package = admitted(&package(vec![collection, option]));
+        let id = |name| serde_json::from_value::<CheckedNodeId>(node_id(name)).unwrap();
+        let collection = id("cycle_collection");
+        let option = id("cycle_option");
+        let row = SelectedSourceCollectionRow {
+            structural_node: collection.clone(), base_node: collection.clone(), key_node: None,
+            element_node: option.clone(),
+            value_type: ValueType::collection(CollectionType::new(CollectionKind::Sequence, ValueType::option(ValueType::Boolean), None)),
+        };
+        let identities = SelectedExactIdentities::empty().with_source_collection_rows(&package, [row], &mut NativeJoinBudget::new(100_000,100_000)).unwrap();
+        for requested in [&collection, &option] {
+            let mut ample = NativeJoinBudget::new(1_000_000_000,1_000_000_000);
+            let expected = package.project_exact_type(requested,&identities,&mut ample).unwrap_err();
+            assert_eq!(expected.code,ExactTypeProjectionErrorCode::MismatchedIdentityWitness);
+            assert_eq!(expected.requested.as_deref(),Some(requested));
+            assert_eq!(expected.at.as_deref(),Some(&collection));
+            assert_eq!(expected.form.as_deref(),Some("selected_source_collection"));
+            assert_eq!(expected.denied,None);
+            let required = ample.consumed();
+            let mut exact=NativeJoinBudget::new(required.work,required.storage);
+            assert_eq!(package.clone().project_exact_type(requested,&identities,&mut exact),Err(expected));
+            assert_eq!(exact.consumed(),required);
+            for kind in [NativeJoinChargeKind::Work,NativeJoinChargeKind::Storage] {
+                let (work,storage)=match kind {NativeJoinChargeKind::Work=>(required.work-1,required.storage),NativeJoinChargeKind::Storage=>(required.work,required.storage-1)};
+                let mut short=NativeJoinBudget::new(work,storage);
+                let error=package.project_exact_type(requested,&identities,&mut short).unwrap_err();
+                assert_eq!(error.denied,short.first_unpaid());
+                assert_eq!(error.denied.unwrap().kind,kind);
+                assert!(short.first_unpaid_locus().is_some());
+                assert_eq!(short.last_success_delta(),None);
+            }
+        }
+    }).unwrap().join().expect("mixed native cycle returns a typed refusal on a small stack");
+}
+
+#[trace("FR-352-AC-48", "FR-352-AC-7", "FR-352-AC-20")]
+#[test]
+fn native_options_and_collections_project_deep_alternating_shared_children_iteratively() {
+    use filament_contract_model::SelectedSourceCollectionRow;
+    use filament_exact::{CollectionKind, CollectionType};
+    std::thread::Builder::new().stack_size(256 * 1024).spawn(|| {
+        let id=|name: &str| serde_json::from_value::<CheckedNodeId>(node_id(name)).unwrap();
+        let mut nodes=vec![node("boolean","scalar_type","boolean","boolean",&[],json!({"term":"aggregate","members":[]}))];
+        let mut child="boolean".to_owned();
+        let mut child_type=ValueType::Boolean;
+        let mut rows=Vec::new();
+        for depth in 0..512 {
+            let option=format!("alternating_option_{depth}");
+            let collection=format!("alternating_collection_{depth}");
+            nodes.push(option_node(&option,&child));
+            nodes.push(node(&collection,"composite_type","sequence",&collection,&[&option],json!({"term":"aggregate","members":[{"term":"reference","target":node_id(&option)}]})));
+            child_type=ValueType::collection(CollectionType::new(CollectionKind::Sequence,ValueType::option(child_type),None));
+            rows.push(SelectedSourceCollectionRow {structural_node:id(&collection),base_node:id(&collection),key_node:None,element_node:id(&option),value_type:child_type.clone()});
+            child=collection;
+        }
+        nodes.push(option_node("shared_option",&child));
+        let mut roots=Vec::new();
+        for (name,form,kind) in [("shared_sequence","sequence",CollectionKind::Sequence),("shared_set","set",CollectionKind::Set)] {
+            nodes.push(node(name,"composite_type",form,name,&["shared_option"],json!({"term":"aggregate","members":[{"term":"reference","target":node_id("shared_option")}]})));
+            let value=ValueType::collection(CollectionType::new(kind,ValueType::option(child_type.clone()),None));
+            rows.push(SelectedSourceCollectionRow {structural_node:id(name),base_node:id(name),key_node:None,element_node:id("shared_option"),value_type:value.clone()});
+            roots.push((id(name),value));
+        }
+        let package=admitted(&package(nodes));
+        let identities=SelectedExactIdentities::empty().with_source_collection_rows(&package,rows,&mut NativeJoinBudget::new(100_000_000,100_000_000)).unwrap();
+        for (requested,value) in roots {
+            let mut ample=NativeJoinBudget::new(100_000_000,100_000_000);
+            let expected=package.project_exact_type(&requested,&identities,&mut ample).unwrap();
+            assert_eq!(expected.value_type(),&value);
+            assert_eq!(expected.node(),&requested);
+            assert_eq!(expected.type_node(),&requested);
+            let required=ample.consumed();
+            let mut exact=NativeJoinBudget::new(required.work,required.storage);
+            assert_eq!(package.clone().project_exact_type(&requested,&identities,&mut exact),Ok(expected.clone()));
+            assert_eq!(exact.last_success_delta(),Some(required));
+            for kind in [NativeJoinChargeKind::Work,NativeJoinChargeKind::Storage] {
+                let (work,storage)=match kind {NativeJoinChargeKind::Work=>(required.work-1,required.storage),NativeJoinChargeKind::Storage=>(required.work,required.storage-1)};
+                let mut short=NativeJoinBudget::new(work,storage);
+                let error=package.project_exact_type(&requested,&identities,&mut short).unwrap_err();
+                assert_eq!(error.denied.unwrap().kind,kind);
+                assert_eq!(short.last_success_delta(),None);
+            }
+        }
+    }).unwrap().join().expect("deep alternating native types and shared child rows use a fixed host stack");
+}
