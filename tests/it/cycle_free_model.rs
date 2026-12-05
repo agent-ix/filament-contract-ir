@@ -1098,6 +1098,78 @@ fn production_boundary_has_no_owner_mirrors_parsers_or_admission_escape_surface(
             "production scope escaped under {gate}"
         );
     }
+    struct ScopeFixture(PathBuf);
+    impl Drop for ScopeFixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).expect("remove own source-scope fixture");
+        }
+    }
+    let scratch = ScopeFixture(
+        std::env::temp_dir().join(format!("ir-production-scope-{}", std::process::id())),
+    );
+    fs::create_dir(&scratch.0).expect("fresh source-scope fixture");
+    let src = scratch.0.join("src");
+    fs::create_dir(&src).expect("fixture production root");
+    fs::create_dir(scratch.0.join("tests")).expect("fixture alternate root");
+    fs::write(src.join("hidden.rs"), "pub struct Benign;").unwrap();
+    fs::write(
+        scratch.0.join("tests/hidden.rs"),
+        "pub fn admit_with(callback: impl FnMut() -> bool) {}",
+    )
+    .unwrap();
+    for attrs in [
+        "#[cfg_attr(not(test), path = \"../tests/hidden.rs\")]",
+        "#[cfg_attr(not(test), cfg_attr(not(feature = \"test-support\"), path = \"../tests/hidden.rs\"))]",
+    ] {
+        fs::write(src.join("lib.rs"), format!("{attrs} mod hidden;")).unwrap();
+        let sources = production_scope::sources(&src);
+        assert!(sources.iter().any(|source| source.path == scratch.0.join("tests/hidden.rs").canonicalize().unwrap()));
+        let mut check = Boundary::default();
+        for source in sources { check.visit_file(&source.syntax); }
+        assert!(!check.violations.is_empty(), "active redirect hid its production callback");
+    }
+    fs::write(
+        src.join("lib.rs"),
+        "#[cfg_attr(test, path = \"../tests/hidden.rs\")] mod hidden;",
+    )
+    .unwrap();
+    let sources = production_scope::sources(&src);
+    let mut check = Boundary::default();
+    for source in sources {
+        check.visit_file(&source.syntax);
+    }
+    assert!(
+        check.violations.is_empty(),
+        "inactive test redirect cannot select fixture code"
+    );
+    fs::write(
+        src.join("lib.rs"),
+        "#[cfg_attr(unix, path = \"../tests/hidden.rs\")] mod hidden;",
+    )
+    .unwrap();
+    assert!(
+        std::panic::catch_unwind(|| production_scope::sources(&src)).is_err(),
+        "uncertain production redirect must fail closed"
+    );
+    fs::write(src.join("lib.rs"), "pub struct Root;").unwrap();
+    fs::create_dir_all(src.join("bin/tool")).unwrap();
+    fs::write(
+        src.join("bin/tool/main.rs"),
+        "pub fn admit_with(callback: impl FnMut() -> bool) {}",
+    )
+    .unwrap();
+    let sources = production_scope::sources(&src);
+    assert!(sources
+        .iter()
+        .any(|source| source.path.ends_with("bin/tool/main.rs")));
+    let mut check = Boundary::default();
+    for source in sources {
+        check.visit_file(&source.syntax);
+    }
+    assert!(
+        !check.violations.is_empty(),
+        "nested binary root escaped production audit"
+    );
     let root = syn::parse_file(include_str!("../../src/lib.rs")).unwrap();
     for item in root.items {
         match item {

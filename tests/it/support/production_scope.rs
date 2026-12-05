@@ -202,6 +202,52 @@ pub struct Source {
     pub syntax: syn::File,
 }
 
+pub fn redirected_module(attrs: &[Attribute], containing_dir: &Path) -> Option<PathBuf> {
+    let mut paths = Vec::new();
+    for attr in attrs {
+        module_paths(&attr.meta, Presence::Present, &mut paths);
+    }
+    assert!(paths.len() <= 1, "multiple active module paths");
+    paths.pop().map(|path| containing_dir.join(path))
+}
+
+fn module_paths(meta: &Meta, certainty: Presence, paths: &mut Vec<String>) {
+    if certainty == Presence::Absent {
+        return;
+    }
+    match meta {
+        Meta::NameValue(value) if value.path.is_ident("path") => {
+            assert!(
+                certainty == Presence::Present,
+                "potentially active conditional module path must be resolved before auditing"
+            );
+            let syn::Expr::Lit(value) = &value.value else {
+                panic!("module path is literal")
+            };
+            let syn::Lit::Str(value) = &value.lit else {
+                panic!("module path is a string")
+            };
+            paths.push(value.value());
+        }
+        Meta::List(list) if list.path.is_ident("cfg_attr") => {
+            let terms = Punctuated::<Meta, Token![,]>::parse_terminated
+                .parse2(list.tokens.clone())
+                .expect("conditional attributes must parse");
+            let mut terms = terms.into_iter();
+            let predicate = terms.next().expect("cfg_attr predicate");
+            let active = match (certainty, presence(&predicate)) {
+                (Presence::Absent, _) | (_, Presence::Absent) => Presence::Absent,
+                (Presence::Present, Presence::Present) => Presence::Present,
+                _ => Presence::Conditional,
+            };
+            for attr in terms {
+                module_paths(&attr, active, paths);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[implements("FR-019-AC-13", "FR-028-AC-5")]
 pub fn sources(root: &Path) -> Vec<Source> {
     let mut pending = vec![(root.join("lib.rs"), root.to_path_buf())];
@@ -214,6 +260,8 @@ pub fn sources(root: &Path) -> Vec<Source> {
                     path.clone(),
                     path.parent().expect("binary parent").to_path_buf(),
                 ));
+            } else if path.is_dir() && path.join("main.rs").is_file() {
+                pending.push((path.join("main.rs"), path));
             }
         }
     }
@@ -254,21 +302,7 @@ fn modules(
             modules(items, &nested, &nested, pending);
             continue;
         }
-        let redirected = module.attrs.iter().find_map(|attr| {
-            if !attr.path().is_ident("path") {
-                return None;
-            }
-            let Meta::NameValue(value) = &attr.meta else {
-                panic!("module path is a string")
-            };
-            let syn::Expr::Lit(value) = &value.value else {
-                panic!("module path is literal")
-            };
-            let syn::Lit::Str(value) = &value.lit else {
-                panic!("module path is a string")
-            };
-            Some(containing_dir.join(value.value()))
-        });
+        let redirected = redirected_module(&module.attrs, containing_dir);
         let path = redirected.unwrap_or_else(|| {
             let file = module_dir.join(format!("{name}.rs"));
             if file.is_file() {

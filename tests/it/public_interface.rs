@@ -171,7 +171,8 @@ fn public_declarations(file: &syn::File) -> Vec<PublicDeclaration> {
             Item::Mod(item) => {
                 if matches!(item.vis, Visibility::Public(_)) {
                     assert!(
-                        !item.attrs.iter().any(|attr| attr.path().is_ident("path")),
+                        production_scope::redirected_module(&item.attrs, std::path::Path::new(""))
+                            .is_none(),
                         "public module {} redirected by #[path]",
                         item.ident
                     );
@@ -1056,6 +1057,23 @@ fn tc_058_model_root_exports_exactly_the_documented_public_items() {
     assert!(MODEL_ROOT
         .lines()
         .any(|line| line == "pub mod selected_population;"));
+    for predicate in ["not(test)", "unix"] {
+        let redirected = parse_model_source(
+            &format!("#[cfg_attr({predicate}, path = \"hidden.rs\")] pub mod source_obligation;"),
+            "conditional public-module path",
+        );
+        assert!(
+            std::panic::catch_unwind(|| public_declarations(&redirected)).is_err(),
+            "conditional redirect escaped exact public inventory"
+        );
+    }
+    let inactive = parse_model_source(
+        "#[cfg_attr(test, path = \"hidden.rs\")] pub mod source_obligation;",
+        "inactive test path",
+    );
+    assert!(
+        matches!(public_declarations(&inactive).as_slice(), [PublicDeclaration::Module(name)] if name == "source_obligation")
+    );
 }
 
 #[trace("TC-058", "FR-019-AC-5")]
