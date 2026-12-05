@@ -938,6 +938,7 @@ fn quantity_position_ends(
 /// Unit and compound-unit quantities are not decided here: see
 /// [`quantity_position_ends`].
 /// Exhaustive over every form.
+#[implements("FR-038-AC-683")]
 fn requires_bound(kind: CheckedNodeKind) -> bool {
     use CheckedNodeKind as K;
     match kind {

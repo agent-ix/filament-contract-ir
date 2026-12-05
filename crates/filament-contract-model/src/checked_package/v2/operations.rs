@@ -3010,6 +3010,7 @@ fn is_clause_application(argument: &CheckedTerm, catalog: &OperationCatalog) -> 
 /// is reported as `enum` here; [`resolve_family`] refines it to
 /// `ordered_enum` from the node's admitted enum body.
 #[implements("FR-322-AC-481")]
+#[implements("FR-038-AC-683")]
 fn operand_family(kind: CheckedNodeKind) -> Option<&'static str> {
     use CheckedNodeKind as K;
     match kind {
@@ -3192,6 +3193,7 @@ fn operand_family(kind: CheckedNodeKind) -> Option<&'static str> {
 /// Whether an argument naming a node of this kind names a type itself
 /// rather than a value of its semantic type: every form of the five type
 /// families, and of the expressions only `reference`. Every form is listed.
+#[implements("FR-038-AC-683")]
 pub(super) fn is_type_shaped(kind: CheckedNodeKind) -> bool {
     use CheckedNodeKind as K;
     match kind {

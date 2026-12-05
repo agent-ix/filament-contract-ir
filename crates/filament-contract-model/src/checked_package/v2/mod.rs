@@ -3479,6 +3479,7 @@ fn validate_declaration(
 /// `declaration`. The rule is stated per family, except `value`/`enum_value`,
 /// but every form is listed so a new form is a compile error here until its
 /// rule is decided.
+#[implements("FR-038-AC-683")]
 fn declaration_forbidden(kind: CheckedNodeKind) -> bool {
     use CheckedNodeKind as K;
     match kind {
@@ -3945,6 +3946,7 @@ enum BodyGrammar {
 
 /// Every form is listed explicitly,
 /// so a new form is a compile error until its grammar is decided.
+#[implements("FR-038-AC-683")]
 fn body_grammar(kind: CheckedNodeKind) -> BodyGrammar {
     use CheckedNodeKind as K;
     match kind {
@@ -4158,6 +4160,7 @@ impl<'a> DeclarationName<'a> {
     }
 }
 #[ix_trace_rs::string_edge]
+#[implements("FR-038-AC-683")]
 fn declaration_name<'a>(
     node: &'a RawSemanticNodeV2,
     kind: Option<&CheckedNodeKind>,
@@ -4527,6 +4530,7 @@ fn structural_key<'a>(
 #[allow(unused_variables)]
 #[allow(clippy::too_many_arguments)] // the catalog and the node bodies are two inputs of one graph check
 #[implements("FR-038-AC-612", "FR-038-AC-663")]
+#[implements("FR-038-AC-683")]
 fn validate_graph<'w>(
     catalog: &operation_catalog::OperationCatalog,
     wire: &'w RawCheckedPackageWireV2,

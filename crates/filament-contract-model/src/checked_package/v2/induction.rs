@@ -24,18 +24,22 @@ pub struct CheckedInduction<'a> {
 
 impl<'a> CheckedInduction<'a> {
     /// The unary property predicate.
+    #[implements("FR-038-AC-683")]
     pub fn property(self) -> &'a CheckedNodeId {
         self.targets[0]
     }
     /// The unary base predicate.
+    #[implements("FR-038-AC-683")]
     pub fn base(self) -> &'a CheckedNodeId {
         self.targets[1]
     }
     /// The binary step predicate.
+    #[implements("FR-038-AC-683")]
     pub fn step(self) -> &'a CheckedNodeId {
         self.targets[2]
     }
     /// The unary integer-valued order function.
+    #[implements("FR-038-AC-683")]
     pub fn order(self) -> &'a CheckedNodeId {
         self.targets[3]
     }
@@ -115,6 +119,7 @@ impl CheckedPackageV2 {
     }
 }
 
+#[implements("FR-038-AC-683")]
 fn failure(
     meter: &mut WorkMeter<'_>,
     owner: &RawSemanticNodeV2,

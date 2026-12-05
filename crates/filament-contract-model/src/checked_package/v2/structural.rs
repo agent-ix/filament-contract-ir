@@ -244,6 +244,7 @@ impl StructuralForm {
 
     /// Every form is listed, so a new form is a compile error here until
     /// its body rule is decided.
+    #[implements("FR-038-AC-683")]
     fn of(kind: CheckedNodeKind) -> Option<Self> {
         use CheckedNodeKind as K;
         match kind {
@@ -1641,14 +1642,14 @@ pub(super) fn validate_selected_type_bounds(
                             return None;
                         }
                         Some((
-                            [
-                                bound(cmin, "coefficient_min")?,
-                                bound(cmax, "coefficient_max")?,
-                                bound(smin, "scale_min")?,
-                                bound(smax, "scale_max")?,
-                            ],
-                            5,
-                        ))
+                        [
+                            bound(cmin, "coefficient_min")?,
+                            bound(cmax, "coefficient_max")?,
+                            bound(smin, "scale_min")?,
+                            bound(smax, "scale_max")?,
+                        ],
+                        5,
+                    ))
                     }
                     (ValueBounds::Rational(..), [nmin, nmax, dmin, dmax]) => Some((
                         [
