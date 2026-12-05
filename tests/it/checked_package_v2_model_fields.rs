@@ -8047,15 +8047,15 @@ fn source_collection_rows_refuse_missing_and_changed_structural_facts() {
 }
 
 /// Trace: FR-352-AC-21.
-#[trace("FR-352-AC-21", "TC-468", "FR-359-AC-4")]
+#[trace("FR-352-AC-21", "FR-352-AC-48", "TC-468", "FR-359-AC-4")]
 #[test]
 fn source_collection_with_unprojectable_option_element_keeps_native_refusal() {
     let selected = document(vec![
-        json!({"identity": orders("OptInt"), "kind": "option", "inner": "ix://filament/native/Integer"}),
+        json!({"identity": orders("OptFloat32"), "kind": "option", "inner": "ix://filament/native/Float32"}),
         object(
             "Collect",
             &[],
-            &[field("xs", &orders("OptInt")).many((0, None, true, false))],
+            &[field("xs", &orders("OptFloat32")).many((0, None, true, false))],
         ),
     ]);
     let package = admit(
@@ -8066,7 +8066,7 @@ fn source_collection_with_unprojectable_option_element_keeps_native_refusal() {
             field: "xs",
             ty: Ty::Collection(
                 Kind::Sequence,
-                Box::new(Ty::Option(Box::new(Ty::Integer))),
+                Box::new(Ty::Option(Box::new(Ty::Float32))),
                 None,
             ),
         }],
@@ -8076,6 +8076,12 @@ fn source_collection_with_unprojectable_option_element_keeps_native_refusal() {
         .iter()
         .find(|node| node.semantic_form.as_ref() == "option")
         .expect("emitted option element")
+        .node_id
+        .clone();
+    let leaf = graph
+        .iter()
+        .find(|node| node.semantic_form.as_ref() == "float32")
+        .expect("unprojectable native Float32 leaf")
         .node_id
         .clone();
     let base = graph
@@ -8101,7 +8107,9 @@ fn source_collection_with_unprojectable_option_element_keeps_native_refusal() {
         element_node: option.clone(),
         value_type: ValueType::collection(CollectionType::new(
             CollectionKind::Sequence,
-            ValueType::option(ValueType::Integer),
+            ValueType::option(ValueType::Float(filament_exact::FloatType::exact(
+                filament_exact::IeeeWidth::Binary32,
+            ))),
             None,
         )),
     };
@@ -8115,12 +8123,12 @@ fn source_collection_with_unprojectable_option_element_keeps_native_refusal() {
     let mut ample = filament_contract_model::NativeJoinBudget::new(500, u64::MAX);
     let refusal = package
         .project_exact_type(&requested, &selected, &mut ample)
-        .expect_err("option element has no general Exact projection yet");
+        .expect_err("unsupported child retains its native refusal through Option");
     assert_eq!(
         refusal.code,
         ExactTypeProjectionErrorCode::UnsupportedExactType
     );
-    assert_eq!(refusal.at.as_deref(), Some(&option));
+    assert_eq!(refusal.at.as_deref(), Some(&leaf));
     let cloned = package.clone();
     let mut repeated_budget = filament_contract_model::NativeJoinBudget::new(500, u64::MAX);
     assert_eq!(
@@ -12134,3 +12142,120 @@ mod funded_fields;
 
 #[path = "checked_package_v2_type_invariants.rs"]
 mod type_invariants;
+
+#[trace("FR-352-AC-48", "FR-352-AC-3")]
+#[test]
+fn nested_option_reference_projection_keeps_each_target_and_missing_child_authority() {
+    use filament_contract_model::NativeJoinBudget;
+    let selected = document(vec![
+        object("Node", &[], &[]),
+        object("OtherNode", &[], &[]),
+    ]);
+    let (mut wire, evidence, _) =
+        package(&selected, &[("Node", OBJECT), ("OtherNode", OBJECT)], &[]);
+    let mut optional_positions = Vec::new();
+    for name in ["Node", "OtherNode"] {
+        let target = declaration_key(name, OBJECT);
+        let reference_key = format!("composite_type/reference/{target}");
+        wire["semantic_graph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(wire_node(
+                &reference_key,
+                "composite_type",
+                "reference",
+                &reference_key,
+                &[&target],
+                json!({"term":"aggregate","members":[reference(&target)]}),
+            ));
+        let mut inner = reference_key;
+        for _ in 0..2 {
+            let key = format!("composite_type/option/{inner}");
+            wire["semantic_graph"]["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .push(wire_node(
+                    &key,
+                    "composite_type",
+                    "option",
+                    &key,
+                    &[&inner],
+                    json!({"term":"aggregate","members":[reference(&inner)]}),
+                ));
+            inner = key;
+        }
+        optional_positions.push(wire["semantic_graph"]["nodes"].as_array().unwrap().len() - 1);
+    }
+    settle(&mut wire);
+    index_fixture_node_ids(&mut wire);
+    let admitted = match read_with(&wire, &evidence, CheckedPackageReadLimits::bounded()) {
+        CheckedPackageV2ReadResult::Admitted(package) => package,
+        other => panic!("nested reference fixture must admit: {other:?}"),
+    };
+    let rows = ["Node", "OtherNode"].map(|name| {
+        SelectedExactDeclarationRow::new(
+            serde_json::from_value(node_id(&declaration_key(name, OBJECT))).unwrap(),
+            IDENTITY,
+            SelectedExactDeclarationForm::ObjectType,
+            orders(name),
+            SelectedExactIdentity::Object(EffectiveId::new(
+                None,
+                OriginalDeclarationKey::new(IDENTITY, orders(name)),
+            )),
+        )
+    });
+    let identities = SelectedExactIdentities::from_stage_rows(
+        &admitted,
+        rows.clone(),
+        [],
+        &mut NativeJoinBudget::new(100_000, 100_000),
+    )
+    .unwrap();
+    for (index, position) in optional_positions.into_iter().enumerate() {
+        let requested: CheckedNodeId =
+            serde_json::from_value(wire["semantic_graph"]["nodes"][position]["node_id"].clone())
+                .unwrap();
+        let SelectedExactIdentity::Object(effective) = &rows[index].exact_identity else {
+            panic!("object identity")
+        };
+        let mut ample = NativeJoinBudget::new(100_000, 100_000);
+        let projected = admitted
+            .project_exact_type(&requested, &identities, &mut ample)
+            .unwrap();
+        assert_eq!(
+            projected.value_type(),
+            &ValueType::option(ValueType::option(ValueType::Reference(effective.clone())))
+        );
+        assert_eq!(projected.node(), &requested);
+        assert_eq!(projected.type_node(), &requested);
+        let required = ample.consumed();
+        let mut exact = NativeJoinBudget::new(required.work, required.storage);
+        assert_eq!(
+            admitted
+                .clone()
+                .project_exact_type(&requested, &identities, &mut exact),
+            Ok(projected)
+        );
+        let missing = SelectedExactIdentities::from_stage_rows(
+            &admitted,
+            [rows[1 - index].clone()],
+            [],
+            &mut NativeJoinBudget::new(100_000, 100_000),
+        )
+        .unwrap();
+        let error = admitted
+            .project_exact_type(
+                &requested,
+                &missing,
+                &mut NativeJoinBudget::new(100_000, 100_000),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            ExactTypeProjectionErrorCode::UnavailableIdentityWitness
+        );
+        assert_eq!(error.requested.as_deref(), Some(&requested));
+        assert_eq!(error.at.as_deref(), Some(&rows[index].structural_node));
+        assert_eq!(error.form.as_deref(), Some("model/object_type"));
+    }
+}
