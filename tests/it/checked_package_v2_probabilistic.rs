@@ -2742,11 +2742,19 @@ fn decimal_variant(type_ref: &str, policy: Option<Value>, extra: Vec<Value>) -> 
     if let Some(policy) = policy {
         parameter["decimal"] = policy;
     }
-    document["types"].as_array_mut().expect("types").extend(extra);
+    document["types"]
+        .as_array_mut()
+        .expect("types")
+        .extend(extra);
     document
 }
 
-fn decimal_alias(name: &str, target: &str, policy: Option<Value>, constraints: Vec<Value>) -> Value {
+fn decimal_alias(
+    name: &str,
+    target: &str,
+    policy: Option<Value>,
+    constraints: Vec<Value>,
+) -> Value {
     let mut alias = json!({
         "identity": format!("ix://test/families/{name}"), "kind": "alias", "target": target,
         "constraints": constraints,

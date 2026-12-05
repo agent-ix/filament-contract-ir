@@ -2632,7 +2632,8 @@ fn decimal_member(lower: i128, upper: i128, scale: i128) -> Option<MemberType> {
 /// `Rate`, `Half` and `Quarter`, and `Widget` with a field per spelling of a
 /// decimal subject.
 fn decimal_walk_document(extra_fields: Vec<Value>) -> Value {
-    let bound = |keyword: &str, value: &str| json!({"keyword": keyword, "operands": {"value": value}});
+    let bound =
+        |keyword: &str, value: &str| json!({"keyword": keyword, "operands": {"value": value}});
     let soc = json!({
         "identity": "ix://acme/orders/Soc", "displayName": "Soc",
         "kind": {"module": "acme/orders", "name": "digit"}, "roles": [], "extensions": [],
@@ -2683,7 +2684,12 @@ fn decimal_walk_document(extra_fields: Vec<Value>) -> Value {
         ),
         alias("Plain", soc_id, Value::Null, json!([])),
         alias("Bare", decimal, Value::Null, json!([])),
-        alias("Clash", soc_id, json!({"precision": 3, "scale": 1}), json!([])),
+        alias(
+            "Clash",
+            soc_id,
+            json!({"precision": 3, "scale": 1}),
+            json!([]),
+        ),
         alias(
             "Reversed",
             decimal,
@@ -2741,7 +2747,8 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
     let aliased = with_policy(field(WIDGET, "viaalias", "ix://acme/orders/Bare"), 6, 2);
     let unpoliced = field(WIDGET, "unpoliced", decimal);
     let mut document = decimal_walk_document(vec![fee, clashing, aliased, unpoliced]);
-    let slot = |type_ref: &str| json!({"typeRef": type_ref, "multiplicity": multiplicity(1, Some(1))});
+    let slot =
+        |type_ref: &str| json!({"typeRef": type_ref, "multiplicity": multiplicity(1, Some(1))});
     let named = |name: &str, mut slot: Value| {
         slot["name"] = json!(name);
         slot["identity"] = json!(format!("{WIDGET}/act/{name}"));
@@ -2786,15 +2793,23 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
     let act = operation("/act");
     let runtime = |slot: &TypedSlot| {
         let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let element = model.slot_type_runtime(slot, &mut budget).expect("no limit");
+        let element = model
+            .slot_type_runtime(slot, &mut budget)
+            .expect("no limit");
         assert_eq!(element, model.slot_type(slot));
         element
     };
-    assert_eq!(runtime(&act.parameters[0]), decimal_member(-99_999, 99_999, 1));
+    assert_eq!(
+        runtime(&act.parameters[0]),
+        decimal_member(-99_999, 99_999, 1)
+    );
     assert_eq!(runtime(&act.parameters[1]), None);
     assert_eq!(
         runtime(act.result.as_ref().expect("result")),
         decimal_member(-999, 999, 1)
     );
-    assert_eq!(runtime(operation("/noop").result.as_ref().expect("result")), None);
+    assert_eq!(
+        runtime(operation("/noop").result.as_ref().expect("result")),
+        None
+    );
 }

@@ -2017,6 +2017,7 @@ impl DomainModel {
     /// `name` resolved through the aliases, stopping at an alias that is a
     /// decimal subject of its own (FR-322-AC-478), which names its own
     /// member type; `None` when the chain loops.
+    #[implements("FR-322-AC-478")]
     fn resolve_type_alias<'a>(&'a self, name: &'a str) -> Option<&'a str> {
         let mut current = name;
         let mut followed = 0_usize;
@@ -2060,7 +2061,10 @@ impl DomainModel {
                 }
             }
             Some(SelectedTypeRef::Declared(name))
-                if matches!(self.value_types.get(name), Some(Some(ValueBounds::Decimal(_)))) =>
+                if matches!(
+                    self.value_types.get(name),
+                    Some(Some(ValueBounds::Decimal(_)))
+                ) =>
             {
                 (None, None)
             }
@@ -4478,7 +4482,9 @@ fn narrowed_decimal(bounds: DecimalBounds, value: View<'_>) -> Option<DecimalBou
         let operand = constraint.get("operands")?.get("value")?;
         let coefficient = match operand.node() {
             filament_canonical::Node::String(text) => scaled_coefficient(text, scale)?,
-            filament_canonical::Node::Number(_) => i128::from(operand.as_i64()?).checked_mul(unit)?,
+            filament_canonical::Node::Number(_) => {
+                i128::from(operand.as_i64()?).checked_mul(unit)?
+            }
             _ => return None,
         };
         match keyword {
@@ -4501,6 +4507,7 @@ type AliasRows<'d> = Vec<(&'d str, View<'d>)>;
 /// The alias rows `start`'s chain passes, outermost first, each charged by
 /// its size before it is read, and the name the chain ends at; `None` for a
 /// chain that loops.
+#[implements("FR-322-AC-478")]
 fn alias_chain<'m, 'd>(
     model: &'m DomainModel,
     rows: &AliasRows<'d>,

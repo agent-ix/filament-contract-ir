@@ -8,14 +8,13 @@
 
 use super::charged::{declaration_id_bytes, node_id_bytes};
 use super::{
-    Budget, CollectionKind, DURATION_RESOLVED_PREFIX, DecimalBounds, DeclarationForm, DomainModel,
-    FieldDecl,
+    declaration_id, Budget, CollectionKind, DecimalBounds, DeclarationForm, DomainModel, FieldDecl,
     MemberType, Multiplicity, NativeTypeRef, RationalBounds, SelectedTypeDefinition,
-    SelectedTypeRef, TextBounds, TypedSlot, ValueBounds, declaration_id,
+    SelectedTypeRef, TextBounds, TypedSlot, ValueBounds, DURATION_RESOLVED_PREFIX,
 };
 use crate::checked_package::shared::CheckedNodeId;
-use ix_trace_rs::implements;
 use crate::checked_package::v2::ValidationFailure;
+use ix_trace_rs::implements;
 
 /// What a type reference bottoms out at, borrowed from the model.
 enum Leaf<'a> {
