@@ -24,8 +24,8 @@ use crate::checked_package::shared::{
     CheckedNodeId, CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageRefusal,
     CheckedSelection, CheckedSourceMapEntry,
 };
-use ix_trace_rs::implements;
 use filament_canonical::{Encode, Error, FixedShape, LimitKind, Limits, Sink, Writer};
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -1049,6 +1049,7 @@ fn requires_bound(kind: CheckedNodeKind) -> bool {
             | RelationForm::Population
             | RelationForm::Membership
             | RelationForm::CausalRelation
+            | RelationForm::Induction
             | RelationForm::Refinement,
         ) => false,
         K::State(

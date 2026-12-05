@@ -16,6 +16,7 @@ pub use budgeted_read::{
 };
 mod callable;
 mod induction;
+pub use induction::CheckedInduction;
 mod checked_json;
 pub(super) mod document_de;
 pub(in crate::checked_package) use budgeted_read::denial as decode_denial;
@@ -3593,6 +3594,7 @@ fn declaration_forbidden(kind: CheckedNodeKind) -> bool {
             | RelationForm::Population
             | RelationForm::Membership
             | RelationForm::CausalRelation
+            | RelationForm::Induction
             | RelationForm::Refinement,
         ) => true,
         K::State(
@@ -4052,7 +4054,8 @@ fn body_grammar(kind: CheckedNodeKind) -> BodyGrammar {
             RelationForm::Relationship
             | RelationForm::Population
             | RelationForm::Membership
-            | RelationForm::CausalRelation,
+            | RelationForm::CausalRelation
+            | RelationForm::Induction,
         ) => BodyGrammar::Term,
         K::Relation(RelationForm::Refinement) => BodyGrammar::Refinement,
         K::State(StateForm::Frame) => BodyGrammar::Frame,
@@ -4163,6 +4166,7 @@ fn declaration_name<'a>(
         return None;
     }
     let namespace = match (node.node_tag.as_ref(), node.semantic_form.as_ref()) {
+        ("relation", "induction") => 3,
         ("scalar_type", "dimension") => 0,
         ("scalar_type", "unit") => 1,
         _ => 2,
@@ -5319,6 +5323,7 @@ fn validate_graph<'w>(
         &owners,
         meter,
     )?;
+    induction::validate(&graph.nodes, &kinds, &terms, &index, structural_keys, meter)?;
     hybrid::validate_models(&graph.nodes, &kinds, &terms, &index, meter)?;
     hybrid::validate_claims(&graph.nodes, &kinds, &terms, &index, meter)?;
     timed_model::validate_models(

@@ -1373,6 +1373,7 @@ impl NominalKind {
                 | RelationForm::Population
                 | RelationForm::Membership
                 | RelationForm::CausalRelation
+                | RelationForm::Induction
                 | RelationForm::Refinement,
             ) => None,
             K::State(
