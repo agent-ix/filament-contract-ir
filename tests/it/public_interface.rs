@@ -1517,11 +1517,13 @@ fn tc_456_renamed_reexport_checks_source_name() {
     assert!(!inventory_violations(&names).is_empty());
 }
 
-#[trace("TC-456")]
+#[trace("TC-456", "NFR-002-AC-1")]
 #[test]
 fn tc_456_non_root_reexport_alias_is_inventoried() {
     let directory = std::env::temp_dir().join(format!("tc456-alias-{}", std::process::id()));
     fs::create_dir(&directory).expect("create non-root source fixture directory");
+    fs::write(directory.join("lib.rs"), "pub mod api;")
+        .expect("write fixture crate root exposing the non-root module");
     fs::write(
         directory.join("api.rs"),
         "mod api { pub fn probe() {} } pub use api::probe as solver_probe;",
