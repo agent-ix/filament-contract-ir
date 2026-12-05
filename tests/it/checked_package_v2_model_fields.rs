@@ -11872,6 +11872,78 @@ fn tc_048_a_malformed_event_declaration_refuses_at_the_model_root_owner() {
     }
 }
 
+#[trace("TC-048", "FR-038-AC-680")]
+#[test]
+fn tc_048_event_operations_and_relationships_refuse_at_the_model_root_owner() {
+    for projects in [false, true] {
+        for member in ["operations", "relationships"] {
+            for state in ["absent", "empty", "populated"] {
+                let mut event = typed_object(
+                    "Tick",
+                    "event",
+                    &[],
+                    &[field("armed", "ix://filament/native/Boolean")],
+                );
+                match state {
+                    "absent" => {
+                        event.as_object_mut().expect("event").remove(member);
+                    }
+                    "empty" => event[member] = json!([]),
+                    _ => {
+                        event[member] = if member == "operations" {
+                            json!([{"identity": format!("{}/act", orders("Tick")), "name": "act", "params": []}])
+                        } else {
+                            json!([{
+                                "identity": format!("{}/link", orders("Tick")),
+                                "category": "structural", "composite": false, "direction": "bidirectional",
+                                "sourceEnd": {"role": "from", "type": orders("Order"), "multiplicity": {"lower": 0, "upper": 1, "ordered": false, "unique": true}},
+                                "targetEnd": {"role": "to", "type": orders("Order"), "multiplicity": {"lower": 0, "upper": 1, "ordered": false, "unique": true}}
+                            }])
+                        }
+                    }
+                }
+                let applications = if projects {
+                    vec![tick_field("armed", Ty::Boolean)]
+                } else {
+                    Vec::new()
+                };
+                let built = event_package_selecting(
+                    vec![typed_object("Base", "event", &[], &[]), event],
+                    &TICK_NODES,
+                    &[("e", tick())],
+                    &applications,
+                    |_| {},
+                );
+                if state != "populated" {
+                    assert_admits(member, &built);
+                    continue;
+                }
+                let (package, evidence) = built;
+                let CheckedPackageV2ReadResult::Refused(refusal) =
+                    read_with(&package, &evidence, CheckedPackageReadLimits::bounded())
+                else {
+                    panic!("event {member} must refuse, projects {projects}");
+                };
+                assert_eq!(
+                    refusal.code,
+                    CheckedPackageRefusalCode::InvalidModelBinding,
+                    "{member}"
+                );
+                assert_eq!(
+                    refusal.cause,
+                    Some(CheckedPackageRefusalCause::MalformedDeclaration),
+                    "{member}"
+                );
+                assert_eq!(
+                    refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+                    Some(root_owner(&package, IDENTITY).as_str()),
+                    "{member}"
+                );
+            }
+        }
+    }
+}
+
 /// IR-level read of the supertype rule: a record specializing a value
 /// definition refuses the same way wherever the definition sorts.
 #[trace("TC-048", "FR-208-AC-12")]
