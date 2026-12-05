@@ -7026,7 +7026,13 @@ fn valid_clause_language(language: &str) -> bool {
 /// when there is none.
 // Reads a selected domain package document's supertype references.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-#[implements("FR-038-AC-643", "FR-154-AC-12", "FR-154-AC-20", "FR-379-AC-5")]
+#[implements(
+    "FR-038-AC-643",
+    "FR-038-AC-680",
+    "FR-154-AC-12",
+    "FR-154-AC-20",
+    "FR-379-AC-5"
+)]
 fn semantic_ir_object_type<'v>(
     value: View<'v>,
     node: &str,
