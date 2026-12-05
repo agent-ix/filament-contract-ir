@@ -1231,6 +1231,7 @@ fn operand(
     }
 }
 
+#[implements("FR-353-AC-4")]
 fn exact_meter(work_limit: u64) -> Meter {
     Meter::new(ScalarLimits {
         integer_bits: u64::MAX,
