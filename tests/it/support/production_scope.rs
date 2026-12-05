@@ -252,21 +252,13 @@ fn module_paths(meta: &Meta, certainty: Presence, paths: &mut Vec<String>) {
 
 #[implements("FR-019-AC-13", "FR-028-AC-5")]
 pub fn sources(root: &Path) -> Vec<Source> {
-    let mut pending = vec![(root.join("lib.rs"), root.to_path_buf())];
-    let bins = root.join("bin");
-    if bins.is_dir() {
-        for entry in fs::read_dir(bins).expect("binary source directory") {
-            let path = entry.expect("binary source entry").path();
-            if path.extension().is_some_and(|ext| ext == "rs") {
-                pending.push((
-                    path.clone(),
-                    path.parent().expect("binary parent").to_path_buf(),
-                ));
-            } else if path.is_dir() && path.join("main.rs").is_file() {
-                pending.push((path.join("main.rs"), path));
-            }
-        }
-    }
+    let mut pending = crate_targets(root)
+        .into_iter()
+        .map(|path| {
+            let module_dir = path.parent().expect("crate target directory").to_path_buf();
+            (path, module_dir)
+        })
+        .collect::<Vec<_>>();
     let mut found = BTreeMap::new();
     let mut seen = BTreeSet::new();
     while let Some((path, module_dir)) = pending.pop() {
@@ -289,6 +281,92 @@ pub fn sources(root: &Path) -> Vec<Source> {
     found.into_values().collect()
 }
 
+fn crate_targets(root: &Path) -> Vec<PathBuf> {
+    let manifest = root.parent().expect("crate directory").join("Cargo.toml");
+    if manifest.is_file() {
+        let manifest = manifest.canonicalize().expect("owning Cargo manifest");
+        let output = std::process::Command::new(env!("CARGO"))
+            .args([
+                "metadata",
+                "--locked",
+                "--offline",
+                "--no-deps",
+                "--format-version",
+                "1",
+                "--manifest-path",
+            ])
+            .arg(&manifest)
+            .output()
+            .expect("Cargo declared target metadata");
+        assert!(
+            output.status.success(),
+            "Cargo target metadata: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("Cargo metadata JSON");
+        let package = metadata["packages"]
+            .as_array()
+            .expect("Cargo packages")
+            .iter()
+            .find(|package| {
+                package["manifest_path"].as_str().is_some_and(|path| {
+                    Path::new(path)
+                        .canonicalize()
+                        .is_ok_and(|path| path == manifest)
+                })
+            })
+            .expect("package owning the audited source root");
+        let mut targets = Vec::new();
+        for target in package["targets"].as_array().expect("Cargo targets") {
+            let kinds = target["kind"].as_array().expect("target kinds");
+            if kinds.iter().any(|kind| {
+                matches!(
+                    kind.as_str(),
+                    Some("lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro" | "bin")
+                )
+            }) {
+                targets.push(PathBuf::from(
+                    target["src_path"].as_str().expect("target source path"),
+                ));
+            } else {
+                assert!(
+                    kinds.iter().all(|kind| matches!(
+                        kind.as_str(),
+                        Some("example" | "test" | "bench" | "custom-build")
+                    )),
+                    "unclassified Cargo target kind: {kinds:?}"
+                );
+            }
+        }
+        assert!(
+            !targets.is_empty(),
+            "Cargo must declare a production library or binary root"
+        );
+        return targets;
+    }
+    let mut targets = [root.join("lib.rs"), root.join("main.rs")]
+        .into_iter()
+        .filter(|path| path.is_file())
+        .collect::<Vec<_>>();
+    let bins = root.join("bin");
+    if bins.is_dir() {
+        for entry in fs::read_dir(bins).expect("binary source directory") {
+            let path = entry.expect("binary source entry").path();
+            if path.extension().is_some_and(|ext| ext == "rs") {
+                targets.push(path);
+            } else if path.is_dir() && path.join("main.rs").is_file() {
+                targets.push(path.join("main.rs"));
+            }
+        }
+    }
+    assert!(
+        !targets.is_empty(),
+        "no conventional production crate root found"
+    );
+    targets
+}
+
 #[implements("FR-019-AC-13", "FR-028-AC-5")]
 fn modules(
     items: &[Item],
@@ -299,12 +377,12 @@ fn modules(
     for item in items {
         let Item::Mod(module) = item else { continue };
         let name = module.ident.to_string();
+        let redirected = redirected_module(&module.attrs, containing_dir);
         if let Some((_, items)) = &module.content {
-            let nested = module_dir.join(&name);
+            let nested = redirected.unwrap_or_else(|| module_dir.join(&name));
             modules(items, &nested, &nested, pending);
             continue;
         }
-        let redirected = redirected_module(&module.attrs, containing_dir);
         let path = redirected.unwrap_or_else(|| {
             let file = module_dir.join(format!("{name}.rs"));
             if file.is_file() {

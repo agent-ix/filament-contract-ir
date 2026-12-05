@@ -1170,6 +1170,151 @@ fn production_boundary_has_no_owner_mirrors_parsers_or_admission_escape_surface(
         !check.violations.is_empty(),
         "nested binary root escaped production audit"
     );
+    fs::create_dir_all(src.join("thread_files")).unwrap();
+    fs::create_dir_all(src.join("thread")).unwrap();
+    fs::write(src.join("thread/tls.rs"), "pub struct Benign;").unwrap();
+    fs::write(
+        src.join("thread_files/tls.rs"),
+        "pub fn admit_with(callback: impl FnMut() -> bool) {}",
+    )
+    .unwrap();
+    for attr in [
+        "#[path = \"thread_files\"]",
+        "#[cfg_attr(not(test), path = \"thread_files\")]",
+    ] {
+        fs::write(
+            src.join("lib.rs"),
+            format!("{attr} mod thread {{ #[path = \"tls.rs\"] mod local_data; }}"),
+        )
+        .unwrap();
+        let sources = production_scope::sources(&src);
+        assert!(sources
+            .iter()
+            .any(|source| source.path == src.join("thread_files/tls.rs").canonicalize().unwrap()));
+        let mut check = Boundary::default();
+        for source in sources {
+            check.visit_file(&source.syntax);
+        }
+        assert!(
+            !check.violations.is_empty(),
+            "inline directory override hid its production callback"
+        );
+    }
+    fs::create_dir_all(src.join("outer/b/thread")).unwrap();
+    fs::create_dir_all(src.join("outer/thread_files")).unwrap();
+    fs::write(src.join("outer/b/thread/tls.rs"), "pub struct Benign;").unwrap();
+    fs::write(
+        src.join("outer/thread_files/tls.rs"),
+        "pub fn admit_with(callback: impl FnMut() -> bool) {}",
+    )
+    .unwrap();
+    fs::write(
+        src.join("outer/b.rs"),
+        "#[path = \"thread_files\"] mod thread { #[path = \"tls.rs\"] mod local_data; }",
+    )
+    .unwrap();
+    fs::write(src.join("lib.rs"), "mod outer { mod b; }").unwrap();
+    let sources = production_scope::sources(&src);
+    assert!(
+        sources.iter().any(|source| source.path
+            == src
+                .join("outer/thread_files/tls.rs")
+                .canonicalize()
+                .unwrap()),
+        "inline override in non-mod.rs must use the containing source directory"
+    );
+    let mut check = Boundary::default();
+    for source in sources {
+        check.visit_file(&source.syntax);
+    }
+    assert!(
+        !check.violations.is_empty(),
+        "non-mod.rs inline override hid production code"
+    );
+    fs::create_dir_all(src.join("outer/b/parent")).unwrap();
+    fs::create_dir_all(src.join("outer/parent")).unwrap();
+    fs::write(src.join("outer/parent/tls.rs"), "pub struct Benign;").unwrap();
+    fs::write(
+        src.join("outer/b/parent/tls.rs"),
+        "pub fn admit_with(callback: impl FnMut() -> bool) {}",
+    )
+    .unwrap();
+    fs::write(
+        src.join("outer/b.rs"),
+        "mod parent { #[path = \"tls.rs\"] mod local_data; }",
+    )
+    .unwrap();
+    let sources = production_scope::sources(&src);
+    assert!(
+        sources
+            .iter()
+            .any(|source| source.path == src.join("outer/b/parent/tls.rs").canonicalize().unwrap()),
+        "unredirected inline parent must retain its non-mod.rs logical directory"
+    );
+
+    fs::remove_dir_all(src.join("bin")).unwrap();
+    fs::write(
+        src.join("main.rs"),
+        "pub fn admit_with(callback: impl FnMut() -> bool) {}",
+    )
+    .unwrap();
+    for library_present in [true, false] {
+        if library_present {
+            fs::write(src.join("lib.rs"), "pub struct Benign;").unwrap();
+        } else {
+            fs::remove_file(src.join("lib.rs")).unwrap();
+        }
+        let sources = production_scope::sources(&src);
+        assert!(sources
+            .iter()
+            .any(|source| source.path == src.join("main.rs").canonicalize().unwrap()));
+        let mut check = Boundary::default();
+        for source in sources {
+            check.visit_file(&source.syntax);
+        }
+        assert!(
+            !check.violations.is_empty(),
+            "default main escaped production audit with library_present={library_present}"
+        );
+    }
+
+    let declared = scratch.0.join("declared");
+    fs::create_dir_all(declared.join("src")).unwrap();
+    fs::create_dir_all(declared.join("library")).unwrap();
+    fs::create_dir_all(declared.join("tools")).unwrap();
+    fs::write(declared.join("src/lib.rs"), "pub struct Benign;").unwrap();
+    fs::write(
+        declared.join("library/owner.rs"),
+        "pub fn admit_with(callback: impl FnMut() -> bool) {}",
+    )
+    .unwrap();
+    fs::write(
+        declared.join("tools/probe.rs"),
+        "pub fn admit_with(callback: impl FnMut() -> bool) {}",
+    )
+    .unwrap();
+    fs::write(declared.join("Cargo.toml"), "[package]\nname = \"ir-audit-scope-fixture\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[workspace]\n[lib]\npath = \"library/owner.rs\"\n[[bin]]\nname = \"probe\"\npath = \"tools/probe.rs\"\n").unwrap();
+    let sources = production_scope::sources(&declared.join("src"));
+    assert!(sources
+        .iter()
+        .any(|source| source.path == declared.join("library/owner.rs").canonicalize().unwrap()));
+    assert!(sources
+        .iter()
+        .any(|source| source.path == declared.join("tools/probe.rs").canonicalize().unwrap()));
+    assert!(
+        !sources
+            .iter()
+            .any(|source| source.path == declared.join("src/lib.rs").canonicalize().unwrap()),
+        "Cargo's alternate library root must replace the benign conventional decoy"
+    );
+    let mut check = Boundary::default();
+    for source in sources {
+        check.visit_file(&source.syntax);
+    }
+    assert!(
+        !check.violations.is_empty(),
+        "explicit Cargo target escaped production audit"
+    );
     let root = syn::parse_file(include_str!("../../src/lib.rs")).unwrap();
     for item in root.items {
         match item {
