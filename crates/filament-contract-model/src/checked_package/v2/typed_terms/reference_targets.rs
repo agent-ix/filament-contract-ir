@@ -466,6 +466,7 @@ fn walk<'a, C: Cost<'a>>(
                         }
                         CheckedOperationMember::ProfileOperator { .. }
                         | CheckedOperationMember::StateClause { .. }
+                        | CheckedOperationMember::StepIdentityComponent { .. }
                         | CheckedOperationMember::TemporalInterval { .. } => {}
                     }
                 }

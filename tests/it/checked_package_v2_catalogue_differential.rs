@@ -1508,24 +1508,14 @@ fn tc_048_every_catalogue_entry_retains_its_constructible_admission() {
             );
             admitted.insert(identity.to_owned());
         } else if identity == "filament.op.step_identity.project" {
-            let (package, position) =
+            let package =
                 crate::checked_package_v2_protocol_body::step_read::step_identity_project_control();
-            let CheckedPackageV2ReadResult::Refused(refusal) = read(&package) else {
-                panic!("a delivery component member whose wire shape is unread must refuse");
-            };
-            assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
-            assert_eq!(
-                refusal.cause,
-                Some(CheckedPackageRefusalCause::OperationMemberMismatch)
+            let result = read(&package);
+            assert!(
+                matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
+                "{identity}: {result:?}"
             );
-            assert_eq!(
-                refusal.loci[0].path.as_ref().map(ToString::to_string),
-                Some(format!("/semantic_graph/nodes/{position}/body/operation/member"))
-            );
-            unavailable.insert(
-                identity.to_owned(),
-                "the delivery component member's wire shape is not yet read (IR-1654)".to_owned(),
-            );
+            admitted.insert(identity.to_owned());
         } else if let Some(package) = admitted_fixture(identity).or_else(|| simple_fixture(entry)) {
             let result = read(&package);
             let CheckedPackageV2ReadResult::Admitted(admitted_package) = result else {

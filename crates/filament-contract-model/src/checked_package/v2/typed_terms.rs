@@ -845,6 +845,12 @@ pub enum CheckedOperationMember {
         /// Exact producer-selected fairness subject.
         target: CheckedFairnessTarget,
     },
+    /// A component of a `delivery` step identity (FSpec FR-322 "Delivery
+    /// shape"): `message` or `index`.
+    StepIdentityComponent {
+        /// The component name as written on the wire.
+        name: Box<str>,
+    },
 }
 
 /// A closed fairness subject carrying its admitted structural identity.
@@ -1264,11 +1270,13 @@ impl CheckedOperationMember {
             }
             Self::ProfileOperator { .. }
             | Self::StateClause { .. }
+            | Self::StepIdentityComponent { .. }
             | Self::TemporalInterval { .. } => {}
         }
         Some(())
     }
 
+    #[implements("FR-038-AC-644", "FR-322-AC-482")]
     pub(super) fn from_validated_node(
         value: super::TermNode<'_>,
         ids: &CheckedOperationMemberIds,
@@ -1440,9 +1448,9 @@ impl CheckedOperationMember {
                     meter
                 )?),
             },
-            // The wire shape of a delivery component member is not yet read
-            // (IR-1654); the member stays unreadable, so the operation is refused.
-            OperationMemberKind::StepIdentityComponent => return Ok(None),
+            OperationMemberKind::StepIdentityComponent => Self::StepIdentityComponent {
+                name: meter.boxed_str(need!(name))?,
+            },
         }))
     }
 
@@ -1528,7 +1536,9 @@ impl CheckedOperationMember {
                 granularity: serde_json::from_value(value.get("granularity")?.clone()).ok()?,
                 target: CheckedFairnessTarget::from_validated_value(value.get("target")?)?,
             },
-            OperationMemberKind::StepIdentityComponent => return None,
+            OperationMemberKind::StepIdentityComponent => Self::StepIdentityComponent {
+                name: value.get("name")?.as_str()?.into(),
+            },
         })
     }
 
@@ -1569,6 +1579,7 @@ impl CheckedOperationMember {
             }
             Self::ProfileOperator { .. }
             | Self::StateClause { .. }
+            | Self::StepIdentityComponent { .. }
             | Self::TemporalInterval { .. } => {}
         }
     }
@@ -2721,6 +2732,7 @@ fn map_operation_ids(
             }
             CheckedOperationMember::ProfileOperator { .. }
             | CheckedOperationMember::StateClause { .. }
+            | CheckedOperationMember::StepIdentityComponent { .. }
             | CheckedOperationMember::TemporalInterval { .. } => {}
         }
     }
@@ -4304,6 +4316,7 @@ struct MemberWrite<'a> {
 }
 
 impl Serialize for MemberWrite<'_> {
+    #[implements("FR-038-AC-644", "FR-322-AC-482")]
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         match self.member {
@@ -4380,6 +4393,10 @@ impl Serialize for MemberWrite<'_> {
                 if let Some(operator) = operator {
                     map.serialize_entry("operator", operator)?;
                 }
+            }
+            CheckedOperationMember::StepIdentityComponent { name } => {
+                map.serialize_entry("kind", "step_identity_component")?;
+                map.serialize_entry("name", name)?;
             }
             CheckedOperationMember::StateClause { clause } => {
                 map.serialize_entry("kind", "state_clause")?;
@@ -4808,6 +4825,13 @@ mod tests {
                 },
                 None,
                 json!({"kind":"profile_operator","operator":"add"}),
+            ),
+            (
+                CheckedOperationMember::StepIdentityComponent {
+                    name: "index".into(),
+                },
+                None,
+                json!({"kind":"step_identity_component","name":"index"}),
             ),
             (
                 CheckedOperationMember::StateClause {
