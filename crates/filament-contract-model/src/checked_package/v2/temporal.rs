@@ -495,6 +495,7 @@ struct FairnessMember {
 }
 
 /// Member grammar over the retained document, before typed admission views exist.
+#[implements("FR-322-AC-482")]
 pub(super) fn member_is_well_formed_node(
     kind: OperationMemberKind,
     member: TermNode<'_>,

@@ -968,6 +968,7 @@ impl<'de> Deserialize<'de> for CheckedFairnessTarget {
 
 impl CheckedFairnessTarget {
     #[ix_trace_rs::string_edge]
+    #[implements("FR-038-AC-644", "FR-322-AC-482")]
     pub(super) fn from_validated_node(
         value: super::TermNode<'_>,
         ids: &CheckedOperationMemberIds,
@@ -4315,6 +4316,7 @@ struct MemberWrite<'a> {
 }
 
 impl Serialize for MemberWrite<'_> {
+    #[implements("FR-038-AC-644", "FR-322-AC-482")]
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         match self.member {

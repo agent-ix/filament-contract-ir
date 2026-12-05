@@ -2316,7 +2316,7 @@ fn check_type_argument_alias(
 
 #[allow(clippy::too_many_arguments)] // The event walk marks outlive each application.
 #[ix_trace_rs::string_edge]
-#[implements("FR-038-AC-24", "FR-019-AC-15")]
+#[implements("FR-038-AC-24", "FR-019-AC-15", "FR-322-AC-482")]
 fn operation_defect(
     application: Application<'_>,
     graph: &Graph<'_>,
