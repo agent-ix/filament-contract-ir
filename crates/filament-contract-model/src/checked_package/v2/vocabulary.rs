@@ -260,6 +260,7 @@ closed_vocabulary! {
         Population => "population",
         Membership => "membership",
         CausalRelation => "causal_relation",
+        Induction => "induction",
         Refinement => "refinement",
     }
 }

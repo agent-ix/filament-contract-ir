@@ -998,7 +998,9 @@ pub fn refresh_identity_projection(package: &mut Value) {
                 ),
                 _ => (
                     package_name.as_str(),
-                    if protocol_owner_path {
+                    if protocol_owner_path
+                        || (node["node_tag"] == "relation" && node["semantic_form"] == "induction")
+                    {
                         old["path"].clone()
                     } else {
                         node.get("declaration").map_or_else(

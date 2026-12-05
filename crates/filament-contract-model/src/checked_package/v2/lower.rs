@@ -24,8 +24,8 @@ use crate::checked_package::shared::{
     CheckedNodeId, CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageRefusal,
     CheckedSelection, CheckedSourceMapEntry,
 };
-use ix_trace_rs::implements;
 use filament_canonical::{Encode, Error, FixedShape, LimitKind, Limits, Sink, Writer};
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -938,6 +938,7 @@ fn quantity_position_ends(
 /// Unit and compound-unit quantities are not decided here: see
 /// [`quantity_position_ends`].
 /// Exhaustive over every form.
+#[implements("FR-038-AC-683")]
 fn requires_bound(kind: CheckedNodeKind) -> bool {
     use CheckedNodeKind as K;
     match kind {
@@ -1049,6 +1050,7 @@ fn requires_bound(kind: CheckedNodeKind) -> bool {
             | RelationForm::Population
             | RelationForm::Membership
             | RelationForm::CausalRelation
+            | RelationForm::Induction
             | RelationForm::Refinement,
         ) => false,
         K::State(

@@ -860,3 +860,150 @@ fn tc_048_parameters_of_one_name_differ_by_level_and_carry_no_function() {
         (id_of(&outer), "x", "0")
     );
 }
+
+/// Independent public-reader fixture over Boolean induction, with an Integer order.
+fn induction_package() -> (Value, Value) {
+    let mut package = parameters_package();
+    let a = "value/parameter/a/0";
+    let b = "value/parameter/b/1";
+    let (seven, seven_node) = integer_literal_node();
+    let mut extra = vec![seven_node];
+    let names = ["Holds", "IsBase", "Extends", "Measure"];
+    let targets = names.map(|name| node_id(&format!("qualified:{name}")));
+    for (role, name) in names.into_iter().enumerate() {
+        let parameters = if role == 2 {
+            vec![reference(a), reference(b)]
+        } else {
+            vec![reference(a)]
+        };
+        let result = if role == 3 { seven.as_str() } else { a };
+        let mut dependencies = if role == 2 { vec![a, b] } else { vec![a] };
+        dependencies.push(result);
+        dependencies.sort_unstable();
+        dependencies.dedup();
+        let mut node = wire_node(
+            &format!("qualified:{name}"),
+            "function",
+            if role == 3 {
+                "pure_function"
+            } else {
+                "predicate"
+            },
+            if role == 3 { &INTEGER } else { &BOOLEAN },
+            &dependencies,
+            "declaration",
+            json!({"term":"aggregate","members":[
+                binding("parameters", json!({"term":"aggregate","members":parameters})),
+                binding("body", reference(result))
+            ]}),
+        );
+        node["declaration"] = json!({"qualified_name":[name]});
+        node["owner"] = source_owner(&fixture_source());
+        extra.push(node);
+    }
+    let mut path = vec![json!("relation"), json!("induction"), json!("I")];
+    path.extend(targets.clone());
+    let id = json!({"package": targets[0]["package"], "path":path,"ordinal":0});
+    let mut node = wire_node(
+        "qualified:I",
+        "relation",
+        "induction",
+        "qualified:I",
+        &[],
+        "declaration",
+        json!({"term":"aggregate", "members": (["property","base","step","order"].into_iter().zip(&targets)
+            .map(|(name,target)| binding(name,json!({"term":"reference","target":target}))).collect::<Vec<_>>())}),
+    );
+    node["node_id"] = id.clone();
+    node["semantic_type"] = id.clone();
+    let mut dependencies = targets.to_vec();
+    dependencies.sort_by_key(|target| target["path"].to_string());
+    node["dependencies"] = json!(dependencies);
+    node["declaration"] = json!({"qualified_name":["I"]});
+    node["owner"] = source_owner(&fixture_source());
+    extra.push(node);
+    package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .extend(extra);
+    rebuild_source_map(&mut package);
+    (package, id)
+}
+
+#[test]
+#[trace("FR-038-AC-683", "FR-322-AC-667")]
+fn a_public_induction_package_preserves_all_four_roles() {
+    let (package, _) = induction_package();
+    let CheckedPackageV2ReadResult::Admitted(admitted) = read(&package) else {
+        panic!("induction fixture must admit: {:?}", read(&package));
+    };
+    let id = admitted
+        .graph()
+        .nodes()
+        .find(|node| node.semantic_form().as_ref() == "induction")
+        .unwrap()
+        .resolved_node()
+        .node_id
+        .clone();
+    let body = admitted.induction_body(&id).expect("typed induction view");
+    assert_eq!(
+        [body.property(), body.base(), body.step(), body.order()],
+        [
+            &id_of("qualified:Holds"),
+            &id_of("qualified:IsBase"),
+            &id_of("qualified:Extends"),
+            &id_of("qualified:Measure")
+        ]
+    );
+}
+
+#[test]
+#[trace("FR-038-AC-683", "FR-322-AC-667")]
+fn a_public_induction_package_refuses_swapped_member_roles() {
+    let (mut package, _) = induction_package();
+    let nodes = package["semantic_graph"]["nodes"].as_array_mut().unwrap();
+    let position = nodes.len() - 1;
+    nodes[position]["body"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 1);
+    rebuild_source_map(&mut package);
+    let refusal = refused(&package);
+    assert_eq!(
+        refusal.code,
+        CheckedPackageRefusalCode::InvalidSemanticGraph
+    );
+    assert_eq!(
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
+        format!("/semantic_graph/nodes/{position}/body")
+    );
+}
+
+#[test]
+#[trace("FR-038-AC-683", "FR-322-AC-667")]
+fn a_public_induction_requires_the_exact_sorted_dependency_set() {
+    for defect in 0..3 {
+        let (mut package, _) = induction_package();
+        let nodes = package["semantic_graph"]["nodes"].as_array_mut().unwrap();
+        let position = nodes.len() - 1;
+        match defect {
+            0 => nodes[position]["dependencies"] = json!([]),
+            1 => nodes[position]["dependencies"][0] = node_id(&BOOLEAN),
+            _ => nodes[position]["dependencies"]
+                .as_array_mut()
+                .unwrap()
+                .swap(0, 1),
+        }
+        rebuild_source_map(&mut package);
+        let refusal = refused(&package);
+        assert_eq!(
+            refusal.code,
+            CheckedPackageRefusalCode::InvalidSemanticGraph,
+            "defect {defect}"
+        );
+        assert_eq!(
+            refusal.loci[0].path.as_ref().unwrap().as_str(),
+            format!("/semantic_graph/nodes/{position}/body")
+        );
+    }
+}

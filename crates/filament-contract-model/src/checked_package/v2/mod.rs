@@ -15,6 +15,8 @@ pub use budgeted_read::{
     CheckedPackageV2BudgetedReadResult, PackageReadDeniedCharge, PackageReadResource,
 };
 mod callable;
+mod induction;
+pub use induction::CheckedInduction;
 mod checked_json;
 pub(super) mod document_de;
 pub(in crate::checked_package) use budgeted_read::denial as decode_denial;
@@ -3477,6 +3479,7 @@ fn validate_declaration(
 /// `declaration`. The rule is stated per family, except `value`/`enum_value`,
 /// but every form is listed so a new form is a compile error here until its
 /// rule is decided.
+#[implements("FR-038-AC-683")]
 fn declaration_forbidden(kind: CheckedNodeKind) -> bool {
     use CheckedNodeKind as K;
     match kind {
@@ -3587,6 +3590,7 @@ fn declaration_forbidden(kind: CheckedNodeKind) -> bool {
             | ModelForm::SystemsConnection
             | ModelForm::SystemsAllocation,
         ) => false,
+        K::Relation(RelationForm::Induction) => false,
         K::Relation(
             RelationForm::Relationship
             | RelationForm::Population
@@ -3942,6 +3946,7 @@ enum BodyGrammar {
 
 /// Every form is listed explicitly,
 /// so a new form is a compile error until its grammar is decided.
+#[implements("FR-038-AC-683")]
 fn body_grammar(kind: CheckedNodeKind) -> BodyGrammar {
     use CheckedNodeKind as K;
     match kind {
@@ -4051,7 +4056,8 @@ fn body_grammar(kind: CheckedNodeKind) -> BodyGrammar {
             RelationForm::Relationship
             | RelationForm::Population
             | RelationForm::Membership
-            | RelationForm::CausalRelation,
+            | RelationForm::CausalRelation
+            | RelationForm::Induction,
         ) => BodyGrammar::Term,
         K::Relation(RelationForm::Refinement) => BodyGrammar::Refinement,
         K::State(StateForm::Frame) => BodyGrammar::Frame,
@@ -4154,6 +4160,7 @@ impl<'a> DeclarationName<'a> {
     }
 }
 #[ix_trace_rs::string_edge]
+#[implements("FR-038-AC-683")]
 fn declaration_name<'a>(
     node: &'a RawSemanticNodeV2,
     kind: Option<&CheckedNodeKind>,
@@ -4162,6 +4169,7 @@ fn declaration_name<'a>(
         return None;
     }
     let namespace = match (node.node_tag.as_ref(), node.semantic_form.as_ref()) {
+        ("relation", "induction") => 3,
         ("scalar_type", "dimension") => 0,
         ("scalar_type", "unit") => 1,
         _ => 2,
@@ -4197,6 +4205,7 @@ fn declaration_name_failure(
             .at_node(id),
     )
 }
+#[implements("FR-038-AC-683")]
 fn validate_declaration_names(
     nodes: &[RawSemanticNodeV2],
     kinds: &[CheckedNodeKind],
@@ -4214,6 +4223,11 @@ fn validate_declaration_names(
         let Some(declaration) = &node.declaration else {
             continue;
         };
+        // Induction keys include four role operands; induction::validate
+        // checks the declaration name and the complete structural path together.
+        if kinds.get(position) == Some(&CheckedNodeKind::Relation(RelationForm::Induction)) {
+            continue;
+        }
         let declared_prefix_matches = node
             .node_id
             .path
@@ -4522,6 +4536,7 @@ fn structural_key<'a>(
 #[allow(unused_variables)]
 #[allow(clippy::too_many_arguments)] // the catalog and the node bodies are two inputs of one graph check
 #[implements("FR-038-AC-612", "FR-038-AC-663")]
+#[implements("FR-038-AC-683")]
 fn validate_graph<'w>(
     catalog: &operation_catalog::OperationCatalog,
     wire: &'w RawCheckedPackageWireV2,
@@ -5318,6 +5333,7 @@ fn validate_graph<'w>(
         &owners,
         meter,
     )?;
+    induction::validate(&graph.nodes, &kinds, &terms, &index, structural_keys, meter)?;
     hybrid::validate_models(&graph.nodes, &kinds, &terms, &index, meter)?;
     hybrid::validate_claims(&graph.nodes, &kinds, &terms, &index, meter)?;
     timed_model::validate_models(

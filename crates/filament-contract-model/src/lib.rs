@@ -156,6 +156,7 @@ pub use certificate_identity::{
 pub use certificate_member::CertificateMember;
 pub use checked_package::clock_predicate_part_order;
 pub use checked_package::CheckedCallableRead;
+pub use checked_package::CheckedInduction;
 pub use checked_package::{
     encode_checked_package_v2, initialize_operation_catalog, is_slot_parameter_name,
     read_checked_package, read_checked_package_with_budget, with_checked_node_order,

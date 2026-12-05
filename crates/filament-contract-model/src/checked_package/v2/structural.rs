@@ -244,6 +244,7 @@ impl StructuralForm {
 
     /// Every form is listed, so a new form is a compile error here until
     /// its body rule is decided.
+    #[implements("FR-038-AC-683")]
     fn of(kind: CheckedNodeKind) -> Option<Self> {
         use CheckedNodeKind as K;
         match kind {
@@ -357,7 +358,7 @@ impl StructuralForm {
                 | RelationForm::Membership
                 | RelationForm::CausalRelation,
             ) => None,
-            K::Relation(RelationForm::Refinement) => None,
+            K::Relation(RelationForm::Refinement | RelationForm::Induction) => None,
             K::State(StateForm::Frame) => Some(Self::Frame),
             K::State(StateForm::OperationAnchor) => Some(Self::OperationAnchor),
             K::State(StateForm::StateClause) => Some(Self::StateClause),

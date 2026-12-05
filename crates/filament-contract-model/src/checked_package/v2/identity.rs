@@ -1264,6 +1264,7 @@ impl NominalKind {
     /// The nominal semantic view a node of this kind requires, if any. Only the
     /// five nominal forms need one; every other form is decided here too, so
     /// a new form is a compile error until it is.
+    #[implements("FR-038-AC-683")]
     fn required_by(kind: CheckedNodeKind) -> Option<Self> {
         use CheckedNodeKind as K;
         match kind {
@@ -1373,6 +1374,7 @@ impl NominalKind {
                 | RelationForm::Population
                 | RelationForm::Membership
                 | RelationForm::CausalRelation
+                | RelationForm::Induction
                 | RelationForm::Refinement,
             ) => None,
             K::State(
