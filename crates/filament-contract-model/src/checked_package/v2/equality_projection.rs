@@ -1158,6 +1158,9 @@ fn operand_type(
                 package.node_kind(type_id),
                 Some(
                     CheckedNodeKind::CompositeType(_)
+                        // FSpec FR-322 "Equality": a bare step identity is
+                        // compared at its identity type node.
+                        | CheckedNodeKind::Protocol(super::ProtocolForm::StepIdentityType)
                         | CheckedNodeKind::Model(
                             ModelForm::RecordValueType
                                 | ModelForm::TupleValueType

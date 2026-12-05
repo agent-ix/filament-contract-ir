@@ -515,6 +515,7 @@ closed_vocabulary! {
         TemporalInterval => "temporal_interval",
         Fairness => "fairness",
         History => "history",
+        StepIdentityComponent => "step_identity_component",
     }
 }
 

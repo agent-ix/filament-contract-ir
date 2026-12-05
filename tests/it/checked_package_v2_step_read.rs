@@ -561,3 +561,246 @@ fn a_carrier_id_that_is_not_the_derived_one_refuses_at_the_node_id() {
         "{refusal:?}"
     );
 }
+
+/// Adds `option.value` over the delivery carrier typed by `result` and a
+/// `step_identity` application of `identity` over `arguments`, which the
+/// clause's `holds` formula reaches in place of the presence expression.
+/// Returns the position of the equality application.
+fn add_identity_application(
+    package: &mut Value,
+    carrier: usize,
+    identity: &str,
+    results: [&Value; 2],
+    operand_nodes: Option<[usize; 2]>,
+) -> usize {
+    let carrier_id = nodes(package)[carrier]["node_id"].clone();
+    let boolean = node_id(&family_key("aaaa"));
+    let schema = "filament.checked-semantic-graph/v2";
+    let value = |name: &str, result: &Value| {
+        json!({
+            "schema_version": schema, "node_id": node_id(name),
+            "node_tag": "expression", "semantic_form": "call",
+            "semantic_type": result, "dependencies": [carrier_id],
+            "occurrences": [{"role": "expression", "ordinal": 0}],
+            "body": {
+                "term": "application", "operator": "value",
+                "operation": {"identity": "filament.op.option.value", "laws": [],
+                    "mode": null, "member": null, "leaves": []},
+                "result_type": result,
+                "arguments": [{"term": "reference", "target": carrier_id}],
+            },
+        })
+    };
+    let first = nodes(package).len();
+    let added = [
+        value("identity-value-0", results[0]),
+        value("identity-value-1", results[1]),
+    ];
+    package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .extend(added);
+    let arguments = operand_nodes.map_or([first, first + 1], |both| both);
+    let argument_ids: Vec<Value> = arguments
+        .iter()
+        .map(|position| nodes(package)[*position]["node_id"].clone())
+        .collect();
+    let equality_id = node_id("identity-equality");
+    let equality = json!({
+        "schema_version": schema, "node_id": equality_id,
+        "node_tag": "expression", "semantic_form": "binary",
+        "semantic_type": boolean,
+        "dependencies": argument_ids,
+        "occurrences": [{"role": "expression", "ordinal": 0}],
+        "body": {
+            "term": "application", "operator": "binary",
+            "operation": {"identity": identity, "laws": [],
+                "mode": null, "member": null, "leaves": []},
+            "result_type": boolean,
+            "arguments": [
+                {"term": "reference", "target": argument_ids[0]},
+                {"term": "reference", "target": argument_ids[1]}],
+        },
+    });
+    let graph = package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes");
+    graph.push(equality);
+    let position = graph.len() - 1;
+    let holds = graph
+        .iter()
+        .position(|node| {
+            node["node_tag"] == "temporal"
+                && node["semantic_form"] == "formula"
+                && node["body"]["operation"]["identity"] == "filament.op.temporal.holds"
+        })
+        .expect("holds formula");
+    graph[holds]["body"]["arguments"] = json!([{"term": "reference", "target": equality_id}]);
+    settle(package);
+    rebuild_complete_source_map(package);
+    position
+}
+
+fn identity_type_id(package: &Value, added: &Added) -> Value {
+    nodes(package)[added.identity]["node_id"].clone()
+}
+
+#[trace("FR-322-AC-481", "TC-2068")]
+#[test]
+fn a_same_type_step_identity_equality_is_admitted_for_both_identities() {
+    for identity in [
+        "filament.op.step_identity.eq",
+        "filament.op.step_identity.ne",
+    ] {
+        let (mut package, receive) = receive_package();
+        let added = add_read(&mut package, "delivery", "delivery", receive);
+        let kind = identity_type_id(&package, &added);
+        add_identity_application(&mut package, added.carrier, identity, [&kind, &kind], None);
+        admit(&package);
+    }
+}
+
+#[trace("FR-322-AC-481", "TC-2068")]
+#[test]
+fn a_step_identity_equality_over_two_identity_types_refuses() {
+    let (mut package, receive) = receive_package();
+    let added = add_read(&mut package, "delivery", "delivery", receive);
+    let delivery = identity_type_id(&package, &added);
+    // A second identity type node, of the message kind, typing the right operand.
+    let message = structural_id(
+        PACKAGE,
+        vec![
+            json!("protocol"),
+            json!("step_identity_type"),
+            json!("message"),
+        ],
+        0,
+    );
+    package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .push(json!({
+            "schema_version": "filament.checked-semantic-graph/v2", "node_id": message,
+            "node_tag": "protocol", "semantic_form": "step_identity_type",
+            "semantic_type": message, "dependencies": [],
+            "occurrences": [{"role": "generated", "ordinal": 0}],
+            "body": {"term": "step-identity-type", "kind": "message"},
+        }));
+    add_identity_application(
+        &mut package,
+        added.carrier,
+        "filament.op.step_identity.eq",
+        [&delivery, &message],
+        None,
+    );
+    let refusal = refusal_of(&package);
+    assert_eq!(
+        refusal.code,
+        CheckedPackageRefusalCode::IllTyped,
+        "{refusal:?}"
+    );
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::OperatorIneligible),
+        "{refusal:?}"
+    );
+}
+
+#[trace("FR-322-AC-481", "TC-2068")]
+#[test]
+fn a_step_identity_equality_over_an_option_operand_refuses() {
+    let (mut package, receive) = receive_package();
+    let added = add_read(&mut package, "delivery", "delivery", receive);
+    let kind = identity_type_id(&package, &added);
+    // The carrier itself is `Option<Delivery>`: structural.eq, not step_identity.eq.
+    add_identity_application(
+        &mut package,
+        added.carrier,
+        "filament.op.step_identity.eq",
+        [&kind, &kind],
+        Some([added.carrier, added.carrier]),
+    );
+    let refusal = refusal_of(&package);
+    assert_eq!(
+        refusal.code,
+        CheckedPackageRefusalCode::IllTyped,
+        "{refusal:?}"
+    );
+}
+
+#[trace("FR-322-AC-481", "TC-2068")]
+#[test]
+fn structural_equality_over_an_option_of_identity_is_still_admitted() {
+    let (mut package, receive) = receive_package();
+    let added = add_read(&mut package, "delivery", "delivery", receive);
+    let kind = identity_type_id(&package, &added);
+    add_identity_application(
+        &mut package,
+        added.carrier,
+        "filament.op.structural.eq",
+        [&kind, &kind],
+        Some([added.carrier, added.carrier]),
+    );
+    admit(&package);
+}
+
+#[trace("FR-322-AC-481", "TC-2068")]
+#[test]
+fn an_equality_of_another_family_over_identity_operands_refuses() {
+    for identity in [
+        "filament.op.boolean.eq",
+        "filament.op.integer.ne",
+        "filament.op.bytes.eq",
+    ] {
+        let (mut package, receive) = receive_package();
+        let added = add_read(&mut package, "delivery", "delivery", receive);
+        let kind = identity_type_id(&package, &added);
+        add_identity_application(&mut package, added.carrier, identity, [&kind, &kind], None);
+        let refusal = refusal_of(&package);
+        assert_eq!(
+            refusal.code,
+            CheckedPackageRefusalCode::IllTyped,
+            "{identity}: {refusal:?}"
+        );
+        assert_eq!(
+            refusal.cause,
+            Some(CheckedPackageRefusalCause::OperatorIneligible),
+            "{identity}: {refusal:?}"
+        );
+    }
+}
+
+/// A package holding a `identity` application over two same-type delivery
+/// identity operands (`step_identity.eq` and `.ne`), for the catalogue
+/// differential's constructible-admission control.
+pub(crate) fn step_identity_equality_control(identity: &str) -> Value {
+    let (mut package, receive) = receive_package();
+    let added = add_read(&mut package, "delivery", "delivery", receive);
+    let kind = identity_type_id(&package, &added);
+    add_identity_application(&mut package, added.carrier, identity, [&kind, &kind], None);
+    package
+}
+
+/// A package holding one `step_identity.project` application of the `index`
+/// component of a delivery. Its member wire shape is not yet read (IR-1654),
+/// so the reader refuses it; the position of the application is returned.
+pub(crate) fn step_identity_project_control() -> (Value, usize) {
+    let (mut package, receive) = receive_package();
+    let added = add_read(&mut package, "delivery", "delivery", receive);
+    let kind = identity_type_id(&package, &added);
+    let position = add_identity_application(
+        &mut package,
+        added.carrier,
+        "filament.op.step_identity.project",
+        [&kind, &kind],
+        None,
+    );
+    let node = &mut package["semantic_graph"]["nodes"][position];
+    node["body"]["operator"] = json!("query");
+    node["body"]["operation"]["member"] = json!({"kind": "step_identity_component", "name": "index"});
+    let first = node["body"]["arguments"][0].clone();
+    node["body"]["arguments"] = json!([first]);
+    settle(&mut package);
+    rebuild_complete_source_map(&mut package);
+    (package, position)
+}

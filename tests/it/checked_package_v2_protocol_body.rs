@@ -17292,4 +17292,4 @@ fn boundary_on_a_node_that_is_not_a_role_or_control_refuses_malformed_wire() {
 }
 
 #[path = "checked_package_v2_step_read.rs"]
-mod step_read;
+pub(crate) mod step_read;
