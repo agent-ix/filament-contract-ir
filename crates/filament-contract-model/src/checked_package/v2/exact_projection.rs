@@ -16,11 +16,12 @@ use super::{
     CheckedPackageV2, CheckedTerm, CompositeTypeForm, ModelForm, ScalarTypeForm, ValueForm,
 };
 use filament_exact::{
-    CardinalityBound, CarriedQuantityType, CollectionKind, CollectionType,
-    EffectiveId, EnumShape, FieldDeclaration, FloatType, IeeeWidth, Integer, IntegerInterval,
-    MapType, MemberId, MemberOwner, NodeKey, Presence, QuantityCarrier, RationalDomain,
-    TextProfile, TextType, UnionMember, UnitId, ValueType, VariantId,
+    CardinalityBound, CarriedQuantityType, CollectionKind, CollectionType, EffectiveId, EnumShape,
+    FieldDeclaration, FloatType, IeeeWidth, Integer, IntegerInterval, MapType, MemberId,
+    MemberOwner, NodeKey, Presence, QuantityCarrier, RationalDomain, TextProfile, TextType,
+    UnionMember, UnitId, ValueType, VariantId,
 };
+use ix_trace_rs::implements;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -3292,6 +3293,7 @@ fn copy_enum_value_type(
     Ok(ValueType::Enum(shape.clone()))
 }
 
+#[implements("FR-352-AC-43")]
 pub(super) fn project_record_field_type(
     package: &CheckedPackageV2,
     identities: &SelectedExactIdentities,
@@ -3474,9 +3476,8 @@ pub(super) fn project_record_field_type(
         }
         MemberType::TextBounds(bounds) => {
             charge_native_storage(budget, requested, requested, "record_field_text", 8)?;
-            let text = TextProfile::from_code(&bounds.profile)
-                .and_then(|profile| TextType::new(bounds.lower, bounds.upper, profile).ok())
-                .ok_or_else(|| {
+            let text =
+                exact_text_type(bounds.lower, bounds.upper, &bounds.profile).ok_or_else(|| {
                     refuse!(
                         ExactTypeProjectionErrorCode::UnsupportedExactType,
                         Some(requested)
@@ -4021,6 +4022,7 @@ impl CheckedPackageV2 {
         }
     }
 
+    #[implements("FR-352-AC-47")]
     fn project_exact_type_inner(
         &self,
         requested: &CheckedNodeId,
@@ -4137,6 +4139,36 @@ impl CheckedPackageV2 {
                 let interval =
                     exact_integer_interval(lower, upper).map_err(|code| refuse!(code))?;
                 ValueType::Int(interval)
+            }
+            CheckedNodeKind::BoundedDomain(BoundedDomainForm::TextBounds) => {
+                let (lower, upper, profile) = self
+                    .term(type_id)
+                    .and_then(super::equality_projection::text_bounds)
+                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                charge_work_amount(
+                    requested,
+                    type_id,
+                    "bounded_domain/text_bounds",
+                    work,
+                    work_limit,
+                    u64::try_from(
+                        lower
+                            .len()
+                            .saturating_add(upper.len())
+                            .saturating_add(profile.len()),
+                    )
+                    .unwrap_or(u64::MAX),
+                )?;
+                let lower = lower
+                    .parse::<u64>()
+                    .map_err(|_| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                let upper = upper
+                    .parse::<u64>()
+                    .map_err(|_| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                charge_native_storage(work, requested, type_id, "text_bounds", 8)?;
+                let text = exact_text_type(lower, upper, profile)
+                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                ValueType::Text(text)
             }
             CheckedNodeKind::CompositeType(
                 CompositeTypeForm::Sequence
@@ -4613,6 +4645,11 @@ fn bounded_map_type(projected: &MapType, bound: CardinalityBound) -> MapType {
         Some(bound),
     )
     .expect("a projected map key is a leaf")
+}
+
+#[implements("FR-352-AC-43", "FR-352-AC-47")]
+fn exact_text_type(lower: u64, upper: u64, profile: &str) -> Option<TextType> {
+    TextProfile::from_code(profile).and_then(|profile| TextType::new(lower, upper, profile).ok())
 }
 
 /// The Exact rational domain a bounded rational member type names, when its

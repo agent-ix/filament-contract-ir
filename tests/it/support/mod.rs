@@ -11,6 +11,7 @@
 pub mod cargo_graph;
 pub mod checked_package;
 pub mod corpus;
+pub mod fspec_text_inputs;
 pub mod funding_replay;
 pub mod production_scope;
 
