@@ -217,6 +217,36 @@ fn specializing_document(types: Vec<Value>) -> Value {
 
 #[trace("TC-048", "FR-038-AC-681")]
 #[test]
+fn event_value_field_refusal_keeps_declaration_order() {
+    let mut first = specializing("AlphaHolder", "entity", &[]);
+    first["fields"] = json!([field(
+        "ix://acme/orders/AlphaHolder",
+        "held",
+        "ix://acme/orders/EventSeq"
+    )]);
+    let mut last = specializing("ZetaHolder", "entity", &[]);
+    last["fields"] = json!([field(
+        "ix://acme/orders/ZetaHolder",
+        "missing",
+        "ix://acme/orders/Missing"
+    )]);
+    let selected = specializing_document(vec![
+        first,
+        specializing("Event", "event", &[]),
+        json!({"identity": "ix://acme/orders/EventSeq", "kind": "sequence", "items": "ix://acme/orders/Event"}),
+        last,
+    ]);
+    assert_eq!(
+        located_refusal(&selected),
+        (
+            ModelRefusal::malformed(),
+            "/types/0/fields/0/typeRef".to_owned()
+        )
+    );
+}
+
+#[trace("TC-048", "FR-038-AC-681")]
+#[test]
 fn event_value_field_closure_uses_the_original_work_budget() {
     let mut holder = specializing("ZetaHolder", "record", &[]);
     holder["fields"] = json!([field(
