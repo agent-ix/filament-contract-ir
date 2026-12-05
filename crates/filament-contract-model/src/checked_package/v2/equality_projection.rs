@@ -1243,6 +1243,7 @@ fn exact_meter(work_limit: u64) -> Meter {
         value_occurrences: u64::MAX,
         work_units: work_limit,
         result_units: u64::MAX,
+        projection_bytes: 0,
     })
 }
 
