@@ -64,7 +64,10 @@ mod map_type_vectors;
 mod model_option_types;
 mod support {
     pub(crate) use crate::fixture_support as checked_package;
+    pub(crate) use crate::funding_replay;
 }
+#[path = "../it/support/funding_replay.rs"]
+mod funding_replay;
 // The shared map controls use these existing genuine reader/witness fixtures.
 #[path = "../it/checked_package_v2_model_fields.rs"]
 mod checked_package_v2_model_fields;

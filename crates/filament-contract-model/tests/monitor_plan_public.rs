@@ -257,6 +257,7 @@ fn default_feature_consumer_reads_an_actual_admitted_monitor_plan() {
     };
     let CheckedTerm::Aggregate {
         members: parameters,
+        ..
     } = value.as_ref()
     else {
         panic!("ordered parameters")
@@ -294,9 +295,9 @@ fn default_feature_consumer_reads_an_actual_admitted_monitor_plan() {
     let integer = package
         .graph()
         .nodes()
-        .find(|node| node.semantic_form.as_ref() == "integer")
+        .find(|node| node.semantic_form().as_ref() == "integer")
         .unwrap();
-    assert_eq!(target, &integer.node_id);
+    assert_eq!(target, integer.node_id.as_ref());
 
     assert!(std::ptr::eq(
         view.structural_key(),
