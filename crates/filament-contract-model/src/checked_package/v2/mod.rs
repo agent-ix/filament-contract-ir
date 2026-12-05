@@ -15,6 +15,7 @@ pub use budgeted_read::{
     CheckedPackageV2BudgetedReadResult, PackageReadDeniedCharge, PackageReadResource,
 };
 mod callable;
+mod induction;
 mod checked_json;
 pub(super) mod document_de;
 pub(in crate::checked_package) use budgeted_read::denial as decode_denial;
