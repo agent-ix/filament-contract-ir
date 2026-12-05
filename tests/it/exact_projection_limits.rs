@@ -20,6 +20,9 @@ use filament_exact::{
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
+#[path = "support/fspec_text_inputs.rs"]
+mod fspec_text_inputs;
+
 fn node(name: &str, tag: &str, form: &str, ty: &str, dependencies: &[&str], body: Value) -> Value {
     {
         let mut node = json!({"node_id": node_id(name), "schema_version": "filament.checked-semantic-graph/v2",
@@ -671,4 +674,134 @@ fn admitted_selected_record_cycle_projects_complete_views_and_charges_inner_targ
         assert_eq!(error.at.as_deref(), Some(&target));
         assert_eq!(error.form.as_deref(), Some("model/record_value_type"));
     }).expect("spawn supported recursive projection consumer").join().expect("supported nominal targets must remain bounded on a small stack");
+}
+
+#[trace("FR-352-AC-47")]
+#[test]
+fn standalone_text_bounds_preserve_every_profile_and_exact_paid_limits() {
+    for profile in filament_exact::TextProfile::ALL {
+        let (wire, position) =
+            fspec_text_inputs::bounded_literal(1, 64, profile.as_str(), json!("a"));
+        let package = admitted(&wire);
+        let requested: CheckedNodeId =
+            serde_json::from_value(wire["semantic_graph"]["nodes"][position]["node_id"].clone())
+                .unwrap();
+        let identities = SelectedExactIdentities::empty();
+        let mut ample = NativeJoinBudget::new(10_000, 10_000);
+        let expected = package
+            .project_exact_type(&requested, &identities, &mut ample)
+            .expect("standalone bounded native Text projects");
+        assert_eq!(
+            expected.value_type,
+            ValueType::Text(filament_exact::TextType::new(1, 64, profile).unwrap())
+        );
+        assert_eq!(expected.node, requested);
+        let required = ample.consumed();
+        assert_eq!(required.work, 2 + 1 + 2 + profile.as_str().len() as u64);
+        assert!(required.storage >= 8);
+        for admitted in [&*package, &*package.clone()] {
+            let mut exact = NativeJoinBudget::new(required.work, required.storage);
+            assert_eq!(
+                admitted.project_exact_type(&requested, &identities, &mut exact),
+                Ok(expected.clone())
+            );
+            assert_eq!(exact.last_success_delta(), Some(required));
+            for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
+                let mut short = match kind {
+                    NativeJoinChargeKind::Work => {
+                        NativeJoinBudget::new(required.work - 1, required.storage)
+                    }
+                    NativeJoinChargeKind::Storage => {
+                        NativeJoinBudget::new(required.work, required.storage - 1)
+                    }
+                };
+                let error = admitted
+                    .project_exact_type(&requested, &identities, &mut short)
+                    .unwrap_err();
+                assert_eq!(error.denied, short.first_unpaid());
+                assert_eq!(error.denied.unwrap().kind, kind);
+                assert_eq!(short.last_success_delta(), None);
+                assert_eq!(
+                    error.code,
+                    match kind {
+                        NativeJoinChargeKind::Work => ExactTypeProjectionErrorCode::ExhaustedWork,
+                        NativeJoinChargeKind::Storage =>
+                            ExactTypeProjectionErrorCode::ExhaustedStorage,
+                    }
+                );
+            }
+        }
+        let mut short_type_storage = NativeJoinBudget::new(required.work, 7);
+        let error = package
+            .project_exact_type(&requested, &identities, &mut short_type_storage)
+            .unwrap_err();
+        let denied = error.denied.unwrap();
+        assert_eq!(denied.kind, NativeJoinChargeKind::Storage);
+        assert_eq!(denied.amount, 8);
+        assert_eq!(
+            short_type_storage.first_unpaid_locus().unwrap().form,
+            "text_bounds"
+        );
+
+        let mut shared = NativeJoinBudget::new(2 * required.work, 2 * required.storage - 1);
+        package
+            .project_exact_type(&requested, &identities, &mut shared)
+            .unwrap();
+        let error = package
+            .project_exact_type(&requested, &identities, &mut shared)
+            .unwrap_err();
+        assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedStorage);
+        assert_eq!(
+            shared.first_unpaid().unwrap().kind,
+            NativeJoinChargeKind::Storage
+        );
+    }
+}
+
+#[trace("FR-352-AC-47")]
+#[test]
+fn standalone_text_bounds_keep_maximum_length_and_refuse_larger_without_narrowing() {
+    for upper in [u64::MAX.to_string(), "18446744073709551616".into()] {
+        let (wire, bounds_position) = fspec_text_inputs::text_bounds_package(
+            &[
+                json!({"name": "min", "value_kind": "integer", "value": "0"}),
+                json!({"name": "max", "value_kind": "integer", "value": upper}),
+                json!({"name": "text_profile", "value_kind": "text", "value": "nfc"}),
+            ],
+            "a",
+        );
+        let position = bounds_position + 1;
+        let package = admitted(&wire);
+        let requested: CheckedNodeId =
+            serde_json::from_value(wire["semantic_graph"]["nodes"][position]["node_id"].clone())
+                .unwrap();
+        let mut budget = NativeJoinBudget::new(10_000, 10_000);
+        let result =
+            package.project_exact_type(&requested, &SelectedExactIdentities::empty(), &mut budget);
+        if upper == u64::MAX.to_string() {
+            assert_eq!(
+                result.unwrap().value_type,
+                ValueType::Text(
+                    filament_exact::TextType::new(0, u64::MAX, filament_exact::TextProfile::Nfc)
+                        .unwrap()
+                )
+            );
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.code,
+                ExactTypeProjectionErrorCode::UnsupportedExactType
+            );
+            assert_eq!(
+                error.at.as_ref(),
+                Some(&Box::new(
+                    serde_json::from_value(
+                        wire["semantic_graph"]["nodes"][position]["semantic_type"].clone()
+                    )
+                    .unwrap()
+                ))
+            );
+            assert_eq!(budget.last_success_delta(), None);
+        }
+    }
 }
