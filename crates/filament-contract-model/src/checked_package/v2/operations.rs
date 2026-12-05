@@ -3058,6 +3058,7 @@ fn operand_family(kind: CheckedNodeKind) -> Option<&'static str> {
             RelationForm::Relationship
             | RelationForm::Membership
             | RelationForm::CausalRelation
+            | RelationForm::Induction
             | RelationForm::Refinement,
         ) => None,
         K::Function(
@@ -3298,6 +3299,7 @@ pub(super) fn is_type_shaped(kind: CheckedNodeKind) -> bool {
             | RelationForm::Population
             | RelationForm::Membership
             | RelationForm::CausalRelation
+            | RelationForm::Induction
             | RelationForm::Refinement,
         ) => true,
         K::State(

@@ -357,7 +357,7 @@ impl StructuralForm {
                 | RelationForm::Membership
                 | RelationForm::CausalRelation,
             ) => None,
-            K::Relation(RelationForm::Refinement) => None,
+            K::Relation(RelationForm::Refinement | RelationForm::Induction) => None,
             K::State(StateForm::Frame) => Some(Self::Frame),
             K::State(StateForm::OperationAnchor) => Some(Self::OperationAnchor),
             K::State(StateForm::StateClause) => Some(Self::StateClause),
@@ -1641,14 +1641,14 @@ pub(super) fn validate_selected_type_bounds(
                             return None;
                         }
                         Some((
-                        [
-                            bound(cmin, "coefficient_min")?,
-                            bound(cmax, "coefficient_max")?,
-                            bound(smin, "scale_min")?,
-                            bound(smax, "scale_max")?,
-                        ],
-                        5,
-                    ))
+                            [
+                                bound(cmin, "coefficient_min")?,
+                                bound(cmax, "coefficient_max")?,
+                                bound(smin, "scale_min")?,
+                                bound(smax, "scale_max")?,
+                            ],
+                            5,
+                        ))
                     }
                     (ValueBounds::Rational(..), [nmin, nmax, dmin, dmax]) => Some((
                         [
