@@ -2070,6 +2070,7 @@ impl DomainModel {
 
     /// `name` resolved through the aliases and admitted as a type reference,
     /// its owned text requested first.
+    #[implements("FR-322-AC-478")]
     fn selected_type_ref(
         &self,
         name: &str,
@@ -3095,6 +3096,7 @@ impl DomainModel {
         self.slot_type_inner(slot, None).ok().flatten()
     }
 
+    #[implements("FR-322-AC-478")]
     fn slot_type_inner(
         &self,
         slot: &TypedSlot,
@@ -5434,6 +5436,7 @@ pub(super) fn read_semantic_ir_of(
 /// remaining nodes in ascending IR identity; each node's own failures report
 /// in FR-154's table order.
 /// Every node and every member read is charged to `budget`.
+#[implements("FR-322-AC-478")]
 pub(super) fn read_semantic_ir(
     document: View<'_>,
     checked_package: &str,

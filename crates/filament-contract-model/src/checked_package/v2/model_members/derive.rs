@@ -195,6 +195,7 @@ impl DomainModel {
 
     /// A slot's type as [`Self::slot_type`] derives it (`optional` false) or,
     /// with `optional`, including the field's optionality wrapper.
+    #[implements("FR-322-AC-478")]
     pub(in crate::checked_package::v2) fn slot_type_charged(
         &self,
         slot: &TypedSlot,
