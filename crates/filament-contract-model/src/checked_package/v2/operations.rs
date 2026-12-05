@@ -3004,6 +3004,7 @@ fn is_clause_application(argument: &CheckedTerm, catalog: &OperationCatalog) -> 
 /// resolves through its semantic type). Exhaustive over every form. An enum
 /// is reported as `enum` here; [`resolve_family`] refines it to
 /// `ordered_enum` from the node's admitted enum body.
+#[implements("FR-322-AC-481")]
 fn operand_family(kind: CheckedNodeKind) -> Option<&'static str> {
     use CheckedNodeKind as K;
     match kind {

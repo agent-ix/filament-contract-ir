@@ -968,7 +968,7 @@ fn float_value_type(
     }
 }
 
-#[implements("FR-353-AC-2", "FR-353-AC-4")]
+#[implements("FR-353-AC-2", "FR-353-AC-4", "FR-322-AC-481")]
 fn operand_type(
     package: &CheckedPackageV2,
     application: &CheckedNodeId,
