@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Production source scope shared by structural audits. Platform and unknown
+//! feature conditions remain possible; only proven test/dev conditions disappear.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+use syn::{
+    parse::Parser, punctuated::Punctuated, visit_mut::VisitMut, Attribute, Item, Meta, Token,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Presence {
+    Present,
+    Absent,
+    Conditional,
+}
+
+fn presence(meta: &Meta) -> Presence {
+    match meta {
+        Meta::Path(path) if path.is_ident("test") => Presence::Absent,
+        Meta::NameValue(value) if value.path.is_ident("feature") => match &value.value {
+            syn::Expr::Lit(literal)
+                if matches!(&literal.lit, syn::Lit::Str(name)
+                    if matches!(name.value().as_str(), "test-support" | "fault-injection")) =>
+            {
+                Presence::Absent
+            }
+            _ => Presence::Conditional,
+        },
+        Meta::List(list)
+            if list.path.is_ident("all")
+                || list.path.is_ident("any")
+                || list.path.is_ident("not") =>
+        {
+            let terms = Punctuated::<Meta, Token![,]>::parse_terminated
+                .parse2(list.tokens.clone())
+                .expect("cfg terms must parse");
+            if list.path.is_ident("not") {
+                assert_eq!(terms.len(), 1, "cfg not has one operand");
+                return match presence(&terms[0]) {
+                    Presence::Present => Presence::Absent,
+                    Presence::Absent => Presence::Present,
+                    Presence::Conditional => Presence::Conditional,
+                };
+            }
+            let all = list.path.is_ident("all");
+            let mut conditional = false;
+            for term in terms {
+                match presence(&term) {
+                    Presence::Absent if all => return Presence::Absent,
+                    Presence::Present if !all => return Presence::Present,
+                    Presence::Conditional => conditional = true,
+                    _ => {}
+                }
+            }
+            if conditional {
+                Presence::Conditional
+            } else if all {
+                Presence::Present
+            } else {
+                Presence::Absent
+            }
+        }
+        _ => Presence::Conditional,
+    }
+}
+
+fn included(attrs: &[Attribute]) -> bool {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("cfg"))
+        .all(|attr| {
+            presence(&attr.parse_args::<Meta>().expect("cfg predicate must parse"))
+                != Presence::Absent
+        })
+}
+
+fn attributes(item: &Item) -> &[Attribute] {
+    match item {
+        Item::Const(item) => &item.attrs,
+        Item::Enum(item) => &item.attrs,
+        Item::ExternCrate(item) => &item.attrs,
+        Item::Fn(item) => &item.attrs,
+        Item::ForeignMod(item) => &item.attrs,
+        Item::Impl(item) => &item.attrs,
+        Item::Macro(item) => &item.attrs,
+        Item::Mod(item) => &item.attrs,
+        Item::Static(item) => &item.attrs,
+        Item::Struct(item) => &item.attrs,
+        Item::Trait(item) => &item.attrs,
+        Item::TraitAlias(item) => &item.attrs,
+        Item::Type(item) => &item.attrs,
+        Item::Union(item) => &item.attrs,
+        Item::Use(item) => &item.attrs,
+        _ => &[],
+    }
+}
+
+struct Production;
+impl VisitMut for Production {
+    fn visit_item_mut(&mut self, item: &mut Item) {
+        if included(attributes(item)) {
+            syn::visit_mut::visit_item_mut(self, item);
+        } else {
+            *item = Item::Verbatim(Default::default());
+        }
+    }
+    fn visit_file_mut(&mut self, file: &mut syn::File) {
+        if !included(&file.attrs) {
+            file.items.clear();
+            return;
+        }
+        file.items.retain(|item| included(attributes(item)));
+        syn::visit_mut::visit_file_mut(self, file);
+    }
+    fn visit_item_mod_mut(&mut self, module: &mut syn::ItemMod) {
+        if let Some((_, items)) = &mut module.content {
+            items.retain(|item| included(attributes(item)));
+        }
+        syn::visit_mut::visit_item_mod_mut(self, module);
+    }
+    fn visit_item_impl_mut(&mut self, implementation: &mut syn::ItemImpl) {
+        implementation.items.retain(|item| {
+            included(match item {
+                syn::ImplItem::Const(item) => &item.attrs,
+                syn::ImplItem::Fn(item) => &item.attrs,
+                syn::ImplItem::Type(item) => &item.attrs,
+                syn::ImplItem::Macro(item) => &item.attrs,
+                _ => &[],
+            })
+        });
+        syn::visit_mut::visit_item_impl_mut(self, implementation);
+    }
+    fn visit_item_trait_mut(&mut self, declaration: &mut syn::ItemTrait) {
+        declaration.items.retain(|item| {
+            included(match item {
+                syn::TraitItem::Const(item) => &item.attrs,
+                syn::TraitItem::Fn(item) => &item.attrs,
+                syn::TraitItem::Type(item) => &item.attrs,
+                syn::TraitItem::Macro(item) => &item.attrs,
+                _ => &[],
+            })
+        });
+        syn::visit_mut::visit_item_trait_mut(self, declaration);
+    }
+    fn visit_item_enum_mut(&mut self, enumeration: &mut syn::ItemEnum) {
+        enumeration.variants = std::mem::take(&mut enumeration.variants)
+            .into_iter()
+            .filter(|variant| included(&variant.attrs))
+            .collect();
+        syn::visit_mut::visit_item_enum_mut(self, enumeration);
+    }
+    fn visit_fields_named_mut(&mut self, fields: &mut syn::FieldsNamed) {
+        fields.named = std::mem::take(&mut fields.named)
+            .into_iter()
+            .filter(|field| included(&field.attrs))
+            .collect();
+        syn::visit_mut::visit_fields_named_mut(self, fields);
+    }
+    fn visit_fields_unnamed_mut(&mut self, fields: &mut syn::FieldsUnnamed) {
+        fields.unnamed = std::mem::take(&mut fields.unnamed)
+            .into_iter()
+            .filter(|field| included(&field.attrs))
+            .collect();
+        syn::visit_mut::visit_fields_unnamed_mut(self, fields);
+    }
+}
+
+pub fn project(file: &syn::File) -> syn::File {
+    let mut file = file.clone();
+    Production.visit_file_mut(&mut file);
+    file
+}
+
+pub fn source_roots(repository: &Path) -> [PathBuf; 2] {
+    [
+        repository.join("src"),
+        repository.join("crates/filament-contract-model/src"),
+    ]
+}
+
+pub struct Source {
+    pub path: PathBuf,
+    pub syntax: syn::File,
+}
+
+pub fn sources(root: &Path) -> Vec<Source> {
+    let mut pending = vec![(root.join("lib.rs"), root.to_path_buf())];
+    let bins = root.join("bin");
+    if bins.is_dir() {
+        for entry in fs::read_dir(bins).expect("binary source directory") {
+            let path = entry.expect("binary source entry").path();
+            if path.extension().is_some_and(|ext| ext == "rs") {
+                pending.push((
+                    path.clone(),
+                    path.parent().expect("binary parent").to_path_buf(),
+                ));
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    while let Some((path, module_dir)) = pending.pop() {
+        let path = path
+            .canonicalize()
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let text = fs::read_to_string(&path).expect("production source readable");
+        let syntax = project(&syn::parse_file(&text).expect("production source parses"));
+        modules(
+            &syntax.items,
+            path.parent().expect("source parent"),
+            &module_dir,
+            &mut pending,
+        );
+        found.insert(path.clone(), Source { path, syntax });
+    }
+    found.into_values().collect()
+}
+
+fn modules(
+    items: &[Item],
+    containing_dir: &Path,
+    module_dir: &Path,
+    pending: &mut Vec<(PathBuf, PathBuf)>,
+) {
+    for item in items {
+        let Item::Mod(module) = item else { continue };
+        let name = module.ident.to_string();
+        if let Some((_, items)) = &module.content {
+            let nested = module_dir.join(&name);
+            modules(items, &nested, &nested, pending);
+            continue;
+        }
+        let redirected = module.attrs.iter().find_map(|attr| {
+            if !attr.path().is_ident("path") {
+                return None;
+            }
+            let Meta::NameValue(value) = &attr.meta else {
+                panic!("module path is a string")
+            };
+            let syn::Expr::Lit(value) = &value.value else {
+                panic!("module path is literal")
+            };
+            let syn::Lit::Str(value) = &value.lit else {
+                panic!("module path is a string")
+            };
+            Some(containing_dir.join(value.value()))
+        });
+        let path = redirected.unwrap_or_else(|| {
+            let file = module_dir.join(format!("{name}.rs"));
+            if file.is_file() {
+                file
+            } else {
+                module_dir.join(&name).join("mod.rs")
+            }
+        });
+        let parent = path.parent().expect("module parent");
+        let nested = if path.file_name().is_some_and(|file| file == "mod.rs") {
+            parent.to_path_buf()
+        } else {
+            parent.join(path.file_stem().expect("module stem"))
+        };
+        pending.push((path, nested));
+    }
+}

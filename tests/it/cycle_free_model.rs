@@ -3,6 +3,7 @@
 
 use std::{collections::BTreeSet, fs, path::PathBuf, process::Command};
 
+use crate::support::production_scope;
 #[cfg(feature = "conformance-cli")]
 use filament_contract_model::{run_corpus, FixtureStatus, RunnerErrorCode};
 use ix_trace_rs::{implements, trace};
@@ -1052,29 +1053,49 @@ impl<'ast> Visit<'ast> for Boundary {
 
 fn boundary(source: &str) -> BTreeSet<String> {
     let mut check = Boundary::default();
-    check.visit_file(&syn::parse_file(source).expect("production Rust must parse"));
+    check.visit_file(&production_scope::project(
+        &syn::parse_file(source).expect("production Rust must parse"),
+    ));
     check.violations
 }
 
 #[trace("TC-041", "FR-028-AC-5")]
 #[test]
 fn production_boundary_has_no_owner_mirrors_parsers_or_admission_escape_surface() {
-    for directory in ["crates/filament-contract-model/src", "src"] {
-        let mut pending = vec![repository().join(directory)];
-        while let Some(path) = pending.pop() {
-            for entry in fs::read_dir(path).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    pending.push(path);
-                } else if path.extension().is_some_and(|extension| extension == "rs") {
-                    assert!(
-                        boundary(&fs::read_to_string(&path).unwrap()).is_empty(),
-                        "owner boundary violation in {}",
-                        path.display()
-                    );
-                }
-            }
+    for root in production_scope::source_roots(&repository()) {
+        for source in production_scope::sources(&root) {
+            let mut check = Boundary::default();
+            check.visit_file(&source.syntax);
+            assert!(
+                check.violations.is_empty(),
+                "owner boundary violation in {}: {:?}",
+                source.path.display(),
+                check.violations
+            );
         }
+    }
+    for gate in [
+        "test",
+        "feature = \"test-support\"",
+        "any(test, feature = \"test-support\")",
+    ] {
+        assert!(boundary(&format!(
+            "#[cfg({gate})] pub fn admit_with(callback: impl FnMut() -> bool) {{}}"
+        ))
+        .is_empty());
+    }
+    for gate in [
+        "feature = \"production-route\"",
+        "any(feature = \"test-support\", unix)",
+        "not(feature = \"test-support\")",
+    ] {
+        assert!(
+            !boundary(&format!(
+                "#[cfg({gate})] pub fn admit_with(callback: impl FnMut() -> bool) {{}}"
+            ))
+            .is_empty(),
+            "production scope escaped under {gate}"
+        );
     }
     let root = syn::parse_file(include_str!("../../src/lib.rs")).unwrap();
     for item in root.items {

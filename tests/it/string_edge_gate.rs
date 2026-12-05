@@ -10,6 +10,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+use crate::support::production_scope;
 use ix_trace_rs::trace;
 
 static NEXT_SCRATCH: AtomicUsize = AtomicUsize::new(0);
@@ -331,6 +332,33 @@ fn marked_intake_depends_on_neutral_trace_without_scanner_or_fsl_dependency() {
 #[trace("FR-056-AC-8")]
 fn actual_source_roots_are_clean_under_the_authoritative_scanner() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let roots = production_scope::source_roots(&root);
+    let plan = Command::new("make")
+        .args(["-n", "--no-print-directory", "string-edge"])
+        .current_dir(&root)
+        .output()
+        .expect("authoritative invocation plan");
+    assert!(plan.status.success(), "{}", diagnostic(&plan));
+    let invocation = String::from_utf8(plan.stdout).expect("Make invocation is text");
+    assert_eq!(invocation.matches("--crate-root ").count(), roots.len());
+    for source in &roots {
+        assert!(invocation.contains(&format!(
+            "--crate-root {}",
+            source
+                .strip_prefix(&root)
+                .expect("repository root")
+                .display()
+        )));
+        let reachable = production_scope::sources(source);
+        assert!(!reachable.is_empty(), "production root cannot be empty");
+        for file in reachable {
+            assert!(
+                roots.iter().any(|root| file.path.starts_with(root)),
+                "production module {} escapes scanner roots",
+                file.path.display()
+            );
+        }
+    }
     let output = Command::new("make")
         .arg("--no-print-directory")
         .arg("-C")
