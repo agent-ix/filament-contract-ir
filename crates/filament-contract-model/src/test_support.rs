@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Synthetic source facts for shared strict-reader fixture builders.
+//! Public fixture authors shared by downstream consumer test suites.
 
-use super::{structural_fixture_id_in_graph, CheckedNodeId};
+use crate::CheckedNodeId;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
@@ -94,60 +94,16 @@ fn walk(
     result
 }
 
-/// Retain this constructor's synthetic occurrence pair only during explicit
-/// source reconstruction, so identity refresh cannot repair a negative mutation.
-pub(super) fn retain_generated_expression_sources(package: &mut Value) {
-    // Retain correspondence for the precise synthetic occurrence pair this
-    // constructor appends. A later settle maps the first occurrence only,
-    // even when a graph edit removes the root that originally reached it.
-    let mut retained = Vec::new();
-    for (position, node) in package["semantic_graph"]["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
-        if node["occurrences"]
-            != json!([{"role":"generated","ordinal":0},{"role":"expression","ordinal":0}])
-        {
-            continue;
-        }
-        let entries = package["source_map"].as_array().into_iter().flatten();
-        if entries.clone().any(|entry| {
-            entry["node_id"] == node["node_id"]
-                && entry["role"] == "expression"
-                && entry["ordinal"] == 0
-        }) {
-            continue;
-        }
-        if let Some(template) = entries.into_iter().find(|entry| {
-            entry["node_id"] == node["node_id"]
-                && entry["role"] == "generated"
-                && entry["ordinal"] == 0
-        }) {
-            let mut entry = template.clone();
-            entry["role"] = json!("expression");
-            if node["node_tag"] == "temporal"
-                && node["semantic_form"] == "formula"
-                && node["body"]["operation"]["member"]["kind"] == "temporal_interval"
-                && !node["body"]["operation"]["member"]["interval"].is_null()
-            {
-                let operator = entry["regions"][0].clone();
-                let mut region = operator.clone();
-                region["end"] = json!(region["start"].as_u64().unwrap() + 1);
-                entry["temporal_intervals"] = json!([{"operator_region":operator,"region":region,"source_ordinal":position*1000}]);
-            }
-            retained.push(entry);
-        }
-    }
-    if let Some(entries) = package["source_map"].as_array_mut() {
-        entries.extend(retained);
-    }
-}
-
 /// Build explicit source associations for the fixture's invented source unit.
 /// Tests of association selection replace these generated facts with their own.
-pub fn rebuild_use_locations(package: &mut Value) {
+/// Build consuming-use rows and their source facts for a fixture package.
+///
+/// `declaration_id` translates each authored declaration value into the
+/// checked node identity used by the consumer repository's fixture format.
+pub fn author_use_locations<F>(package: &mut Value, mut declaration_id: F)
+where
+    F: FnMut(&Value) -> CheckedNodeId,
+{
     let Some(nodes) = package["semantic_graph"]["nodes"].as_array() else {
         return;
     };
@@ -445,12 +401,6 @@ pub fn rebuild_use_locations(package: &mut Value) {
         }
     }
     rows.extend(interval_rows);
-    let ids: Vec<_> = package["semantic_graph"]["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|node| node["node_id"].clone())
-        .collect();
     let order = [
         "formula",
         "holds",
@@ -466,11 +416,7 @@ pub fn rebuild_use_locations(package: &mut Value) {
         "temporal_interval",
     ];
     rows.sort_by_cached_key(|row| {
-        let key: CheckedNodeId = structural_fixture_id_in_graph(
-            &row["root"]["declaration"],
-            &ids,
-            &mut Default::default(),
-        );
+        let key = declaration_id(&row["root"]["declaration"]);
         (
             key,
             row["root"]["occurrence"].as_u64().unwrap(),

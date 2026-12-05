@@ -37,9 +37,15 @@ use std::collections::{BTreeMap, HashMap};
 
 #[path = "protocol_ports.rs"]
 pub mod protocol_ports;
-#[path = "use_location_inputs.rs"]
-mod use_location_inputs;
-pub use use_location_inputs::rebuild_use_locations;
+pub fn rebuild_use_locations(package: &mut Value) {
+    let nodes = package["semantic_graph"]["nodes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    filament_contract_model::test_support::author_use_locations(package, |declaration| {
+        resolved_fixture_id(declaration, &nodes)
+    });
+}
 
 pub fn retention_definition() -> CheckedExtensionDefinition {
     CheckedExtensionDefinition {
@@ -2436,8 +2442,59 @@ pub fn rebuild_source_map(package: &mut Value) {
         &source,
     );
     package["source_map"] = source_map;
-    use_location_inputs::retain_generated_expression_sources(package);
+    retain_generated_expression_sources(package);
     rebuild_body_locations(package);
+}
+
+/// Retain this constructor's synthetic occurrence pair only during explicit
+/// source reconstruction, so identity refresh cannot repair a negative mutation.
+pub(super) fn retain_generated_expression_sources(package: &mut Value) {
+    // Retain correspondence for the precise synthetic occurrence pair this
+    // constructor appends. A later settle maps the first occurrence only,
+    // even when a graph edit removes the root that originally reached it.
+    let mut retained = Vec::new();
+    for (position, node) in package["semantic_graph"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        if node["occurrences"]
+            != json!([{"role":"generated","ordinal":0},{"role":"expression","ordinal":0}])
+        {
+            continue;
+        }
+        let entries = package["source_map"].as_array().into_iter().flatten();
+        if entries.clone().any(|entry| {
+            entry["node_id"] == node["node_id"]
+                && entry["role"] == "expression"
+                && entry["ordinal"] == 0
+        }) {
+            continue;
+        }
+        if let Some(template) = entries.into_iter().find(|entry| {
+            entry["node_id"] == node["node_id"]
+                && entry["role"] == "generated"
+                && entry["ordinal"] == 0
+        }) {
+            let mut entry = template.clone();
+            entry["role"] = json!("expression");
+            if node["node_tag"] == "temporal"
+                && node["semantic_form"] == "formula"
+                && node["body"]["operation"]["member"]["kind"] == "temporal_interval"
+                && !node["body"]["operation"]["member"]["interval"].is_null()
+            {
+                let operator = entry["regions"][0].clone();
+                let mut region = operator.clone();
+                region["end"] = json!(region["start"].as_u64().unwrap() + 1);
+                entry["temporal_intervals"] = json!([{"operator_region":operator,"region":region,"source_ordinal":position*1000}]);
+            }
+            retained.push(entry);
+        }
+    }
+    if let Some(entries) = package["source_map"].as_array_mut() {
+        entries.extend(retained);
+    }
 }
 
 /// Rebuilds source correspondence for every actual node occurrence, preserving

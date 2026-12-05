@@ -134,6 +134,8 @@ mod expression;
 mod identity;
 mod limits;
 mod output_mapping;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 pub mod selected_population;
 mod shared_reference;
 pub mod source_obligation;
