@@ -199,6 +199,7 @@ fn signature(
         if members.len() != arity {
             return Err(failure(meter, owner, owner_position));
         }
+        let mut first_parameter = None;
         for (parameter, domain) in members.iter().zip(&mut domains) {
             stage_storage::charge_at(meter, at)?;
             let CheckedTerm::Reference { target } = parameter else {
@@ -207,6 +208,10 @@ fn signature(
             let Some(position) = index.get_charged(target, meter)? else {
                 return Err(failure(meter, owner, owner_position));
             };
+            if first_parameter == Some(position) {
+                return Err(failure(meter, owner, owner_position));
+            }
+            first_parameter.get_or_insert(position);
             if kinds.get(position) != Some(&CheckedNodeKind::Value(ValueForm::Parameter)) {
                 return Err(failure(meter, owner, owner_position));
             }
@@ -537,16 +542,22 @@ mod tests {
         let (result, used) = fixture.check(u64::MAX);
         result.expect("matching predicates and integer order admit");
         fixture.check(used).0.expect("exact allowance admits");
-        assert!(
-            fixture.check(used - 1).0.is_err(),
-            "one unpaid step cannot publish an induction"
-        );
+        let Err(ValidationFailure::Incomplete(record)) = fixture.check(used - 1).0 else {
+            panic!("one unpaid step must preserve the original incomplete outcome");
+        };
+        assert_eq!(record.limit_kind, super::super::CheckedPackageLimit::Work);
+        assert!(record
+            .path
+            .as_ref()
+            .unwrap()
+            .as_str()
+            .starts_with("/semantic_graph/nodes/10"));
     }
 
     #[test]
     #[trace("FR-038-AC-683", "FR-322-AC-667")]
     fn malformed_induction_roles_signatures_and_identity_are_refused() {
-        for defect in 0..6 {
+        for defect in 0..7 {
             let mut fixture = Fixture::new();
             match defect {
                 0 => {
@@ -558,7 +569,8 @@ mod tests {
                 2 => fixture.terms[7] = Some(function(&[id("a")], &id("True"))),
                 3 => fixture.nodes[4].semantic_type = id("Boolean"),
                 4 => fixture.nodes[8].semantic_type = id("Boolean"),
-                _ => Arc::make_mut(&mut fixture.keys[10]).path.swap(3, 4),
+                5 => Arc::make_mut(&mut fixture.keys[10]).path.swap(3, 4),
+                _ => fixture.terms[7] = Some(function(&[id("a"), id("a")], &id("True"))),
             }
             let Err(ValidationFailure::Refused(refusal)) = fixture.check(u64::MAX).0 else {
                 panic!("defect {defect} must refuse")
