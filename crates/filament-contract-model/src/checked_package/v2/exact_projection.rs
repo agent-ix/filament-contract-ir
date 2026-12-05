@@ -4088,35 +4088,112 @@ impl CheckedPackageV2 {
         }
         let original_type_id = &node.semantic_type;
         let mut type_id = original_type_id;
+        enum MapProjectionLayer {
+            Value(ValueType),
+            Bounds(CardinalityBound),
+        }
+        let collection_row = |at: &CheckedNodeId| {
+            (at == original_type_id
+                && self.node_kind(requested)
+                    == Some(CheckedNodeKind::BoundedDomain(
+                        BoundedDomainForm::CollectionBounds,
+                    )))
+            .then_some(requested)
+            .and_then(|wrapper| identities.source_collections.get(wrapper))
+            .or_else(|| identities.source_collections.get(at))
+        };
+        macro_rules! refuse_type {
+            () => {
+                exact_diagnostic(
+                    work,
+                    ExactTypeProjectionErrorCode::UnsupportedExactType,
+                    requested,
+                    Some(type_id),
+                    self.node(type_id)
+                        .map_or(ExactDiagnosticForm::Literal("unknown_node"), |node| {
+                            ExactDiagnosticForm::Node(&node.node_tag, &node.semantic_form)
+                        }),
+                )
+            };
+        }
         let mut option_depth = 0_u64;
+        let mut map_layers = Vec::new();
         loop {
             charge_work(requested, type_id, "semantic_type", work, work_limit)?;
-            if self.node_kind(type_id)
-                != Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Option))
-            {
-                break;
-            }
-            let inner = self
-                .term(type_id)
-                .and_then(typed_aggregate)
-                .and_then(|members| {
-                    let [inner] = members else { return None };
-                    typed_reference(inner)
-                })
-                .ok_or_else(|| {
-                    exact_diagnostic(
-                        work,
-                        ExactTypeProjectionErrorCode::UnsupportedExactType,
+            match self.node_kind(type_id) {
+                Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Option)) => {
+                    let inner = self
+                        .term(type_id)
+                        .and_then(typed_aggregate)
+                        .and_then(|members| {
+                            let [inner] = members else { return None };
+                            typed_reference(inner)
+                        })
+                        .ok_or_else(|| refuse_type!())?;
+                    charge_native_storage(work, requested, type_id, "option_value", 1)?;
+                    // Every layer has already paid one work unit, so the depth cannot
+                    // overflow before the finite shared work allowance is exhausted.
+                    option_depth += 1;
+                    type_id = inner;
+                }
+                Some(CheckedNodeKind::BoundedDomain(BoundedDomainForm::CollectionBounds))
+                    if collection_row(type_id).is_none()
+                        && self.node(type_id).is_some_and(|node| {
+                            self.node_kind(&node.semantic_type)
+                                == Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Map))
+                        }) =>
+                {
+                    let (lower, upper) = self
+                        .term(type_id)
+                        .and_then(integer_range_bounds)
+                        .ok_or_else(|| refuse_type!())?;
+                    charge_work_amount(
                         requested,
-                        Some(type_id),
-                        ExactDiagnosticForm::Literal("composite_type/option"),
+                        type_id,
+                        "map_bounds",
+                        work,
+                        work_limit,
+                        u64::try_from(lower.len().saturating_add(upper.len())).unwrap_or(u64::MAX),
+                    )?;
+                    let bound = CardinalityBound::new(
+                        lower.parse::<u64>().map_err(|_| refuse_type!())?,
+                        upper.parse::<u64>().map_err(|_| refuse_type!())?,
                     )
-                })?;
-            charge_native_storage(work, requested, type_id, "option_value", 1)?;
-            // Every layer has already paid one work unit, so the depth cannot
-            // overflow before the finite shared work allowance is exhausted.
-            option_depth += 1;
-            type_id = inner;
+                    .map_err(|_| refuse_type!())?;
+                    charge_native_storage(work, requested, type_id, "map_projection_frame", 1)?;
+                    map_layers.push((option_depth, type_id, MapProjectionLayer::Bounds(bound)));
+                    option_depth = 0;
+                    type_id = &self
+                        .node(type_id)
+                        .ok_or_else(|| refuse_type!())?
+                        .semantic_type;
+                }
+                Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Map))
+                    if collection_row(type_id).is_none() =>
+                {
+                    let [key, value] = self
+                        .term(type_id)
+                        .and_then(typed_aggregate)
+                        .ok_or_else(|| refuse_type!())?
+                    else {
+                        return Err(refuse_type!());
+                    };
+                    let key = typed_binding(key, "key")
+                        .and_then(typed_reference)
+                        .ok_or_else(|| refuse_type!())?;
+                    let value = typed_binding(value, "value")
+                        .and_then(typed_reference)
+                        .ok_or_else(|| refuse_type!())?;
+                    charge_work(requested, key, "map_key", work, work_limit)?;
+                    let key = map_key_type(self.node_kind(key)).ok_or_else(|| refuse_type!())?;
+                    charge_native_storage(work, requested, type_id, "map_result", 2)?;
+                    charge_native_storage(work, requested, type_id, "map_projection_frame", 1)?;
+                    map_layers.push((option_depth, type_id, MapProjectionLayer::Value(key)));
+                    option_depth = 0;
+                    type_id = value;
+                }
+                _ => break,
+            }
         }
         let type_node = self.node(type_id).ok_or_else(|| {
             exact_diagnostic(
@@ -4239,136 +4316,12 @@ impl CheckedPackageV2 {
                 | CompositeTypeForm::Bag
                 | CompositeTypeForm::OrderedSet,
             )
-            | CheckedNodeKind::BoundedDomain(BoundedDomainForm::CollectionBounds) => {
-                if let Some(row) = identities
-                    .source_collections
-                    .get(type_id)
-                    .filter(|row| matches!(row.value_type, ValueType::Map(_)))
-                {
-                    project_source_collection(self, identities, row, requested, work, work_limit)?
-                } else if kind
-                    == CheckedNodeKind::BoundedDomain(BoundedDomainForm::CollectionBounds)
-                    && self.node_kind(&type_node.semantic_type)
-                        == Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Map))
-                {
-                    let (lower, upper) = self
-                        .term(type_id)
-                        .and_then(integer_range_bounds)
-                        .ok_or_else(|| {
-                            refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType)
-                        })?;
-                    charge_work_amount(
-                        requested,
-                        type_id,
-                        "map_bounds",
-                        work,
-                        work_limit,
-                        u64::try_from(lower.len().saturating_add(upper.len())).unwrap_or(u64::MAX),
-                    )?;
-                    let bound = CardinalityBound::new(
-                        lower.parse::<u64>().map_err(|_| {
-                            refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType)
-                        })?,
-                        upper.parse::<u64>().map_err(|_| {
-                            refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType)
-                        })?,
-                    )
-                    .map_err(|_| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
-                    let map = self
-                        .project_exact_type_inner(
-                            &type_node.semantic_type,
-                            identities,
-                            work,
-                            ProjectionLocusMode::PreserveCaller,
-                        )
-                        .map_err(|mut error| {
-                            if error.requested.is_some() {
-                                let amount = storage::node(requested);
-                                if !work.charge(NativeJoinChargeKind::Storage, amount) {
-                                    return ExactTypeProjectionError::compact_native(
-                                        work,
-                                        NativeJoinChargeKind::Storage,
-                                        amount,
-                                    );
-                                }
-                                error.requested = Some(Box::new(requested.clone()));
-                            }
-                            error
-                        })?;
-                    let ValueType::Map(projected) = map.value_type() else {
-                        return Err(refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType));
-                    };
-                    storage::preflight_value_type(projected.values(), work, type_id)?;
-                    charge_native_storage(
-                        work,
-                        requested,
-                        type_id,
-                        "bounded_map_result",
-                        storage::value_type(projected.values()).saturating_add(2),
-                    )?;
-                    ValueType::map(bounded_map_type(projected, bound))
-                } else {
-                    // A bounded collection's wrapper resolves to its unbounded
-                    // base as its semantic type, but the producer's row is keyed
-                    // by the wrapper that carries the bounds.
-                    let wrapper = (self.node_kind(requested)
-                        == Some(CheckedNodeKind::BoundedDomain(
-                            BoundedDomainForm::CollectionBounds,
-                        )))
-                    .then_some(requested);
-                    let row = wrapper
-                        .and_then(|wrapper| identities.source_collections.get(wrapper))
-                        .or_else(|| identities.source_collections.get(type_id))
-                        .ok_or_else(|| {
-                            refuse!(ExactTypeProjectionErrorCode::UnavailableIdentityWitness)
-                        })?;
-                    project_source_collection(self, identities, row, requested, work, work_limit)?
-                }
-            }
-            CheckedNodeKind::CompositeType(CompositeTypeForm::Map) => {
-                let wrapper = (self.node_kind(requested)
-                    == Some(CheckedNodeKind::BoundedDomain(
-                        BoundedDomainForm::CollectionBounds,
-                    )))
-                .then_some(requested);
-                let row = wrapper
-                    .and_then(|id| identities.source_collections.get(id))
-                    .or_else(|| identities.source_collections.get(type_id));
-                if let Some(row) = row {
-                    project_source_collection(self, identities, row, requested, work, work_limit)?
-                } else {
-                    let [key, value] =
-                        self.term(type_id)
-                            .and_then(typed_aggregate)
-                            .ok_or_else(|| {
-                                refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType)
-                            })?
-                    else {
-                        return Err(refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType));
-                    };
-                    let key = typed_binding(key, "key")
-                        .and_then(typed_reference)
-                        .ok_or_else(|| {
-                            refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType)
-                        })?;
-                    let value = typed_binding(value, "value")
-                        .and_then(typed_reference)
-                        .ok_or_else(|| {
-                            refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType)
-                        })?;
-                    charge_work(requested, key, "map_key", work, work_limit)?;
-                    let Some(key_type) = map_key_type(self.node_kind(key)) else {
-                        return Err(refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType));
-                    };
-                    let projected = project_collection_element(
-                        self, identities, requested, value, work, work_limit,
-                    )?;
-                    charge_native_storage(work, requested, type_id, "map_result", 2)?;
-                    ValueType::map(
-                        MapType::new(key_type, projected, None)
-                            .expect("a scalar map key is a leaf"),
-                    )
-                }
+            | CheckedNodeKind::BoundedDomain(BoundedDomainForm::CollectionBounds)
+            | CheckedNodeKind::CompositeType(CompositeTypeForm::Map) => {
+                let row = collection_row(type_id).ok_or_else(|| {
+                    refuse!(ExactTypeProjectionErrorCode::UnavailableIdentityWitness)
+                })?;
+                project_source_collection(self, identities, row, requested, work, work_limit)?
             }
             CheckedNodeKind::CompositeType(CompositeTypeForm::Reference) => {
                 let CheckedTerm::Aggregate { members, .. } = &type_node.body else {
@@ -4687,11 +4640,42 @@ impl CheckedPackageV2 {
                 .saturating_add(storage::node(original_type_id))
                 .saturating_add(1),
         )?;
+        let has_wrappers = option_depth != 0 || !map_layers.is_empty();
         let mut value_type = value_type;
         for _ in 0..option_depth {
             value_type = ValueType::option(value_type);
         }
-        if option_depth != 0 {
+        while let Some((options, at, layer)) = map_layers.pop() {
+            value_type = match layer {
+                MapProjectionLayer::Value(key) => ValueType::map(
+                    MapType::new(key, value_type, None).expect("a scalar map key is a leaf"),
+                ),
+                MapProjectionLayer::Bounds(bound) => {
+                    let ValueType::Map(map) = &value_type else {
+                        return Err(exact_diagnostic(
+                            work,
+                            ExactTypeProjectionErrorCode::UnsupportedExactType,
+                            requested,
+                            Some(at),
+                            ExactDiagnosticForm::Literal("map_bounds"),
+                        ));
+                    };
+                    storage::preflight_value_type(&value_type, work, at)?;
+                    charge_native_storage(
+                        work,
+                        requested,
+                        at,
+                        "map_bounds_result",
+                        storage::value_type(&value_type).saturating_add(2),
+                    )?;
+                    ValueType::map(bounded_map_type(map, bound))
+                }
+            };
+            for _ in 0..options {
+                value_type = ValueType::option(value_type);
+            }
+        }
+        if has_wrappers {
             record_view = None;
             source_record_view = None;
             source_tuple_view = None;

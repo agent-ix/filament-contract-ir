@@ -1121,3 +1121,66 @@ fn native_options_and_collections_project_deep_alternating_shared_children_itera
         }
     }).unwrap().join().expect("deep alternating native types and shared child rows use a fixed host stack");
 }
+
+#[trace("FR-352-AC-48", "FR-352-AC-7")]
+#[test]
+fn native_options_and_unwitnessed_maps_keep_cycles_and_bounded_depth_on_the_shared_budget() {
+    use filament_exact::{CardinalityBound, MapType};
+    std::thread::Builder::new().stack_size(256 * 1024).spawn(|| {
+        let map_node=|name: &str,child: &str| node(name,"composite_type","map",name,&["integer",child],json!({"term":"aggregate","members":[
+            {"term":"binding","name":"key","value":{"term":"reference","target":node_id("integer")}},
+            {"term":"binding","name":"value","value":{"term":"reference","target":node_id(child)}}
+        ]}));
+        let integer=|| node("integer","scalar_type","integer","integer",&[],json!({"term":"aggregate","members":[]}));
+        let mut map=map_node("cycle_map","cycle_option");
+        map["recursion_group"]=json!("generic-map-option-cycle");
+        let mut option=option_node("cycle_option","cycle_map");
+        option["recursion_group"]=json!("generic-map-option-cycle");
+        let cyclic=admitted(&package(vec![integer(),map,option]));
+        let requested: CheckedNodeId=serde_json::from_value(node_id("cycle_map")).unwrap();
+        let identities=SelectedExactIdentities::empty();
+        let mut bounded=NativeJoinBudget::new(10_000,1_000_000);
+        let error=cyclic.project_exact_type(&requested,&identities,&mut bounded).unwrap_err();
+        assert_eq!(error.code,ExactTypeProjectionErrorCode::ExhaustedWork);
+        assert_eq!(error.denied,bounded.first_unpaid());
+        assert_eq!(bounded.consumed().work,10_000);
+        assert_eq!(bounded.last_success_delta(),None);
+        let mut repeated=NativeJoinBudget::new(10_000,1_000_000);
+        assert_eq!(cyclic.clone().project_exact_type(&requested,&identities,&mut repeated),Err(error));
+        assert_eq!(repeated.consumed(),bounded.consumed());
+
+        let mut nodes=vec![integer(),node("boolean","scalar_type","boolean","boolean",&[],json!({"term":"aggregate","members":[]}))];
+        let mut child="boolean".to_owned();
+        let mut child_type=ValueType::Boolean;
+        for depth in 0..512 {
+            let option=format!("generic_option_{depth}");
+            let map=format!("generic_map_{depth}");
+            let bounds=format!("generic_bounds_{depth}");
+            nodes.push(option_node(&option,&child));
+            nodes.push(map_node(&map,&option));
+            nodes.push(node(&bounds,"bounded_domain","collection_bounds",&map,&[&map],json!({"term":"aggregate","members":[
+                {"term":"binding","name":"min","value":{"term":"literal","type":node_id("integer"),"value_kind":"integer","value":"0"}},
+                {"term":"binding","name":"max","value":{"term":"literal","type":node_id("integer"),"value_kind":"integer","value":"3"}}
+            ]})));
+            child_type=ValueType::map(MapType::new(ValueType::Integer,ValueType::option(child_type),Some(CardinalityBound::new(0,3).unwrap())).unwrap());
+            child=bounds;
+        }
+        nodes.push(option_node("generic_root",&child));
+        let package=admitted(&package(nodes));
+        let requested: CheckedNodeId=serde_json::from_value(node_id("generic_root")).unwrap();
+        let mut ample=NativeJoinBudget::new(100_000_000,100_000_000);
+        let projection=package.project_exact_type(&requested,&identities,&mut ample).unwrap();
+        assert_eq!(projection.value_type(),&ValueType::option(child_type));
+        assert_eq!(projection.type_node(),&requested);
+        let required=ample.consumed();
+        let mut exact=NativeJoinBudget::new(required.work,required.storage);
+        assert_eq!(package.clone().project_exact_type(&requested,&identities,&mut exact),Ok(projection));
+        for kind in [NativeJoinChargeKind::Work,NativeJoinChargeKind::Storage] {
+            let (work,storage)=match kind {NativeJoinChargeKind::Work=>(required.work-1,required.storage),NativeJoinChargeKind::Storage=>(required.work,required.storage-1)};
+            let mut short=NativeJoinBudget::new(work,storage);
+            let error=package.project_exact_type(&requested,&identities,&mut short).unwrap_err();
+            assert_eq!(error.denied.unwrap().kind,kind);
+            assert_eq!(short.last_success_delta(),None);
+        }
+    }).unwrap().join().expect("generic maps and options remain iterative with finite funding and original bounds");
+}
