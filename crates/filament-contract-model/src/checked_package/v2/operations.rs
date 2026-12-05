@@ -2753,6 +2753,11 @@ fn operation_defect(
             return Ok(Some(failure));
         }
     }
+    if entry.member == Some(OperationMemberKind::StepIdentityComponent) {
+        if let Some(failure) = check_step_identity_project(application, &operation, graph) {
+            return Ok(Some(failure));
+        }
+    }
     // A reference-edge operation's `field` member is resolved by
     // `check_reference_edge`, over a `Reference` operand, not as a field read.
     let edge_operation = entry
@@ -5729,6 +5734,69 @@ fn check_tuple_position(
         return ineligible();
     }
     Ok(None)
+}
+
+/// FSpec FR-322 "Delivery shape": `filament.op.step_identity.project` reads a
+/// component of a `delivery` value. Operand 0 is typed by the `delivery`
+/// identity type node and the member names `message` or `index`; the result is
+/// the `message` identity type node or the `scalar_type`/`integer` node
+/// respectively. Any other operand type, member name or result type refuses
+/// `ill_typed`/`operator-ineligible` at the application.
+#[implements("FR-322-AC-482")]
+fn check_step_identity_project(
+    application: Application<'_>,
+    operation: &OperationWire,
+    graph: &Graph<'_>,
+) -> Option<ValidationFailure> {
+    let ineligible = || {
+        Some(application.refuse(
+            CheckedPackageRefusalCode::IllTyped,
+            node_pointer(application.position),
+            CheckedPackageRefusalCause::OperatorIneligible,
+        ))
+    };
+    let identity_kind = |id: &CheckedNodeId| {
+        let position = *graph.index.get(id)?;
+        match (graph.kinds.get(position)?, graph.terms.get(position)?.as_ref()?) {
+            (
+                CheckedNodeKind::Protocol(ProtocolForm::StepIdentityType),
+                CheckedTerm::StepIdentityType { kind },
+            ) => Some(*kind),
+            _ => None,
+        }
+    };
+    let Some(arguments) = admitted_arguments(application, graph) else {
+        return ineligible();
+    };
+    let operand_kind = match arguments {
+        [argument] => operand_type_node_typed(argument, graph.nodes, graph.kinds, graph.index)
+            .and_then(identity_kind),
+        _ => None,
+    };
+    if operand_kind != Some(super::StepIdentityKind::Delivery) {
+        return ineligible();
+    }
+    let result_type = match graph.terms.get(application.position).and_then(Option::as_ref) {
+        Some(CheckedTerm::Application { result_type, .. }) => result_type,
+        _ => return ineligible(),
+    };
+    let result_is = match operation
+        .member_node()
+        .and_then(|member| member.get("name"))
+        .and_then(super::TermNode::as_str)
+    {
+        Some("message") => identity_kind(result_type) == Some(super::StepIdentityKind::Message),
+        Some("index") => graph.index.get(result_type).is_some_and(|position| {
+            graph.kinds.get(*position)
+                == Some(&CheckedNodeKind::ScalarType(ScalarTypeForm::Integer))
+        }),
+        _ => false,
+    };
+    if result_is {
+        None
+    } else {
+        ineligible()
+    }
 }
 
 /// The selected relationship end of a `navigate` or `reaches` application.
