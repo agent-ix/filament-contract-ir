@@ -78,13 +78,27 @@ fn public_checked_node_comparison_retains_original_caller_denial() {
         CheckedNodeId, CheckedTraversalBudget, CheckedTraversalCharge, NativeJoinLocus,
         NativeJoinLocusSource,
     };
+    #[derive(Default)]
     struct Caller {
         calls: usize,
         deny_at: usize,
+        logical: u128,
+        owned: u128,
+        reserved: usize,
     }
     impl CheckedTraversalBudget for Caller {
         type Error = usize;
-        fn charge(&mut self, _: CheckedTraversalCharge) -> Result<(), usize> {
+        fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), usize> {
+            match event {
+                CheckedTraversalCharge::Storage { footprint, .. } => {
+                    self.logical += footprint.logical_units;
+                    self.owned += footprint.owned_bytes;
+                }
+                CheckedTraversalCharge::AllocationReservation { bytes, .. } => {
+                    self.reserved += bytes
+                }
+                _ => {}
+            }
             self.calls += 1;
             if self.calls == self.deny_at {
                 Err(73)
@@ -104,6 +118,7 @@ fn public_checked_node_comparison_retains_original_caller_denial() {
     let mut caller = Caller {
         calls: 0,
         deny_at: usize::MAX,
+        ..Default::default()
     };
     assert_eq!(
         compare_checked_node_ids(&left, &right, &mut caller, locus).unwrap(),
@@ -119,17 +134,30 @@ fn public_checked_node_comparison_retains_original_caller_denial() {
     let mut decode_owner = Caller {
         calls: 0,
         deny_at: usize::MAX,
+        ..Default::default()
     };
     let decoded = read_checked_node_id_with_budget(document.root(), &mut decode_owner, locus)
         .unwrap()
         .unwrap();
     assert_eq!(decoded, left);
+    assert_eq!(decode_owner.logical, 6);
+    let arc_payload = 2 * std::mem::size_of::<usize>() + 1;
+    let path_payload = 2 * std::mem::size_of::<filament_contract_model::CheckedNodePathSegment>();
+    assert_eq!(
+        decode_owner.owned,
+        (2 * arc_payload
+            + path_payload
+            + std::mem::size_of::<Vec<filament_contract_model::CheckedNodePathSegment>>())
+            as u128
+    );
+    assert_ne!(decode_owner.owned, decode_owner.reserved as u128);
     let paid_calls = decode_owner.calls;
     assert!(paid_calls > 1);
     for denied_at in 1..=paid_calls {
         let mut owner = Caller {
             calls: 0,
             deny_at: denied_at,
+            ..Default::default()
         };
         assert_eq!(
             read_checked_node_id_with_budget(document.root(), &mut owner, locus),
@@ -163,6 +191,7 @@ fn public_checked_node_comparison_retains_original_caller_denial() {
     let mut denied = Caller {
         calls: 0,
         deny_at: 1,
+        ..Default::default()
     };
     assert!(matches!(
         compare_checked_node_ids(&left, &right, &mut denied, locus),
