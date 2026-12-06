@@ -22,8 +22,10 @@ identity, an independently built equal identity, a distinct identity, and an
 absent identity. Make funding deny before the comparator inspects the row and
 verify the typed error is returned without a comparison. Resolve the same
 identities through a clone retaining the admission and through a separately
-admitted equal package. Put values in `NodeIdMap` using handles and query them
-with equal, distinct, clone-retained and foreign-package handles.
+admitted equal package. Exhaust the checked numeric-range allocator and confirm
+it refuses without wrapping or reusing a value. Put values in `NodeIdMap` using
+handles and query them with equal, distinct, clone-retained and foreign-package
+handles.
 
 ## Expected Results
 
@@ -31,6 +33,7 @@ Equal identities within one retained admission resolve to equal handles;
 distinct identities and absent identities resolve distinctly (`Ok(None)` for
 the absent identity). Funding denial precedes comparison and propagates without
 producing a handle. Package clones retaining the admission share a handle
-domain. An independent admission has a disjoint domain, so its handle cannot
-retrieve another package's map value. `NodeIdMap` operations use opaque handles
+domain. Numeric namespace exhaustion is a typed refusal and never wraps or
+reuses a handle value. An independent admission has a disjoint domain, so its handle cannot retrieve
+another package's map value. `NodeIdMap` operations use opaque handles
 only. The serialized checked-node identity remains `{package,path,ordinal}`.
