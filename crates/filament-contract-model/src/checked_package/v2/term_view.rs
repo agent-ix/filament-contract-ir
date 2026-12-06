@@ -314,6 +314,7 @@ impl<'d> TermNode<'d> {
     /// `row`: an operand slot `{"operand": k}` reads as the index segment of
     /// the node `row[k]` names, as the reader's resolved wire gives it. A slot
     /// the row does not name stays a slot.
+    #[implements("FR-038-AC-669")]
     pub(in crate::checked_package) fn node_id_in<S: ReadStorage + ?Sized>(
         self,
         sink: &mut S,
