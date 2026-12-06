@@ -64,6 +64,11 @@ pub(in crate::checked_package) trait ReadStorage {
         Ok(())
     }
 
+    /// Optional standalone admission before initializing owned node-ID payload.
+    fn node_id_own(&mut self, _logical: u128, _bytes: u128) -> Result<(), Denied> {
+        Ok(())
+    }
+
     /// The read-storage bytes admitted so far, including temporary blocks.
     fn read_storage_consumed(&self) -> u64;
 

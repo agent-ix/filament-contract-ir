@@ -71,7 +71,7 @@ fn complete_witness_public_default_feature_consumer_uses_the_shared_budget() {
 }
 
 #[test]
-#[ix_trace_rs::trace("FR-038-AC-651", "FR-038-AC-666", "FR-038-AC-669")]
+#[ix_trace_rs::trace("FR-038-AC-666", "FR-038-AC-669")]
 fn public_checked_node_comparison_retains_original_caller_denial() {
     use filament_contract_model::{
         compare_checked_node_ids, read_checked_node_id_with_budget, CheckedNodeComparisonError,
@@ -137,6 +137,22 @@ fn public_checked_node_comparison_retains_original_caller_denial() {
         );
         assert_eq!(owner.calls, denied_at);
     }
+    struct ReservationDenied;
+    impl CheckedTraversalBudget for ReservationDenied {
+        type Error = &'static str;
+        fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), Self::Error> {
+            match event {
+                CheckedTraversalCharge::AllocationReservation { .. } => {
+                    Err("original-reservation-denial")
+                }
+                _ => Ok(()),
+            }
+        }
+    }
+    assert_eq!(
+        read_checked_node_id_with_budget(document.root(), &mut ReservationDenied, locus),
+        Err("original-reservation-denial")
+    );
     let malformed =
         filament_canonical::read(br#"{"package":"p","path":[],"ordinal":0}"#, 10_000).unwrap();
     assert!(

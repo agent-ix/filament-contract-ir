@@ -18,7 +18,7 @@ use ix_trace_rs::implements;
 ///
 /// # Errors
 /// Returns the original caller admission error unchanged.
-#[implements("FR-038-AC-651", "FR-038-AC-669")]
+#[implements("FR-038-AC-669")]
 pub fn read_checked_node_id_with_budget<B: CheckedTraversalBudget + ?Sized>(
     node: NodeRef<'_>,
     budget: &mut B,
@@ -47,12 +47,20 @@ pub fn read_checked_node_id_with_budget<B: CheckedTraversalBudget + ?Sized>(
         fn read_storage_consumed(&self) -> u64 {
             0
         }
-        fn reserve(&mut self, bytes: u128, _: Site) -> Result<(), Denied> {
+        fn node_id_own(&mut self, logical_units: u128, owned_bytes: u128) -> Result<(), Denied> {
             self.pay(CheckedTraversalCharge::Storage {
                 footprint: CheckedTraversalFootprint {
-                    logical_units: bytes,
-                    owned_bytes: bytes,
+                    logical_units,
+                    owned_bytes,
                 },
+                locus: self.locus,
+            })
+        }
+        fn reserve(&mut self, bytes: u128, _: Site) -> Result<(), Denied> {
+            // Every decoder block is derived from an addressable source slice.
+            let bytes = usize::try_from(bytes).expect("decoder block fits native address space");
+            self.pay(CheckedTraversalCharge::AllocationReservation {
+                bytes,
                 locus: self.locus,
             })
         }
