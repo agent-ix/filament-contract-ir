@@ -9,9 +9,9 @@ use crate::support::checked_package::{
     structural_fixture_id,
 };
 use filament_contract_model::{
-    CheckedNativeTraversalBudget, CheckedOperationMember, CheckedPackageReadLimits,
-    CheckedPackageV2, CheckedPackageV2ReadResult, CheckedScalarClaimError,
-    CheckedScalarClaimErrorCode, CheckedScalarClaimSelection, CheckedTerm, NativeJoinBudget,
+    CheckedNativeTraversalBudget, CheckedPackageReadLimits, CheckedPackageV2,
+    CheckedPackageV2ReadResult, CheckedScalarClaimError, CheckedScalarClaimErrorCode,
+    CheckedScalarClaimSelection, CheckedTerm, NativeJoinBudget,
 };
 use filament_exact::Cancel;
 use ix_trace_rs::trace;
@@ -29,7 +29,7 @@ fn scalar_claim_package() -> Value {
     let package_name = package["name"].clone();
     let division_law = json!({
         "authority":"agent-ix",
-        "identity":"filament.value.integer-division.floor/v1"
+        "identity":"filament.value.integer-division.truncating/v1"
     });
     package["lock"]["definition_selections"]
         .as_array_mut()
@@ -67,7 +67,7 @@ fn scalar_claim_package() -> Value {
         "body":{"term":"application","operator":"binary",
             "operation":{"identity":"filament.op.integer.div",
                 "laws":[{"role":"integer_division","definition":division_law}],
-                "mode":null,"member":{"kind":"type_argument","declaration":node_id("scalar_type/integer")},"leaves":[]},
+                "mode":null,"member":null,"leaves":[]},
             "result_type":integer,
             "arguments":[{"term":"reference","target":node_id(parameter_key)},
                 {"term":"literal","type":integer,"value_kind":"integer","value":"0"}]}
@@ -303,18 +303,13 @@ fn public_div14_scalar_claim_view_preserves_exact_terms_and_rejects_swapped_sele
     assert_eq!(view.operation.laws.len(), 1);
     assert_eq!(
         view.operation.laws[0].definition.identity.as_ref(),
-        "filament.value.integer-division.floor/v1"
+        "filament.value.integer-division.truncating/v1"
     );
     assert_eq!(
         serde_json::to_value(view.operation.laws[0].role).expect("law role serializes"),
         json!("integer_division")
     );
     assert!(view.operation.mode.is_none());
-    assert!(matches!(
-        view.operation.member,
-        Some(CheckedOperationMember::TypeArgument { declaration, .. })
-            if declaration == view.application_result_type
-    ));
     assert_eq!(view.result_bound, &view.record.result_bound);
     assert!(std::ptr::eq(
         view.result_bound_term,
@@ -327,10 +322,10 @@ fn public_div14_scalar_claim_view_preserves_exact_terms_and_rejects_swapped_sele
             .definition_selections
             .iter()
             .find(|selection| {
-                selection.identity.as_ref() == "filament.value.integer-division.floor/v1"
+                selection.identity.as_ref() == "filament.value.integer-division.truncating/v1"
             })
             .map(|selection| selection.identity.as_ref()),
-        Some("filament.value.integer-division.floor/v1")
+        Some("filament.value.integer-division.truncating/v1")
     );
     assert_eq!(
         serde_json::to_value(&view.lock.profile_selections).expect("typed profiles serialize"),
