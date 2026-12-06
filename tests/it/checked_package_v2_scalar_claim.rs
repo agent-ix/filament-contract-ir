@@ -375,7 +375,10 @@ fn public_div14_scalar_claim_view_preserves_exact_terms_and_rejects_swapped_sele
     let Some(CheckedTerm::Literal { value, .. }) = arguments.get(1) else {
         panic!("the selected DIV-14 application retains its zero divisor")
     };
-    assert_eq!(value.to_value(), json!("0"));
+    assert_eq!(
+        serde_json::to_value(value).expect("divisor payload serializes"),
+        json!("0")
+    );
     let Some(CheckedTerm::Application {
         operation,
         arguments: guard_arguments,
@@ -393,7 +396,7 @@ fn public_div14_scalar_claim_view_preserves_exact_terms_and_rejects_swapped_sele
         panic!("the guard retains its exact large integer threshold")
     };
     assert_eq!(
-        guard_threshold.to_value(),
+        serde_json::to_value(guard_threshold).expect("guard threshold serializes"),
         json!("1267650600228229401496703205376"),
         "the admitted guard integer magnitude above 2^100 remains exact"
     );

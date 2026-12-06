@@ -2,8 +2,8 @@
 
 use super::{
     CheckedOperationRead, CheckedPackageV2, CheckedTerm, CheckedTraversalBudget,
-    CheckedTraversalCharge, CheckedTraversalCharge::Work, NativeJoinLocus, NativeJoinLocusSource,
-    PathConditionView, RequirementItemRow, RequirementRecord, ValueValidityRecord,
+    CheckedTraversalCharge::Work, NativeJoinLocus, NativeJoinLocusSource, PathConditionView,
+    RequirementItemRow, RequirementRecord, ValueValidityRecord,
 };
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence};
 use ix_trace_rs::implements;
