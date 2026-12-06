@@ -359,6 +359,8 @@ use ix_trace_rs::implements;
 use ix_trace_rs::string_edge;
 use operations::{validate_operations, OperationNodeOrder};
 use owner::{validate_owner_joins, validate_owner_schema};
+pub use retained_index::NodeHandle;
+pub use retained_index::NodeIdMap;
 pub(in crate::checked_package) use retained_index::{
     source_index as retained_source_positions, PositionIndex,
 };
@@ -2545,6 +2547,22 @@ impl CheckedPackageV2 {
     /// The graph position of `id` by the retained node index.
     fn node_position(&self, id: &CheckedNodeId) -> Option<usize> {
         self.node_index.node(&self.wire.semantic_graph.nodes, id)
+    }
+
+    /// Finds the canonical local handle for an identity using the caller's
+    /// funded comparison. The callback receives the borrowed candidate row and
+    /// must charge before inspecting it; its typed error is returned unchanged.
+    /// Handles are scoped to this retained index, shared by package clones,
+    /// and distinct across independent admissions.
+    #[implements("FR-038-AC-684")]
+    pub fn find_handle_using<E>(
+        &self,
+        compare_at: impl FnMut(&CheckedNodeId) -> Result<std::cmp::Ordering, E>,
+    ) -> Result<Option<NodeHandle>, E> {
+        self.node_index.handle_using(
+            |position| &self.wire.semantic_graph.nodes[position].node_id,
+            compare_at,
+        )
     }
 
     /// The graph positions of the nodes in ascending node-id order.
