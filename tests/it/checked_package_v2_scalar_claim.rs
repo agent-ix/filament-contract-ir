@@ -271,6 +271,9 @@ fn public_div14_scalar_claim_view_preserves_exact_terms_and_rejects_swapped_sele
         .expect("integer type identity");
     let integer_type_id: filament_contract_model::CheckedNodeId =
         serde_json::from_value(integer_type_id.clone()).expect("typed integer type identity");
+    let record_id: filament_contract_model::CheckedNodeId =
+        serde_json::from_value(wire["requirement_items"][0]["record"].clone())
+            .expect("typed value-validity record identity");
     let rows = admitted.requirement_items();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].claim, rows[1].claim);
@@ -292,6 +295,8 @@ fn public_div14_scalar_claim_view_preserves_exact_terms_and_rejects_swapped_sele
     assert_eq!(view.request_index, 0);
     assert_eq!(view.item.occurrence, rows[0].occurrence);
     assert_eq!(view.record.occurrence, rows[0].occurrence.ordinal);
+    assert_eq!(view.record.node, record_id);
+    assert_ne!(view.record.node, view.record.application);
     assert_eq!(view.record.owner, owner_id);
     assert_eq!(view.record.application, rows[0].claim);
     assert_eq!(view.record.result_bound, integer_type_id);

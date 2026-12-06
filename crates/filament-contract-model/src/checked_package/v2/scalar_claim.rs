@@ -37,7 +37,7 @@ pub enum CheckedScalarClaimErrorCode {
     WrongCapability,
     /// The claim has no typed value-validity record.
     MissingRecord,
-    /// The retained record's claim identity does not match its request row.
+    /// The retained record's application identity does not match its request row.
     RecordMismatch,
     /// The selected application is not an admitted typed application.
     InvalidApplication,
@@ -141,7 +141,7 @@ impl CheckedPackageV2 {
             }
             None => return Err(fail(CheckedScalarClaimErrorCode::MissingRecord)),
         };
-        if record.node != item.claim {
+        if record.application != item.claim {
             return Err(fail(CheckedScalarClaimErrorCode::RecordMismatch));
         }
         budget
