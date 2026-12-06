@@ -11,43 +11,35 @@ use crate::checked_package::common::ValidationFailure;
 use ix_trace_rs::implements;
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 /// A compact handle for one row in an admitted package's node index.
 ///
-/// Handles are local to the retained index that returned them. They carry no
-/// structural identity; equality and hashing use the index domain and row.
-#[derive(Clone)]
-pub struct NodeHandle {
-    owner: Arc<PositionIndex>,
-    position: usize,
+/// The numeric range is unique to one retained node index. Handles contain no
+/// structural identity and remain one word, including as map keys.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct NodeHandle(u64);
+
+static NEXT_NODE_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct HandleNamespaceExhausted;
+
+fn reserve_handle_range(next: &AtomicU64, count: usize) -> Result<u64, HandleNamespaceExhausted> {
+    let count = u64::try_from(count).map_err(|_| HandleNamespaceExhausted)?;
+    next.fetch_update(AtomicOrdering::Relaxed, AtomicOrdering::Relaxed, |base| {
+        base.checked_add(count)
+    })
+    .map_err(|_| HandleNamespaceExhausted)
 }
 
-impl PartialEq for NodeHandle {
-    #[implements("FR-038-AC-684")]
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.owner, &other.owner) && self.position == other.position
-    }
-}
-
-impl Eq for NodeHandle {}
-
-impl Hash for NodeHandle {
-    #[implements("FR-038-AC-684")]
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        Arc::as_ptr(&self.owner).hash(state);
-        self.position.hash(state);
-    }
-}
-
-impl std::fmt::Debug for NodeHandle {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("NodeHandle")
-            .field("position", &self.position)
-            .finish_non_exhaustive()
-    }
+fn admitted_handle_range(count: usize) -> Result<u64, ValidationFailure> {
+    reserve_handle_range(&NEXT_NODE_HANDLE, count).map_err(|_| {
+        ValidationFailure::refused(
+            crate::checked_package::shared::CheckedPackageRefusalCode::InvalidSemanticGraph,
+            super::super::common::node_pointer(0),
+        )
+    })
 }
 
 /// A map keyed by compact node handles rather than structural node identities.
@@ -109,7 +101,10 @@ impl<V> NodeIdMap<V> {
 /// Row positions sorted by the key of the row each names. The rows are not
 /// owned: a lookup passes the table the positions index.
 #[derive(Clone, Debug, Default)]
-pub(in crate::checked_package) struct PositionIndex(Box<[usize]>);
+pub(in crate::checked_package) struct PositionIndex {
+    positions: Box<[usize]>,
+    handle_base: u64,
+}
 
 impl PositionIndex {
     /// Resolve the identity represented by `compare_at` to its canonical row
@@ -120,23 +115,26 @@ impl PositionIndex {
     /// avoiding a second row lookup and allowing caller-owned funding.
     #[implements("FR-038-AC-684")]
     pub(in crate::checked_package) fn handle_using<'a, E>(
-        self: &Arc<Self>,
+        &self,
         mut id_at: impl FnMut(usize) -> &'a CheckedNodeId,
         mut compare_at: impl FnMut(&CheckedNodeId) -> Result<Ordering, E>,
     ) -> Result<Option<NodeHandle>, E> {
-        let (mut low, mut high) = (0, self.0.len());
+        let (mut low, mut high) = (0, self.positions.len());
         let mut found = None;
         while low < high {
             let mid = low + (high - low) / 2;
-            let position = self.0[mid];
+            let position = self.positions[mid];
             match compare_at(id_at(position))? {
                 Ordering::Less => low = mid + 1,
                 Ordering::Greater => high = mid,
                 Ordering::Equal => {
-                    found = Some(NodeHandle {
-                        owner: Arc::clone(self),
-                        position,
-                    });
+                    let offset = u64::try_from(position)
+                        .expect("the admitted handle range covers every graph row");
+                    found = Some(NodeHandle(
+                        self.handle_base
+                            .checked_add(offset)
+                            .expect("the admitted handle range cannot overflow"),
+                    ));
                     high = mid;
                 }
             }
@@ -151,13 +149,13 @@ impl PositionIndex {
         &self,
         mut compare: impl FnMut(usize) -> Result<Ordering, E>,
     ) -> Result<Option<usize>, E> {
-        let (mut low, mut high) = (0, self.0.len());
+        let (mut low, mut high) = (0, self.positions.len());
         while low < high {
             let mid = low + (high - low) / 2;
-            match compare(self.0[mid])? {
+            match compare(self.positions[mid])? {
                 Ordering::Less => low = mid + 1,
                 Ordering::Greater => high = mid,
-                Ordering::Equal => return Ok(Some(self.0[mid])),
+                Ordering::Equal => return Ok(Some(self.positions[mid])),
             }
         }
         Ok(None)
@@ -169,22 +167,26 @@ impl PositionIndex {
         budget: &mut NativeJoinBudget,
         site: Site,
         count: usize,
+        handle_base: u64,
         mut order: impl FnMut(usize, usize) -> Ordering,
     ) -> Result<Self, ValidationFailure> {
         let mut positions: Vec<usize> = read_charge::with_capacity(budget, site, count)?;
         positions.extend(0..count);
         positions
             .sort_unstable_by(|left, right| order(*left, *right).then_with(|| left.cmp(right)));
-        Ok(Self(positions.into_boxed_slice()))
+        Ok(Self {
+            positions: positions.into_boxed_slice(),
+            handle_base,
+        })
     }
 
     /// The first position whose row key equals the probe, where `compare`
     /// orders a position's row key against the probe.
     fn find(&self, compare: impl Fn(usize) -> Ordering) -> Option<usize> {
         let first = self
-            .0
+            .positions
             .partition_point(|&position| compare(position) == Ordering::Less);
-        self.0
+        self.positions
             .get(first)
             .copied()
             .filter(|&position| compare(position) == Ordering::Equal)
@@ -219,18 +221,20 @@ impl PositionIndex {
     /// This index without the row at `position`, as a damaged index.
     #[cfg(test)]
     pub(in crate::checked_package) fn without(&self, position: usize) -> Self {
-        Self(
-            self.0
+        Self {
+            positions: self
+                .positions
                 .iter()
                 .copied()
                 .filter(|&at| at != position)
                 .collect(),
-        )
+            handle_base: self.handle_base,
+        }
     }
 
     /// The positions of the nodes in ascending node-id order.
     pub(in crate::checked_package) fn node_positions(&self) -> impl Iterator<Item = usize> + '_ {
-        self.0.iter().copied()
+        self.positions.iter().copied()
     }
 
     /// The identities of `nodes` in ascending order.
@@ -238,7 +242,9 @@ impl PositionIndex {
         &'n self,
         nodes: &'n [CheckedSemanticNodeV2<Body>],
     ) -> impl Iterator<Item = &'n CheckedNodeId> {
-        self.0.iter().map(|&position| &nodes[position].node_id)
+        self.positions
+            .iter()
+            .map(|&position| &nodes[position].node_id)
     }
 
     /// The positions of every source-map entry of `id` among `entries`, in
@@ -254,9 +260,9 @@ impl PositionIndex {
                 .map_or(Ordering::Greater, |entry| entry.node_id.cmp(id))
         };
         let first = self
-            .0
+            .positions
             .partition_point(|&position| compare(position) == Ordering::Less);
-        let rest = self.0.get(first..).unwrap_or_default();
+        let rest = self.positions.get(first..).unwrap_or_default();
         let count = rest.partition_point(|&position| compare(position) == Ordering::Equal);
         rest.get(..count).unwrap_or_default()
     }
@@ -321,7 +327,8 @@ pub(in crate::checked_package) fn node_index(
 ) -> Result<PositionIndex, ValidationFailure> {
     let nodes = &wire.semantic_graph.nodes;
     let site = Site::new(PackageReadStage::Retained, 0, "node_index");
-    PositionIndex::sorted(budget, site, nodes.len(), |left, right| {
+    let handle_base = admitted_handle_range(nodes.len())?;
+    PositionIndex::sorted(budget, site, nodes.len(), handle_base, |left, right| {
         nodes[left].node_id.cmp(&nodes[right].node_id)
     })
 }
@@ -333,7 +340,7 @@ pub(in crate::checked_package) fn source_index(
     budget: &mut NativeJoinBudget,
 ) -> Result<PositionIndex, ValidationFailure> {
     let site = Site::new(PackageReadStage::Retained, 0, "source_index");
-    PositionIndex::sorted(budget, site, entries.len(), |left, right| {
+    PositionIndex::sorted(budget, site, entries.len(), 0, |left, right| {
         let (left, right) = (&entries[left], &entries[right]);
         left.node_id
             .cmp(&right.node_id)
@@ -429,7 +436,10 @@ mod identity_handle_tests {
             .find_handle_using(|candidate| Ok::<_, Infallible>(candidate.cmp(&missing)))
             .expect("funded comparison succeeds");
 
-        assert_eq!(handle.position, row_position);
+        assert_eq!(
+            handle.0,
+            package.node_index.handle_base + row_position as u64
+        );
         assert_eq!(handle, equal);
         assert_ne!(handle, distinct);
         assert_eq!(absent, None);
@@ -503,7 +513,10 @@ mod identity_handle_tests {
     #[test]
     fn nested_mixed_paths_resolve_stable_handle_keys() {
         let identities = [nested(2), nested(3), nested(1)];
-        let index = Arc::new(PositionIndex(Box::from([2, 0, 1])));
+        let index = PositionIndex {
+            positions: Box::from([2, 0, 1]),
+            handle_base: 100,
+        };
         let equal_probe = nested(2);
         let first = index
             .handle_using(
@@ -521,13 +534,36 @@ mod identity_handle_tests {
             .expect("comparison succeeds")
             .expect("distinct nested identity is indexed");
 
-        assert_eq!(first.position, 0);
-        assert_eq!(second.position, 1);
+        assert_eq!(first.0, 100);
+        assert_eq!(second.0, 101);
         assert_ne!(first, second);
         let mut values = NodeIdMap::default();
-        values.insert(first.clone(), "first");
-        values.insert(second.clone(), "second");
+        values.insert(first, "first");
+        values.insert(second, "second");
         assert_eq!(values.get(first), Some(&"first"));
         assert_eq!(values.get(second), Some(&"second"));
+    }
+
+    /// Numeric handle ranges never wrap or reuse an allocated value.
+    #[trace("TC-498", "FR-038-AC-684")]
+    #[test]
+    fn exhausted_handle_namespace_is_typed_and_does_not_wrap() {
+        let next = AtomicU64::new(u64::MAX - 1);
+
+        assert_eq!(
+            std::mem::size_of::<NodeHandle>(),
+            std::mem::size_of::<u64>()
+        );
+        assert_eq!(reserve_handle_range(&next, 1), Ok(u64::MAX - 1));
+        assert_eq!(
+            reserve_handle_range(&next, 1),
+            Err(HandleNamespaceExhausted)
+        );
+        assert_eq!(next.load(AtomicOrdering::Relaxed), u64::MAX);
+        assert_eq!(
+            reserve_handle_range(&next, 2),
+            Err(HandleNamespaceExhausted)
+        );
+        assert_eq!(next.load(AtomicOrdering::Relaxed), u64::MAX);
     }
 }
