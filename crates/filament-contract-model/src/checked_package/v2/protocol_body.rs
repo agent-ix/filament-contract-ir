@@ -3002,6 +3002,7 @@ fn check_control_prefix(
     Ok(())
 }
 
+#[implements("FR-038-AC-289")]
 #[string_edge]
 fn check_compensation(
     check: &MemberCheck<'_>,
