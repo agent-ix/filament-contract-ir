@@ -71,7 +71,7 @@ fn complete_witness_public_default_feature_consumer_uses_the_shared_budget() {
 }
 
 #[test]
-#[ix_trace_rs::trace("FR-038-AC-666", "FR-038-AC-669")]
+#[trace("FR-038-AC-666", "FR-038-AC-669")]
 fn public_checked_node_comparison_retains_original_caller_denial() {
     use filament_contract_model::{
         compare_checked_node_ids, read_checked_node_id_with_budget, CheckedNodeComparisonError,
