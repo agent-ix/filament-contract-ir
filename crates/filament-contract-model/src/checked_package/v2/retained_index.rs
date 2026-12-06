@@ -347,7 +347,6 @@ mod identity_handle_tests {
     use super::{NodeIdMap, PositionIndex};
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment};
     use ix_trace_rs::trace;
-    use std::cmp::Ordering;
     use std::convert::Infallible;
     use std::sync::Arc;
 
