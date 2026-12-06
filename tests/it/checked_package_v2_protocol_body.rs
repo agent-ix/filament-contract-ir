@@ -9394,6 +9394,66 @@ fn compensation_admits_local_bindings_and_rejects_wrong_target_forms() {
     }
 }
 
+fn package_with_native_compensation_record() -> (Value, usize) {
+    let (mut package, _, compensation) = package_with_admitted_compensation();
+    let record = package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][9]
+        ["value"]["members"][1]["value"]["target"]
+        .clone();
+    let position = node_position_for_key(&package, &record);
+    let boolean = node_id(&family_key("aaaa"));
+    package["semantic_graph"]["nodes"][position] = json!({
+        "node_id": record,
+        "schema_version": "filament.checked-semantic-graph/v2",
+        "node_tag": "composite_type", "semantic_form": "record",
+        "semantic_type": record, "dependencies": [boolean],
+        "occurrences": [{"role": "type", "ordinal": 0}],
+        "body": {"term": "aggregate", "members": [
+            {"term": "binding", "name": "ok", "value": {
+                "term": "reference", "target": boolean
+            }}
+        ]}
+    });
+    settle(&mut package);
+    (package, compensation)
+}
+
+#[trace("FR-038-AC-289")]
+#[test]
+fn compensation_admits_native_record_attempt_type() {
+    let (package, _) = package_with_native_compensation_record();
+    let result = read(&package);
+    assert!(
+        matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
+        "native compensation attempt record must pass the complete strict read: {result:?}"
+    );
+}
+
+#[trace("FR-038-AC-289")]
+#[test]
+fn compensation_refuses_native_non_record_attempt_type() {
+    let (mut package, compensation) = package_with_native_compensation_record();
+    let option = package["semantic_graph"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|node| node["node_tag"] == "composite_type" && node["semantic_form"] == "option")
+        .expect("complete fixture option type")["node_id"]
+        .clone();
+    package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][9]["value"]
+        ["members"][1]["value"]["target"] = option;
+    settle(&mut package);
+    let key = package["semantic_graph"]["nodes"][compensation]["node_id"].clone();
+    assert_eq!(
+        read(&package),
+        refusal_at_id(
+            CheckedPackageRefusalCode::InvalidModelBinding,
+            &format!("/semantic_graph/nodes/{compensation}/body/arguments/9/value/members/1/value/target"),
+            Some(CheckedPackageRefusalCause::MalformedDeclaration),
+            &key,
+        )
+    );
+}
+
 /// Trace: FR-038-AC-282, FR-038-AC-289
 #[trace("TC-048")]
 #[test]

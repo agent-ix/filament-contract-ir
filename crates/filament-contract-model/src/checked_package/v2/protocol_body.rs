@@ -3069,6 +3069,7 @@ fn check_compensation(
             matches!(
                 check.kinds[position],
                 CheckedNodeKind::Model(ModelForm::RecordValueType | ModelForm::EventType)
+                    | CheckedNodeKind::CompositeType(CompositeTypeForm::Record)
             )
         },
     )?;
