@@ -11,23 +11,56 @@ use crate::checked_package::common::ValidationFailure;
 use ix_trace_rs::implements;
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 /// A compact handle for one row in an admitted package's node index.
 ///
-/// Handles are local to the `CheckedPackageV2` that returned them. They carry
-/// no structural identity and compare and hash only their numeric row index.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct NodeHandle(usize);
+/// Handles are local to the retained index that returned them. They carry no
+/// structural identity; equality and hashing use the index domain and row.
+#[derive(Clone)]
+pub struct NodeHandle {
+    owner: Arc<PositionIndex>,
+    position: usize,
+}
+
+impl PartialEq for NodeHandle {
+    #[implements("FR-038-AC-684")]
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.owner, &other.owner) && self.position == other.position
+    }
+}
+
+impl Eq for NodeHandle {}
+
+impl Hash for NodeHandle {
+    #[implements("FR-038-AC-684")]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.owner).hash(state);
+        self.position.hash(state);
+    }
+}
+
+impl std::fmt::Debug for NodeHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("NodeHandle")
+            .field("position", &self.position)
+            .finish_non_exhaustive()
+    }
+}
 
 /// A map keyed by compact node handles rather than structural node identities.
 ///
 /// Keep one map per admitted package; handles from different packages have
 /// independent index domains.
+#[derive(Debug)]
 pub struct NodeIdMap<V> {
     values: HashMap<NodeHandle, V>,
 }
 
 impl<V> Default for NodeIdMap<V> {
+    #[implements("FR-038-AC-684")]
     fn default() -> Self {
         Self {
             values: HashMap::new(),
@@ -37,31 +70,37 @@ impl<V> Default for NodeIdMap<V> {
 
 impl<V> NodeIdMap<V> {
     /// Insert a value for `handle`, replacing and returning any existing value.
+    #[implements("FR-038-AC-684")]
     pub fn insert(&mut self, handle: NodeHandle, value: V) -> Option<V> {
         self.values.insert(handle, value)
     }
 
     /// Borrow the value for `handle`, if present.
+    #[implements("FR-038-AC-684")]
     pub fn get(&self, handle: NodeHandle) -> Option<&V> {
         self.values.get(&handle)
     }
 
     /// Mutably borrow the value for `handle`, if present.
+    #[implements("FR-038-AC-684")]
     pub fn get_mut(&mut self, handle: NodeHandle) -> Option<&mut V> {
         self.values.get_mut(&handle)
     }
 
     /// Remove and return the value for `handle`, if present.
+    #[implements("FR-038-AC-684")]
     pub fn remove(&mut self, handle: NodeHandle) -> Option<V> {
         self.values.remove(&handle)
     }
 
     /// The number of stored handles.
+    #[implements("FR-038-AC-684")]
     pub fn len(&self) -> usize {
         self.values.len()
     }
 
     /// Whether the map contains no handles.
+    #[implements("FR-038-AC-684")]
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
@@ -77,22 +116,27 @@ impl PositionIndex {
     /// handle. The caller supplies every comparison so it can charge work
     /// before examining the corresponding row. The returned handle is the
     /// first row with an equal identity, making independently built equal
-    /// probes intern to one handle.
-    #[implements("FR-038-AC-673")]
-    pub(in crate::checked_package) fn handle_using<E>(
-        &self,
-        mut compare_at: impl FnMut(usize) -> Result<Ordering, E>,
+    /// probes intern to one handle. The callback receives the borrowed row ID,
+    /// avoiding a second row lookup and allowing caller-owned funding.
+    #[implements("FR-038-AC-684")]
+    pub(in crate::checked_package) fn handle_using<'a, E>(
+        self: &Arc<Self>,
+        mut id_at: impl FnMut(usize) -> &'a CheckedNodeId,
+        mut compare_at: impl FnMut(&CheckedNodeId) -> Result<Ordering, E>,
     ) -> Result<Option<NodeHandle>, E> {
         let (mut low, mut high) = (0, self.0.len());
         let mut found = None;
         while low < high {
             let mid = low + (high - low) / 2;
             let position = self.0[mid];
-            match compare_at(position)? {
+            match compare_at(id_at(position))? {
                 Ordering::Less => low = mid + 1,
                 Ordering::Greater => high = mid,
                 Ordering::Equal => {
-                    found = Some(NodeHandle(position));
+                    found = Some(NodeHandle {
+                        owner: Arc::clone(self),
+                        position,
+                    });
                     high = mid;
                 }
             }
@@ -304,6 +348,7 @@ mod identity_handle_tests {
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment};
     use ix_trace_rs::trace;
     use std::cmp::Ordering;
+    use std::convert::Infallible;
     use std::sync::Arc;
 
     fn id(name: &str) -> CheckedNodeId {
@@ -314,69 +359,25 @@ mod identity_handle_tests {
         }
     }
 
-    /// Equal structural identities resolve to one compact handle that maps can
-    /// use as their key without cloning the identity into each map.
-    #[trace("TC-472", "FR-038-AC-673")]
-    #[test]
-    fn equal_node_ids_share_handles_for_identity_maps() {
-        let identities = [id("a"), id("b")];
-        let index = PositionIndex(Box::from([0, 1]));
-        let first = index
-            .handle_using(|position| {
-                Ok::<_, std::convert::Infallible>(identities[position].cmp(&identities[0]))
-            })
-            .expect("first identity comparison succeeds")
-            .expect("first identity has a handle");
-        let independently_built = id("a");
-        let equal = index
-            .handle_using(|position| {
-                Ok::<_, std::convert::Infallible>(identities[position].cmp(&independently_built))
-            })
-            .expect("equal identity comparison succeeds")
-            .expect("equal identity has the same handle");
-        let other = index
-            .handle_using(|position| {
-                Ok::<_, std::convert::Infallible>(identities[position].cmp(&identities[1]))
-            })
-            .expect("second identity comparison succeeds")
-            .expect("second identity has a handle");
-
-        assert_eq!(first, equal);
-        assert_ne!(first, other);
-
-        let mut map = NodeIdMap::default();
-        assert_eq!(map.insert(first, "retained"), None);
-        assert_eq!(map.get(equal), Some(&"retained"));
+    fn independent_id(id: &CheckedNodeId) -> CheckedNodeId {
+        CheckedNodeId {
+            package: Arc::clone(&id.package),
+            path: id
+                .path
+                .iter()
+                .map(|segment| match segment {
+                    CheckedNodePathSegment::Node(child) => {
+                        CheckedNodePathSegment::Node(Arc::new(independent_id(child)))
+                    }
+                    other => other.clone(),
+                })
+                .collect(),
+            ordinal: id.ordinal,
+        }
     }
 
-    /// A failed charge is returned before the structural comparator is called.
-    #[trace("TC-472", "FR-038-AC-673")]
-    #[test]
-    fn denied_identity_comparison_does_not_inspect_a_row() {
-        let index = PositionIndex(Box::from([0, 1]));
-        let mut charges = 0;
-        let mut comparisons = 0;
-
-        let result = index.handle_using(|_position| {
-            charges += 1;
-            if charges > 0 {
-                return Err("denied");
-            }
-            comparisons += 1;
-            Ok::<_, &str>(Ordering::Equal)
-        });
-
-        assert_eq!(result, Err("denied"));
-        assert_eq!(charges, 1);
-        assert_eq!(comparisons, 0);
-    }
-
-    /// Nested and mixed path segments retain structural ordering while maps
-    /// use only the handles produced by the index.
-    #[trace("TC-472", "FR-038-AC-673")]
-    #[test]
-    fn nested_mixed_node_ids_resolve_to_stable_map_handles() {
-        let nested = |operand| CheckedNodeId {
+    fn nested(operand: u64) -> CheckedNodeId {
+        CheckedNodeId {
             package: "p".into(),
             path: vec![
                 CheckedNodePathSegment::Name("outer".into()),
@@ -385,28 +386,149 @@ mod identity_handle_tests {
                 CheckedNodePathSegment::Operand(operand),
             ],
             ordinal: 0,
-        };
-        let identities = [nested(1), nested(2)];
-        let index = PositionIndex(Box::from([0, 1]));
-        let independent_equal = nested(1);
-        let handle = index
-            .handle_using(|position| {
-                Ok::<_, std::convert::Infallible>(identities[position].cmp(&independent_equal))
-            })
-            .expect("comparison is infallible");
-        let handle = handle.expect("nested identity is indexed");
-        let distinct = index
-            .handle_using(|position| {
-                Ok::<_, std::convert::Infallible>(identities[position].cmp(&identities[1]))
-            })
-            .expect("comparison is infallible");
-        let distinct = distinct.expect("second nested identity is indexed");
+        }
+    }
 
+    /// The public lookup returns the graph row, even when sorted slot differs,
+    /// and distinguishes found, distinct and absent borrowed identities.
+    #[trace("TC-498", "FR-038-AC-684")]
+    #[test]
+    fn public_lookup_returns_row_handle_and_none_for_missing_identity() {
+        let package = crate::checked_package::v2::composite_operands::tests::package();
+        let (sorted_slot, row_position) = package
+            .node_positions_ascending()
+            .enumerate()
+            .find(|(slot, position)| *slot != *position)
+            .expect("fixture has a row whose sorted slot differs from its graph position");
+        let probe = package
+            .node_ids_ascending()
+            .nth(sorted_slot)
+            .expect("the selected indexed row has an identity");
+        let independently_built = independent_id(probe);
+        let handle = package
+            .find_handle_using(|candidate| Ok::<_, Infallible>(candidate.cmp(probe)))
+            .expect("funded comparison succeeds")
+            .expect("existing identity returns a handle");
+        let equal = package
+            .find_handle_using(|candidate| Ok::<_, Infallible>(candidate.cmp(&independently_built)))
+            .expect("funded comparison succeeds")
+            .expect("independently built equal identity returns a handle");
+        let distinct_probe = package
+            .node_ids_ascending()
+            .nth((sorted_slot + 1) % package.node_positions_ascending().count())
+            .expect("a distinct fixture identity");
+        let distinct = package
+            .find_handle_using(|candidate| Ok::<_, Infallible>(candidate.cmp(distinct_probe)))
+            .expect("funded comparison succeeds")
+            .expect("distinct identity returns a handle");
+        let missing = CheckedNodeId {
+            package: Arc::clone(&probe.package),
+            path: vec![CheckedNodePathSegment::Name("not-in-fixture".into())],
+            ordinal: 0,
+        };
+        let absent = package
+            .find_handle_using(|candidate| Ok::<_, Infallible>(candidate.cmp(&missing)))
+            .expect("funded comparison succeeds");
+
+        assert_eq!(handle.position, row_position);
+        assert_eq!(handle, equal);
         assert_ne!(handle, distinct);
-        let mut map = NodeIdMap::default();
-        assert_eq!(map.insert(handle, "first"), None);
-        assert_eq!(map.insert(distinct, "second"), None);
-        assert_eq!(map.get(handle), Some(&"first"));
-        assert_eq!(map.get(distinct), Some(&"second"));
+        assert_eq!(absent, None);
+    }
+
+    /// One successful funded comparison followed by denial proves that a later
+    /// denied charge does not invoke the borrowed structural comparator.
+    #[trace("TC-498", "FR-038-AC-684")]
+    #[test]
+    fn denied_funding_precedes_each_borrowed_comparison() {
+        let package = crate::checked_package::v2::composite_operands::tests::package();
+        let probe = package
+            .node_ids_ascending()
+            .next()
+            .expect("fixture has at least one identity");
+        let mut charges = 0;
+        let mut comparisons = 0;
+        let mut remaining = 1;
+
+        let result = package.find_handle_using(|candidate| {
+            charges += 1;
+            if remaining == 0 {
+                return Err("denied");
+            }
+            remaining -= 1;
+            comparisons += 1;
+            Ok(candidate.cmp(probe))
+        });
+
+        assert_eq!(result, Err("denied"));
+        assert_eq!(charges, 2);
+        assert_eq!(comparisons, 1);
+    }
+
+    /// Handle equality includes the retained index domain: clones share it,
+    /// while a second admission of identical content cannot cross-hit a map.
+    #[trace("TC-498", "FR-038-AC-684")]
+    #[test]
+    fn handle_maps_isolate_independent_package_admissions() {
+        let package = crate::checked_package::v2::composite_operands::tests::package();
+        let clone = package.clone();
+        let independent = crate::checked_package::v2::composite_operands::tests::package();
+        let probe = package
+            .node_ids_ascending()
+            .next()
+            .expect("fixture has at least one identity");
+        let handle = package
+            .find_handle_using(|candidate| Ok::<_, Infallible>(candidate.cmp(probe)))
+            .expect("comparison succeeds")
+            .expect("original package identity exists");
+        let cloned_handle = clone
+            .find_handle_using(|candidate| Ok::<_, Infallible>(candidate.cmp(probe)))
+            .expect("comparison succeeds")
+            .expect("cloned package identity exists");
+        let foreign_handle = independent
+            .find_handle_using(|candidate| Ok::<_, Infallible>(candidate.cmp(probe)))
+            .expect("comparison succeeds")
+            .expect("same identity exists after independent admission");
+
+        assert_eq!(handle, cloned_handle);
+        assert_ne!(handle, foreign_handle);
+        let mut values = NodeIdMap::default();
+        values.insert(handle, "original");
+        assert_eq!(values.get(cloned_handle), Some(&"original"));
+        assert_eq!(values.get(foreign_handle), None);
+    }
+
+    /// Nested and mixed path segments remain structurally ordered while the
+    /// index returns graph rows and maps use only package-local handles.
+    #[trace("TC-498", "FR-038-AC-684")]
+    #[test]
+    fn nested_mixed_paths_resolve_stable_handle_keys() {
+        let identities = [nested(2), nested(3), nested(1)];
+        let index = Arc::new(PositionIndex(Box::from([2, 0, 1])));
+        let equal_probe = nested(2);
+        let first = index
+            .handle_using(
+                |position| &identities[position],
+                |candidate| Ok::<_, Infallible>(candidate.cmp(&equal_probe)),
+            )
+            .expect("comparison succeeds")
+            .expect("equal nested identity is indexed");
+        let distinct_probe = nested(3);
+        let second = index
+            .handle_using(
+                |position| &identities[position],
+                |candidate| Ok::<_, Infallible>(candidate.cmp(&distinct_probe)),
+            )
+            .expect("comparison succeeds")
+            .expect("distinct nested identity is indexed");
+
+        assert_eq!(first.position, 0);
+        assert_eq!(second.position, 1);
+        assert_ne!(first, second);
+        let mut values = NodeIdMap::default();
+        values.insert(first.clone(), "first");
+        values.insert(second.clone(), "second");
+        assert_eq!(values.get(first), Some(&"first"));
+        assert_eq!(values.get(second), Some(&"second"));
     }
 }

@@ -2550,15 +2550,19 @@ impl CheckedPackageV2 {
     }
 
     /// Finds the canonical local handle for an identity using the caller's
-    /// funded comparison. The callback receives a graph row position and must
-    /// charge before comparing that row; its error is returned unchanged.
-    /// Handles are meaningful only with maps associated with this package.
-    #[implements("FR-038-AC-673")]
+    /// funded comparison. The callback receives the borrowed candidate row and
+    /// must charge before inspecting it; its typed error is returned unchanged.
+    /// Handles are scoped to this retained index, shared by package clones,
+    /// and distinct across independent admissions.
+    #[implements("FR-038-AC-684")]
     pub fn find_handle_using<E>(
         &self,
-        compare_at: impl FnMut(usize) -> Result<std::cmp::Ordering, E>,
+        compare_at: impl FnMut(&CheckedNodeId) -> Result<std::cmp::Ordering, E>,
     ) -> Result<Option<NodeHandle>, E> {
-        self.node_index.handle_using(compare_at)
+        self.node_index.handle_using(
+            |position| &self.wire.semantic_graph.nodes[position].node_id,
+            compare_at,
+        )
     }
 
     /// The graph positions of the nodes in ascending node-id order.
