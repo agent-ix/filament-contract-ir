@@ -325,17 +325,20 @@ mod identity_handle_tests {
             .handle_using(|position| {
                 Ok::<_, std::convert::Infallible>(identities[position].cmp(&identities[0]))
             })
+            .expect("first identity comparison succeeds")
             .expect("first identity has a handle");
         let independently_built = id("a");
         let equal = index
             .handle_using(|position| {
                 Ok::<_, std::convert::Infallible>(identities[position].cmp(&independently_built))
             })
+            .expect("equal identity comparison succeeds")
             .expect("equal identity has the same handle");
         let other = index
             .handle_using(|position| {
                 Ok::<_, std::convert::Infallible>(identities[position].cmp(&identities[1]))
             })
+            .expect("second identity comparison succeeds")
             .expect("second identity has a handle");
 
         assert_eq!(first, equal);
@@ -354,7 +357,7 @@ mod identity_handle_tests {
         let mut charges = 0;
         let mut comparisons = 0;
 
-        let result = index.handle_using(|position| {
+        let result = index.handle_using(|_position| {
             charges += 1;
             if charges > 0 {
                 return Err("denied");
