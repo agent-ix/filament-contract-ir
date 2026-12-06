@@ -359,7 +359,8 @@ use ix_trace_rs::implements;
 use ix_trace_rs::string_edge;
 use operations::{validate_operations, OperationNodeOrder};
 use owner::{validate_owner_joins, validate_owner_schema};
-pub use retained_index::{NodeHandle, NodeIdMap};
+pub use retained_index::NodeHandle;
+pub use retained_index::NodeIdMap;
 pub(in crate::checked_package) use retained_index::{
     source_index as retained_source_positions, PositionIndex,
 };

@@ -27,4 +27,5 @@ pub use dispatch::*;
 pub use evidence::*;
 pub use selected_population::*;
 pub use shared::*;
+pub use v2::NodeIdMap;
 pub use v2::*;
