@@ -3002,6 +3002,7 @@ fn check_control_prefix(
     Ok(())
 }
 
+#[implements("FR-038-AC-289")]
 #[string_edge]
 fn check_compensation(
     check: &MemberCheck<'_>,
@@ -3069,6 +3070,7 @@ fn check_compensation(
             matches!(
                 check.kinds[position],
                 CheckedNodeKind::Model(ModelForm::RecordValueType | ModelForm::EventType)
+                    | CheckedNodeKind::CompositeType(CompositeTypeForm::Record)
             )
         },
     )?;
