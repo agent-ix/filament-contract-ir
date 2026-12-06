@@ -352,7 +352,7 @@ impl<'d> TermNode<'d> {
         sink.node_id_work(package.len() as u128)?;
         sink.node_id_own(
             1 + package.len() as u128,
-            crate::checked_package::shared::arc_str_bytes(package.len()) as u128,
+            (2 * std::mem::size_of::<usize>() + package.len()) as u128,
         )?;
         let package = super::read_charge::shared_text(sink, site, package)?;
         sink.node_id_own(
@@ -371,11 +371,11 @@ impl<'d> TermNode<'d> {
             let (logical, owned) = match segment.segment_form() {
                 Some(SegmentForm::Name(name)) => (
                     1 + name.len() as u128,
-                    slot + crate::checked_package::shared::arc_str_bytes(name.len()) as u128,
+                    slot + (2 * std::mem::size_of::<usize>() + name.len()) as u128,
                 ),
                 Some(SegmentForm::Dependency(package, _)) => (
                     1,
-                    slot + crate::checked_package::shared::arc_str_bytes(package.len()) as u128,
+                    slot + (2 * std::mem::size_of::<usize>() + package.len()) as u128,
                 ),
                 _ => (1, slot),
             };
