@@ -73,8 +73,8 @@ stacker = "=0.1.15"
 # The shared iterative walk (`Walk` and `walk`): every walk of the V2 reader
 # over a term runs on its explicit heap stack, never on the call stack.
 filament-walk = { version = "0.1", git = "https://github.com/agent-ix/filament-walk", tag = "v0.1.1" }
-filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", rev = "e4bc5a43401261c286e2bd1fe338ee0246b087cb" }
-filament-semantic-value = { version = "0.1", git = "https://github.com/agent-ix/filament-semantic-value", rev = "4cd56e1cca7f5ecdf72bbb17e48737b458c3313f" }
+filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", rev = "d4d9096c732b1e6c374c502eb9f53f9a98b148f6" }
+filament-semantic-value = { version = "0.1", git = "https://github.com/agent-ix/filament-semantic-value", rev = "0004f6e311f308066d0fe15ac20993b49df89418" }
 # The Rust identifier syntax of an abstraction relation body (FR-346): the
 # Unicode identifier tables and the NFC check FR-450's "Rust spellings" name.
 unicode-ident = "=1.0.24"
@@ -83,4 +83,4 @@ unicode-normalization = "=0.1.25"
 [dev-dependencies]
 allocation-counter = "0.8"
 # The step-order replay helpers (Exact FR-419) are test-only.
-filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", rev = "e4bc5a43401261c286e2bd1fe338ee0246b087cb", features = ["funding-replay"] }
+filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", rev = "d4d9096c732b1e6c374c502eb9f53f9a98b148f6", features = ["funding-replay"] }
