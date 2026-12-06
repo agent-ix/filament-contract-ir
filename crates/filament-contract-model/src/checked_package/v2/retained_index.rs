@@ -27,7 +27,7 @@ struct HandleNamespaceExhausted;
 
 fn reserve_handle_range(next: &AtomicU64, count: usize) -> Result<u64, HandleNamespaceExhausted> {
     let count = u64::try_from(count).map_err(|_| HandleNamespaceExhausted)?;
-    next.fetch_update(AtomicOrdering::Relaxed, AtomicOrdering::Relaxed, |base| {
+    next.try_update(AtomicOrdering::Relaxed, AtomicOrdering::Relaxed, |base| {
         base.checked_add(count)
     })
     .map_err(|_| HandleNamespaceExhausted)
@@ -351,7 +351,10 @@ pub(in crate::checked_package) fn source_index(
 
 #[cfg(test)]
 mod identity_handle_tests {
-    use super::{NodeIdMap, PositionIndex};
+    use super::{
+        AtomicOrdering, AtomicU64, HandleNamespaceExhausted, NodeHandle, NodeIdMap, PositionIndex,
+        reserve_handle_range,
+    };
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment};
     use ix_trace_rs::trace;
     use std::convert::Infallible;
