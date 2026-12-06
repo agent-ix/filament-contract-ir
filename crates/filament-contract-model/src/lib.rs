@@ -158,6 +158,7 @@ pub use checked_package::clock_predicate_part_order;
 pub use checked_package::CheckedCallableRead;
 pub use checked_package::CheckedInduction;
 pub use checked_package::{
+    compare_checked_node_ids, read_checked_node_id_with_budget,
     encode_checked_package_v2, initialize_operation_catalog, is_slot_parameter_name,
     read_checked_package, read_checked_package_with_budget, with_checked_node_order,
     AdmissionBinding, BorrowedTypeInvariantForm, BoundDirection, BoundedDomainForm,

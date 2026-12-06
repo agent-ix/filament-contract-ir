@@ -101,7 +101,10 @@ pub(in crate::checked_package) mod read_charge;
 pub use operation_catalog::{initialize_operation_catalog, CatalogReadError};
 mod body_location_read;
 mod traversal_budget;
+mod node_id_read;
+pub use node_id_read::read_checked_node_id_with_budget;
 pub use traversal_budget::{
+    compare_ids as compare_checked_node_ids,
     CheckedNativeTraversalBudget, CheckedNodeComparisonError, CheckedNodeComparisonErrorCode,
     CheckedTraversalBudget, CheckedTraversalBudgetError, CheckedTraversalBudgetErrorCode,
     CheckedTraversalCharge, CheckedTraversalFootprint,
