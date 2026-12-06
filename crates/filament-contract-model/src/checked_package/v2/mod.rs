@@ -138,6 +138,7 @@ mod relationship_end;
 mod runtime_type_projection;
 mod rust_spelling;
 mod scalar_operands;
+mod scalar_claim;
 mod schedulability;
 mod selected_document;
 mod selected_facts;
@@ -325,6 +326,10 @@ pub use runtime_type_projection::{
 pub use scalar_operands::{
     CheckedScalarOperand, CheckedScalarOperandChild, CheckedScalarOperandError,
     CheckedScalarOperandRange,
+};
+pub use scalar_claim::{
+    CheckedScalarClaimError, CheckedScalarClaimErrorCode, CheckedScalarClaimSelection,
+    CheckedScalarClaimView,
 };
 pub use schedulability::{
     CheckedSchedulabilityClaimRef, CheckedSchedulabilityClaimRow, CheckedSchedulabilityKind,
