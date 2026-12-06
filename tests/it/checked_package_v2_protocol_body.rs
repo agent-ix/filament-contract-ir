@@ -9396,8 +9396,8 @@ fn compensation_admits_local_bindings_and_rejects_wrong_target_forms() {
 
 fn package_with_native_compensation_record() -> (Value, usize) {
     let (mut package, _, compensation) = package_with_admitted_compensation();
-    let record = package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][9]
-        ["value"]["members"][1]["value"]["target"]
+    let record = package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][9]["value"]
+        ["members"][1]["value"]["target"]
         .clone();
     let position = node_position_for_key(&package, &record);
     let boolean = node_id(&family_key("aaaa"));
@@ -9439,8 +9439,8 @@ fn compensation_refuses_native_non_record_attempt_type() {
         .find(|node| node["node_tag"] == "composite_type" && node["semantic_form"] == "option")
         .expect("complete fixture option type")["node_id"]
         .clone();
-    package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][9]["value"]
-        ["members"][1]["value"]["target"] = option;
+    package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][9]["value"]["members"]
+        [1]["value"]["target"] = option;
     settle(&mut package);
     let key = package["semantic_graph"]["nodes"][compensation]["node_id"].clone();
     assert_eq!(
