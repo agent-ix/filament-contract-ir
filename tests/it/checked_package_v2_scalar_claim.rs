@@ -245,8 +245,13 @@ fn public_div14_scalar_claim_view_preserves_exact_terms_and_rejects_swapped_sele
         .as_array()
         .expect("indexed graph nodes")
         .iter()
-        .find(|node| node["node_tag"] == "value" && node["semantic_form"] == "parameter")
-        .expect("the declared scalar parameter")
+        .find(|node| {
+            node["node_tag"] == "value"
+                && node["semantic_form"] == "parameter"
+                && node["body"]["members"][0]["name"] == "name"
+                && node["body"]["members"][0]["value"]["value"] == "n"
+        })
+        .expect("the added n scalar parameter")
         .get("node_id")
         .expect("parameter node identity");
     let parameter_id: filament_contract_model::CheckedNodeId =
