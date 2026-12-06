@@ -59,6 +59,16 @@ pub(in crate::checked_package) struct Denied;
 /// Where a read's heap requests are charged: the caller's budget, or a meter
 /// with a limit of its own. A request is charged before it is made.
 pub(in crate::checked_package) trait ReadStorage {
+    /// Optional original-caller admission for standalone node-ID inspections.
+    fn node_id_work(&mut self, _units: u128) -> Result<(), Denied> {
+        Ok(())
+    }
+
+    /// Optional standalone admission before initializing owned node-ID payload.
+    fn node_id_own(&mut self, _logical: u128, _bytes: u128) -> Result<(), Denied> {
+        Ok(())
+    }
+
     /// The read-storage bytes admitted so far, including temporary blocks.
     fn read_storage_consumed(&self) -> u64;
 

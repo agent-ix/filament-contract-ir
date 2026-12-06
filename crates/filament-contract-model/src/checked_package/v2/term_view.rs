@@ -27,8 +27,8 @@ use super::{
 use crate::checked_package::common::{TermField, TermTag, ValidationFailure};
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::identity::ExecutionPoint;
-use ix_trace_rs::implements;
 use filament_canonical::{Document, Items, Members, Node, NodeRef};
+use ix_trace_rs::implements;
 use serde::Deserialize;
 use serde_json::error::Category;
 use std::sync::Arc;
@@ -314,12 +314,14 @@ impl<'d> TermNode<'d> {
     /// `row`: an operand slot `{"operand": k}` reads as the index segment of
     /// the node `row[k]` names, as the reader's resolved wire gives it. A slot
     /// the row does not name stays a slot.
+    #[implements("FR-038-AC-669")]
     pub(in crate::checked_package) fn node_id_in<S: ReadStorage + ?Sized>(
         self,
         sink: &mut S,
         site: Site,
         row: &[CheckedOperandEntry],
     ) -> Result<NodeIdRead, Denied> {
+        sink.node_id_work(1)?;
         const MAXIMUM: u64 = 9_007_199_254_740_991;
         if !self.exact_members(&["package", "path", "ordinal"]) {
             return Ok(NodeIdRead::Malformed);
@@ -333,6 +335,7 @@ impl<'d> TermNode<'d> {
         };
         // Check every segment before the first allocation.
         for segment in path.clone() {
+            sink.node_id_work(1)?;
             let valid = match segment.segment_form() {
                 Some(SegmentForm::Name(_)) => true,
                 Some(
@@ -347,7 +350,16 @@ impl<'d> TermNode<'d> {
             }
         }
         let valid = !package.is_empty() && path.len() != 0 && ordinal <= MAXIMUM;
+        sink.node_id_work(package.len() as u128)?;
+        sink.node_id_own(
+            1 + package.len() as u128,
+            (2 * std::mem::size_of::<usize>() + package.len()) as u128,
+        )?;
         let package = super::read_charge::shared_text(sink, site, package)?;
+        sink.node_id_own(
+            1,
+            std::mem::size_of::<Vec<CheckedNodePathSegment>>() as u128,
+        )?;
         sink.reserve(
             (path.len() as u128)
                 .saturating_mul(std::mem::size_of::<CheckedNodePathSegment>() as u128),
@@ -355,8 +367,23 @@ impl<'d> TermNode<'d> {
         )?;
         let mut segments = Vec::with_capacity(path.len());
         for segment in path {
+            sink.node_id_work(1)?;
+            let slot = std::mem::size_of::<CheckedNodePathSegment>() as u128;
+            let (logical, owned) = match segment.segment_form() {
+                Some(SegmentForm::Name(name)) => (
+                    1 + name.len() as u128,
+                    slot + (2 * std::mem::size_of::<usize>() + name.len()) as u128,
+                ),
+                Some(SegmentForm::Dependency(package, _)) => (
+                    1,
+                    slot + (2 * std::mem::size_of::<usize>() + package.len()) as u128,
+                ),
+                _ => (1, slot),
+            };
+            sink.node_id_own(logical, owned)?;
             segments.push(match segment.segment_form() {
                 Some(SegmentForm::Name(name)) => {
+                    sink.node_id_work(name.len() as u128)?;
                     CheckedNodePathSegment::Name(super::read_charge::shared_text(sink, site, name)?)
                 }
                 Some(SegmentForm::Node(index)) => CheckedNodePathSegment::Index(index),
@@ -368,6 +395,7 @@ impl<'d> TermNode<'d> {
                     .unwrap_or(segment)
                 }
                 Some(SegmentForm::Dependency(package, node)) => {
+                    sink.node_id_work(package.len() as u128)?;
                     CheckedNodePathSegment::Dependency {
                         package: super::read_charge::shared_text(sink, site, package)?,
                         node,

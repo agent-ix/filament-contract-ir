@@ -270,7 +270,7 @@ impl<E> CheckedNodeComparisonError<E> {
 
 /// Original native ID order through its single owned comparison machine.
 #[implements("FR-038-AC-666", "FR-038-AC-669")]
-pub(super) fn compare_ids<B: CheckedTraversalBudget + ?Sized>(
+pub fn compare_ids<B: CheckedTraversalBudget + ?Sized>(
     left: &super::CheckedNodeId,
     right: &super::CheckedNodeId,
     budget: &mut B,
