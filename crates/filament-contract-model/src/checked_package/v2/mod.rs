@@ -100,14 +100,14 @@ mod operation_catalog_index;
 pub(in crate::checked_package) mod read_charge;
 pub use operation_catalog::{initialize_operation_catalog, CatalogReadError};
 mod body_location_read;
-mod traversal_budget;
 mod node_id_read;
+mod traversal_budget;
 pub use node_id_read::read_checked_node_id_with_budget;
 pub use traversal_budget::{
-    compare_ids as compare_checked_node_ids,
-    CheckedNativeTraversalBudget, CheckedNodeComparisonError, CheckedNodeComparisonErrorCode,
-    CheckedTraversalBudget, CheckedTraversalBudgetError, CheckedTraversalBudgetErrorCode,
-    CheckedTraversalCharge, CheckedTraversalFootprint,
+    compare_ids as compare_checked_node_ids, CheckedNativeTraversalBudget,
+    CheckedNodeComparisonError, CheckedNodeComparisonErrorCode, CheckedTraversalBudget,
+    CheckedTraversalBudgetError, CheckedTraversalBudgetErrorCode, CheckedTraversalCharge,
+    CheckedTraversalFootprint,
 };
 mod body_locations;
 mod use_location_read;
@@ -137,8 +137,8 @@ mod refinement;
 mod relationship_end;
 mod runtime_type_projection;
 mod rust_spelling;
-mod scalar_operands;
 mod scalar_claim;
+mod scalar_operands;
 mod schedulability;
 mod selected_document;
 mod selected_facts;
@@ -323,13 +323,13 @@ pub use runtime_type_projection::{
     SelectedTypeObjectOperation, SelectedTypeOperationParameter, SelectedTypeRecord,
     SelectedTypeTuple, SelectedTypeUnit,
 };
-pub use scalar_operands::{
-    CheckedScalarOperand, CheckedScalarOperandChild, CheckedScalarOperandError,
-    CheckedScalarOperandRange,
-};
 pub use scalar_claim::{
     CheckedScalarClaimError, CheckedScalarClaimErrorCode, CheckedScalarClaimSelection,
     CheckedScalarClaimView,
+};
+pub use scalar_operands::{
+    CheckedScalarOperand, CheckedScalarOperandChild, CheckedScalarOperandError,
+    CheckedScalarOperandRange,
 };
 pub use schedulability::{
     CheckedSchedulabilityClaimRef, CheckedSchedulabilityClaimRow, CheckedSchedulabilityKind,
