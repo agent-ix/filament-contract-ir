@@ -4,10 +4,9 @@
 //! Checks the projected record identity against its retained path without constructing a copy.
 
 use super::{
-    binding, domain_kind_wire, named_value, occurrence_role_wire, operand_slot_for_id,
-    operand_slot_for_term, read_operation_contract_join, record_views, CheckedNodePathSegment,
-    CheckedOperandEntry, CheckedTerm, DomainKey, GraphIndex, RawSemanticNodeV2,
-    RequirementExtentWire,
+    binding, domain_kind_wire, named_value, operand_slot_for_id, operand_slot_for_term,
+    read_operation_contract_join, record_views, CheckedNodePathSegment, CheckedOperandEntry,
+    CheckedTerm, DomainKey, GraphIndex, RawSemanticNodeV2, RequirementExtentWire,
 };
 use ix_trace_rs::implements;
 
@@ -89,7 +88,7 @@ pub(super) fn prefix<'a>(
         row,
     )?;
     let (_, occurrence) = read_operation_contract_join(term)?;
-    path.name(occurrence_role_wire(&occurrence.role));
+    path.name(occurrence.role.as_wire());
     path.number(occurrence.ordinal);
     path.name("bound");
     path.operand(

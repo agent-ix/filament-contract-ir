@@ -17,7 +17,7 @@ use super::protocol_locations::{refuse_missing_predecessor, validate_rows};
 use super::stage_storage::{self, Path};
 use super::{
     CheckedBindingNameKind, CheckedNodeKind, CheckedPackageWireV2, CheckedTerm, ExpressionForm,
-    ValueForm, WorkMeter,
+    WorkMeter,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedNodeId;
@@ -79,23 +79,6 @@ pub(super) fn is_term(kind: CheckedNodeKind, term: &CheckedTerm) -> bool {
     }
 }
 
-/// Whether the body walk follows a reference to this node kind.
-#[implements("FR-322-AC-539")]
-#[implements("FR-038-AC-658")]
-#[implements("FR-322-AC-659")]
-pub(super) fn is_walk_node(kind: CheckedNodeKind) -> bool {
-    matches!(
-        kind,
-        CheckedNodeKind::Expression(_)
-            | CheckedNodeKind::Value(
-                ValueForm::RecordValue
-                    | ValueForm::TupleValue
-                    | ValueForm::OptionValue
-                    | ValueForm::MapValue,
-            )
-    )
-}
-
 /// The graph a walk reads.
 struct Graph<'a, 'w, Body> {
     wire: &'w CheckedPackageWireV2<Body>,
@@ -116,7 +99,12 @@ impl<Body> Graph<'_, '_, Body> {
                 CheckedTerm::Reference { target } => {
                     if target.package.as_ref() == self.wire.name.as_ref() {
                         if let Some(position) = position_of(self.index, target) {
-                            if self.kinds.get(position).copied().is_some_and(is_walk_node) {
+                            if self
+                                .kinds
+                                .get(position)
+                                .copied()
+                                .is_some_and(CheckedNodeKind::is_body_walk_node)
+                            {
                                 found.push(position);
                             }
                         }
@@ -154,7 +142,12 @@ impl<Body> Graph<'_, '_, Body> {
         // when it names an expression or a composite value. Function, type,
         // atomic value, and foreign targets terminate at the root just as
         // they do for references encountered below it.
-        if !self.kinds.get(start).copied().is_some_and(is_walk_node) {
+        if !self
+            .kinds
+            .get(start)
+            .copied()
+            .is_some_and(CheckedNodeKind::is_body_walk_node)
+        {
             return Ok(walk);
         }
         let mut pending = vec![start];
@@ -856,13 +849,11 @@ mod tests {
             } else {
                 (0, vec![key(0)])
             };
-            assert!(
-                step(&mut path, up, &down, |amount| {
-                    charged += amount;
-                    Ok(())
-                })
-                .expect("no meter")
-            );
+            assert!(step(&mut path, up, &down, |amount| {
+                charged += amount;
+                Ok(())
+            })
+            .expect("no meter"));
             assert_eq!(path.len(), k);
         }
         assert_eq!(charged, 0);
@@ -873,13 +864,11 @@ mod tests {
             } else {
                 (1, vec![key(1), key(0)])
             };
-            assert!(
-                step(&mut path, up, &down, |amount| {
-                    charged += amount;
-                    Ok(())
-                })
-                .expect("no meter")
-            );
+            assert!(step(&mut path, up, &down, |amount| {
+                charged += amount;
+                Ok(())
+            })
+            .expect("no meter"));
             // `k` ones then a zero.
             assert_eq!(path.len(), k + 1);
             assert_eq!(path.last(), Some(&key(0)));
