@@ -2301,6 +2301,37 @@ pub enum CheckedOccurrenceRole {
     Generated,
 }
 
+impl CheckedOccurrenceRole {
+    /// The exact wire spelling of this occurrence role.
+    #[ix_trace_rs::string_edge]
+    #[implements("FR-038-AC-2")]
+    pub const fn as_wire(&self) -> &'static str {
+        match self {
+            Self::Declaration => "declaration",
+            Self::Type => "type",
+            Self::Expression => "expression",
+            Self::Anchor => "anchor",
+            Self::Claim => "claim",
+            Self::Generated => "generated",
+        }
+    }
+
+    /// Parses one exact occurrence-role wire spelling.
+    #[ix_trace_rs::string_edge]
+    #[implements("FR-038-AC-2")]
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "declaration" => Some(Self::Declaration),
+            "type" => Some(Self::Type),
+            "expression" => Some(Self::Expression),
+            "anchor" => Some(Self::Anchor),
+            "claim" => Some(Self::Claim),
+            "generated" => Some(Self::Generated),
+            _ => None,
+        }
+    }
+}
+
 /// One semantic occurrence named by a graph node.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize, FixedShape)]
 #[serde(deny_unknown_fields)]

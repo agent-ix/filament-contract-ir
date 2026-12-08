@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Bounded, lazy reconstruction of admitted function-body locations.
 
-use super::body_locations::{is_term, is_walk_node};
+use super::body_locations::is_term;
 use super::checked_term_data::{
     CheckedBodyLocationOrigin, CheckedBodySemanticLocation, CheckedKeyOrdinal,
 };
@@ -616,7 +616,12 @@ impl<'a> State<'a> {
         let start = find(package, start, cost)?
             .ok_or_else(|| cost.read(CheckedBodyLocationReadError::MissingFunction))?;
         cost.inspection(node_at(start), 1)?;
-        if !package.kinds.get(start).copied().is_some_and(is_walk_node) {
+        if !package
+            .kinds
+            .get(start)
+            .copied()
+            .is_some_and(CheckedNodeKind::is_body_walk_node)
+        {
             return Ok(state);
         }
         cost.work(at, package.wire.semantic_graph.nodes.len() as u128)?;
@@ -815,7 +820,7 @@ impl<'a> State<'a> {
                                     .kinds
                                     .get(position)
                                     .copied()
-                                    .is_some_and(is_walk_node)
+                                    .is_some_and(CheckedNodeKind::is_body_walk_node)
                                 {
                                     self.push(Task::Node(position), node_at(position), cost)?;
                                 }

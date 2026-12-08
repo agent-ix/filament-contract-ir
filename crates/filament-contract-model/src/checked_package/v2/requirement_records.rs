@@ -16,8 +16,8 @@ use crate::checked_package::shared::{
 use crate::checked_package::shared::{
     CheckedOccurrenceRole, CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
 };
-use ix_trace_rs::implements;
 use filament_canonical::{Encode, Error, FixedShape, Sink, Writer};
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 mod extent_decode;
@@ -1221,7 +1221,7 @@ pub(super) fn validate(
         }
         let key: RowKey<'_> = (
             index.resolved_at(claim_position, structural_keys),
-            occurrence_role_wire(&row.claim.occurrence.role),
+            row.claim.occurrence.role.as_wire(),
             row.claim.occurrence.ordinal,
             capability_wire(row.kind),
         );
@@ -1851,23 +1851,9 @@ fn read_operation_contract_join(
     }
     let role = named_value(members.first()?, "role")
         .and_then(string)
-        .and_then(occurrence_role_from_wire)?;
+        .and_then(CheckedOccurrenceRole::from_wire)?;
     let ordinal = named_value(members.get(1)?, "ordinal").and_then(integer)?;
     Some((claim, super::CheckedOccurrence { role, ordinal }))
-}
-
-/// The occurrence role a record's `role` literal spells.
-#[ix_trace_rs::string_edge]
-fn occurrence_role_from_wire(text: &str) -> Option<CheckedOccurrenceRole> {
-    match text {
-        "declaration" => Some(CheckedOccurrenceRole::Declaration),
-        "type" => Some(CheckedOccurrenceRole::Type),
-        "expression" => Some(CheckedOccurrenceRole::Expression),
-        "anchor" => Some(CheckedOccurrenceRole::Anchor),
-        "claim" => Some(CheckedOccurrenceRole::Claim),
-        "generated" => Some(CheckedOccurrenceRole::Generated),
-        _ => None,
-    }
 }
 
 enum OwnerWalkTask<'a> {
@@ -2619,17 +2605,6 @@ fn is_scalar_operation(identity: &str) -> bool {
             .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('.'))
             && identity != "filament.op.numeric.narrow"
     })
-}
-
-fn occurrence_role_wire(role: &CheckedOccurrenceRole) -> &'static str {
-    match role {
-        CheckedOccurrenceRole::Declaration => "declaration",
-        CheckedOccurrenceRole::Type => "type",
-        CheckedOccurrenceRole::Expression => "expression",
-        CheckedOccurrenceRole::Anchor => "anchor",
-        CheckedOccurrenceRole::Claim => "claim",
-        CheckedOccurrenceRole::Generated => "generated",
-    }
 }
 
 /// The facts retained from a `claim`/`value_validity` node.
@@ -3570,8 +3545,9 @@ mod tests {
             )]),
             record: None,
         };
-        let bytes = filament_canonical::to_vec(&unbounded, filament_canonical::Limits::new(u64::MAX))
-            .expect("canonical unbounded requirement row");
+        let bytes =
+            filament_canonical::to_vec(&unbounded, filament_canonical::Limits::new(u64::MAX))
+                .expect("canonical unbounded requirement row");
         let encoded: serde_json::Value =
             serde_json::from_slice(&bytes).expect("encoded unbounded requirement JSON");
         assert_eq!(

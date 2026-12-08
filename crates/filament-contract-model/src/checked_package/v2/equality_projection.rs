@@ -13,9 +13,7 @@ use super::{
     NativeJoinBudget, NativeJoinChargeKind, ScalarTypeForm, ValueForm, WorkMeter,
 };
 use crate::checked_package::common::ValidationFailure;
-use crate::checked_package::shared::{
-    CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole, CheckedSourceMapEntry,
-};
+use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceMapEntry};
 use filament_exact::{
     FloatType, IeeeWidth, Integer, IntegerInterval, LimitKind, Location, Meter, NodeKey, Rational,
     RoundingMode, ScalarLimits, TextProfile, TextType, UnitId, ValueType, VariantId,
@@ -2531,7 +2529,7 @@ impl CheckedPackageV2 {
                 && *candidate.location.node() == candidate.node_key
                 && candidate.location.occurrence().ordinal() == candidate.occurrence.ordinal
                 && candidate.location.occurrence().role().as_str()
-                    == occurrence_role(&candidate.occurrence.role);
+                    == candidate.occurrence.role.as_wire();
             if !candidate_valid {
                 return Err(read_error(
                     work,
@@ -2670,17 +2668,6 @@ impl CheckedPackageV2 {
         let decision = result.map_err(|cause| materialization_refusal(work, application, cause))?;
         work.finish(before);
         Ok(decision)
-    }
-}
-
-fn occurrence_role(role: &CheckedOccurrenceRole) -> &'static str {
-    match role {
-        CheckedOccurrenceRole::Declaration => "declaration",
-        CheckedOccurrenceRole::Type => "type",
-        CheckedOccurrenceRole::Expression => "expression",
-        CheckedOccurrenceRole::Anchor => "anchor",
-        CheckedOccurrenceRole::Claim => "claim",
-        CheckedOccurrenceRole::Generated => "generated",
     }
 }
 
