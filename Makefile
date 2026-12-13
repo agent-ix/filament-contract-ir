@@ -159,8 +159,8 @@ conformance-fsl-ir769:
 	@output=$$(FILAMENT_SPEC_LANGUAGE_BIN="$(FSL_BIN)" $(CARGO) test $(LOCKED) --test conformance_fsl_ir769 -- --nocapture 2>&1); \
 	status=$$?; printf '%s\n' "$$output"; \
 	[ "$$status" -eq 0 ] || exit "$$status"; \
-	passed=$$(printf '%s\n' "$$output" | grep -c '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured;' || true); \
-	[ "$$passed" -eq 1 ] || { echo 'required TC-447 FSL producer test did not run exactly once' >&2; exit 1; }
+	passed=$$(printf '%s\n' "$$output" | grep -c '^test result: ok\. 2 passed; 0 failed; 0 ignored; 0 measured;' || true); \
+	[ "$$passed" -eq 1 ] || { echo 'required TC-447 FSL producer tests did not both run' >&2; exit 1; }
 
 .PHONY: conformance-fsl-exact-producer-compile conformance-fsl-exact-producer
 conformance-fsl-exact-producer-compile:
