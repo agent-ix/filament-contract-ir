@@ -7,6 +7,7 @@
 
 use std::{env, fs, path::PathBuf};
 
+use filament_checked::model::temporal::TimeSourceKind;
 use filament_contract_model::{
     read_checked_package, CheckedMonitorClock, CheckedNodeId, CheckedOccurrence,
     CheckedOccurrenceRole, CheckedPackageDispatchResult, CheckedPackageReadLimits,
@@ -16,7 +17,6 @@ use filament_contract_model::{
     SelectedMonitorTypeClosure, SelectedMonitorTypeClosureError,
     SelectedMonitorTypeClosureErrorCode,
 };
-use filament_checked::model::temporal::TimeSourceKind;
 use filament_exact::{Cancel, Integer, Rational};
 use filament_observation::authority::{self, clock, progress, SubjectSelection};
 use fsl_analyze::monitor_root::{
