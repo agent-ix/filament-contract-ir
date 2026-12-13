@@ -426,8 +426,9 @@ FR-341 requires.
 The reader SHALL admit and preserve the optional `imported_operation`
 membership on a state-clause operation member according to
 [FSpec FR-341](ix://agent-ix/filament-specification/FR-341), including the
-selected-model own-operation join, kind-local authored position interval,
-duplicate and gap refusals, and the existing parameter/result and checked
+selected-model own-operation join, the exact set of original Filament indices
+in each pre/post list, duplicate and missing-expected-entry refusals while
+preserving foreign-language gaps, and the existing parameter/result and checked
 condition rules. A public typed operation read SHALL expose the exact
 admitted position, with absence distinct from position zero. Canonical
 writing SHALL retain that membership rather than infer it from graph order.
