@@ -7127,7 +7127,7 @@ fn valid_clause_language(language: &str) -> bool {
 
 /// Retain only original pre/post indices whose referenced clause is Filament.
 /// The checked subset is independent of submitted checked-package rows.
-#[implements("FSpec-FR-341-AC-24")]
+#[implements("FSpec-FR-341-AC-24", "FSpec-FR-341-AC-26")]
 fn imported_operation_positions<'v>(
     operation: View<'v>,
     clauses: &List<'v>,

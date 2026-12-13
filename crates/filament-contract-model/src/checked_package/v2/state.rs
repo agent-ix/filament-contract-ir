@@ -68,6 +68,7 @@ fn frame_work(
 }
 
 /// The state step. See the module documentation for the order.
+#[implements("FSpec-FR-341-AC-23", "FSpec-FR-341-AC-24")]
 pub(super) fn validate_state(
     nodes: &[CheckedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
