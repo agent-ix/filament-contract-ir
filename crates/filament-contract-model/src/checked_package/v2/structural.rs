@@ -1642,14 +1642,14 @@ pub(super) fn validate_selected_type_bounds(
                             return None;
                         }
                         Some((
-                        [
-                            bound(cmin, "coefficient_min")?,
-                            bound(cmax, "coefficient_max")?,
-                            bound(smin, "scale_min")?,
-                            bound(smax, "scale_max")?,
-                        ],
-                        5,
-                    ))
+                            [
+                                bound(cmin, "coefficient_min")?,
+                                bound(cmax, "coefficient_max")?,
+                                bound(smin, "scale_min")?,
+                                bound(smax, "scale_max")?,
+                            ],
+                            5,
+                        ))
                     }
                     (ValueBounds::Rational(..), [nmin, nmax, dmin, dmax]) => Some((
                         [

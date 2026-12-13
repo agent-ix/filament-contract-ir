@@ -569,6 +569,7 @@ fn has_captured_interval<C: Charge>(
     "FSpec-FR-322-AC-665",
     "FSpec-FR-322-AC-666"
 )]
+#[implements("FSpec-FR-341-AC-25")]
 pub(super) fn validate<Body>(
     wire: &CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],
@@ -593,8 +594,10 @@ pub(super) fn validate<Body>(
             wire.claim_names.as_deref().unwrap_or_default().len(),
         )),
     )?;
-    let has_imported = terms.iter().any(|term| super::structural::typed_clause_body(term)
-        .is_some_and(|body| body.imported_position.is_some()));
+    let has_imported = terms.iter().any(|term| {
+        super::structural::typed_clause_body(term)
+            .is_some_and(|body| body.imported_position.is_some())
+    });
     if rows.is_empty() && names(wire, own_claim_rows).next().is_none() && !has_imported {
         return Ok(Retained::default());
     }
@@ -633,19 +636,39 @@ pub(super) fn validate<Body>(
         }
     }
     for (position, (node, term)) in wire.semantic_graph.nodes.iter().zip(terms).enumerate() {
-        if !super::structural::typed_clause_body(term).is_some_and(|body| body.imported_position.is_some()) {
+        if !super::structural::typed_clause_body(term)
+            .is_some_and(|body| body.imported_position.is_some())
+        {
             continue;
         }
         cost.work(Locus::Node(position), 1)?;
         for (source_index, source) in wire.source_map.iter().enumerate() {
             cost.work(Locus::Source(source_index), 1)?;
-            if source.node_id != node.node_id || source.role != CheckedOccurrenceRole::Claim || source.ordinal != 0 {
+            if source.node_id != node.node_id
+                || source.role != CheckedOccurrenceRole::Claim
+                || source.ordinal != 0
+            {
                 continue;
             }
             let [region] = source.regions.as_slice() else {
-                return Err(invalid(cost.meter, source_index, Path::root().key("source_map").index(source_index)));
+                return Err(invalid(
+                    cost.meter,
+                    source_index,
+                    Path::root().key("source_map").index(source_index),
+                ));
             };
-            walk::push(&mut named, Named { declaration: &node.node_id, occurrence: 0, region, eligible: true, position }, Locus::Root, &mut cost)?;
+            walk::push(
+                &mut named,
+                Named {
+                    declaration: &node.node_id,
+                    occurrence: 0,
+                    region,
+                    eligible: true,
+                    position,
+                },
+                Locus::Root,
+                &mut cost,
+            )?;
         }
     }
     let order = walk::sort_indices(named.len(), &mut cost, |a, b, cost| {

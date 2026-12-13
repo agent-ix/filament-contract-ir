@@ -37,7 +37,7 @@ use serde_json::error::Category;
 use serde_json::Value;
 
 /// Authenticated membership of a checked imported model-operation clause.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedImportedOperationClause {
     /// Zero-based authored position among this operation's clauses of one kind.
@@ -1287,6 +1287,7 @@ impl CheckedOperationMember {
     }
 
     #[implements("FR-038-AC-644", "FR-322-AC-482")]
+    #[implements("FSpec-FR-341-AC-21")]
     pub(super) fn from_validated_node(
         value: super::TermNode<'_>,
         ids: &CheckedOperationMemberIds,
@@ -1472,6 +1473,7 @@ impl CheckedOperationMember {
 
     #[cfg(test)]
     #[cfg(test)]
+    #[implements("FSpec-FR-341-AC-21")]
     pub(super) fn from_validated_value(value: &Value) -> Option<Self> {
         let kind = OperationMemberKind::from_wire(value.get("kind")?.as_str()?)?;
         let declaration = || structural_member_id_value(value.get("declaration")?);
@@ -4381,6 +4383,7 @@ struct MemberWrite<'a> {
 
 impl Serialize for MemberWrite<'_> {
     #[implements("FR-038-AC-644", "FR-322-AC-482")]
+    #[implements("FSpec-FR-341-AC-21")]
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         match self.member {

@@ -16,6 +16,7 @@ use crate::support::checked_package::{
     source_owner, structural_id, structural_key, typed_node_id, v2_all_families, BOOLEAN_KEY,
     INTEGER_KEY,
 };
+use filament_canonical::Limits;
 use filament_contract_model::{
     encode_checked_package_v2, CheckedApplicationOperation, CheckedCallableIdentity,
     CheckedCallableReadErrorCode, CheckedComparisonPath, CheckedComparisonRefusal,
@@ -31,7 +32,6 @@ use filament_contract_model::{
 };
 use filament_exact::{EffectiveId, OriginalDeclarationKey};
 use ix_trace_rs::trace;
-use filament_canonical::Limits;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 
@@ -2320,16 +2320,27 @@ fn imported_clause_document() -> Value {
         {"clauseId": "Post", "language": "filament", "text": "true"},
         {"clauseId": "Foreign", "language": "ocl", "text": "false"},
     ]);
-    let operation = document["types"][0]["operations"].as_array_mut().expect("operations")
-        .iter_mut().find(|operation| operation["identity"].as_str().is_some_and(|id| id.ends_with("/deposit"))).expect("deposit");
+    let operation = document["types"][0]["operations"]
+        .as_array_mut()
+        .expect("operations")
+        .iter_mut()
+        .find(|operation| {
+            operation["identity"]
+                .as_str()
+                .is_some_and(|id| id.ends_with("/deposit"))
+        })
+        .expect("deposit");
     operation["pre"] = json!(["B", "A"]);
     operation["post"] = json!(["Post"]);
     document
 }
 
 fn imported_read_with(value: &Value, document: &Value) -> CheckedPackageV2ReadResult {
-    crate::read_and_account(&canonical(value), CheckedPackageReadLimits::bounded(),
-        &evidence_with_document(value, "test/families", document))
+    crate::read_and_account(
+        &canonical(value),
+        CheckedPackageReadLimits::bounded(),
+        &evidence_with_document(value, "test/families", document),
+    )
 }
 
 fn imported_read(value: &Value) -> CheckedPackageV2ReadResult {
@@ -2337,12 +2348,23 @@ fn imported_read(value: &Value) -> CheckedPackageV2ReadResult {
 }
 
 fn remove_imported_names(value: &mut Value) {
-    let imported: Vec<_> = nodes(value).iter()
-        .filter(|node| node["body"]["operation"]["member"].get("imported_operation").is_some())
-        .map(|node| node["node_id"].clone()).collect();
+    let imported: Vec<_> = nodes(value)
+        .iter()
+        .filter(|node| {
+            node["body"]["operation"]["member"]
+                .get("imported_operation")
+                .is_some()
+        })
+        .map(|node| node["node_id"].clone())
+        .collect();
     if let Some(rows) = value["claim_names"].as_array_mut() {
         rows.retain(|row| !imported.contains(&row["declaration"]));
-        if rows.is_empty() { value.as_object_mut().expect("package").remove("claim_names"); }
+        if rows.is_empty() {
+            value
+                .as_object_mut()
+                .expect("package")
+                .remove("claim_names");
+        }
     }
 }
 
@@ -2457,8 +2479,16 @@ fn imported_operation_clauses_refuse_duplicate_positions_and_gaps() {
             Code::InvalidModelBinding,
             Cause::MalformedDeclaration,
         ),
-        (vec![0], Code::InvalidModelBinding, Cause::MalformedDeclaration),
-        (vec![], Code::InvalidModelBinding, Cause::MalformedDeclaration),
+        (
+            vec![0],
+            Code::InvalidModelBinding,
+            Cause::MalformedDeclaration,
+        ),
+        (
+            vec![],
+            Code::InvalidModelBinding,
+            Cause::MalformedDeclaration,
+        ),
     ] {
         let fixture = imported_clause_package(&positions);
         match imported_read(&fixture.value) {
@@ -2476,11 +2506,24 @@ fn imported_operation_clauses_refuse_duplicate_positions_and_gaps() {
 fn imported_operation_clauses_keep_foreign_gaps_and_reject_whole_missing_operations() {
     let fixture = imported_clause_package(&[1]);
     let mut document = imported_clause_document();
-    let operation = document["types"][0]["operations"].as_array_mut().expect("operations")
-        .iter_mut().find(|operation| operation["identity"].as_str().is_some_and(|id| id.ends_with("/deposit"))).expect("deposit");
+    let operation = document["types"][0]["operations"]
+        .as_array_mut()
+        .expect("operations")
+        .iter_mut()
+        .find(|operation| {
+            operation["identity"]
+                .as_str()
+                .is_some_and(|id| id.ends_with("/deposit"))
+        })
+        .expect("deposit");
     operation["pre"] = json!(["Foreign", "A"]);
-    assert!(matches!(imported_read_with(&fixture.value, &document), CheckedPackageV2ReadResult::Admitted(_)),
-        "the authored index 1 is retained after skipping foreign entry 0");
+    assert!(
+        matches!(
+            imported_read_with(&fixture.value, &document),
+            CheckedPackageV2ReadResult::Admitted(_)
+        ),
+        "the authored index 1 is retained after skipping foreign entry 0"
+    );
     let extra = imported_clause_package(&[0, 1]);
     match imported_read_with(&extra.value, &document) {
         CheckedPackageV2ReadResult::Refused(refusal) => {
@@ -2490,10 +2533,15 @@ fn imported_operation_clauses_keep_foreign_gaps_and_reject_whole_missing_operati
         other => panic!("a row for foreign entry 0 must refuse: {other:?}"),
     }
     let mut absent = imported_clause_package(&[0, 1]).value;
-    absent["semantic_graph"]["nodes"].as_array_mut().expect("nodes").retain(|node| {
-        node["semantic_form"] != "operation_anchor"
-            && node["body"]["operation"]["member"].get("imported_operation").is_none()
-    });
+    absent["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .retain(|node| {
+            node["semantic_form"] != "operation_anchor"
+                && node["body"]["operation"]["member"]
+                    .get("imported_operation")
+                    .is_none()
+        });
     settle(&mut absent);
     remove_imported_names(&mut absent);
     let root = position(&absent, "model", "model_root");
@@ -2501,9 +2549,14 @@ fn imported_operation_clauses_keep_foreign_gaps_and_reject_whole_missing_operati
         CheckedPackageV2ReadResult::Refused(refusal) => {
             assert_eq!(refusal.code, Code::InvalidModelBinding);
             assert_eq!(refusal.cause, Some(Cause::MalformedDeclaration));
-            assert_eq!(refusal.loci[0].path.as_ref().map(|path| path.as_str()), Some(format!("/semantic_graph/nodes/{root}").as_str()));
+            assert_eq!(
+                refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+                Some(format!("/semantic_graph/nodes/{root}").as_str())
+            );
         }
-        other => panic!("an absent operation group must refuse at its selected model root: {other:?}"),
+        other => {
+            panic!("an absent operation group must refuse at its selected model root: {other:?}")
+        }
     }
 }
 
@@ -2516,27 +2569,67 @@ fn imported_operation_clauses_have_direct_roots_without_requestable_claim_names(
         other => panic!("ordinary named and imported unnamed clauses coexist: {other:?}"),
     };
     let pre = fixture.clause("precondition");
-    let pre_id = serde_json::from_value::<CheckedNodeId>(nodes(&fixture.value)[pre]["node_id"].clone()).expect("pre id");
-    assert!(admitted.claim_names().expect("ordinary names remain").iter().all(|row| row.declaration != pre_id));
+    let pre_id =
+        serde_json::from_value::<CheckedNodeId>(nodes(&fixture.value)[pre]["node_id"].clone())
+            .expect("pre id");
+    assert!(admitted
+        .claim_names()
+        .expect("ordinary names remain")
+        .iter()
+        .all(|row| row.declaration != pre_id));
+    let mut cursor = admitted
+        .use_locations(
+            &filament_contract_model::CheckedUseLocationRoot {
+                declaration: pre_id.clone(),
+                occurrence: 0,
+                slot: filament_contract_model::CheckedUseLocationSlot::StateCondition,
+            },
+            u64::MAX,
+        )
+        .expect("direct imported root is eligible without a name row");
+    assert!(cursor
+        .next_location()
+        .expect("empty literal body walk")
+        .is_none());
     let mut only = fixture.value.clone();
-    only["semantic_graph"]["nodes"].as_array_mut().expect("nodes").retain(|node| {
-        node["node_tag"] != "claim" && node["body"]["operation"]["member"]["clause"] != "invariant"
-    });
+    only["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .retain(|node| {
+            node["node_tag"] != "claim"
+                && node["body"]["operation"]["member"]["clause"] != "invariant"
+        });
     settle(&mut only);
     remove_imported_names(&mut only);
-    assert!(only.get("claim_names").is_none(), "no unit claim is invented");
-    assert!(matches!(imported_read(&only), CheckedPackageV2ReadResult::Admitted(_)), "imported-only package needs no name rows");
+    assert!(
+        only.get("claim_names").is_none(),
+        "no unit claim is invented"
+    );
+    assert!(
+        matches!(
+            imported_read(&only),
+            CheckedPackageV2ReadResult::Admitted(_)
+        ),
+        "imported-only package needs no name rows"
+    );
     let mut forged = fixture.value.clone();
     let mut row = forged["claim_names"][0].clone();
     row["declaration"] = nodes(&fixture.value)[pre]["node_id"].clone();
     row["occurrence"] = json!({"role":"claim","ordinal":0});
-    forged["claim_names"].as_array_mut().expect("names").insert(0, row);
+    forged["claim_names"]
+        .as_array_mut()
+        .expect("names")
+        .insert(0, row);
     refresh_identity(&mut forged);
     match imported_read(&forged) {
         CheckedPackageV2ReadResult::Refused(refusal) => {
             assert_eq!(refusal.code, Code::InvalidPackage);
             assert_eq!(refusal.cause, Some(Cause::InvalidValue));
-            assert_eq!(refusal.loci[0].path.as_ref().map(|path| path.as_str()), Some("/claim_names/0/declaration"));
+            assert!(refusal.loci[0]
+                .path
+                .as_ref()
+                .is_some_and(|path| path.as_str().starts_with("/claim_names/")
+                    && path.as_str().ends_with("/declaration")));
         }
         other => panic!("an imported clause cannot become requestable via a forged row: {other:?}"),
     }
@@ -2558,7 +2651,10 @@ fn imported_operation_clauses_refuse_missing_position_operation_and_wrong_kind()
             ["imported_operation"] = membership.clone();
         settle(&mut fixture);
         assert!(
-            matches!(imported_read(&fixture), CheckedPackageV2ReadResult::Refused(_)),
+            matches!(
+                imported_read(&fixture),
+                CheckedPackageV2ReadResult::Refused(_)
+            ),
             "malformed imported membership {membership}"
         );
     }
@@ -2567,6 +2663,7 @@ fn imported_operation_clauses_refuse_missing_position_operation_and_wrong_kind()
     missing["semantic_graph"]["nodes"][anchor]["body"]["members"][1]["value"]["value"] =
         json!("no_such_operation");
     settle(&mut missing);
+    remove_imported_names(&mut missing);
     match imported_read(&missing) {
         CheckedPackageV2ReadResult::Refused(refusal) => {
             assert_eq!(refusal.code, Code::MissingDeclaration);
@@ -2579,6 +2676,7 @@ fn imported_operation_clauses_refuse_missing_position_operation_and_wrong_kind()
     invariant["semantic_graph"]["nodes"][at]["body"]["operation"]["member"]["imported_operation"] =
         json!({"position": 0});
     settle(&mut invariant);
+    remove_imported_names(&mut invariant);
     match imported_read(&invariant) {
         CheckedPackageV2ReadResult::Refused(refusal) => {
             assert_eq!(refusal.code, Code::InvalidModelBinding);

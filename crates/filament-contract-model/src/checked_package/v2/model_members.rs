@@ -7128,7 +7128,12 @@ fn imported_operation_positions<'v>(
     defects: &mut Defects<'v>,
     budget: &mut Budget<'_, '_>,
 ) -> Result<Vec<u64>, ValidationFailure> {
-    let entries = list(operation, member).unwrap_or_default();
+    let entries = items_at(
+        operation,
+        member,
+        &joined(base, Segment::Name(member)),
+        defects,
+    );
     let mut positions = budget.vec(entries.len(), SET_FORM)?;
     for (position, entry) in entries.iter().enumerate() {
         budget.charge(1)?;
@@ -7144,12 +7149,21 @@ fn imported_operation_positions<'v>(
         }
         match found {
             Some(clause) if clause.get("language").and_then(View::as_str) == Some("filament") => {
-                if let Ok(position) = u64::try_from(position) { positions.push(position); }
+                if let Ok(position) = u64::try_from(position) {
+                    positions.push(position);
+                }
             }
             Some(_) => {}
             None => {
                 defects.context(operation);
-                defects.push(Row::Meaning, &joined(&joined(base, Segment::Name(member)), Segment::Index(position)), ModelRefusal::malformed());
+                defects.push(
+                    Row::Meaning,
+                    &joined(
+                        &joined(base, Segment::Name(member)),
+                        Segment::Index(position),
+                    ),
+                    ModelRefusal::malformed(),
+                );
             }
         }
     }
@@ -7392,8 +7406,22 @@ fn semantic_ir_object_type<'v>(
             result,
             frame,
             redefines: references.redefinition(operation, &base, defects, budget)?,
-            imported_preconditions: imported_operation_positions(operation, &clause_rows, "pre", &base, defects, budget)?,
-            imported_postconditions: imported_operation_positions(operation, &clause_rows, "post", &base, defects, budget)?,
+            imported_preconditions: imported_operation_positions(
+                operation,
+                &clause_rows,
+                "pre",
+                &base,
+                defects,
+                budget,
+            )?,
+            imported_postconditions: imported_operation_positions(
+                operation,
+                &clause_rows,
+                "post",
+                &base,
+                defects,
+                budget,
+            )?,
         });
     }
     defects.context(value);

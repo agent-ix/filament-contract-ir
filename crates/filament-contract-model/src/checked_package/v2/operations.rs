@@ -227,6 +227,7 @@ impl OperationWire {
         }
     }
 
+    #[implements("FSpec-FR-341-AC-21")]
     fn admitted_views(
         &self,
         entry: &OperationCatalogEntry,
