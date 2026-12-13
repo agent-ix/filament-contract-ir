@@ -3021,7 +3021,7 @@ fn imported_operation_clauses_refuse_missing_position_operation_and_wrong_kind()
             assert_eq!(refusal.cause, Some(Cause::MissingName));
             assert_eq!(
                 refusal.loci[0].path.as_ref().unwrap().as_str(),
-                format!("/semantic_graph/nodes/{anchor}/body/members/1/value")
+                format!("/semantic_graph/nodes/{anchor}/body/members/1")
             );
         }
         other => panic!("an absent operation must refuse at its anchor: {other:?}"),

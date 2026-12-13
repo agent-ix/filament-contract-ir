@@ -392,13 +392,15 @@ pub(super) fn validate_imported_sources(
         {
             continue;
         }
-        let Some(position) = index.get(&row.root.declaration) else {
+        let Some(position) = index.find_using(&row.root.declaration, |position, left, right| {
+            walk::cmp_ids(left, right, Locus::Node(position), &mut cost)
+        })? else {
             continue;
         };
         let mut expected_index = None;
         for (candidate, expected) in imported.iter().enumerate() {
             cost.work(Locus::Root, 1)?;
-            if expected.position == *position {
+            if expected.position == position {
                 expected_index = Some(candidate);
                 break;
             }
