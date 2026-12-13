@@ -112,7 +112,7 @@ fn exact_operation(package: &CheckedPackageV2, identity: &str) -> CheckedNodeId 
             matches.len()
         );
     };
-    node.node_id.as_ref().clone()
+    node.resolved_node().node_id.clone()
 }
 
 fn occurrence(package: &CheckedPackageV2, key: &CheckedNodeId) -> ContractOccurrenceKeyV1 {
@@ -236,7 +236,7 @@ fn fsl_pair(source: &CheckedPackageV2, upper: &str) -> (CheckedNodeId, CheckedNo
                 return false;
             }
             source.graph().nodes().any(|bound| {
-                bound.node_id.as_ref() == node.semantic_type.as_ref()
+                bound.resolved_node().node_id == node.resolved_node().semantic_type
                     && bound.node_tag().as_ref() == "bounded_domain"
                     && serde_json::to_value(&bound.resolved_node().body)
                         .ok()
@@ -262,8 +262,8 @@ fn fsl_pair(source: &CheckedPackageV2, upper: &str) -> (CheckedNodeId, CheckedNo
         .graph()
         .nodes()
         .filter(|node| {
-            serde_json::to_value(node.node_id.as_ref()).expect("typed id") == target
-                && serde_json::to_value(&node.wire_body())
+            serde_json::to_value(&node.resolved_node().node_id).expect("typed id") == target
+                && serde_json::to_value(&node.resolved_body())
                     .expect("typed FSL body")
                     .pointer("/operation/identity")
                     .and_then(Value::as_str)
@@ -274,8 +274,8 @@ fn fsl_pair(source: &CheckedPackageV2, upper: &str) -> (CheckedNodeId, CheckedNo
         panic!("one add directly feeds narrow with upper bound {upper}");
     };
     (
-        add.node_id.as_ref().clone(),
-        narrow.node_id.as_ref().clone(),
+        add.resolved_node().node_id.clone(),
+        narrow.resolved_node().node_id.clone(),
     )
 }
 
@@ -392,7 +392,7 @@ fn tc_447_fresh_fsl_source_admits_exact_application_and_narrow_context() {
         .graph()
         .nodes()
         .filter(|node| {
-            let body = serde_json::to_value(&node.wire_body()).expect("typed FSL body");
+            let body = serde_json::to_value(&node.resolved_body()).expect("typed FSL body");
             body.pointer("/operation/identity").and_then(Value::as_str)
                 == Some("filament.op.numeric.narrow")
                 && body.pointer("/arguments/0/target")
@@ -402,7 +402,7 @@ fn tc_447_fresh_fsl_source_admits_exact_application_and_narrow_context() {
     let [narrow_node] = narrows.as_slice() else {
         panic!("FSL checked result must have exactly one direct narrow");
     };
-    let narrow_request = occurrence(&checked, &narrow_node.node_id);
+    let narrow_request = occurrence(&checked, &narrow_node.resolved_node().node_id);
     let narrow_key = ContractSourceKeyV1::from_v2_request(&checked, &narrow_request.node_id)
         .expect("FSL narrow request has a source structural key");
     let roots = [add_request.node_id.clone(), narrow_request.node_id.clone()];

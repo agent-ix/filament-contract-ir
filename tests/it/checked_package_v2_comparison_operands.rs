@@ -44,8 +44,10 @@ fn run(program: &Path, arguments: &[&Path]) -> Vec<u8> {
         .unwrap_or_else(|error| panic!("start {}: {error}", program.display()));
     assert!(
         output.status.success(),
-        "{} failed: {}",
+        "{} {:?} failed: {}{}",
         program.display(),
+        arguments,
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     output.stdout
@@ -62,7 +64,10 @@ fn compile(producer: &Path, request: &Path) -> Vec<u8> {
             request,
         ],
     );
-    std::fs::read(&package).expect("FSL writes the package to --output")
+    let bytes = std::fs::read(&package).expect("FSL writes the package to --output");
+    // FSL never overwrites an output path, and every variant reuses this one.
+    std::fs::remove_file(&package).expect("remove read package output");
+    bytes
 }
 
 fn selected_model(wire: &Value) -> &str {
@@ -162,7 +167,7 @@ fn version_unchanged(package: &CheckedPackageV2) -> CheckedClauseComparison {
         })
         .flat_map(|clause| {
             let package = &package;
-            let id = clause.node_id.clone().into_owned();
+            let id = clause.resolved_node().node_id.clone();
             clause
                 .resolved_node()
                 .occurrences
@@ -267,9 +272,25 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
     let scratch = Scratch::new();
     run(&fixture, &[&scratch.0]);
     let case = scratch.0.join("unchanged-version");
-    let original_unit =
+    let fixture_unit =
         std::fs::read_to_string(case.join("spine-unit.native")).expect("fresh FSL spine source");
-    assert!(original_unit.contains("self.versionNumber = pre(self.versionNumber)"));
+    // The fixture's postcondition joins both result cases with `and`; TC-445
+    // reads one direct comparison, so that clause becomes its unchanged case.
+    let original_unit = fixture_unit
+        .lines()
+        .map(|line| {
+            if line.starts_with("post VersionAdvances ") {
+                "post VersionUnchanged using v on Config::ConfigVersion::attemptUpdate \
+                 { self.versionNumber = pre(self.versionNumber) }"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_ne!(original_unit, fixture_unit, "fixture has its postcondition");
+    std::fs::write(case.join("spine-unit.native"), &original_unit)
+        .expect("write direct-comparison unit");
     let request = compile_request(&case);
     eprintln!(
         "TC-445 FSL version={} commands='{} {}; {} compile {}'",
@@ -327,7 +348,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
             assert!(package
                 .graph()
                 .nodes()
-                .any(|node| &*node.node_id == declaration));
+                .any(|node| &node.resolved_node().node_id == declaration));
             (project, *observation)
         }
         other => panic!("expected StateField read, got {other:?}"),
@@ -400,7 +421,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
             })
             .flat_map(|clause| {
                 let package = &contextual_package;
-                let id = clause.node_id.clone().into_owned();
+                let id = clause.resolved_node().node_id.clone();
                 clause
                     .resolved_node()
                     .occurrences
@@ -449,7 +470,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
             );
         };
         assert!(contextual_package.graph().nodes().any(|node| {
-            &*node.node_id == literal_id
+            &node.resolved_node().node_id == literal_id
                 && node.node_tag().as_ref() == "value"
                 && node.semantic_form().as_ref() == "literal"
         }));
@@ -519,7 +540,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
                     .count()
                     >= 2
         })
-        .map(|node| node.to_owned_wire())
+        .map(|node| node.resolved_node().clone())
         .expect("two producer claims share one content-addressed clause");
     let claims: Vec<_> = repeated_clause
         .occurrences
@@ -580,7 +601,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
         })
         .flat_map(|clause| {
             let package = &unbounded_package;
-            let id = clause.node_id.clone().into_owned();
+            let id = clause.resolved_node().node_id.clone();
             clause
                 .resolved_node()
                 .occurrences
