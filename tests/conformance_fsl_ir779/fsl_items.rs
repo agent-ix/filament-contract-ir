@@ -3,43 +3,44 @@
 
 use std::{env, fs};
 
-use fsl_foundation::{digest::WireNodeId, source::SourceIdentity};
+use filament_semantic_value::checking::{CheckMode, CheckingLimits};
+use fsl_foundation::{node_wire::WireNodeId, SourceIdentity};
 use fsl_route::{request::items_from_requirements, Registry};
 use fsl_semantics::check::PackageDeclarations;
 use fsl_semantics::model::intake::SelectedModels;
-use filament_semantic_value::checking::CheckingLimits;
 use serde_json::{json, Value};
 
-fn id(node: WireNodeId) -> String {
-    node.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
+fn id(node: WireNodeId) -> Value {
+    serde_json::to_value(node).expect("FSL node identity JSON")
 }
 
 fn main() {
     let source_path = env::args().nth(1).expect("source path");
     let source = fs::read(&source_path).expect("read source");
-    let identity = SourceIdentity::new(
-        "agent-ix",
-        "test:ir779-rr13",
-        "fixture",
-        "fixture:1",
-    );
+    let context = fsl_cst::ParserContext::new();
     let parsed = fsl_cst::parse(
-        identity,
-        "ir779-rr13.native",
+        &context,
+        SourceIdentity::new("agent-ix", "test:ir779-rr13"),
+        "rr13.native",
         &source,
-        fsl_cst::Limits::default(),
+        fsl_cst::SyntaxLimits::default(),
     )
     .expect("FSL parses FR-062 RR-13 source");
     assert!(parsed.is_admissible(), "{:?}", parsed.diagnostics());
     let unit = fsl_forms::build_unit(&parsed).expect("FSL builds unit");
     let checked = PackageDeclarations::assemble(
         parsed.source().reference().clone(),
+        "test:ir779-rr13".to_owned(),
         unit,
         SelectedModels::default(),
         Vec::new(),
     )
     .expect("FSL assembles RR-13 source")
-    .check(CheckingLimits::default())
+    .check(
+        CheckMode::Linked,
+        CheckingLimits::default(),
+        &fsl_eval::value::S6aRewardEvaluator,
+    )
     .expect("FSL checks RR-13 source");
     let registry = Registry::new();
     let items = items_from_requirements(checked.requirements(), &registry, None);
@@ -49,7 +50,7 @@ fn main() {
             let origin = item.occurrence().origin();
             json!({
                 "application": {
-                    "node": id(item.occurrence().node()),
+                    "node": id(WireNodeId(item.occurrence().node().clone())),
                     "role": origin.role().as_str(),
                     "ordinal": origin.ordinal(),
                 },
@@ -57,7 +58,7 @@ fn main() {
                     let origin = guard.occurrence().origin();
                     json!({
                         "occurrence": {
-                            "node": id(guard.occurrence().node()),
+                            "node": id(WireNodeId(guard.occurrence().node().clone())),
                             "role": origin.role().as_str(),
                             "ordinal": origin.ordinal(),
                         },
