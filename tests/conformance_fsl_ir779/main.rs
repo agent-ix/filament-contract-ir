@@ -14,7 +14,8 @@ use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits,
     CheckedPackageV2, CheckedPackageV2ReadResult, CompleteLoweringProfileV2, ContractDependencies,
     ContractGuardContextViewV1, ContractOccurrenceKeyV1, ContractPackageReadResult,
-    ContractPackageV1, ContractPackageWireV1, ContractPathGuardV1, LoweringProfileRef,
+    ContractPackageV1, ContractPackageWireV1, ContractPathGuardV1, ContractRootViewV1,
+    ContractSourceKeyV1, LoweringProfileRef,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -139,13 +140,66 @@ fn lower(source: &CheckedPackageV2, roots: &[CheckedNodeId]) -> ContractPackageV
     }
 }
 
-fn item_occurrence(item: &Value, field: &str) -> ContractOccurrenceKeyV1 {
+/// Each graph node's structural key as JSON, the form the FSL API names a
+/// node by, paired with the resolved ID the package reads it by.
+fn structural_ids(checked: &CheckedPackageV2) -> Vec<(Value, CheckedNodeId)> {
+    checked
+        .graph()
+        .nodes()
+        .map(|node| {
+            let id = node.resolved_node().node_id.clone();
+            let key = ContractSourceKeyV1::from_v2_request(checked, &id)
+                .expect("graph node has a structural key");
+            let key = serde_json::to_value(key.structural_key()).expect("structural key JSON");
+            (key, id)
+        })
+        .collect()
+}
+
+fn item_occurrence(
+    item: &Value,
+    field: &str,
+    ids: &[(Value, CheckedNodeId)],
+) -> Option<ContractOccurrenceKeyV1> {
     let occurrence = &item[field];
     assert_eq!(occurrence["role"], "expression");
-    ContractOccurrenceKeyV1 {
-        node_id: serde_json::from_value(occurrence["node"].clone()).expect("typed node identity"),
+    let (_, node_id) = ids.iter().find(|(key, _)| *key == occurrence["node"])?;
+    Some(ContractOccurrenceKeyV1 {
+        node_id: node_id.clone(),
         role: CheckedOccurrenceRole::Expression,
         ordinal: occurrence["ordinal"].as_u64().expect("ordinal"),
+    })
+}
+
+/// The lowered package's occurrence for a source occurrence: its reached
+/// root's admitted source entry with the same role and ordinal.
+fn admitted_occurrence(
+    source: &CheckedPackageV2,
+    package: &ContractPackageV1,
+    requested: &ContractOccurrenceKeyV1,
+) -> ContractOccurrenceKeyV1 {
+    let key = ContractSourceKeyV1::from_v2_request(source, &requested.node_id)
+        .expect("FSL occurrence has a source structural key");
+    let ContractRootViewV1::Lowered(reached) = package
+        .reached_closure(&key)
+        .expect("admitted source-key view")
+    else {
+        panic!("requested occurrence must be lowered");
+    };
+    let sources = package
+        .source_occurrences(&reached.root.node_id)
+        .expect("represented source map");
+    let matches = sources
+        .iter()
+        .filter(|entry| entry.role == requested.role && entry.ordinal == requested.ordinal)
+        .collect::<Vec<_>>();
+    let [entry] = matches.as_slice() else {
+        panic!("one admitted source occurrence matches the FSL role and ordinal");
+    };
+    ContractOccurrenceKeyV1 {
+        node_id: entry.node_id.clone(),
+        role: entry.role.clone(),
+        ordinal: entry.ordinal,
     }
 }
 
@@ -188,19 +242,14 @@ fn tc_450_fsl_rr13_items_map_their_checked_path_conditions_into_admitted_ir() {
             other => panic!("fresh FSL FR-322 output admits: {other:?}"),
         };
 
+    let ids = structural_ids(&checked);
     let guarded_items = fsl_items
         .as_array()
         .expect("FSL RequirementItems")
         .iter()
         .filter(|item| {
-            if item["guards"].as_array().is_none_or(Vec::is_empty) {
-                return false;
-            }
-            let application = item_occurrence(item, "application");
-            checked
-                .graph()
-                .nodes()
-                .any(|node| node.node_id.as_ref() == &application.node_id)
+            !item["guards"].as_array().is_none_or(Vec::is_empty)
+                && item_occurrence(item, "application", &ids).is_some()
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -211,17 +260,19 @@ fn tc_450_fsl_rr13_items_map_their_checked_path_conditions_into_admitted_ir() {
     let mut holds_seen = Vec::new();
     let mut guard_polarities = Vec::new();
     for item in guarded_items {
-        let application = item_occurrence(item, "application");
+        let application =
+            item_occurrence(item, "application", &ids).expect("represented application");
         let fsl_guards = item["guards"].as_array().expect("path condition");
         assert_eq!(fsl_guards.len(), 1);
-        let guard_occurrence = item_occurrence(&fsl_guards[0], "occurrence");
+        let guard_occurrence = item_occurrence(&fsl_guards[0], "occurrence", &ids)
+            .expect("FSL item guard is represented");
         let holds = fsl_guards[0]["holds"].as_bool().expect("guard polarity");
         holds_seen.push(holds);
         guard_polarities.push((guard_occurrence.clone(), holds));
         let application_node = checked
             .graph()
             .nodes()
-            .find(|node| node.node_id.as_ref() == &application.node_id)
+            .find(|node| node.resolved_node().node_id == application.node_id)
             .expect("FSL item application is represented");
         assert_eq!(
             serde_json::to_value(application_node.resolved_body())
@@ -235,6 +286,8 @@ fn tc_450_fsl_rr13_items_map_their_checked_path_conditions_into_admitted_ir() {
             guard_occurrence.node_id.clone(),
         ];
         let package = lower(&checked, &roots);
+        let application = admitted_occurrence(&checked, &package, &application);
+        let guard_occurrence = admitted_occurrence(&checked, &package, &guard_occurrence);
         let guards = [ContractPathGuardV1 {
             occurrence: guard_occurrence.clone(),
             holds,

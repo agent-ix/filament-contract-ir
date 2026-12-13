@@ -7,6 +7,7 @@ use filament_semantic_value::checking::{CheckMode, CheckingLimits};
 use fsl_foundation::{node_wire::WireNodeId, SourceIdentity};
 use fsl_route::{request::items_from_requirements, Registry};
 use fsl_semantics::check::PackageDeclarations;
+use fsl_semantics::model::intake::SelectedModels;
 use serde_json::{json, Value};
 
 fn id(node: WireNodeId) -> Value {
@@ -31,7 +32,7 @@ fn main() {
         parsed.source().reference().clone(),
         "test:ir779-rr13".to_owned(),
         unit,
-        Vec::new(),
+        SelectedModels::default(),
         Vec::new(),
     )
     .expect("FSL assembles RR-13 source")
