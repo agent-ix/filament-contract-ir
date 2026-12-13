@@ -19,6 +19,7 @@ filament-observation = { git = "https://github.com/agent-ix/filament-observation
 serde = "1"
 serde_json = "1"
 fsl-analyze = { git = "https://github.com/agent-ix/filament-spec-language", rev = "2045504277de7fd9150031eb37c5ae641ef27043" }
+fsl-model-intake = { git = "https://github.com/agent-ix/filament-spec-language", rev = "2045504277de7fd9150031eb37c5ae641ef27043" }
 fsl-package = { git = "https://github.com/agent-ix/filament-spec-language", rev = "2045504277de7fd9150031eb37c5ae641ef27043", features = ["test-support"] }
 fsl-foundation = { git = "https://github.com/agent-ix/filament-spec-language", rev = "2045504277de7fd9150031eb37c5ae641ef27043" }
 fsl-replay = { git = "https://github.com/agent-ix/filament-spec-language", rev = "2045504277de7fd9150031eb37c5ae641ef27043" }
