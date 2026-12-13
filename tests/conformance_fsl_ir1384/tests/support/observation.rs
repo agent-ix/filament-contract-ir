@@ -71,6 +71,7 @@ pub(crate) fn admitted(
         },
         expected_subject: subject.clone(),
         relationships: vec![],
+        relationship_extents: vec![],
         required_relationships: vec![],
         scope: ScopeSelection {
             population_identity: id("unassigned"),
@@ -115,7 +116,7 @@ pub(crate) fn admitted(
             visibility: Visibility::External,
             anchor: Anchor::TimestampNanos(10),
             event_time_nanos: 10,
-            ingestion_time_nanos: 11,
+            ingestion_time_nanos: Some(11),
             causal_relationship_identity: None,
             clock_identity: id("clock:monitor-events"),
             clock_revision: id("1"),

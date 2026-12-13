@@ -12,14 +12,18 @@ description = "FR-361 explicit lane: a genuine FSL tick-monitor plan and its adm
 [dev-dependencies]
 ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.2" }
 filament-contract-model = { path = "../../crates/filament-contract-model" }
+filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "532da20abfdef4f4e0a2e498ba28d279de87bbb4" }
 filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "d4d9096c732b1e6c374c502eb9f53f9a98b148f6" }
 filament-canonical = { git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3" }
-filament-observation = { git = "https://github.com/agent-ix/filament-observation", rev = "66210f1aa17c5cb5b34bf22d97f1f1b7d0cac73a" }
+filament-observation = { git = "https://github.com/agent-ix/filament-observation", rev = "802cb0601eb36323111d00d49659f2c4a5529c99" }
+serde = "1"
 serde_json = "1"
-fsl-analyze = { git = "https://github.com/agent-ix/filament-spec-language", branch = "main" }
-fsl-foundation = { git = "https://github.com/agent-ix/filament-spec-language", branch = "main" }
-fsl-replay = { git = "https://github.com/agent-ix/filament-spec-language", branch = "main" }
-fsl-semantics = { git = "https://github.com/agent-ix/filament-spec-language", branch = "main" }
+fsl-analyze = { git = "https://github.com/agent-ix/filament-spec-language", rev = "2045504277de7fd9150031eb37c5ae641ef27043" }
+fsl-model-intake = { git = "https://github.com/agent-ix/filament-spec-language", rev = "2045504277de7fd9150031eb37c5ae641ef27043" }
+fsl-package = { git = "https://github.com/agent-ix/filament-spec-language", rev = "2045504277de7fd9150031eb37c5ae641ef27043", features = ["test-support"] }
+fsl-foundation = { git = "https://github.com/agent-ix/filament-spec-language", rev = "2045504277de7fd9150031eb37c5ae641ef27043" }
+fsl-replay = { git = "https://github.com/agent-ix/filament-spec-language", rev = "2045504277de7fd9150031eb37c5ae641ef27043" }
+fsl-semantics = { git = "https://github.com/agent-ix/filament-spec-language", rev = "2045504277de7fd9150031eb37c5ae641ef27043" }
 
 # The producer and the consumer must share this checkout's model crate.
 [patch."https://github.com/agent-ix/filament-contract-ir"]
