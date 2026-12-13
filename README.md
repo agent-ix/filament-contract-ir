@@ -17,20 +17,16 @@ lower ends as refused, unsupported or incomplete.
   <img alt="Filament Contract IR reads the bytes of a filament.checked-package/v2 together with the evidence they name. The reader admits the package, refuses it, or stops at a limit. An admitted package is lowered, for the node families a backend supports, into one filament.contract-package/v1, which code generation and analysis consume." src="docs/images/hero-light.svg">
 </picture>
 
-> **Status: public prerelease.** The API is not stable yet, the crates are
-> versioned `0.1.0` and are not published to a registry (`publish = false`), and
-> the repository is developed spec-first.
-
 ## Reading
 
 A `filament.checked-package/v2` is one canonical JSON object with seven required
 members (`contract_version`, `name`, `lock`, `semantic_graph`, `source_map`,
-`capability_report` and `diagnostics`) and eleven optional ones
+`capability_report` and `diagnostics`) and twelve optional ones
 (`refinement_step_rows`, `checked_term_data`, `temporal_bindings`,
 `temporal_clause_names`, `claim_names`, `protocol_correlation_occurrences`,
 `schedulability_claims`, `requirement_items`, `path_condition_frames`,
-`operation_effects` and `operation_bodies`). Any other member, including a
-`package_id`, is refused as an unknown member. The reader refuses a package whose
+`operation_effects`, `operation_bodies` and `type_invariant_forms`). Any other
+member, including a `package_id`, is refused as an unknown member. The reader refuses a package whose
 `contract_version` is not `v2`, whose bytes are not canonical JSON, whose graph or
 source map is invalid, or whose required capabilities are missing. Evidence the
 package names (the domain package documents and any library packages it depends
@@ -39,7 +35,7 @@ fetch anything.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/inside-package-dark.svg">
-  <img alt="A filament.checked-package/v2 has seven required members (contract_version, name, lock, semantic_graph, source_map, capability_report and diagnostics) and eleven optional members (refinement_step_rows, checked_term_data, temporal_bindings, temporal_clause_names, claim_names, protocol_correlation_occurrences, schedulability_claims, requirement_items, path_condition_frames, operation_effects and operation_bodies). The reader checks the package members, and lowering works on the semantic graph, whose nodes come in thirteen families: scalar_type, composite_type, bounded_domain, value, expression, function, model, relation, state, temporal, protocol, claim and correspondence." src="docs/images/inside-package-light.svg">
+  <img alt="A filament.checked-package/v2 has seven required members (contract_version, name, lock, semantic_graph, source_map, capability_report and diagnostics) and twelve optional members (refinement_step_rows, checked_term_data, temporal_bindings, temporal_clause_names, claim_names, protocol_correlation_occurrences, schedulability_claims, requirement_items, path_condition_frames, operation_effects, operation_bodies and type_invariant_forms). The reader checks the package members, and lowering works on the semantic graph, whose nodes come in thirteen families: scalar_type, composite_type, bounded_domain, value, expression, function, model, relation, state, temporal, protocol, claim and correspondence." src="docs/images/inside-package-light.svg">
 </picture>
 
 Reading has five outcomes. A read under a caller budget reports the same outcomes with `Admitted` named `AdmittedV2` and two more, `BudgetIncomplete` (the budget ran out, and the diagnostic was affordable) and `Exhausted` (the budget ran out and could not pay for the diagnostic), seven in all.
@@ -139,23 +135,18 @@ when any fixture mismatches and `2` on an invalid invocation or corpus.
 </picture>
 
 Contract IR sits in the main chain, between the compiler and the backends.
-It reads the checked packages that [filament-spec-language](https://github.com/agent-ix/filament-spec-language)
-writes, and its model is what code generation
+This repository defines the `filament.checked-package/v2` wire format, and the
+`fsl-package-write` crate in
+[filament-spec-language](https://github.com/agent-ix/filament-spec-language)
+writes packages in it. Its model is what code generation
 ([filament-contract-codegen](https://github.com/agent-ix/filament-contract-codegen))
 and analysis ([filament-analyze](https://github.com/agent-ix/filament-analyze)) work from.
 The model crate depends on
-[filament-canonical](https://github.com/agent-ix/quire-canonical) for canonical
+[filament-canonical](https://github.com/agent-ix/filament-canonical) for canonical
 JSON and digests, [filament-walk](https://github.com/agent-ix/filament-walk) for
 iterative walks over deep terms, and
 [filament-verification-contracts](https://github.com/agent-ix/filament-verification-contracts)
 for the checked-operation catalogue.
-
-## Dependency versions
-
-Before the alpha cut, pin each Agent IX Git dependency to a full commit revision
-from `main`. Package-manager pins are also allowed where published. At the cut,
-per-crate release tags become the supported form. Existing tags remain and may
-lag `main`; check the latest tag before choosing one.
 
 ## Building and testing
 
@@ -168,9 +159,12 @@ make help           # all targets, including the lanes that need a FSL or FSpec 
 ```
 
 Some conformance lanes (`make conformance-fspec`, `conformance-fsl-ir769` and
-others) need a checkout of [`filament-specification`](https://github.com/agent-ix/filament-specification) or
-`filament-spec-language` and are outside `make test`; `make help` names what each
-one needs.
+others) are outside `make test`. They need a checkout of
+[`filament-specification`](https://github.com/agent-ix/filament-specification) or
+`filament-spec-language` for fixtures, and the lanes that compile FSL source need
+the `fsl` CLI from [filament-driver](https://github.com/agent-ix/filament-driver),
+named by `FSL_BIN` (default: `fsl` on `PATH`). `make help` names what each lane
+needs.
 
 ## Contributing
 
