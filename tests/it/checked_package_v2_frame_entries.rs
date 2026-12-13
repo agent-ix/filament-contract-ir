@@ -2457,6 +2457,8 @@ fn imported_operation_clauses_refuse_duplicate_positions_and_gaps() {
             Code::InvalidModelBinding,
             Cause::MalformedDeclaration,
         ),
+        (vec![0], Code::InvalidModelBinding, Cause::MalformedDeclaration),
+        (vec![], Code::InvalidModelBinding, Cause::MalformedDeclaration),
     ] {
         let fixture = imported_clause_package(&positions);
         match imported_read(&fixture.value) {
@@ -2466,6 +2468,77 @@ fn imported_operation_clauses_refuse_duplicate_positions_and_gaps() {
             }
             other => panic!("positions {positions:?} must refuse: {other:?}"),
         }
+    }
+}
+
+#[trace("FSpec-FR-341-AC-24")]
+#[test]
+fn imported_operation_clauses_keep_foreign_gaps_and_reject_whole_missing_operations() {
+    let fixture = imported_clause_package(&[1]);
+    let mut document = imported_clause_document();
+    let operation = document["types"][0]["operations"].as_array_mut().expect("operations")
+        .iter_mut().find(|operation| operation["identity"].as_str().is_some_and(|id| id.ends_with("/deposit"))).expect("deposit");
+    operation["pre"] = json!(["Foreign", "A"]);
+    assert!(matches!(imported_read_with(&fixture.value, &document), CheckedPackageV2ReadResult::Admitted(_)),
+        "the authored index 1 is retained after skipping foreign entry 0");
+    let extra = imported_clause_package(&[0, 1]);
+    match imported_read_with(&extra.value, &document) {
+        CheckedPackageV2ReadResult::Refused(refusal) => {
+            assert_eq!(refusal.code, Code::InvalidModelBinding);
+            assert_eq!(refusal.cause, Some(Cause::MalformedDeclaration));
+        }
+        other => panic!("a row for foreign entry 0 must refuse: {other:?}"),
+    }
+    let mut absent = imported_clause_package(&[0, 1]).value;
+    absent["semantic_graph"]["nodes"].as_array_mut().expect("nodes").retain(|node| {
+        node["semantic_form"] != "operation_anchor"
+            && node["body"]["operation"]["member"].get("imported_operation").is_none()
+    });
+    settle(&mut absent);
+    remove_imported_names(&mut absent);
+    let root = position(&absent, "model", "model_root");
+    match imported_read(&absent) {
+        CheckedPackageV2ReadResult::Refused(refusal) => {
+            assert_eq!(refusal.code, Code::InvalidModelBinding);
+            assert_eq!(refusal.cause, Some(Cause::MalformedDeclaration));
+            assert_eq!(refusal.loci[0].path.as_ref().map(|path| path.as_str()), Some(format!("/semantic_graph/nodes/{root}").as_str()));
+        }
+        other => panic!("an absent operation group must refuse at its selected model root: {other:?}"),
+    }
+}
+
+#[trace("FSpec-FR-341-AC-25")]
+#[test]
+fn imported_operation_clauses_have_direct_roots_without_requestable_claim_names() {
+    let fixture = imported_clause_package(&[0, 1]);
+    let admitted = match imported_read(&fixture.value) {
+        CheckedPackageV2ReadResult::Admitted(package) => package,
+        other => panic!("ordinary named and imported unnamed clauses coexist: {other:?}"),
+    };
+    let pre = fixture.clause("precondition");
+    let pre_id = serde_json::from_value::<CheckedNodeId>(nodes(&fixture.value)[pre]["node_id"].clone()).expect("pre id");
+    assert!(admitted.claim_names().expect("ordinary names remain").iter().all(|row| row.declaration != pre_id));
+    let mut only = fixture.value.clone();
+    only["semantic_graph"]["nodes"].as_array_mut().expect("nodes").retain(|node| {
+        node["node_tag"] != "claim" && node["body"]["operation"]["member"]["clause"] != "invariant"
+    });
+    settle(&mut only);
+    remove_imported_names(&mut only);
+    assert!(only.get("claim_names").is_none(), "no unit claim is invented");
+    assert!(matches!(imported_read(&only), CheckedPackageV2ReadResult::Admitted(_)), "imported-only package needs no name rows");
+    let mut forged = fixture.value.clone();
+    let mut row = forged["claim_names"][0].clone();
+    row["declaration"] = nodes(&fixture.value)[pre]["node_id"].clone();
+    row["occurrence"] = json!({"role":"claim","ordinal":0});
+    forged["claim_names"].as_array_mut().expect("names").insert(0, row);
+    refresh_identity(&mut forged);
+    match imported_read(&forged) {
+        CheckedPackageV2ReadResult::Refused(refusal) => {
+            assert_eq!(refusal.code, Code::InvalidPackage);
+            assert_eq!(refusal.cause, Some(Cause::InvalidValue));
+            assert_eq!(refusal.loci[0].path.as_ref().map(|path| path.as_str()), Some("/claim_names/0/declaration"));
+        }
+        other => panic!("an imported clause cannot become requestable via a forged row: {other:?}"),
     }
 }
 

@@ -7124,7 +7124,7 @@ fn imported_operation_positions<'v>(
     operation: View<'v>,
     clauses: &List<'v>,
     member: &'static str,
-    base: &[Segment<'_>],
+    base: &[Segment],
     defects: &mut Defects<'v>,
     budget: &mut Budget<'_, '_>,
 ) -> Result<Vec<u64>, ValidationFailure> {
