@@ -2679,13 +2679,13 @@ fn imported_operation_clauses_refuse_regions_outside_the_original_clause_text() 
         .iter()
         .position(|row| row["node_id"] == pre_id && row["role"] == "claim")
         .expect("imported source");
-    for (start, end) in [(0, 5), (5, 5)] {
+    for (start, end) in [(0, 5), (5, 6)] {
         let mut outside = fixture.value.clone();
         outside["source_map"][source_index]["regions"][0]["start"] = json!(start);
         outside["source_map"][source_index]["regions"][0]["end"] = json!(end);
         match imported_read(&outside) {
             CheckedPackageV2ReadResult::Refused(refusal) => {
-                assert_eq!(refusal.code, Code::InvalidPackage);
+                assert_eq!(refusal.code, Code::InvalidPackage, "{refusal:?}");
                 assert_eq!(refusal.cause, Some(Cause::InvalidValue));
                 assert_eq!(
                     refusal.loci[0].path.as_ref().map(|path| path.as_str()),
