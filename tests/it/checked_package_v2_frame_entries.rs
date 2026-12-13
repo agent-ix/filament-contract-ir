@@ -2366,6 +2366,31 @@ fn remove_imported_names(value: &mut Value) {
                 .remove("claim_names");
         }
     }
+    let imported: Vec<_> = nodes(value).iter().filter_map(|node| {
+        let member = &node["body"]["operation"]["member"];
+        let position = member.get("imported_operation")?.get("position")?.as_u64()?;
+        let id = if member["clause"] == "postcondition" { "Post" } else if position == 0 { "B" } else { "A" };
+        Some((node["node_id"].clone(), json!({"authority":"test/families", "identity":format!("ix://test/families/Account/{id}")})))
+    }).collect();
+    for (node, source) in imported {
+        for row in value["source_map"].as_array_mut().expect("source map") {
+            if row["node_id"] == node && row["role"] == "claim" {
+                row["regions"] = json!([{"source":source, "start":0, "end":4}]);
+            }
+        }
+        let sources = value["lock"]["sources"]
+            .as_array_mut()
+            .expect("locked sources");
+        if !sources.contains(&source) {
+            sources.push(source);
+        }
+        sources.sort_by(|a, b| {
+            a["authority"]
+                .as_str()
+                .cmp(&b["authority"].as_str())
+                .then(a["identity"].as_str().cmp(&b["identity"].as_str()))
+        });
+    }
 }
 
 fn imported_clause_package(positions: &[u64]) -> StatePackage {
@@ -2632,6 +2657,52 @@ fn imported_operation_clauses_have_direct_roots_without_requestable_claim_names(
                     && path.as_str().ends_with("/declaration")));
         }
         other => panic!("an imported clause cannot become requestable via a forged row: {other:?}"),
+    }
+}
+
+#[trace("FSpec-FR-341-AC-26")]
+#[test]
+fn imported_operation_clauses_refuse_regions_outside_the_original_clause_text() {
+    let fixture = imported_clause_package(&[0, 1]);
+    assert!(
+        matches!(
+            imported_read(&fixture.value),
+            CheckedPackageV2ReadResult::Admitted(_)
+        ),
+        "exact four-byte true text admits"
+    );
+    let pre = fixture.clause("precondition");
+    let pre_id = nodes(&fixture.value)[pre]["node_id"].clone();
+    let source_index = fixture.value["source_map"]
+        .as_array()
+        .expect("source map")
+        .iter()
+        .position(|row| row["node_id"] == pre_id && row["role"] == "claim")
+        .expect("imported source");
+    for (start, end) in [(0, 5), (5, 5)] {
+        let mut outside = fixture.value.clone();
+        outside["source_map"][source_index]["regions"][0]["start"] = json!(start);
+        outside["source_map"][source_index]["regions"][0]["end"] = json!(end);
+        match imported_read(&outside) {
+            CheckedPackageV2ReadResult::Refused(refusal) => {
+                assert_eq!(refusal.code, Code::InvalidPackage);
+                assert_eq!(refusal.cause, Some(Cause::InvalidValue));
+                assert_eq!(
+                    refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+                    Some(format!("/source_map/{source_index}/regions/0").as_str())
+                );
+            }
+            other => panic!("clause-text span {start}..{end} must refuse: {other:?}"),
+        }
+    }
+    let mut wrong_source = fixture.value.clone();
+    wrong_source["source_map"][source_index]["regions"][0]["source"] = fixture_source();
+    match imported_read(&wrong_source) {
+        CheckedPackageV2ReadResult::Refused(refusal) => assert_eq!(
+            (refusal.code, refusal.cause),
+            (Code::InvalidPackage, Some(Cause::InvalidValue))
+        ),
+        other => panic!("an ordinary unit source is not imported clause-text authority: {other:?}"),
     }
 }
 

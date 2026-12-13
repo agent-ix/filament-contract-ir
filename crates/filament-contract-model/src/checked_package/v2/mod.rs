@@ -2999,6 +2999,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         )?,
     };
     identity::validate_equivalence_occurrences(wire, &kinds, &mut meter)?;
+    state::validate_imported_sources(&wire.semantic_graph.nodes, &terms, &wire.source_map, &models, &graph_index, &mut meter)?;
     extension::validate_source_regions(wire, &kinds, &mut meter)?;
     temporal_intervals::validate_maps(wire, &kinds, &terms, &graph_index, &mut meter)?;
     validate_capabilities(wire, evidence, &mut meter)?;

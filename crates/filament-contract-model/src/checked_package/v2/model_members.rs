@@ -468,6 +468,14 @@ pub(super) struct FieldDecl {
     pub(super) redefines: Option<Box<str>>,
 }
 
+/// Original selected-model text coordinates for one Filament contract entry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ImportedOperationSource {
+    pub(super) position: u64,
+    pub(super) clause: Box<str>,
+    pub(super) bytes: u64,
+}
+
 /// One operation member record.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct OperationDecl {
@@ -480,9 +488,9 @@ pub(super) struct OperationDecl {
     /// The IR node identity of the member this one redefines.
     pub(super) redefines: Option<Box<str>>,
     /// Original pre-list positions whose clause language is Filament.
-    pub(super) imported_preconditions: Vec<u64>,
+    pub(super) imported_preconditions: Vec<ImportedOperationSource>,
     /// Original post-list positions whose clause language is Filament.
-    pub(super) imported_postconditions: Vec<u64>,
+    pub(super) imported_postconditions: Vec<ImportedOperationSource>,
 }
 
 /// Shallow Semantic IR operation-frame members; absent arrays mean empty effects.
@@ -7123,11 +7131,12 @@ fn valid_clause_language(language: &str) -> bool {
 fn imported_operation_positions<'v>(
     operation: View<'v>,
     clauses: &List<'v>,
+    declaring: &str,
     member: &'static str,
     base: &[Segment],
     defects: &mut Defects<'v>,
     budget: &mut Budget<'_, '_>,
-) -> Result<Vec<u64>, ValidationFailure> {
+) -> Result<Vec<ImportedOperationSource>, ValidationFailure> {
     let entries = items_at(
         operation,
         member,
@@ -7149,8 +7158,20 @@ fn imported_operation_positions<'v>(
         }
         match found {
             Some(clause) if clause.get("language").and_then(View::as_str) == Some("filament") => {
-                if let Ok(position) = u64::try_from(position) {
-                    positions.push(position);
+                if let (Ok(position), Some(id), Some(text)) = (
+                    u64::try_from(position),
+                    clause.get("clauseId").and_then(View::as_str),
+                    clause.get("text").and_then(View::as_str),
+                ) {
+                    let key = budget.concat(&[declaring, "/", id], SET_FORM)?;
+                    positions.push(ImportedOperationSource {
+                        position,
+                        clause: key.into_boxed_str(),
+                        bytes: units(text.len()),
+                    });
+                } else {
+                    defects.context(clause);
+                    defects.push(Row::Meaning, base, ModelRefusal::malformed());
                 }
             }
             Some(_) => {}
@@ -7409,6 +7430,7 @@ fn semantic_ir_object_type<'v>(
             imported_preconditions: imported_operation_positions(
                 operation,
                 &clause_rows,
+                node,
                 "pre",
                 &base,
                 defects,
@@ -7417,6 +7439,7 @@ fn semantic_ir_object_type<'v>(
             imported_postconditions: imported_operation_positions(
                 operation,
                 &clause_rows,
+                node,
                 "post",
                 &base,
                 defects,

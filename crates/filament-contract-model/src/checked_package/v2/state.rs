@@ -272,11 +272,11 @@ fn validate_imported_clauses(
                         &operation.imported_postconditions,
                     ),
                 ] {
-                    for &authored in positions {
+                    for source in positions {
                         frame_work(meter, model.root, 1)?;
                         expected.push((
                             (model.identity.as_ref(), operation.identity.as_ref(), kind),
-                            authored,
+                            source.position,
                             model.root,
                         ));
                     }
@@ -311,6 +311,95 @@ fn validate_imported_clauses(
                 node_path(model_root),
                 &graph.nodes[model_root].node_id,
             ));
+        }
+    }
+    Ok(())
+}
+
+/// Check imported root coordinates against the actual selected clause text.
+/// Generic source-map validation and imported operation joins ran earlier.
+#[implements("FSpec-FR-341-AC-25", "FSpec-FR-341-AC-26")]
+pub(super) fn validate_imported_sources(
+    nodes: &[CheckedSemanticNodeV2],
+    terms: &[CheckedTerm],
+    sources: &[super::CheckedSourceMapEntry],
+    models: &[super::model_members::DomainModel],
+    index: &GraphIndex<'_>,
+    meter: &mut WorkMeter,
+) -> Result<(), ValidationFailure> {
+    for (source_index, source) in sources.iter().enumerate() {
+        let Some(&position) = index.get(&source.node_id) else {
+            continue;
+        };
+        let Some(body) = terms.get(position).and_then(typed_clause_body) else {
+            continue;
+        };
+        let Some(authored) = body.imported_position else {
+            continue;
+        };
+        if source.role != super::CheckedOccurrenceRole::Claim {
+            continue;
+        }
+        let expected = (|| {
+            let anchor = index
+                .get(body.anchor)
+                .and_then(|&at| terms.get(at))
+                .and_then(typed_anchor_body)?;
+            let context = index.get(anchor.context).and_then(|&at| nodes.get(at))?;
+            let super::CheckedNodeOwner::Model { identity, node } = context.owner.as_ref()? else {
+                return None;
+            };
+            let model = models
+                .iter()
+                .find(|model| model.identity.as_ref() == identity.as_ref())?;
+            let operation = model
+                .object_types
+                .get(node.as_ref())?
+                .operations
+                .iter()
+                .find(|operation| {
+                    operation.identity.rsplit('/').next() == Some(anchor.operation)
+                })?;
+            let expected = match body.clause {
+                StateClauseKind::Precondition => &operation.imported_preconditions,
+                StateClauseKind::Postcondition => &operation.imported_postconditions,
+                StateClauseKind::Invariant | StateClauseKind::Constraint => return None,
+            }
+            .iter()
+            .find(|expected| expected.position == authored)?;
+            Some((model.identity.as_ref(), expected))
+        })();
+        let Some((authority, expected)) = expected else {
+            return Err(shape_refusal(meter, &nodes[position], position));
+        };
+        for (region_index, region) in source.regions.iter().enumerate() {
+            frame_work(meter, position, 1)?;
+            if region.source.authority.as_ref() != authority
+                || region.source.identity.as_ref() != expected.clause.as_ref()
+                || region.end > expected.bytes
+            {
+                let at = Path::root()
+                    .key("source_map")
+                    .index(source_index)
+                    .key("regions")
+                    .index(region_index);
+                let site = super::stage_storage::Site::new(
+                    super::PackageReadStage::Graph,
+                    source_index,
+                    "imported_operation_source",
+                    at,
+                );
+                return Err(super::stage_storage::refuse(
+                    meter,
+                    &site,
+                    super::stage_storage::Refusal::new(
+                        CheckedPackageRefusalCode::InvalidPackage,
+                        at,
+                    )
+                    .because(CheckedPackageRefusalCause::InvalidValue)
+                    .at_node(&nodes[position].node_id),
+                ));
+            }
         }
     }
     Ok(())
