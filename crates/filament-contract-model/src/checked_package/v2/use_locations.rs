@@ -593,7 +593,9 @@ pub(super) fn validate<Body>(
             wire.claim_names.as_deref().unwrap_or_default().len(),
         )),
     )?;
-    if rows.is_empty() && names(wire, own_claim_rows).next().is_none() {
+    let has_imported = terms.iter().any(|term| super::structural::typed_clause_body(term)
+        .is_some_and(|body| body.imported_position.is_some()));
+    if rows.is_empty() && names(wire, own_claim_rows).next().is_none() && !has_imported {
         return Ok(Retained::default());
     }
     let graph = Graph::new(
@@ -628,6 +630,22 @@ pub(super) fn validate<Body>(
                 Locus::Root,
                 &mut cost,
             )?;
+        }
+    }
+    for (position, (node, term)) in wire.semantic_graph.nodes.iter().zip(terms).enumerate() {
+        if !super::structural::typed_clause_body(term).is_some_and(|body| body.imported_position.is_some()) {
+            continue;
+        }
+        cost.work(Locus::Node(position), 1)?;
+        for (source_index, source) in wire.source_map.iter().enumerate() {
+            cost.work(Locus::Source(source_index), 1)?;
+            if source.node_id != node.node_id || source.role != CheckedOccurrenceRole::Claim || source.ordinal != 0 {
+                continue;
+            }
+            let [region] = source.regions.as_slice() else {
+                return Err(invalid(cost.meter, source_index, Path::root().key("source_map").index(source_index)));
+            };
+            walk::push(&mut named, Named { declaration: &node.node_id, occurrence: 0, region, eligible: true, position }, Locus::Root, &mut cost)?;
         }
     }
     let order = walk::sort_indices(named.len(), &mut cost, |a, b, cost| {

@@ -91,6 +91,11 @@ fn is_claim_bearing(kind: CheckedNodeKind) -> bool {
     )
 }
 
+fn is_imported_clause(term: Option<&CheckedTerm>) -> bool {
+    term.and_then(super::structural::typed_clause_body)
+        .is_some_and(|body| body.imported_position.is_some())
+}
+
 fn is_named_role(role: &CheckedOccurrenceRole) -> bool {
     matches!(
         role,
@@ -187,7 +192,7 @@ pub(super) fn validate(
         let at = root().index(row_index);
         let Some(&position) = index
             .get(&row.declaration)
-            .filter(|&&position| is_claim_bearing(kinds[position]))
+            .filter(|&&position| is_claim_bearing(kinds[position]) && !is_imported_clause(terms.get(position).and_then(Option::as_ref)))
         else {
             return Err(invalid(
                 at.key("declaration"),
@@ -432,7 +437,7 @@ pub(super) fn validate(
         row_node.push(position);
     }
     for (position, node) in nodes.iter().enumerate() {
-        if !is_claim_bearing(kinds[position]) {
+        if !is_claim_bearing(kinds[position]) || is_imported_clause(terms.get(position).and_then(Option::as_ref)) {
             continue;
         }
         for occurrence in &node.occurrences {

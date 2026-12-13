@@ -176,9 +176,8 @@ fn validate_imported_clauses(
         .each(CheckedNodeKind::State(StateForm::StateClause))
         .count();
     let mut rows = meter.vec(count)?;
-    for (rank, (position, clause)) in graph
+    for (position, clause) in graph
         .each(CheckedNodeKind::State(StateForm::StateClause))
-        .enumerate()
     {
         meter.at_node(position, "state");
         let Some(body) = terms
@@ -218,15 +217,21 @@ fn validate_imported_clauses(
         if anchor.execution_point.is_some() || graph.owners.owner_by_key(anchor.context).is_none() {
             return Err(malformed(meter));
         }
+        if clause.occurrences.len() != 1 || clause.occurrences[0].ordinal != 0 {
+            return Err(malformed(meter));
+        }
+        let Some((context, kind)) = graph.node(anchor.context) else { return Err(malformed(meter)); };
+        let Ok(Some((owner, operation))) = resolve_operation(context, kind, anchor.operation, graph, meter)? else {
+            return Err(malformed(meter));
+        };
         rows.push((
-            (anchor.context, anchor.operation, body.clause),
+            (owner.package.identity.as_ref(), operation.identity.as_ref(), body.clause),
             authored,
-            rank,
             position,
         ));
     }
     if let Some(repeat) = first_repeat(rows.iter().map(|row| (row.0, row.1)), meter)? {
-        let position = rows[repeat].3;
+        let position = rows[repeat].2;
         return Err(refuse_at(
             meter,
             CheckedPackageRefusalCode::AmbiguousDeclaration,
@@ -235,36 +240,38 @@ fn validate_imported_clauses(
             &graph.nodes[position].node_id,
         ));
     }
-    rows.sort_unstable_by_key(|row| (row.0, row.1));
-    let mut first_gap: Option<(usize, usize)> = None;
-    let mut start = 0;
-    while start < rows.len() {
-        let mut end = start + 1;
-        while end < rows.len() && rows[end].0 == rows[start].0 {
-            end += 1;
-        }
-        let group = &rows[start..end];
-        if group
-            .iter()
-            .enumerate()
-            .any(|(expected, row)| u64::try_from(expected).ok() != Some(row.1))
-        {
-            if let Some(first) = group.iter().min_by_key(|row| row.2) {
-                let candidate = (first.2, first.3);
-                if first_gap.is_none_or(|prior| candidate.0 < prior.0) {
-                    first_gap = Some(candidate);
+    let expected_count = graph.owners.selected_models().flat_map(|(_, model)| model.object_types.iter())
+        .flat_map(|(_, declaring)| &declaring.operations)
+        .map(|operation| operation.imported_preconditions.len().saturating_add(operation.imported_postconditions.len()))
+        .fold(0_usize, usize::saturating_add);
+    let mut expected = meter.vec(expected_count)?;
+    for (_, model) in graph.owners.selected_models() {
+        for (_, declaring) in model.object_types.iter() {
+            for operation in &declaring.operations {
+                for (kind, positions) in [
+                    (StateClauseKind::Precondition, &operation.imported_preconditions),
+                    (StateClauseKind::Postcondition, &operation.imported_postconditions),
+                ] {
+                    for &authored in positions {
+                        frame_work(meter, model.root, 1)?;
+                        expected.push(((model.identity.as_ref(), operation.identity.as_ref(), kind), authored, model.root));
+                    }
                 }
             }
         }
-        start = end;
     }
-    if let Some((_, position)) = first_gap {
-        return Err(model_refusal(
-            meter,
-            ModelRefusal::malformed(),
-            node_path(position),
-            &graph.nodes[position].node_id,
-        ));
+    expected.sort_unstable();
+    for &(key, authored, position) in &rows {
+        frame_work(meter, position, 1)?;
+        if expected.binary_search_by_key(&(key, authored), |row| (row.0, row.1)).is_err() {
+            return Err(model_refusal(meter, ModelRefusal::malformed(), node_path(position), &graph.nodes[position].node_id));
+        }
+    }
+    rows.sort_unstable_by_key(|row| (row.0, row.1));
+    for &(key, authored, model_root) in &expected {
+        if rows.binary_search_by_key(&(key, authored), |row| (row.0, row.1)).is_err() {
+            return Err(model_refusal(meter, ModelRefusal::malformed(), node_path(model_root), &graph.nodes[model_root].node_id));
+        }
     }
     Ok(())
 }

@@ -479,6 +479,10 @@ pub(super) struct OperationDecl {
     pub(super) frame: SourceOperationFrame,
     /// The IR node identity of the member this one redefines.
     pub(super) redefines: Option<Box<str>>,
+    /// Original pre-list positions whose clause language is Filament.
+    pub(super) imported_preconditions: Vec<u64>,
+    /// Original post-list positions whose clause language is Filament.
+    pub(super) imported_postconditions: Vec<u64>,
 }
 
 /// Shallow Semantic IR operation-frame members; absent arrays mean empty effects.
@@ -3379,6 +3383,10 @@ pub(super) struct ModelOwners<'m> {
 }
 
 impl<'m> ModelOwners<'m> {
+    /// Selected model documents in their authenticated selection order.
+    pub(super) fn selected_models(&self) -> impl Iterator<Item = (usize, &'m DomainModel)> + '_ {
+        self.models.iter().enumerate()
+    }
     #[implements("FSpec-FR-322-AC-553")]
     pub(super) fn variant_is_enum(&self, key: &CheckedNodeId) -> bool {
         let Some(owner) = self.owner_by_key(key) else {
@@ -7109,6 +7117,45 @@ fn valid_clause_language(language: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
+/// Retain only original pre/post indices whose referenced clause is Filament.
+/// The checked subset is independent of submitted checked-package rows.
+#[implements("FSpec-FR-341-AC-24")]
+fn imported_operation_positions<'v>(
+    operation: View<'v>,
+    clauses: &List<'v>,
+    member: &'static str,
+    base: &[Segment<'_>],
+    defects: &mut Defects<'v>,
+    budget: &mut Budget<'_, '_>,
+) -> Result<Vec<u64>, ValidationFailure> {
+    let entries = list(operation, member).unwrap_or_default();
+    let mut positions = budget.vec(entries.len(), SET_FORM)?;
+    for (position, entry) in entries.iter().enumerate() {
+        budget.charge(1)?;
+        let mut found = None;
+        for clause in clauses.iter() {
+            budget.charge(1)?;
+            if entry.as_str().is_some()
+                && clause.get("clauseId").and_then(View::as_str) == entry.as_str()
+            {
+                found = Some(clause);
+                break;
+            }
+        }
+        match found {
+            Some(clause) if clause.get("language").and_then(View::as_str) == Some("filament") => {
+                if let Ok(position) = u64::try_from(position) { positions.push(position); }
+            }
+            Some(_) => {}
+            None => {
+                defects.context(operation);
+                defects.push(Row::Meaning, &joined(&joined(base, Segment::Name(member)), Segment::Index(position)), ModelRefusal::malformed());
+            }
+        }
+    }
+    Ok(positions)
+}
+
 /// One object type or systems interface; every failure of the node is
 /// recorded in `defects`, and the declaration returned is meaningful only
 /// when there is none.
@@ -7345,6 +7392,8 @@ fn semantic_ir_object_type<'v>(
             result,
             frame,
             redefines: references.redefinition(operation, &base, defects, budget)?,
+            imported_preconditions: imported_operation_positions(operation, &clause_rows, "pre", &base, defects, budget)?,
+            imported_postconditions: imported_operation_positions(operation, &clause_rows, "post", &base, defects, budget)?,
         });
     }
     defects.context(value);
