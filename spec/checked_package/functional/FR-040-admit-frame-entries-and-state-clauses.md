@@ -421,6 +421,17 @@ FR-341 requires.
 | FR-040-AC-38 | For selected process `Flow` and state machine `Gate`, a frame whose `semantic_type` is that declaring node admits `every-object` field entries naming own and inherited fields, and a `parameter` scoped-delete entry checked against its anchor operation. The process frame also admits `creates` and `deletes` entries naming a process; the state-machine entry of either kind refuses `invalid_model_binding`/`malformed-declaration` at the entry key. A missing process or state-machine field refuses `missing_declaration`/`missing-name` at the field entry. A field entry naming either form also admits in an object-type frame. A `receiver` scoped field on a process or state-machine frame refuses `invalid_model_binding`/`malformed-declaration` at its declaring key; a `receiver` scoped delete refuses the same at the frame node, before canonical-order defects. Both remain admitted on an object-type frame. | Test (TC-056) |
 | FR-040-AC-39 | A process anchor `(Flow, "go")` and state-machine anchor `(Gate, "toggle")` each resolve an operation declared by that exact context, with anchor and frame `semantic_type` equal to it. An operation inherited by subtype process `SubFlow` is anchored at `Flow`; `(SubFlow, "go")` when only inherited refuses `invalid_model_binding`/`malformed-declaration` at the operation binding. Two own operations of one process or state machine with equal frames share a frame node, while anchors of two different declaring types cannot. A context that is a record value type, event type, persistence interface or systems interface refuses at the context target. An invariant or constraint anchored at either admitted type binds only `self: Reference<C>`; preconditions and postconditions bind that `self` and the resolved own operation's result and parameters in the stated order. | Test (TC-056) |
 
+### Imported model operation clauses
+
+The reader SHALL admit and preserve the optional `imported_operation`
+membership on a state-clause operation member according to
+[FSpec FR-341](ix://agent-ix/filament-specification/FR-341), including the
+selected-model own-operation join, kind-local authored position interval,
+duplicate and gap refusals, and the existing parameter/result and checked
+condition rules. A public typed operation read SHALL expose the exact
+admitted position, with absence distinct from position zero. Canonical
+writing SHALL retain that membership rather than infer it from graph order.
+
 ## Dependencies
 
 [FR-038](./FR-038-consume-checked-package-v2.md) owns the reader, its
