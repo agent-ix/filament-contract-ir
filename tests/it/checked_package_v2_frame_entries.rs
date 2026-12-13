@@ -2418,6 +2418,31 @@ fn imported_clause_package(positions: &[u64]) -> StatePackage {
     package
 }
 
+fn encode_imported_package(admitted: &CheckedPackageV2) -> Vec<u8> {
+    encode_checked_package_v2(
+        admitted.name(),
+        admitted.lock(),
+        &admitted.graph().to_owned_wire(),
+        CheckedPackageSourceCorrespondenceRef {
+            source_map: admitted.source_map(),
+            refinement_step_rows: admitted.refinement_step_rows(),
+        },
+        filament_contract_model::CheckedPackageSidecarsRef {
+            temporal_clause_names: admitted.temporal_clause_names(),
+            claim_names: admitted.claim_names(),
+            operation_effects: None,
+            operation_bodies: None,
+            checked_term_data: admitted.checked_term_data(),
+            temporal_bindings: admitted.temporal_bindings(),
+            schedulability_claims: None,
+        },
+        admitted.capability_report(),
+        admitted.diagnostics(),
+        Limits::new(u64::MAX),
+    )
+    .expect("canonical imported package writer")
+}
+
 fn imported_application_package(imported_only: bool) -> (Value, Value) {
     let mut fixture = imported_clause_package(&[0, 1]);
     if imported_only {
@@ -2848,6 +2873,31 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
         row["root"].clone(),
     )
     .unwrap();
+    let encoded = encode_imported_package(&admitted);
+    let reread = match CheckedPackageV2::read(
+        &encoded,
+        CheckedPackageReadLimits::bounded(),
+        &evidence_with_document(&value, "test/families", &document),
+    ) {
+        CheckedPackageV2ReadResult::Admitted(package) => package,
+        other => panic!("the real StateCondition package writer round trip admits: {other:?}"),
+    };
+    let mut original_visits = admitted.use_locations(&root, u64::MAX).unwrap();
+    let mut reread_visits = reread.use_locations(&root, u64::MAX).unwrap();
+    for _ in 0..2 {
+        let original = original_visits.next_location().unwrap().unwrap();
+        let decoded = reread_visits.next_location().unwrap().unwrap();
+        assert_eq!(
+            original.row, decoded.row,
+            "both selected visit regions survive writing"
+        );
+        assert_eq!(
+            original.path, decoded.path,
+            "both independently rebuilt paths survive writing"
+        );
+    }
+    assert!(original_visits.next_location().unwrap().is_none());
+    assert!(reread_visits.next_location().unwrap().is_none());
     let mut cursor = admitted.use_locations(&root, u64::MAX).unwrap();
     let setup_work = cursor.consumed_work();
     let first = cursor.next_location().unwrap().unwrap();
@@ -2918,6 +2968,30 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
             }
             other => panic!("missing or misbound required imported application refuses: {other:?}"),
         }
+    }
+    let other_claim = value["source_map"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| {
+            entry["role"] == "claim"
+                && entry["regions"][0]["source"]["identity"] == "ix://test/families/Account/A"
+        })
+        .unwrap();
+    let mut wrong_role = value.clone();
+    let forged = &mut wrong_role["checked_term_data"]["use_locations"][row_index];
+    forged["application"] = other_claim["node_id"].clone();
+    forged["occurrence"] = json!({"role":"claim","ordinal":0});
+    forged["region"] = other_claim["regions"][0].clone();
+    match imported_read_with(&wrong_role, &document) {
+        CheckedPackageV2ReadResult::Refused(refusal) => {
+            assert_eq!((refusal.code, refusal.cause), (Code::MalformedWire, None));
+            assert_eq!(
+                refusal.loci[0].path.as_ref().unwrap().as_str(),
+                format!("/checked_term_data/use_locations/{row_index}/occurrence/role")
+            );
+        }
+        other => panic!("a forged claim application is a row-shape refusal: {other:?}"),
     }
     let source_index = value["source_map"]
         .as_array()

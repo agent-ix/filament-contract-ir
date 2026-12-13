@@ -186,7 +186,7 @@ fn malformed(meter: &mut WorkMeter, row: usize, at: Path<'static>) -> Validation
 
 #[implements("FR-038-AC-656")]
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-662")]
-fn shape(
+pub(super) fn shape(
     rows: &[CheckedUseSemanticLocation],
     meter: &mut WorkMeter,
 ) -> Result<(), ValidationFailure> {
@@ -581,7 +581,6 @@ pub(super) fn validate<Body>(
     imported: &[super::state::ImportedSource],
     meter: &mut WorkMeter,
 ) -> Result<Retained, ValidationFailure> {
-    shape(rows, meter)?;
     let mut cost = Admission { meter };
     cost.work(
         Locus::Root,

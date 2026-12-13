@@ -61,7 +61,7 @@ fn selected_invalid_clause_languages_refuse_at_their_original_member() {
             owner["clauses"][0]["origin"] = source("clause.md");
             if mixed {
                 owner["clauses"].as_array_mut().unwrap().push(json!({
-                    "clauseId":"New", "language":"filament", "text":"new body"
+                    "identity":format!("{WIDGET}/New"), "clauseId":"New", "language":"filament", "text":"new body"
                 }));
             }
             let refused = refusal(document(vec![owner]));

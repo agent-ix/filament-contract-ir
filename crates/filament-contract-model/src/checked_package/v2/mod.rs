@@ -2937,6 +2937,7 @@ struct ValidationArgs<'a> {
 #[implements("FR-038-AC-657", "FR-038-AC-612", "FR-038-AC-663")]
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-665")]
 #[implements("FSpec-FR-341-AC-26")]
+#[implements("FR-038-AC-656")]
 fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFailure> {
     let ValidationArgs {
         catalog,
@@ -2955,6 +2956,12 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
     // The body grammar is strict wire validation: a body outside it refuses
     // here, before any identity is recomputed (FR-038-AC-116).
     let flat_kinds = flat_wire::check(wire, bodies, budget)?;
+    if let Some(data) = wire.checked_term_data.as_ref() {
+        use_locations::shape(
+            data.use_locations.as_deref().unwrap_or_default(),
+            &mut WorkMeter::over(budget),
+        )?;
+    }
     let structural_keys = node_index::check(document, wire, evidence, budget)?;
     flat_wire::check_interval_bounds(wire, bodies, &flat_kinds, budget)?;
     let mut meter = WorkMeter::over(budget);
