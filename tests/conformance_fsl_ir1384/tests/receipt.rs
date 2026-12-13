@@ -16,6 +16,7 @@ use filament_contract_model::{
     SelectedMonitorTypeClosure, SelectedMonitorTypeClosureError,
     SelectedMonitorTypeClosureErrorCode,
 };
+use filament_checked::model::temporal::TimeSourceKind;
 use filament_exact::{Cancel, Integer, Rational};
 use filament_observation::authority::{self, clock, progress, SubjectSelection};
 use fsl_analyze::monitor_root::{
@@ -25,8 +26,8 @@ use fsl_analyze::monitor_root::{
 use fsl_foundation::SourceIdentity;
 use fsl_replay::spine::SpineLimits;
 use fsl_replay::{MonitorTarget, TimingObligationSettings};
-use fsl_semantics::check::TimeSourceKind;
 use fsl_semantics::library::LibraryName;
+use fsl_semantics::model::intake::{ModelPackageDocument, ModelPackageInput};
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
@@ -73,6 +74,32 @@ fn domain_document(fsl: &std::path::Path) -> Vec<u8> {
     document.to_string().into_bytes()
 }
 
+fn model_package_input<'a>(
+    documents: impl IntoIterator<Item = &'a [u8]>,
+) -> Result<ModelPackageInput, String> {
+    let mut input = ModelPackageInput::new();
+    for bytes in documents {
+        let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+        deserializer.disable_recursion_limit();
+        let value: Value = serde::Deserialize::deserialize(&mut deserializer)
+            .map_err(|error| error.to_string())?;
+        let identity = value
+            .get("package")
+            .and_then(|package| package.get("identity"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| "fixture has no package.identity".to_owned())?
+            .to_owned();
+        input
+            .insert(
+                identity,
+                ModelPackageDocument::from_value(value),
+                bytes.len() as u64,
+            )
+            .map_err(|duplicate| duplicate.to_string())?;
+    }
+    Ok(input)
+}
+
 fn authored(time_source: &str) -> String {
     format!(
         "language \"ix:native\" edition \"1-draft\";\n\
@@ -91,7 +118,7 @@ fn authored(time_source: &str) -> String {
 
 fn root_of(fsl: &std::path::Path, time_source: &str) -> PlanRoot {
     let document = domain_document(fsl);
-    let packages = fsl_semantics::model::intake::package_input([document.as_slice()]).unwrap();
+    let packages = model_package_input([document.as_slice()]).unwrap();
     let source = SourceIdentity::new("agent-ix", "monitor-root");
     let name = LibraryName::new("fixture").unwrap();
     let text = authored(time_source);
