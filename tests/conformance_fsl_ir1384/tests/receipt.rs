@@ -144,7 +144,11 @@ fn node(key: filament_exact::NodeKey) -> progress::NodeIdentity {
 }
 
 fn row(root: &PlanRoot) -> progress::AssociationRow {
-    let source = &root.checked_unit().package().graph().time_sources()[0];
+    let source = &root
+        .checked_unit()
+        .package()
+        .checker_record()
+        .time_sources()[0];
     let claim = root.plan().subject();
     progress::AssociationRow {
         model: source.model.clone(),
@@ -258,23 +262,19 @@ fn project<'a>(
     let emission = root.emission();
     let mut prepare = NativeJoinBudget::new(100_000_000, 100_000_000);
     let identities = Box::leak(Box::new(
-        emission
-            .identity_rows(package, &mut prepare)
+        fsl_package::identity_rows(&emission, package, &mut prepare)
             .expect("same-emission identity rows"),
     ));
     let equality = Box::leak(Box::new(
-        emission
-            .equality_witness(package, &mut prepare)
+        fsl_package::equality_witness(&emission, package, &mut prepare)
             .expect("same-emission equality rows"),
     ));
     let enums: &'static _ = Vec::leak(
-        emission
-            .selected_source_enum_rows(&mut prepare)
+        fsl_package::test_support::selected_source_enum_rows(&emission, &mut prepare)
             .expect("source enum adapter"),
     );
     let shapes: &'static _ = Vec::leak(
-        emission
-            .selected_ir_model_enum_shape_rows(&mut prepare)
+        fsl_package::test_support::selected_ir_model_enum_shape_rows(&emission, &mut prepare)
             .expect("model enum adapter"),
     );
     let collections: &'static _ = Vec::leak(
@@ -283,15 +283,15 @@ fn project<'a>(
             .iter()
             .enumerate()
             .map(|(index, collection)| {
-                collection
-                    .to_ir(
-                        &mut prepare,
-                        NativeJoinLocus {
-                            source: NativeJoinLocusSource::AdapterRow(index),
-                            form: "monitor_source_collection_row",
-                        },
-                    )
-                    .expect("collection converts")
+                fsl_package::test_support::selected_source_collection_row_to_ir(
+                    collection,
+                    &mut prepare,
+                    NativeJoinLocus {
+                        source: NativeJoinLocusSource::AdapterRow(index),
+                        form: "monitor_source_collection_row",
+                    },
+                )
+                .expect("collection converts")
             })
             .collect(),
     );
