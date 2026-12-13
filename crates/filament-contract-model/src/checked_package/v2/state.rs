@@ -394,7 +394,8 @@ pub(super) fn validate_imported_sources(
         }
         let Some(position) = index.find_using(&row.root.declaration, |position, left, right| {
             walk::cmp_ids(left, right, Locus::Node(position), &mut cost)
-        })? else {
+        })?
+        else {
             continue;
         };
         let mut expected_index = None;
