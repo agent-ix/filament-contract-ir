@@ -14,7 +14,8 @@ STRING_EDGE ?= fsl-string-edge
 # FILAMENT_SPEC_LANGUAGE_DIR names a checkout of CURRENT FSL origin/main (built with
 # its own CARGO_TARGET_DIR); a stale or detached checkout emits an older wire and
 # fails these lanes. No default is provided.
-FILAMENT_SPEC_LANGUAGE_BIN ?= $(FILAMENT_SPEC_LANGUAGE_DIR)/target/debug/fsl
+# FSL_BIN names the fsl CLI (built by filament-driver); it defaults to the fsl on PATH.
+FSL_BIN ?= $(shell command -v fsl)
 FSL_EMIT_CHECKED_V2_BIN ?= $(FILAMENT_SPEC_LANGUAGE_DIR)/target/debug/examples/emit_checked_v2
 
 .PHONY: help
@@ -33,8 +34,8 @@ help:
 	@echo "  make conformance-fspec-compile - Compile the FSpec conformance target without fixtures (CI gate)"
 	@echo "  make conformance-fspec - FSpec's positive fixtures admit, adverse mutations refuse as recorded, selection identity derives (needs FILAMENT_SPECIFICATION_DIR; not in ci)"
 	@echo "  make conformance-fsl-ir703 - Fresh ConfigVersion V2 producer/IR accessor check (needs FILAMENT_SPEC_LANGUAGE_DIR and its current binaries)"
-	@echo "  make conformance-fsl-ir769 - Fresh FSL scalar result context through admitted IR (needs FILAMENT_SPEC_LANGUAGE_DIR and its current binary)"
-	@echo "  make conformance-fsl-ir779 - FSL FR-062 RR-13 path conditions through admitted IR (needs FILAMENT_SPEC_LANGUAGE_DIR and its current binary)"
+	@echo "  make conformance-fsl-ir769 - Fresh FSL scalar result context through admitted IR (needs FILAMENT_SPEC_LANGUAGE_DIR and FSL_BIN)"
+	@echo "  make conformance-fsl-ir779 - FSL FR-062 RR-13 path conditions through admitted IR (needs FILAMENT_SPEC_LANGUAGE_DIR and FSL_BIN)"
 	@echo "  make conformance-fsl-exact-producer - Real FSL selected identities and execution points through IR (needs FILAMENT_SPEC_LANGUAGE_DIR and FILAMENT_SPECIFICATION_DIR; sequential native helpers)"
 	@echo "  make conformance-fsl-ir760 - FSL-emitted Population<T>[N] through the default-feature model consumer (needs FILAMENT_SPEC_LANGUAGE_DIR)"
 	@echo "  make conformance-fsl-ir1052 - Fresh FSL Boolean transition V2 readback (needs FSL emitter)"
@@ -155,8 +156,8 @@ conformance-fsl-ir703:
 .PHONY: conformance-fsl-ir769
 conformance-fsl-ir769:
 	@test -n "$(FILAMENT_SPEC_LANGUAGE_DIR)" || { echo 'FILAMENT_SPEC_LANGUAGE_DIR is required' >&2; exit 1; }
-	@test -x "$(FILAMENT_SPEC_LANGUAGE_BIN)" || { echo 'build the current FSL fsl binary first' >&2; exit 1; }
-	@output=$$(FILAMENT_SPEC_LANGUAGE_BIN="$(FILAMENT_SPEC_LANGUAGE_BIN)" $(CARGO) test $(LOCKED) --test conformance_fsl_ir769 -- --nocapture 2>&1); \
+	@test -x "$(FSL_BIN)" || { echo 'FSL_BIN must name the fsl CLI' >&2; exit 1; }
+	@output=$$(FILAMENT_SPEC_LANGUAGE_BIN="$(FSL_BIN)" $(CARGO) test $(LOCKED) --test conformance_fsl_ir769 -- --nocapture 2>&1); \
 	status=$$?; printf '%s\n' "$$output"; \
 	[ "$$status" -eq 0 ] || exit "$$status"; \
 	passed=$$(printf '%s\n' "$$output" | grep -c '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured;' || true); \
@@ -177,8 +178,8 @@ conformance-fsl-exact-producer:
 .PHONY: conformance-fsl-ir779
 conformance-fsl-ir779:
 	@test -n "$(FILAMENT_SPEC_LANGUAGE_DIR)" || { echo 'FILAMENT_SPEC_LANGUAGE_DIR is required' >&2; exit 1; }
-	@test -x "$(FILAMENT_SPEC_LANGUAGE_BIN)" || { echo 'build the current FSL fsl binary first' >&2; exit 1; }
-	@output=$$(FILAMENT_SPEC_LANGUAGE_DIR="$(FILAMENT_SPEC_LANGUAGE_DIR)" FILAMENT_SPEC_LANGUAGE_BIN="$(FILAMENT_SPEC_LANGUAGE_BIN)" FILAMENT_SPEC_LANGUAGE_TARGET_DIR="$(FILAMENT_SPEC_LANGUAGE_TARGET_DIR)" $(CARGO) test $(LOCKED) --test conformance_fsl_ir779 -- --nocapture 2>&1); \
+	@test -x "$(FSL_BIN)" || { echo 'FSL_BIN must name the fsl CLI' >&2; exit 1; }
+	@output=$$(FILAMENT_SPEC_LANGUAGE_DIR="$(FILAMENT_SPEC_LANGUAGE_DIR)" FILAMENT_SPEC_LANGUAGE_BIN="$(FSL_BIN)" FILAMENT_SPEC_LANGUAGE_TARGET_DIR="$(FILAMENT_SPEC_LANGUAGE_TARGET_DIR)" $(CARGO) test $(LOCKED) --test conformance_fsl_ir779 -- --nocapture 2>&1); \
 	status=$$?; printf '%s\n' "$$output"; \
 	[ "$$status" -eq 0 ] || exit "$$status"; \
 	passed=$$(printf '%s\n' "$$output" | grep -c '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured;' || true); \
