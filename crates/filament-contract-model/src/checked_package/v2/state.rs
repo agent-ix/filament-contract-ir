@@ -29,15 +29,15 @@
 //! (`structural`); a body that no longer parses here refuses as that stage
 //! would.
 
-use super::frame::{DeletesScopedEntry, ModifiesEntry, StepGraph, join, read_frame_body};
-use super::graph_storage::{GraphIndex, first_repeat};
+use super::frame::{join, read_frame_body, DeletesScopedEntry, ModifiesEntry, StepGraph};
+use super::graph_storage::{first_repeat, GraphIndex};
 use super::model_members::{
     MemberKind, MemberType, ModelOwners, ModelRefusal, OperationDecl, Owner, Resolved,
 };
-use super::stage_storage::{Path, Position, node_path, refuse_at};
+use super::stage_storage::{node_path, refuse_at, Path, Position};
 use super::structural::{
-    AnchorBody, TransitionBody, reference_type_target_ref, typed_anchor_body, typed_clause_body,
-    typed_parameter_binding, typed_reference, typed_transition_body,
+    reference_type_target_ref, typed_anchor_body, typed_clause_body, typed_parameter_binding,
+    typed_reference, typed_transition_body, AnchorBody, TransitionBody,
 };
 use super::{
     ApplicationOperator, CheckedNodeKind, CheckedTerm, CompositeTypeForm, ExecutionPoint,
@@ -50,6 +50,7 @@ use crate::checked_package::shared::{
 };
 use crate::checked_package::terms::{At, Cursor};
 use filament_walk::{Children, Walk};
+use ix_trace_rs::implements;
 use std::ops::ControlFlow;
 
 fn frame_work(
@@ -118,6 +119,7 @@ pub(super) fn validate_state(
         meter.at_node(position, "state");
         check_clause(node, position, terms, &graph, structural_keys, meter)?;
     }
+    validate_imported_clauses(terms, &graph, meter)?;
     // A transition whose anchor and subject repeat an earlier one's refuses
     // after its own checks and before the next transition's: the repeat is
     // found over the keys of the transitions that read, then met in order.
@@ -158,6 +160,111 @@ pub(super) fn validate_state(
                 &node.node_id,
             ));
         }
+    }
+    Ok(())
+}
+
+/// Imported clauses share the ordinary clause/anchor joins and add only
+/// selected-model membership and dense, kind-local authored positions.
+#[implements("FSpec-FR-341-AC-23", "FSpec-FR-341-AC-24")]
+fn validate_imported_clauses(
+    terms: &[Option<CheckedTerm>],
+    graph: &StepGraph<'_, '_>,
+    meter: &mut WorkMeter,
+) -> Result<(), ValidationFailure> {
+    let count = graph
+        .each(CheckedNodeKind::State(StateForm::StateClause))
+        .count();
+    let mut rows = meter.vec(count)?;
+    for (rank, (position, clause)) in graph
+        .each(CheckedNodeKind::State(StateForm::StateClause))
+        .enumerate()
+    {
+        meter.at_node(position, "state");
+        let Some(body) = terms
+            .get(position)
+            .and_then(Option::as_ref)
+            .and_then(typed_clause_body)
+        else {
+            continue;
+        };
+        let Some(authored) = body.imported_position else {
+            continue;
+        };
+        let malformed = |meter: &mut WorkMeter| {
+            model_refusal(
+                meter,
+                ModelRefusal::malformed(),
+                node_path(position),
+                &clause.node_id,
+            )
+        };
+        if !matches!(
+            body.clause,
+            StateClauseKind::Precondition | StateClauseKind::Postcondition
+        ) || body.execution_point.is_some()
+        {
+            return Err(malformed(meter));
+        }
+        let Some(anchor) = graph
+            .index
+            .get(body.anchor)
+            .and_then(|&at| terms.get(at))
+            .and_then(Option::as_ref)
+            .and_then(typed_anchor_body)
+        else {
+            return Err(malformed(meter));
+        };
+        if anchor.execution_point.is_some() || graph.owners.owner_by_key(anchor.context).is_none() {
+            return Err(malformed(meter));
+        }
+        rows.push((
+            (anchor.context, anchor.operation, body.clause),
+            authored,
+            rank,
+            position,
+        ));
+    }
+    if let Some(repeat) = first_repeat(rows.iter().map(|row| (row.0, row.1)), meter)? {
+        let position = rows[repeat].3;
+        return Err(refuse_at(
+            meter,
+            CheckedPackageRefusalCode::AmbiguousDeclaration,
+            Some(CheckedPackageRefusalCause::AmbiguousName),
+            node_path(position),
+            &graph.nodes[position].node_id,
+        ));
+    }
+    rows.sort_unstable_by_key(|row| (row.0, row.1));
+    let mut first_gap: Option<(usize, usize)> = None;
+    let mut start = 0;
+    while start < rows.len() {
+        let mut end = start + 1;
+        while end < rows.len() && rows[end].0 == rows[start].0 {
+            end += 1;
+        }
+        let group = &rows[start..end];
+        if group
+            .iter()
+            .enumerate()
+            .any(|(expected, row)| u64::try_from(expected).ok() != Some(row.1))
+        {
+            if let Some(first) = group.iter().min_by_key(|row| row.2) {
+                let candidate = (first.2, first.3);
+                if first_gap.is_none_or(|prior| candidate.0 < prior.0) {
+                    first_gap = Some(candidate);
+                }
+            }
+        }
+        start = end;
+    }
+    if let Some((_, position)) = first_gap {
+        return Err(model_refusal(
+            meter,
+            ModelRefusal::malformed(),
+            node_path(position),
+            &graph.nodes[position].node_id,
+        ));
     }
     Ok(())
 }

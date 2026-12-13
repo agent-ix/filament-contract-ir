@@ -36,6 +36,14 @@ use serde_json::error::Category;
 #[cfg(test)]
 use serde_json::Value;
 
+/// Authenticated membership of a checked imported model-operation clause.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedImportedOperationClause {
+    /// Zero-based authored position among this operation's clauses of one kind.
+    pub position: u64,
+}
+
 /// An application operation whose state-clause point has a typed carrier.
 /// Equality compares the represented record and point; admission views are
 /// private provenance and do not affect represented-body equality.
@@ -830,6 +838,8 @@ pub enum CheckedOperationMember {
     StateClause {
         /// Closed clause kind.
         clause: StateClauseKind,
+        /// Imported-model membership and authored position, when present.
+        imported_operation: Option<CheckedImportedOperationClause>,
     },
     /// An optional temporal interval.
     TemporalInterval {
@@ -1420,6 +1430,12 @@ impl CheckedOperationMember {
                     .get("clause")
                     .and_then(TermNode::as_str)
                     .and_then(StateClauseKind::from_wire)),
+                imported_operation: match value.get("imported_operation") {
+                    Some(imported) => Some(CheckedImportedOperationClause {
+                        position: need!(imported.get("position").and_then(TermNode::as_u64)),
+                    }),
+                    None => None,
+                },
             },
             OperationMemberKind::TemporalInterval => Self::TemporalInterval {
                 interval: {
@@ -1524,6 +1540,11 @@ impl CheckedOperationMember {
             },
             OperationMemberKind::StateClause => Self::StateClause {
                 clause: StateClauseKind::from_wire(value.get("clause")?.as_str()?)?,
+                imported_operation: value
+                    .get("imported_operation")
+                    .map(|value| serde_json::from_value(value.clone()))
+                    .transpose()
+                    .ok()?,
             },
             OperationMemberKind::TemporalInterval => Self::TemporalInterval {
                 interval: match value.get("interval")? {
@@ -1613,17 +1634,39 @@ impl CheckedApplicationOperation {
 
     /// Construct the catalogued state-clause operation without a JSON payload.
     pub fn state_clause(clause: StateClauseKind, execution_point: Option<ExecutionPoint>) -> Self {
+        Self::state_clause_member(clause, execution_point, None)
+    }
+
+    /// Construct a state clause for an imported model operation at its authored position.
+    /// Package admission independently checks membership, operation and position joins.
+    #[implements("FSpec-FR-341-AC-21")]
+    pub fn imported_state_clause(clause: StateClauseKind, position: u64) -> Self {
+        Self::state_clause_member(
+            clause,
+            None,
+            Some(CheckedImportedOperationClause { position }),
+        )
+    }
+
+    fn state_clause_member(
+        clause: StateClauseKind,
+        execution_point: Option<ExecutionPoint>,
+        imported_operation: Option<CheckedImportedOperationClause>,
+    ) -> Self {
         #[derive(Serialize)]
         struct Member<'a> {
             kind: &'static str,
             clause: StateClauseKind,
             #[serde(skip_serializing_if = "Option::is_none")]
             execution_point: Option<&'a ExecutionPoint>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            imported_operation: Option<CheckedImportedOperationClause>,
         }
         let member = CheckedJson::from_serializable(&Member {
             kind: "state_clause",
             clause,
             execution_point: execution_point.as_ref(),
+            imported_operation,
         })
         .expect("closed state-clause member");
         Self {
@@ -1752,6 +1795,27 @@ impl CheckedApplicationOperation {
     /// Returns `NotAdmitted` when validated views were not installed.
     pub fn state_clause_kind(&self) -> Result<Option<StateClauseKind>, CheckedOperationViewError> {
         Ok(self.admitted_views()?.state_clause_kind)
+    }
+
+    /// The admitted imported-operation membership, or `None` for an ordinary clause.
+    /// Returns `NotAdmitted` when operation admission has not installed its views.
+    #[implements("FSpec-FR-341-AC-21")]
+    pub fn imported_operation_clause(
+        &self,
+    ) -> Result<Option<CheckedImportedOperationClause>, CheckedOperationViewError> {
+        let views = self.admitted_views()?;
+        Ok(
+            match views
+                .record
+                .as_ref()
+                .and_then(|record| record.member.as_ref())
+            {
+                Some(CheckedOperationMember::StateClause {
+                    imported_operation, ..
+                }) => *imported_operation,
+                _ => None,
+            },
+        )
     }
 
     /// The admitted field declaration and name, or `None` for another member shape.
@@ -4398,9 +4462,15 @@ impl Serialize for MemberWrite<'_> {
                 map.serialize_entry("kind", "step_identity_component")?;
                 map.serialize_entry("name", name)?;
             }
-            CheckedOperationMember::StateClause { clause } => {
+            CheckedOperationMember::StateClause {
+                clause,
+                imported_operation,
+            } => {
                 map.serialize_entry("kind", "state_clause")?;
                 map.serialize_entry("clause", clause)?;
+                if let Some(imported) = imported_operation {
+                    map.serialize_entry("imported_operation", imported)?;
+                }
                 if let Some(point) = self.execution_point {
                     map.serialize_entry("execution_point", point)?;
                 }
@@ -4836,6 +4906,7 @@ mod tests {
             (
                 CheckedOperationMember::StateClause {
                     clause: StateClauseKind::Precondition,
+                    imported_operation: None,
                 },
                 Some(ExecutionPoint::Pre {
                     operation: ExecutionPointName::new("go").expect("name"),

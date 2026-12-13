@@ -2312,6 +2312,174 @@ fn tc_056_public_state_clause_kind_tracks_reader_admission() {
     ));
 }
 
+fn imported_clause_package(positions: &[u64]) -> StatePackage {
+    let mut package = with_postcondition(StatePackage::new(), None);
+    let pre = package.clause("precondition");
+    let original = package.value["semantic_graph"]["nodes"][pre].clone();
+    package.value["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .remove(pre);
+    for (index, authored) in positions.iter().enumerate() {
+        let mut clause = original.clone();
+        clause["node_id"] = fixture_node_id(&format!("imported-requires-{index}"));
+        clause["body"]["operation"]["member"]["imported_operation"] = json!({"position": authored});
+        package.value["semantic_graph"]["nodes"]
+            .as_array_mut()
+            .expect("nodes")
+            .push(clause);
+    }
+    let post = package.clause("postcondition");
+    package.value["semantic_graph"]["nodes"][post]["body"]["operation"]["member"]
+        ["imported_operation"] = json!({"position": 0});
+    settle(&mut package.value);
+    package
+}
+
+#[trace("FSpec-FR-341-AC-21", "FSpec-FR-341-AC-24")]
+#[test]
+fn imported_operation_clauses_preserve_kind_local_positions_through_reader_and_writer() {
+    let fixture = imported_clause_package(&[1, 0]);
+    let admitted = match read(&fixture.value) {
+        CheckedPackageV2ReadResult::Admitted(package) => package,
+        other => panic!("authored positions admit independent of graph order: {other:?}"),
+    };
+    let facts = |package: &CheckedPackageV2| {
+        let mut facts = Vec::new();
+        for node in package.graph().nodes() {
+            let CheckedTerm::Application { operation, .. } = &node.resolved_node().body else {
+                continue;
+            };
+            if let Some(imported) = operation
+                .imported_operation_clause()
+                .expect("admitted operation")
+            {
+                facts.push((
+                    operation
+                        .state_clause_kind()
+                        .expect("clause kind")
+                        .expect("state clause"),
+                    imported.position,
+                ));
+            }
+        }
+        facts.sort_unstable();
+        facts
+    };
+    assert_eq!(
+        facts(&admitted),
+        vec![
+            (StateClauseKind::Precondition, 0),
+            (StateClauseKind::Precondition, 1),
+            (StateClauseKind::Postcondition, 0),
+        ]
+    );
+    let encoded = encode_checked_package_v2(
+        admitted.name(),
+        admitted.lock(),
+        &admitted.graph().to_owned_wire(),
+        CheckedPackageSourceCorrespondenceRef {
+            source_map: admitted.source_map(),
+            refinement_step_rows: admitted.refinement_step_rows(),
+        },
+        filament_contract_model::CheckedPackageSidecarsRef {
+            temporal_clause_names: admitted.temporal_clause_names(),
+            claim_names: admitted.claim_names(),
+            operation_effects: None,
+            operation_bodies: None,
+            checked_term_data: admitted.checked_term_data(),
+            temporal_bindings: admitted.temporal_bindings(),
+            schedulability_claims: None,
+        },
+        admitted.capability_report(),
+        admitted.diagnostics(),
+        Limits::new(u64::MAX),
+    )
+    .expect("canonical writer");
+    let again = match CheckedPackageV2::read(
+        &encoded,
+        CheckedPackageReadLimits::bounded(),
+        &evidence_for(&fixture.value),
+    ) {
+        CheckedPackageV2ReadResult::Admitted(package) => package,
+        other => panic!("writer must preserve imported membership: {other:?}"),
+    };
+    assert_eq!(facts(&again), facts(&admitted));
+}
+
+#[trace("FSpec-FR-341-AC-24")]
+#[test]
+fn imported_operation_clauses_refuse_duplicate_positions_and_gaps() {
+    for (positions, code, cause) in [
+        (vec![0, 0], Code::AmbiguousDeclaration, Cause::AmbiguousName),
+        (
+            vec![0, 2],
+            Code::InvalidModelBinding,
+            Cause::MalformedDeclaration,
+        ),
+        (
+            vec![1],
+            Code::InvalidModelBinding,
+            Cause::MalformedDeclaration,
+        ),
+    ] {
+        let fixture = imported_clause_package(&positions);
+        match read(&fixture.value) {
+            CheckedPackageV2ReadResult::Refused(refusal) => {
+                assert_eq!(refusal.code, code, "positions {positions:?}: {refusal:?}");
+                assert_eq!(refusal.cause, Some(cause), "positions {positions:?}");
+            }
+            other => panic!("positions {positions:?} must refuse: {other:?}"),
+        }
+    }
+}
+
+#[trace("FSpec-FR-341-AC-22", "FSpec-FR-341-AC-23")]
+#[test]
+fn imported_operation_clauses_refuse_missing_position_operation_and_wrong_kind() {
+    let base = imported_clause_package(&[0]);
+    let pre = base.clause("precondition");
+    for membership in [
+        json!({}),
+        json!({"position": -1}),
+        json!({"position": 0, "extra": true}),
+        json!(null),
+    ] {
+        let mut fixture = base.value.clone();
+        fixture["semantic_graph"]["nodes"][pre]["body"]["operation"]["member"]
+            ["imported_operation"] = membership.clone();
+        settle(&mut fixture);
+        assert!(
+            matches!(read(&fixture), CheckedPackageV2ReadResult::Refused(_)),
+            "malformed imported membership {membership}"
+        );
+    }
+    let mut missing = base.value.clone();
+    let anchor = position(&missing, "state", "operation_anchor");
+    missing["semantic_graph"]["nodes"][anchor]["body"]["members"][1]["value"]["value"] =
+        json!("no_such_operation");
+    settle(&mut missing);
+    match read(&missing) {
+        CheckedPackageV2ReadResult::Refused(refusal) => {
+            assert_eq!(refusal.code, Code::MissingDeclaration);
+            assert_eq!(refusal.cause, Some(Cause::MissingName));
+        }
+        other => panic!("an absent operation must refuse at its anchor: {other:?}"),
+    }
+    let mut invariant = base.value.clone();
+    let at = base.clause("invariant");
+    invariant["semantic_graph"]["nodes"][at]["body"]["operation"]["member"]["imported_operation"] =
+        json!({"position": 0});
+    settle(&mut invariant);
+    match read(&invariant) {
+        CheckedPackageV2ReadResult::Refused(refusal) => {
+            assert_eq!(refusal.code, Code::InvalidModelBinding);
+            assert_eq!(refusal.cause, Some(Cause::MalformedDeclaration));
+        }
+        other => panic!("an imported invariant must refuse: {other:?}"),
+    }
+}
+
 #[trace("TC-056", "FR-040-AC-8", "FR-040-AC-9")]
 #[test]
 fn tc_056_state_clauses_admit_their_body_and_join_anchor_and_parameters() {
