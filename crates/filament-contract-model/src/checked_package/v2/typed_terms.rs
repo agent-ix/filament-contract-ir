@@ -1636,39 +1636,17 @@ impl CheckedApplicationOperation {
 
     /// Construct the catalogued state-clause operation without a JSON payload.
     pub fn state_clause(clause: StateClauseKind, execution_point: Option<ExecutionPoint>) -> Self {
-        Self::state_clause_member(clause, execution_point, None)
-    }
-
-    /// Construct a state clause for an imported model operation at its authored position.
-    /// Package admission independently checks membership, operation and position joins.
-    #[implements("FSpec-FR-341-AC-21")]
-    pub fn imported_state_clause(clause: StateClauseKind, position: u64) -> Self {
-        Self::state_clause_member(
-            clause,
-            None,
-            Some(CheckedImportedOperationClause { position }),
-        )
-    }
-
-    fn state_clause_member(
-        clause: StateClauseKind,
-        execution_point: Option<ExecutionPoint>,
-        imported_operation: Option<CheckedImportedOperationClause>,
-    ) -> Self {
         #[derive(Serialize)]
         struct Member<'a> {
             kind: &'static str,
             clause: StateClauseKind,
             #[serde(skip_serializing_if = "Option::is_none")]
             execution_point: Option<&'a ExecutionPoint>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            imported_operation: Option<CheckedImportedOperationClause>,
         }
         let member = CheckedJson::from_serializable(&Member {
             kind: "state_clause",
             clause,
             execution_point: execution_point.as_ref(),
-            imported_operation,
         })
         .expect("closed state-clause member");
         Self {
@@ -1805,13 +1783,8 @@ impl CheckedApplicationOperation {
     pub fn imported_operation_clause(
         &self,
     ) -> Result<Option<CheckedImportedOperationClause>, CheckedOperationViewError> {
-        let views = self.admitted_views()?;
         Ok(
-            match views
-                .record
-                .as_ref()
-                .and_then(|record| record.member.as_ref())
-            {
+            match self.read()?.member {
                 Some(CheckedOperationMember::StateClause {
                     imported_operation, ..
                 }) => *imported_operation,
