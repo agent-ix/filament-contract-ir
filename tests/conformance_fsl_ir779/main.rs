@@ -18,7 +18,6 @@ use filament_contract_model::{
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 const SOURCE: &str = concat!(
     "language \"ix:native\" edition \"1-draft\";\n",
@@ -29,8 +28,6 @@ const SOURCE: &str = concat!(
 
 const AUTHORITY: &str = "agent-ix";
 const IDENTITY: &str = "test:ir779-rr13";
-const REVISION_NAMESPACE: &str = "fixture";
-const REVISION: &str = "fixture:1";
 
 struct Scratch(PathBuf);
 
@@ -40,20 +37,32 @@ impl Drop for Scratch {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+/// The FSL workspace's own declaration of `name`, so the helper resolves
+/// through the copied FSL lock.
+fn workspace_dependency(workspace: &str, name: &str) -> String {
+    let prefix = format!("{name} = ");
+    workspace
+        .lines()
+        .find(|line| line.starts_with(&prefix))
+        .unwrap_or_else(|| panic!("FSL workspace declares {name}"))
+        .to_owned()
 }
 
 fn fsl_items(fsl: &Path, scratch: &Path) -> Value {
     let helper_dir = scratch.join("fsl-helper");
     fs::create_dir_all(helper_dir.join("src")).expect("create helper project");
+    let workspace = fs::read_to_string(fsl.join("Cargo.toml")).expect("read FSL workspace");
+    let path_dependency =
+        |name: &str| format!("{name} = {{ path = \"{}\" }}\n", fsl.join(name).display());
     let manifest = format!(
-        "[package]\nname = \"ir779-fsl-items\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nfsl-cst = {{ path = \"{}\" }}\nfsl-forms = {{ path = \"{}\" }}\nfsl-foundation = {{ path = \"{}\" }}\nfsl-semantics = {{ path = \"{}\" }}\nfsl-route = {{ path = \"{}\" }}\nfilament-semantic-value = {{ git = \"https://github.com/agent-ix/filament-semantic-value\", branch = \"main\" }}\nserde_json = \"1\"\n",
-        fsl.join("fsl-cst").display(),
-        fsl.join("fsl-forms").display(),
-        fsl.join("fsl-foundation").display(),
-        fsl.join("fsl-semantics").display(),
-        fsl.join("fsl-route").display(),
+        "[package]\nname = \"ir779-fsl-items\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n{}{}{}{}{}{}{}\nserde_json = \"1\"\n",
+        path_dependency("fsl-cst"),
+        path_dependency("fsl-forms"),
+        path_dependency("fsl-foundation"),
+        path_dependency("fsl-semantics"),
+        path_dependency("fsl-route"),
+        path_dependency("fsl-eval"),
+        workspace_dependency(&workspace, "filament-semantic-value"),
     );
     fs::write(helper_dir.join("Cargo.toml"), manifest).expect("write local helper manifest");
     fs::copy(fsl.join("Cargo.lock"), helper_dir.join("Cargo.lock"))
@@ -91,9 +100,6 @@ fn compile_request(scratch: &Path) -> PathBuf {
             "file": "rr13.native",
             "authority": AUTHORITY,
             "identity": IDENTITY,
-            "revision_namespace": REVISION_NAMESPACE,
-            "revision": REVISION,
-            "digest": format!("sha256:{}", hex(&Sha256::digest(SOURCE.as_bytes()))),
             "document": "IR779RR13",
             "formal_revision": 1,
         }}
@@ -151,14 +157,20 @@ fn tc_450_fsl_rr13_items_map_their_checked_path_conditions_into_admitted_ir() {
         .expect("TC-450 FSL producer target requires FILAMENT_SPEC_LANGUAGE_DIR");
     let producer = env::var_os("FILAMENT_SPEC_LANGUAGE_BIN")
         .map(PathBuf::from)
-        .unwrap_or_else(|| fsl.join("target/debug/fsl"));
-    assert!(producer.is_file(), "build the current FSL compiler first");
+        .expect("TC-450 FSL producer target requires FILAMENT_SPEC_LANGUAGE_BIN");
+    assert!(
+        producer.is_file(),
+        "FILAMENT_SPEC_LANGUAGE_BIN must name the fsl CLI"
+    );
     let scratch = Scratch(env::temp_dir().join(format!("ir779-fsl-{}", std::process::id())));
     fs::create_dir(&scratch.0).expect("create producer scratch");
     let fsl_items = fsl_items(&fsl, &scratch.0);
     let request = compile_request(&scratch.0);
+    let package_file = scratch.0.join("package.json");
     let emitted = Command::new(&producer)
         .arg("compile")
+        .arg("--output")
+        .arg(&package_file)
         .arg(request)
         .output()
         .expect("run FSL FR-322 producer");
@@ -169,14 +181,12 @@ fn tc_450_fsl_rr13_items_map_their_checked_path_conditions_into_admitted_ir() {
     );
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
-    let checked = match CheckedPackageV2::read(
-        &emitted.stdout,
-        CheckedPackageReadLimits::bounded(),
-        &evidence,
-    ) {
-        CheckedPackageV2ReadResult::Admitted(package) => *package,
-        other => panic!("fresh FSL FR-322 output admits: {other:?}"),
-    };
+    let bytes = fs::read(&package_file).expect("FSL writes the package to --output");
+    let checked =
+        match CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence) {
+            CheckedPackageV2ReadResult::Admitted(package) => *package,
+            other => panic!("fresh FSL FR-322 output admits: {other:?}"),
+        };
 
     let guarded_items = fsl_items
         .as_array()

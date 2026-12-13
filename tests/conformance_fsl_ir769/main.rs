@@ -2,9 +2,10 @@
 // Copyright (C) 2026 Agent-IX
 
 //! TC-447's explicit producer lane. This target is outside ordinary IR tests:
-//! it compiles authored FSL source using the owning checkout's current binary,
-//! strictly admits those bytes, and queries the resulting ordinary FR-330
-//! package. No generated FSL artifact is copied into this repository.
+//! it compiles authored FSL source with the `fsl` CLI named by
+//! `FILAMENT_SPEC_LANGUAGE_BIN`, strictly admits those bytes, and queries the
+//! resulting ordinary FR-330 package. No generated FSL artifact is copied into
+//! this repository.
 
 use filament_contract_model::{
     BoundedDomainForm, CheckedNodeId, CheckedNodePathSegment, CheckedNodeTag,
@@ -36,6 +37,7 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(self.0.join("result-context.native"));
         let _ = std::fs::remove_file(self.0.join("compile.json"));
+        let _ = std::fs::remove_file(self.0.join("package.json"));
         let _ = std::fs::remove_dir(&self.0);
     }
 }
@@ -47,8 +49,7 @@ fn request(directory: &std::path::Path, source: &str) -> PathBuf {
         "models": [],
         "program": {"source": {
             "file": "result-context.native", "authority": "agent-ix",
-            "identity": "test:ir769-result-context", "revision_namespace": "fixture",
-            "revision": "fixture:1",
+            "identity": "test:ir769-result-context",
             "document": "ResultContext", "formal_revision": 1,
         }}
     }});
@@ -59,20 +60,23 @@ fn request(directory: &std::path::Path, source: &str) -> PathBuf {
 }
 
 fn compile_fsl(source: &str, label: &str) -> CheckedPackageV2 {
-    let fsl = std::env::var_os("FILAMENT_SPEC_LANGUAGE_DIR")
-        .map(PathBuf::from)
-        .expect("real-FSL conformance requires FILAMENT_SPEC_LANGUAGE_DIR");
     let producer = std::env::var_os("FILAMENT_SPEC_LANGUAGE_BIN")
         .map(PathBuf::from)
-        .unwrap_or_else(|| fsl.join("target/debug/fsl"));
-    assert!(producer.is_file(), "build FSL's current fsl binary first");
+        .expect("real-FSL conformance requires FILAMENT_SPEC_LANGUAGE_BIN");
+    assert!(
+        producer.is_file(),
+        "FILAMENT_SPEC_LANGUAGE_BIN must name the fsl CLI"
+    );
     let scratch = Scratch(
         std::env::temp_dir().join(format!("ir769-fsl-producer-{}-{label}", std::process::id())),
     );
     std::fs::create_dir(&scratch.0).expect("create own producer scratch");
     let request_file = request(&scratch.0, source);
+    let package_file = scratch.0.join("package.json");
     let output = Command::new(&producer)
         .arg("compile")
+        .arg("--output")
+        .arg(&package_file)
         .arg(&request_file)
         .output()
         .unwrap_or_else(|error| panic!("run {}: {error}", producer.display()));
@@ -83,11 +87,8 @@ fn compile_fsl(source: &str, label: &str) -> CheckedPackageV2 {
     );
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
-    match CheckedPackageV2::read(
-        &output.stdout,
-        CheckedPackageReadLimits::bounded(),
-        &evidence,
-    ) {
+    let bytes = std::fs::read(&package_file).expect("FSL writes the package to --output");
+    match CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence) {
         CheckedPackageV2ReadResult::Admitted(package) => *package,
         other => panic!("fresh FSL emission must admit: {other:?}"),
     }
