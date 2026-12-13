@@ -1783,14 +1783,12 @@ impl CheckedApplicationOperation {
     pub fn imported_operation_clause(
         &self,
     ) -> Result<Option<CheckedImportedOperationClause>, CheckedOperationViewError> {
-        Ok(
-            match self.read()?.member {
-                Some(CheckedOperationMember::StateClause {
-                    imported_operation, ..
-                }) => *imported_operation,
-                _ => None,
-            },
-        )
+        Ok(match self.read()?.member {
+            Some(CheckedOperationMember::StateClause {
+                imported_operation, ..
+            }) => *imported_operation,
+            _ => None,
+        })
     }
 
     /// The admitted field declaration and name, or `None` for another member shape.

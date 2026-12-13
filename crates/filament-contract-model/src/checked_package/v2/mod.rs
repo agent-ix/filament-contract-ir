@@ -2906,6 +2906,7 @@ struct ValidatedPackage {
 }
 
 struct ValidatedGraph<'w> {
+    imported_sources: Vec<state::ImportedSource>,
     /// The graph's node-ID table, built once by the graph stage and joined by
     /// every later per-row stage.
     index: GraphIndex<'w>,
@@ -2964,6 +2965,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         dependencies,
     } = validate_lock(wire, evidence, &mut meter, limits.bytes)?;
     let ValidatedGraph {
+        imported_sources,
         index: graph_index,
         kinds,
         schedulability_claim_index,
@@ -3000,7 +3002,17 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         )?,
     };
     identity::validate_equivalence_occurrences(wire, &kinds, &mut meter)?;
-    state::validate_imported_sources(&wire.semantic_graph.nodes, &terms, &wire.source_map, &models, &graph_index, &mut meter)?;
+    state::validate_imported_sources(
+        &wire.semantic_graph.nodes,
+        &wire.source_map,
+        &source_map_index,
+        &imported_sources,
+        wire.checked_term_data.as_ref().map_or(&[], |data| {
+            data.use_locations.as_deref().unwrap_or_default()
+        }),
+        &graph_index,
+        &mut meter,
+    )?;
     extension::validate_source_regions(wire, &kinds, &mut meter)?;
     temporal_intervals::validate_maps(wire, &kinds, &terms, &graph_index, &mut meter)?;
     validate_capabilities(wire, evidence, &mut meter)?;
@@ -3054,6 +3066,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &structural_keys,
             use_indexes,
             &own_claim_rows,
+            &imported_sources,
             &mut meter,
         )?
     } else {
@@ -3067,6 +3080,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &structural_keys,
             use_indexes,
             &own_claim_rows,
+            &imported_sources,
             &mut meter,
         )?
     };
@@ -5167,7 +5181,7 @@ fn validate_graph<'w>(
     extension::validate(wire, &kinds, &terms, &index, evidence, &owners, meter)?;
     let declarations = owners.index_charged(&mut Budget::node(meter, 0))?;
     frame::validate_frame_semantics(frames, &graph.nodes, &kinds, &index, &owners, meter)?;
-    state::validate_state(
+    let imported_sources = state::validate_state(
         &graph.nodes,
         &kinds,
         &terms,
@@ -5627,6 +5641,7 @@ fn validate_graph<'w>(
         meter.push(&mut admitted_terms, term)?;
     }
     Ok(ValidatedGraph {
+        imported_sources,
         index,
         kinds,
         schedulability_claim_index,

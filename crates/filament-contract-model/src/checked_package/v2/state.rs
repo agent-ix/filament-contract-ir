@@ -53,6 +53,13 @@ use filament_walk::{Children, Walk};
 use ix_trace_rs::implements;
 use std::ops::ControlFlow;
 
+pub(super) struct ImportedSource {
+    pub(super) position: usize,
+    authority: Box<str>,
+    clause: Box<str>,
+    bytes: u64,
+}
+
 fn frame_work(
     meter: &mut WorkMeter,
     frame_position: usize,
@@ -77,7 +84,7 @@ pub(super) fn validate_state(
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     owners: &ModelOwners<'_>,
     meter: &mut WorkMeter,
-) -> Result<(), ValidationFailure> {
+) -> Result<Vec<ImportedSource>, ValidationFailure> {
     let graph = StepGraph {
         nodes,
         kinds,
@@ -120,7 +127,7 @@ pub(super) fn validate_state(
         meter.at_node(position, "state");
         check_clause(node, position, terms, &graph, structural_keys, meter)?;
     }
-    validate_imported_clauses(terms, &graph, meter)?;
+    let imported_sources = validate_imported_clauses(terms, &graph, meter)?;
     // A transition whose anchor and subject repeat an earlier one's refuses
     // after its own checks and before the next transition's: the repeat is
     // found over the keys of the transitions that read, then met in order.
@@ -162,21 +169,22 @@ pub(super) fn validate_state(
             ));
         }
     }
-    Ok(())
+    Ok(imported_sources)
 }
 
 /// Imported clauses share the ordinary clause/anchor joins and add only
-/// selected-model membership and dense, kind-local authored positions.
+/// selected-model membership at original kind-local authored positions.
 #[implements("FSpec-FR-341-AC-23", "FSpec-FR-341-AC-24")]
 fn validate_imported_clauses(
     terms: &[Option<CheckedTerm>],
     graph: &StepGraph<'_, '_>,
     meter: &mut WorkMeter,
-) -> Result<(), ValidationFailure> {
+) -> Result<Vec<ImportedSource>, ValidationFailure> {
     let count = graph
         .each(CheckedNodeKind::State(StateForm::StateClause))
         .count();
     let mut rows = meter.vec(count)?;
+    let mut sources = meter.vec(0)?;
     for (position, clause) in graph.each(CheckedNodeKind::State(StateForm::StateClause)) {
         meter.at_node(position, "state");
         let Some(body) = terms
@@ -236,6 +244,32 @@ fn validate_imported_clauses(
             authored,
             position,
         ));
+        let expected = match body.clause {
+            StateClauseKind::Precondition => &operation.imported_preconditions,
+            StateClauseKind::Postcondition => &operation.imported_postconditions,
+            StateClauseKind::Invariant | StateClauseKind::Constraint => {
+                return Err(malformed(meter));
+            }
+        };
+        for source in expected {
+            frame_work(meter, position, 1)?;
+            if source.position == authored {
+                frame_work(
+                    meter,
+                    position,
+                    (owner.package.identity.len() as u64)
+                        .saturating_add(source.clause.len() as u64),
+                )?;
+                let retained = ImportedSource {
+                    position,
+                    authority: meter.boxed_str(&owner.package.identity)?,
+                    clause: meter.boxed_str(&source.clause)?,
+                    bytes: source.bytes,
+                };
+                meter.push(&mut sources, retained)?;
+                break;
+            }
+        }
     }
     if let Some(repeat) = first_repeat(rows.iter().map(|row| (row.0, row.1)), meter)? {
         let position = rows[repeat].2;
@@ -314,7 +348,7 @@ fn validate_imported_clauses(
             ));
         }
     }
-    Ok(())
+    Ok(sources)
 }
 
 /// Check imported root coordinates against the actual selected clause text.
@@ -322,85 +356,113 @@ fn validate_imported_clauses(
 #[implements("FSpec-FR-341-AC-25", "FSpec-FR-341-AC-26")]
 pub(super) fn validate_imported_sources(
     nodes: &[CheckedSemanticNodeV2],
-    terms: &[CheckedTerm],
     sources: &[super::CheckedSourceMapEntry],
-    models: &[super::model_members::DomainModel],
+    source_index: &super::source_map::ValidatedSources<'_>,
+    imported: &[ImportedSource],
+    uses: &[super::CheckedUseSemanticLocation],
     index: &GraphIndex<'_>,
     meter: &mut WorkMeter,
 ) -> Result<(), ValidationFailure> {
-    for (source_index, source) in sources.iter().enumerate() {
-        let Some(&position) = index.get(&source.node_id) else {
-            continue;
-        };
-        let Some(body) = terms.get(position).and_then(typed_clause_body) else {
-            continue;
-        };
-        let Some(authored) = body.imported_position else {
-            continue;
-        };
-        if source.role != super::CheckedOccurrenceRole::Claim {
+    use super::use_location_walk::{self as walk, Charge, CheckedUseLocationLocus as Locus};
+    if imported.is_empty() {
+        return Ok(());
+    }
+    let mut selected = meter.vec(0)?;
+    let mut cost = super::use_locations::Admission { meter };
+    for (expected_index, expected) in imported.iter().enumerate() {
+        let key = &nodes[expected.position].node_id;
+        let original = source_index.find_using(|(id, role, ordinal), original| {
+            let at = Locus::Source(original);
+            cost.work(at, 3)?;
+            Ok(walk::cmp_ids(id, key, at, &mut cost)?
+                .then(role.cmp(&super::CheckedOccurrenceRole::Claim))
+                .then(ordinal.cmp(&0)))
+        })?;
+        if let Some(original) = original {
+            for region in 0..sources[original].regions.len() {
+                cost.meter
+                    .push(&mut selected, (original, region, expected_index))?;
+            }
+        }
+    }
+    for row in uses {
+        cost.work(Locus::Root, 1)?;
+        if row.root.occurrence != 0
+            || row.root.slot != super::CheckedUseLocationSlot::StateCondition
+        {
             continue;
         }
-        let expected = (|| {
-            let anchor = index
-                .get(body.anchor)
-                .and_then(|&at| terms.get(at))
-                .and_then(typed_anchor_body)?;
-            let context = index.get(anchor.context).and_then(|&at| nodes.get(at))?;
-            let super::CheckedNodeOwner::Model { identity, node } = context.owner.as_ref()? else {
-                return None;
-            };
-            let model = models
-                .iter()
-                .find(|model| model.identity.as_ref() == identity.as_ref())?;
-            let operation = model
-                .object_types
-                .get(node.as_ref())?
-                .operations
-                .iter()
-                .find(|operation| {
-                    operation.identity.rsplit('/').next() == Some(anchor.operation)
-                })?;
-            let expected = match body.clause {
-                StateClauseKind::Precondition => &operation.imported_preconditions,
-                StateClauseKind::Postcondition => &operation.imported_postconditions,
-                StateClauseKind::Invariant | StateClauseKind::Constraint => return None,
-            }
-            .iter()
-            .find(|expected| expected.position == authored)?;
-            Some((model.identity.as_ref(), expected))
-        })();
-        let Some((authority, expected)) = expected else {
-            return Err(shape_refusal(meter, &nodes[position], position));
+        let Some(position) = index.get(&row.root.declaration) else {
+            continue;
         };
-        for (region_index, region) in source.regions.iter().enumerate() {
-            frame_work(meter, position, 1)?;
-            if region.source.authority.as_ref() != authority
-                || region.source.identity.as_ref() != expected.clause.as_ref()
-                || region.end > expected.bytes
-            {
-                let at = Path::root()
-                    .key("source_map")
-                    .index(source_index)
-                    .key("regions")
-                    .index(region_index);
-                let site = super::stage_storage::Site::new(
-                    super::PackageReadStage::Graph,
-                    source_index,
-                    "imported_operation_source",
-                    at,
-                );
-                return Err(super::stage_storage::refuse(
-                    meter,
-                    &site,
-                    super::stage_storage::Refusal::new(
-                        CheckedPackageRefusalCode::InvalidPackage,
-                        at,
-                    )
+        let mut expected_index = None;
+        for (candidate, expected) in imported.iter().enumerate() {
+            cost.work(Locus::Root, 1)?;
+            if expected.position == *position {
+                expected_index = Some(candidate);
+                break;
+            }
+        }
+        let Some(expected_index) = expected_index else {
+            continue;
+        };
+        let original = source_index.find_using(|(id, role, ordinal), original| {
+            let at = Locus::Source(original);
+            cost.work(at, 3)?;
+            Ok(walk::cmp_ids(id, &row.application, at, &mut cost)?
+                .then(role.cmp(&row.occurrence.role))
+                .then(ordinal.cmp(&row.occurrence.ordinal)))
+        })?;
+        if let Some(original) = original {
+            for (region_index, region) in sources[original].regions.iter().enumerate() {
+                if super::temporal_intervals::same(
+                    region,
+                    &row.region,
+                    Locus::Source(original),
+                    &mut cost,
+                )? {
+                    cost.meter
+                        .push(&mut selected, (original, region_index, expected_index))?;
+                }
+            }
+        }
+    }
+    selected.sort_unstable();
+    for (source_index, region_index, expected_index) in selected {
+        let expected = &imported[expected_index];
+        let region = &sources[source_index].regions[region_index];
+        let position = expected.position;
+        frame_work(
+            cost.meter,
+            position,
+            1_u64
+                .saturating_add(region.source.authority.len() as u64)
+                .saturating_add(expected.authority.len() as u64)
+                .saturating_add(region.source.identity.len() as u64)
+                .saturating_add(expected.clause.len() as u64),
+        )?;
+        if region.source.authority.as_ref() != expected.authority.as_ref()
+            || region.source.identity.as_ref() != expected.clause.as_ref()
+            || region.end > expected.bytes
+        {
+            let at = Path::root()
+                .key("source_map")
+                .index(source_index)
+                .key("regions")
+                .index(region_index);
+            let site = super::stage_storage::Site::new(
+                super::PackageReadStage::Graph,
+                source_index,
+                "imported_operation_source",
+                at,
+            );
+            return Err(super::stage_storage::refuse(
+                cost.meter,
+                &site,
+                super::stage_storage::Refusal::new(CheckedPackageRefusalCode::InvalidPackage, at)
                     .because(CheckedPackageRefusalCause::InvalidValue)
                     .at_node(&nodes[position].node_id),
-                ));
-            }
+            ));
         }
     }
     Ok(())

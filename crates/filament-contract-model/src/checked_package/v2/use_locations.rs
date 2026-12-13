@@ -578,6 +578,7 @@ pub(super) fn validate<Body>(
     keys: &[std::sync::Arc<CheckedNodeId>],
     indexes: AdmissionIndexes<'_, '_>,
     own_claim_rows: &[bool],
+    imported: &[super::state::ImportedSource],
     meter: &mut WorkMeter,
 ) -> Result<Retained, ValidationFailure> {
     shape(rows, meter)?;
@@ -594,10 +595,7 @@ pub(super) fn validate<Body>(
             wire.claim_names.as_deref().unwrap_or_default().len(),
         )),
     )?;
-    let has_imported = terms.iter().any(|term| {
-        super::structural::typed_clause_body(term)
-            .is_some_and(|body| body.imported_position.is_some())
-    });
+    let has_imported = !imported.is_empty();
     if rows.is_empty() && names(wire, own_claim_rows).next().is_none() && !has_imported {
         return Ok(Retained::default());
     }
@@ -635,21 +633,21 @@ pub(super) fn validate<Body>(
             )?;
         }
     }
-    for (position, (node, term)) in wire.semantic_graph.nodes.iter().zip(terms).enumerate() {
-        if !super::structural::typed_clause_body(term)
-            .is_some_and(|body| body.imported_position.is_some())
-        {
-            continue;
-        }
+    for imported in imported {
+        let position = imported.position;
+        let node = &wire.semantic_graph.nodes[position];
         cost.work(Locus::Node(position), 1)?;
-        for (source_index, source) in wire.source_map.iter().enumerate() {
-            cost.work(Locus::Source(source_index), 1)?;
-            if source.node_id != node.node_id
-                || source.role != CheckedOccurrenceRole::Claim
-                || source.ordinal != 0
-            {
-                continue;
-            }
+        let source_index = indexes
+            .sources
+            .find_using(|(id, role, ordinal), original| {
+                let at = Locus::Source(original);
+                cost.work(at, 3)?;
+                Ok(walk::cmp_ids(id, &node.node_id, at, &mut cost)?
+                    .then(role.cmp(&CheckedOccurrenceRole::Claim))
+                    .then(ordinal.cmp(&0)))
+            })?;
+        if let Some(source_index) = source_index {
+            let source = &wire.source_map[source_index];
             let [region] = source.regions.as_slice() else {
                 return Err(invalid(
                     cost.meter,
