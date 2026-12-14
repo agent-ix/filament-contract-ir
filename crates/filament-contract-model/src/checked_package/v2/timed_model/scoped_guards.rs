@@ -1231,14 +1231,20 @@ pub(in super::super) fn domain_index(
     }) {
         return Ok(Vec::new());
     }
-    work(
+    let nodes_at = Path::root().key("semantic_graph").key("nodes");
+    let mut initialize = nodes_at.site();
+    initialize.form = "guard_domain_index_init";
+    stage_storage::work(
         meter,
-        Path::root().key("semantic_graph").key("nodes"),
+        &initialize,
         u64::try_from(terms.len()).unwrap_or(u64::MAX),
     )?;
     let mut domains = meter.filled(terms.len(), false)?;
     for (position, (body, kind)) in terms.iter().zip(kinds).enumerate() {
-        work(meter, node_path(position), 1)?;
+        let node_at = node_path(position);
+        let mut scan = node_at.site();
+        scan.form = "guard_domain_index";
+        stage_storage::work(meter, &scan, 1)?;
         if *kind != CheckedNodeKind::TimedModel(TimedModelForm::Guard) {
             continue;
         }
@@ -1247,7 +1253,14 @@ pub(in super::super) fn domain_index(
         };
         let (_, scopes) = collect(body, position, meter)?;
         for family in scopes {
-            work(meter, node_path(position), 1)?;
+            let at = Trail::Base(&family.path);
+            let site = stage_storage::Site::new(
+                super::super::PackageReadStage::Graph,
+                position,
+                "guard_domain_register",
+                at,
+            );
+            stage_storage::work(meter, &site, 1)?;
             if let Some(position) = bound(family.body, 0)
                 .and_then(typed_target)
                 .and_then(|id| index.get(id))

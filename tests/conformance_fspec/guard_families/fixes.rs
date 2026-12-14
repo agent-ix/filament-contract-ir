@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use super::*;
+
+fn authored(subject: &str) -> (Value, Value) {
+    let proposal = proposal_dir_of(&fixtures_dir());
+    let mut wire = read_json_wire(&fixtures_dir().join("positive-guard-families.json")).unwrap();
+    let document =
+        read_json_wire(&proposal.join("domain-package-acme-guard-families.json")).unwrap();
+    if subject != "each" {
+        let vectors = read_json_wire(&proposal.join("guard-family-vectors.json")).unwrap();
+        let case = vectors["reader_cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["subject"] == subject)
+            .unwrap();
+        for patch in case["patch"].as_array().unwrap() {
+            fspec_inputs::apply_vector_patch(&mut wire, patch);
+        }
+    }
+    (wire, document)
+}
+
+#[cfg(feature = "test-support")]
+fn funded(
+    wire: &Value,
+    document: &Value,
+    work: u64,
+    storage: u64,
+) -> (
+    crate::fspec_read_proof::Observation,
+    Vec<filament_contract_model::NativeBudgetEvent>,
+) {
+    filament_contract_model::initialize_operation_catalog().unwrap();
+    let bytes = serde_json::to_vec(wire).unwrap();
+    let evidence = evidence(wire, document);
+    crate::fspec_read_proof::observe_native::<crate::fspec_read_proof::DriverCounter>(
+        &bytes,
+        &evidence,
+        CheckedPackageReadLimits::bounded(),
+        work,
+        storage,
+    )
+}
+
+#[cfg(feature = "test-support")]
+#[trace("FR-038-AC-26", "FR-038-AC-508", "FSpec-FR-322-AC-569")]
+#[test]
+fn scoped_order_work_denial_uses_the_actual_nested_member() {
+    use filament_contract_model::{
+        CheckedPackageV2BudgetedReadResult as Result, NativeBudgetResource as Resource,
+    };
+    for (subject, member) in [("each", 1), ("nested-each", 2)] {
+        let (wire, document) = authored(subject);
+        let (reference, events) = funded(&wire, &document, u64::MAX, u64::MAX);
+        assert!(matches!(&reference.result, Result::Admitted(_)));
+        let needed = reference.budget.consumed().work;
+        let (exact, _) = funded(&wire, &document, needed, u64::MAX);
+        assert!(
+            matches!(&exact.result, Result::Admitted(_)),
+            "the exact original work funds the whole read"
+        );
+        assert_eq!(exact.budget.consumed().work, needed);
+        let charge = *events
+            .iter()
+            .find(|event| {
+                event.resource == Resource::Work
+                    && event
+                        .locus
+                        .is_some_and(|locus| locus.form == "guard_family_order")
+            })
+            .unwrap();
+        assert_eq!(charge.amount, 1);
+        let bound = charge.consumed_before + u64::try_from(charge.amount).unwrap() - 1;
+        let (denied, denial_events) = funded(&wire, &document, bound, u64::MAX);
+        let _ =
+            crate::fspec_read_proof::assert_native_denial(&denied, charge, bound, &denial_events);
+        assert_eq!(
+            denied.budget.consumed().work,
+            charge.consumed_before,
+            "the original paid prefix is retained"
+        );
+        let Result::BudgetIncomplete(incomplete) = &denied.result else {
+            panic!("work denial owns its diagnostic: {:?}", denied.result);
+        };
+        let expected = format!("/semantic_graph/nodes/94/body/members/1/value/members/0/members/1/value/members/0/members/3/value/members/0/members/{member}");
+        assert_eq!(
+            incomplete.path.as_ref().map(ToString::to_string),
+            Some(expected.clone())
+        );
+        assert!(
+            wire.pointer(&expected).is_some(),
+            "the denied member resolves in the actual input"
+        );
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[trace("FR-038-AC-26", "FR-038-AC-508", "FSpec-FR-322-AC-569")]
+#[test]
+fn scoped_path_storage_denial_retains_its_original_request_and_locus() {
+    use filament_contract_model::{
+        CheckedPackageV2BudgetedReadResult as Result, NativeBudgetResource as Resource,
+    };
+    let (wire, document) = authored("nested-each");
+    let (reference, events) = funded(&wire, &document, u64::MAX, u64::MAX);
+    assert!(matches!(&reference.result, Result::Admitted(_)));
+    let needed = reference.budget.read_storage_consumed();
+    let (exact, _) = funded(&wire, &document, u64::MAX, needed);
+    assert!(
+        matches!(&exact.result, Result::Admitted(_)),
+        "exact original read-storage funds the whole read"
+    );
+    assert_eq!(exact.budget.read_storage_consumed(), needed);
+    let charge = *events
+        .iter()
+        .find(|event| {
+            event.resource == Resource::ReadStorage
+                && event.amount > 0
+                && event
+                    .locus
+                    .is_some_and(|locus| locus.form == "guard_scope_path")
+        })
+        .unwrap();
+    let bound = charge.consumed_before + u64::try_from(charge.amount).unwrap() - 1;
+    let (denied, denial_events) = funded(&wire, &document, u64::MAX, bound);
+    let _ = crate::fspec_read_proof::assert_native_denial(&denied, charge, bound, &denial_events);
+    let first = denial_events.iter().find(|event| !event.admitted).unwrap();
+    assert_eq!(first.consumed_before, charge.consumed_before);
+    assert_eq!(first.amount, charge.amount);
+    let Result::BudgetIncomplete(incomplete) = &denied.result else {
+        panic!(
+            "the selected path allocation leaves room for its diagnostic: {:?}",
+            denied.result
+        );
+    };
+    let path = incomplete
+        .path
+        .as_ref()
+        .expect("scoped storage locus")
+        .as_str();
+    assert_eq!(path, "/semantic_graph/nodes/94/body/members/1/value");
+    assert!(wire.pointer(path).is_some());
+}
+
+#[trace("FSpec-FR-322-AC-569")]
+#[test]
+fn nested_constraint_order_failure_reports_its_authored_child_member() {
+    let (mut wire, document) = authored("each");
+    let family = &mut wire["semantic_graph"]["nodes"][94]["body"]["members"][1]["value"]["members"]
+        [0]["members"][1]["value"]["members"][0];
+    let later = family["members"][3]["value"]["members"][1]["members"][1].clone();
+    family["members"][3]["value"]["members"][0]["members"]
+        .as_array_mut()
+        .unwrap()
+        .insert(1, later);
+    let result = read(&wire, &document);
+    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+        panic!("reversed nested constraints must refuse: {result:#?}");
+    };
+    assert_eq!(refusal.code, Code::InvalidSemanticGraph);
+    let expected = "/semantic_graph/nodes/94/body/members/1/value/members/0/members/1/value/members/0/members/3/value/members/0/members/2";
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some(expected)
+    );
+    assert!(wire.pointer(expected).is_some());
+}

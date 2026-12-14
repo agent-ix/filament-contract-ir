@@ -4,10 +4,12 @@
 //! Strict admission reads the authored provider package without repairing it.
 use super::*;
 
-fn read(wire: &Value, document: &Value) -> CheckedPackageV2ReadResult {
+mod fixes;
+
+fn evidence(wire: &Value, document: &Value) -> CheckedPackageEvidence {
     let proposal = proposal_dir_of(&fixtures_dir());
     let document_bytes = serde_json::to_vec(document).expect("selected document bytes");
-    let evidence = fspec_inputs::evidence_for_published(
+    fspec_inputs::evidence_for_published(
         wire,
         "scoped guard family",
         &proposal.join("domain-package-acme-guard-families.json"),
@@ -15,7 +17,11 @@ fn read(wire: &Value, document: &Value) -> CheckedPackageV2ReadResult {
         Some(&document_bytes),
         &fixtures_dir(),
     )
-    .expect("authored guard evidence");
+    .expect("authored guard evidence")
+}
+
+fn read(wire: &Value, document: &Value) -> CheckedPackageV2ReadResult {
+    let evidence = evidence(wire, document);
     let bytes = serde_json::to_vec(wire).expect("authored canonical JSON");
     crate::read_and_account(&bytes, CheckedPackageReadLimits::bounded(), &evidence)
 }
