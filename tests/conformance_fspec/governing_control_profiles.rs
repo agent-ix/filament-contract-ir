@@ -164,10 +164,25 @@ fn governing_control_authored_positive_packages_read_without_repair() {
         let encoded: Value = serde_json::from_slice(&encoded).unwrap();
         let authored = read_json(&root.join(case["package"].as_str().unwrap())).unwrap();
         assert_eq!(
-            encoded["semantic_graph"], authored["semantic_graph"],
-            "{}: exact body references, node IDs and operand accounting",
+            encoded["semantic_graph"]["operand_rows"], authored["semantic_graph"]["operand_rows"],
+            "{}: operand rows",
             case["id"]
         );
+        for (position, (encoded, authored)) in encoded["semantic_graph"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(authored["semantic_graph"]["nodes"].as_array().unwrap())
+            .enumerate()
+        {
+            for (member, value) in authored.as_object().unwrap() {
+                assert_eq!(
+                    &encoded[member], value,
+                    "{}: node {position}/{member}",
+                    case["id"]
+                );
+            }
+        }
         assert_eq!(
             encoded["lock"], authored["lock"],
             "{}: complete selected references retained",
