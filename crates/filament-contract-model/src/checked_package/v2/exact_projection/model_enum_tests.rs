@@ -4,11 +4,11 @@
 //! Genuine FSL emission evidence for direct selected model enum projection.
 
 use super::*;
+use crate::CheckedPackageEvidence;
 use crate::checked_package::v2::{
     CheckedPackageReadLimits, CheckedPackageV2ReadResult, SelectedModelEnumDeclarationRow,
     SelectedModelEnumMemberRow, SelectedModelEnumShapeCaseRow, SelectedModelEnumShapeRow,
 };
-use crate::CheckedPackageEvidence;
 use filament_exact::{PathSegment, VariantId};
 use ix_trace_rs::trace;
 use serde_json::Value;
@@ -903,13 +903,7 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
     assert_eq!(projected.value_type(), &ValueType::Enum(row.shape));
 }
 
-#[trace(
-    "FR-358-AC-3",
-    "FR-354-AC-1",
-    "FR-354-AC-7",
-    "FR-352-AC-30",
-    "FR-358-AC-21"
-)]
+#[trace("FR-358-AC-3", "FR-354-AC-1", "FR-354-AC-7", "FR-352-AC-30", "FR-358-AC-21")]
 #[test]
 fn model_enum_runtime_field_copies_pay_for_every_variant_and_case_byte() {
     use crate::SelectedModelEnumRows;
@@ -963,21 +957,13 @@ fn model_enum_runtime_field_copies_pay_for_every_variant_and_case_byte() {
     filament_exact::funding_replay::assert_limit_sweep(
         paid.work,
         |limit| read(&mut NativeJoinBudget::new(limit, paid.storage)),
-        |error| {
-            error
-                .denied
-                .is_some_and(|d| d.kind == NativeJoinChargeKind::Work)
-        },
+        |error| error.denied.is_some_and(|d| d.kind == NativeJoinChargeKind::Work),
         &values,
     );
     filament_exact::funding_replay::assert_limit_sweep(
         paid.storage,
         |limit| read(&mut NativeJoinBudget::new(paid.work, limit)),
-        |error| {
-            error
-                .denied
-                .is_some_and(|d| d.kind == NativeJoinChargeKind::Storage)
-        },
+        |error| error.denied.is_some_and(|d| d.kind == NativeJoinChargeKind::Storage),
         &values,
     );
     for (work, storage, kind) in [

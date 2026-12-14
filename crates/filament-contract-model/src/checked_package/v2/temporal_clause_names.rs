@@ -7,8 +7,8 @@ use super::declaration_region::SourceEntries;
 use super::graph_storage::GraphIndex;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
-    identity::is_identifier, CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole,
-    RawSemanticNodeV2, TemporalForm, WorkMeter,
+    CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole, RawSemanticNodeV2, TemporalForm,
+    WorkMeter, identity::is_identifier,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{

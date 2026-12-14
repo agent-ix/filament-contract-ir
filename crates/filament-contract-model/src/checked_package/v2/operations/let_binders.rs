@@ -12,8 +12,9 @@
 
 use super::super::stage_storage::{self, Path, Refusal, Site};
 use super::{
-    parameter_name_level, work_at_path, Application, CheckedNodeKind, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedTerm, Graph, ValidationFailure, ValueForm, WorkMeter,
+    Application, CheckedNodeKind, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
+    CheckedTerm, Graph, ValidationFailure, ValueForm, WorkMeter, parameter_name_level,
+    work_at_path,
 };
 use crate::checked_package::common::{Step, Trail};
 use std::ops::Range;

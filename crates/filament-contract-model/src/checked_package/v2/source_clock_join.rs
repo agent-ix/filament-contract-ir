@@ -12,9 +12,9 @@ use super::exact_projection::{
     SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow,
 };
 use super::source_object::{
-    is_source_declared_object_type, SelectedClockCollectionLayer, SelectedSourceObjectError,
+    NATIVE_CLOCK, SelectedClockCollectionLayer, SelectedSourceObjectError,
     SelectedSourceObjectErrorCode, SelectedSourceObjectMember, SelectedSourceObjectRow,
-    NATIVE_CLOCK,
+    is_source_declared_object_type,
 };
 use super::source_rendering::{self as rendering, Rendered, TypeGraph};
 use super::{

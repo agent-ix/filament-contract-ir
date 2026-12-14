@@ -3,7 +3,7 @@
 
 //! FR-352-AC-10: join producer-selected model operation members to admitted anchors.
 
-use super::model_members::{member_name, DeclarationForm};
+use super::model_members::{DeclarationForm, member_name};
 use super::structural::typed_anchor_body;
 use super::{CheckedNodeId, CheckedNodeKind, CheckedPackageV2, ModelForm, StateForm};
 use filament_exact::EffectiveId;

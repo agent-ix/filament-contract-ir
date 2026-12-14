@@ -5,11 +5,11 @@
 //! closure (FR-361).
 
 use super::selected_type_closure::SelectedMonitorTypeClosureErrorCode;
-use super::selected_type_closure::{native_error, semantic_error, SelectedMonitorTypeClosureError};
+use super::selected_type_closure::{SelectedMonitorTypeClosureError, native_error, semantic_error};
 use super::{CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorPlanRef};
 use crate::checked_package::v2::native_join_budget::{read_charge, read_node_work};
 use crate::checked_package::v2::native_join_storage as storage;
-use crate::checked_package::v2::timed_model::{admitted_time_source, AdmittedTimeSource};
+use crate::checked_package::v2::timed_model::{AdmittedTimeSource, admitted_time_source};
 use crate::checked_package::v2::{
     AdmissionBinding, CheckedNodeId, CheckedNodePathSegment, CheckedOccurrence,
     CheckedOccurrenceRole, CheckedRational, NativeJoinBudget, NativeJoinChargeKind,
@@ -504,12 +504,14 @@ mod tests {
             spent.storage > 4,
             "the shared comparator's scratch is prepaid after both identity walks"
         );
-        assert!(same_clause(
-            &left,
-            &right,
-            &mut NativeJoinBudget::new(spent.work, spent.storage)
-        )
-        .unwrap());
+        assert!(
+            same_clause(
+                &left,
+                &right,
+                &mut NativeJoinBudget::new(spent.work, spent.storage)
+            )
+            .unwrap()
+        );
         let mut below = NativeJoinBudget::new(spent.work, spent.storage - 1);
         let mut result = None;
         let allocated =

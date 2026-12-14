@@ -4,8 +4,8 @@
 //! Work and order of the requirement-record structural-key orderings.
 
 use super::{
-    key_order, named_record_order, row_key_order, sort_by_structural_key, sort_charged, GraphIndex,
-    RowKey, WorkMeter,
+    GraphIndex, RowKey, WorkMeter, key_order, named_record_order, row_key_order,
+    sort_by_structural_key, sort_charged,
 };
 use crate::checked_package::shared::checked_node_comparisons;
 use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment as Segment};

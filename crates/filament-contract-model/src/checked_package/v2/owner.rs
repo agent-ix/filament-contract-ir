@@ -1,15 +1,15 @@
 //! Closed node-owner wire and selected-evidence joins for FR-038-AC-153..155.
 
+use super::CheckedJson;
 use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
 use super::read_charge::{self, Site};
 use super::stage_storage::{self, Path, Refusal, Site as StageSite};
-use super::CheckedJson;
 use super::{
     CheckedDeclaration, CheckedNodeKind, CheckedNodeOwner, CheckedNodeTag, CheckedTerm,
     DomainModel, LiteralKind, ProtocolForm, RawCheckedPackageWireV2 as CheckedPackageWireV2,
     RawSemanticNodeV2 as CheckedSemanticNodeV2, TermItems, TermNode, TermView, WorkMeter,
 };
-use crate::checked_package::common::{node_pointer, ValidationFailure};
+use crate::checked_package::common::{ValidationFailure, node_pointer};
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
     CheckedOccurrenceRole, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
@@ -912,7 +912,7 @@ impl<'de> Deserialize<'de> for CheckedNodeOwner {
 mod anonymous_lookup_tests {
     use super::*;
     use crate::JsonPointer;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     fn node(index: usize, tag: &str, form: &str, body: Value) -> Value {
         let id = json!({"package":"test/owners", "path":[index.to_string()], "ordinal":0});
@@ -952,7 +952,7 @@ mod anonymous_lookup_tests {
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-511")]
     #[test]
     fn selected_model_join_uses_the_last_authentic_document() {
-        use super::super::model_members::tests::{document, object_type, read, GADGET, WIDGET};
+        use super::super::model_members::tests::{GADGET, WIDGET, document, object_type, read};
         let widget = read(&document(vec![object_type(WIDGET, &[], vec![])])).unwrap();
         let gadget = read(&document(vec![object_type(GADGET, &[], vec![])])).unwrap();
         assert_eq!(widget.identity, gadget.identity);
@@ -972,14 +972,16 @@ mod anonymous_lookup_tests {
             temporal_profile: None,
         })];
         let models = [gadget, widget];
-        assert!(validate_owner_joins(
-            &input,
-            &kinds,
-            &terms,
-            &models,
-            &mut WorkMeter::new(u64::MAX)
-        )
-        .is_ok());
+        assert!(
+            validate_owner_joins(
+                &input,
+                &kinds,
+                &terms,
+                &models,
+                &mut WorkMeter::new(u64::MAX)
+            )
+            .is_ok()
+        );
         let [gadget, widget] = models;
         let failure = validate_owner_joins(
             &input,
@@ -1023,12 +1025,14 @@ mod anonymous_lookup_tests {
             "integer",
             json!({"term":"aggregate", "members":[]}),
         );
-        assert!(validate(&wire(vec![
-            function.clone(),
-            wrong.clone(),
-            expression.clone()
-        ]))
-        .is_ok());
+        assert!(
+            validate(&wire(vec![
+                function.clone(),
+                wrong.clone(),
+                expression.clone()
+            ]))
+            .is_ok()
+        );
         let failure = validate(&wire(vec![function, expression, wrong]))
             .expect_err("last duplicate has wrong target kind");
         let ValidationFailure::Refused(refusal) = failure else {

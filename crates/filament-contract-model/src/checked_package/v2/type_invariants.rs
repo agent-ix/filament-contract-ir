@@ -21,8 +21,8 @@ use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
 };
-use filament_canonical::{Document, Encode, Error, Node, NodeRef, Sink, Writer};
 use ix_trace_rs::implements;
+use filament_canonical::{Document, Encode, Error, Node, NodeRef, Sink, Writer};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 

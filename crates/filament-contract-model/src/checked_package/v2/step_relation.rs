@@ -6,7 +6,7 @@
 use super::frame::StepGraph;
 use super::graph_storage::GraphIndex;
 use super::model_members::ModelOwners;
-use super::stage_storage::{charge_at, node_path, refuse_at, Path};
+use super::stage_storage::{Path, charge_at, node_path, refuse_at};
 use super::structural::{typed_anchor_body, typed_clause_body, typed_parameter_binding};
 use super::{
     CheckedNodeKind, CheckedNodeOwner, CheckedSemanticNodeV2, CheckedTerm, ClaimForm,
@@ -344,11 +344,17 @@ fn view<'a>(
             ],
             path.key("value"),
         );
-        let [alias, operation, parameters, preconditions, postconditions, implementation] =
-            match ordered_members {
-                Ok(found) => found,
-                Err(path) => return Ok(Err(path)),
-            };
+        let [
+            alias,
+            operation,
+            parameters,
+            preconditions,
+            postconditions,
+            implementation,
+        ] = match ordered_members {
+            Ok(found) => found,
+            Err(path) => return Ok(Err(path)),
+        };
         let member_at = |member: usize| path.key("value").key("members").index(member).key("value");
         let alias = match alias {
             CheckedTerm::Literal {

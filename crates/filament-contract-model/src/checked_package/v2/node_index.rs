@@ -19,9 +19,9 @@ use crate::checked_package::shared::{
     push_index, push_key, CheckedPackageRefusal, CheckedPackageRefusalCode,
     CheckedPackageRefusalLocation, JsonPointer,
 };
-use filament_canonical::{Document, Items, Members, Node, NodeRef};
 use filament_exact::{NodeRankTable, RankError, RankRequest, RankReservation};
 use ix_trace_rs::implements;
+use filament_canonical::{Document, Items, Members, Node, NodeRef};
 use std::sync::Arc;
 
 /// One reservation of a structural rank build, presented before it is made.
@@ -1755,9 +1755,9 @@ mod tests {
     use crate::checked_package::v2::read_charge::Site;
     use crate::checked_package::v2::structural_order_oracle::{OracleTable, StructuralOrder};
     use crate::checked_package::v2::{CheckedNodeId, CheckedNodePathSegment};
-    use filament_canonical::Node;
     use filament_exact::RankReservation;
     use ix_trace_rs::trace;
+    use filament_canonical::Node;
     use std::sync::Arc;
 
     fn key(name: &str, operand: Option<&Arc<CheckedNodeId>>, ordinal: u64) -> Arc<CheckedNodeId> {

@@ -2,9 +2,9 @@
 //! Deterministic logical storage footprints for native identity joins.
 
 use super::exact_projection::{
-    charge_native_work, ExactTypeProjectionError, SelectedExactDeclarationRow,
-    SelectedExactFieldRow, SelectedExactIdentity, SelectedSourceCollectionRow,
-    SelectedSourceEnumRow, SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow,
+    ExactTypeProjectionError, SelectedExactDeclarationRow, SelectedExactFieldRow,
+    SelectedExactIdentity, SelectedSourceCollectionRow, SelectedSourceEnumRow,
+    SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow, charge_native_work,
 };
 use super::{CheckedNodeId, CheckedNodePathSegment, NativeJoinBudget};
 use filament_exact::{

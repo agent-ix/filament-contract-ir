@@ -18,7 +18,7 @@ use super::super::{
     WorkMeter,
 };
 use super::{
-    binding_at, binding_name, bound, invalid, members, node_at, target, text, visit, Join, FORM,
+    FORM, Join, binding_at, binding_name, bound, invalid, members, node_at, target, text, visit,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
