@@ -3903,12 +3903,12 @@ fn validate_body<'a, V: TermSource<'a>>(
                 Some("await")
             )
         );
-    if !matches!(
-        kind,
-        CheckedNodeKind::Claim(ClaimForm::Hyperproperty | ClaimForm::ProbabilisticClaim)
-    ) && !temporal_control
-        && body.member("temporal_profile").is_some()
-    {
+    let profiled_claim_aggregate = body.kind() == Some(BodyTerm::Aggregate)
+        && matches!(
+            kind,
+            CheckedNodeKind::Claim(ClaimForm::Hyperproperty | ClaimForm::ProbabilisticClaim)
+        );
+    if !profiled_claim_aggregate && !temporal_control && body.member("temporal_profile").is_some() {
         return Err(refuse(
             CheckedPackageRefusalCode::MalformedWire,
             at.pointer(),
@@ -3956,7 +3956,18 @@ fn validate_body<'a, V: TermSource<'a>>(
         | BodyGrammar::Term
         | BodyGrammar::TimedModel
         | BodyGrammar::Probabilistic
-        | BodyGrammar::Hybrid => validate_term(node, TermGrammar::V2, true, at, visit, ids),
+        | BodyGrammar::Hybrid => validate_term(
+            node,
+            if temporal_control {
+                TermGrammar::V2ControlBody
+            } else {
+                TermGrammar::V2
+            },
+            true,
+            at,
+            visit,
+            ids,
+        ),
     }
 }
 
@@ -6255,6 +6266,67 @@ mod tests {
     };
     use ix_trace_rs::trace;
     use serde_json::json;
+
+    #[test]
+    #[trace("FSpec-FR-322-AC-668")]
+    fn governing_control_body_profiles_require_the_exact_node_and_term_pair() {
+        use super::{ClaimForm, ProtocolForm};
+        let target = super::test_support::node_id('1');
+        let profile =
+            json!({"authority":"filament", "identity":"filament.temporal.infinite-trace/v1"});
+        let path = [
+            Step::Key("semantic_graph"),
+            Step::Key("nodes"),
+            Step::Index(7),
+            Step::Key("body"),
+        ];
+        let run = |kind, body: &serde_json::Value| {
+            validate_value_body(kind, body, &Trail::Base(&path), &mut |id, _, _, _, _| {
+                assert_eq!(id, target);
+                Ok(())
+            })
+        };
+        for operator in ["compensate", "await"] {
+            let body = json!({
+                "term":"application", "operator":"protocol_control",
+                "operation":{"identity":"filament.op.protocol.control", "laws":[], "mode":null,
+                    "member":{"kind":"profile_operator","operator":operator}, "leaves":[]},
+                "result_type":target, "arguments":[], "temporal_profile":profile
+            });
+            for kind in [
+                CheckedNodeKind::Claim(ClaimForm::Hyperproperty),
+                CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim),
+                CheckedNodeKind::Protocol(if operator == "await" {
+                    ProtocolForm::Compensation
+                } else {
+                    ProtocolForm::Control
+                }),
+            ] {
+                let Err(ValidationFailure::Refused(refusal)) = run(kind, &body) else {
+                    panic!("misplaced {operator} body must refuse for {kind:?}");
+                };
+                assert_eq!(refusal.code, CheckedPackageRefusalCode::MalformedWire);
+                assert_eq!(
+                    refusal.loci[0].path.as_ref().unwrap().as_str(),
+                    "/semantic_graph/nodes/7/body"
+                );
+            }
+            run(
+                CheckedNodeKind::Protocol(if operator == "await" {
+                    ProtocolForm::Control
+                } else {
+                    ProtocolForm::Compensation
+                }),
+                &body,
+            )
+            .expect("eligible control body retains its required reference");
+        }
+        let aggregate = json!({"term":"aggregate", "members":[], "temporal_profile":profile});
+        for kind in [ClaimForm::Hyperproperty, ClaimForm::ProbabilisticClaim] {
+            run(CheckedNodeKind::Claim(kind), &aggregate)
+                .expect("existing profiled claim aggregate");
+        }
+    }
 
     #[trace("FR-038-AC-674")]
     #[test]

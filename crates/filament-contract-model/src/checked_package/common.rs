@@ -787,6 +787,9 @@ pub(super) enum TermGrammar {
     /// only `integer` numbers; a fraction, exponent or out-of-range integer is
     /// refused rather than rounded.
     V2,
+    /// V2 with a governing-profile application at the root, authorized by the
+    /// caller's compensation/compensate or control/await node-kind pair.
+    V2ControlBody,
 }
 
 /// Validates one public semantic term at position `at`, returning its work
@@ -982,7 +985,6 @@ fn validate_one<'a, V: TermSource<'a>>(
     let Some(term) = wire.kind() else {
         return Err(invalid(at));
     };
-    let _ = grammar;
     match term {
         BodyTerm::Literal => {
             if wire.exact_members(&["term", "type", "value_kind", "value"])
@@ -1024,7 +1026,8 @@ fn validate_one<'a, V: TermSource<'a>>(
             }
         }
         BodyTerm::Application => {
-            let timed_control = is_body_root
+            let timed_control = grammar == TermGrammar::V2ControlBody
+                && is_body_root
                 && wire.operator() == Some(ApplicationOperator::ProtocolControl)
                 && wire
                     .member("operation")

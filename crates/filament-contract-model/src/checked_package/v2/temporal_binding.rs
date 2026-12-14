@@ -789,6 +789,9 @@ pub(super) fn validate<B>(
     let mut seen: Vec<(usize, u64, usize)> = meter.vec(rows.len())?;
     let mut previous: Option<(super::graph_storage::ResolvedKey<'_>, u64, usize)> = None;
     let mut resolved = meter.vec(rows.len())?;
+    // Coverage is in node order, whereas rows are in structural-key order.
+    // Retain each original first row index without rescanning the row table.
+    let mut first_rows: Vec<Option<usize>> = meter.filled(nodes.len(), None)?;
     // The first row's `source_unit` of each clause node, by node position.
     let mut clause_units: Vec<(
         usize,
@@ -926,6 +929,10 @@ pub(super) fn validate<B>(
         }
         previous = Some((structural, row.occurrence, trace_at));
         resolved.push(position);
+        binding_work(meter, at().key("declaration"))?;
+        if first_rows[position].is_none() {
+            first_rows[position] = Some(row_index);
+        }
     }
     let mut missing = None;
     for (position, node) in nodes.iter().enumerate() {
@@ -947,6 +954,23 @@ pub(super) fn validate<B>(
                 &node.node_id,
                 meter,
             )?;
+            if control_profiles[position].is_none() {
+                binding_work(
+                    meter,
+                    super::stage_storage::Path::root()
+                        .key("semantic_graph")
+                        .key("nodes")
+                        .index(position)
+                        .key("body"),
+                )?;
+                if let Some(row_index) = first_rows[position] {
+                    return Err(invalid(
+                        meter,
+                        row_path(row_index).key("clock").key("kind"),
+                        &rows[row_index].declaration,
+                    ));
+                }
+            }
         }
         let role = if is_wrapper(position) {
             continue;
@@ -1049,13 +1073,6 @@ pub(super) fn validate<B>(
         // A behaviours node reads its profile and clock name from its wrapper.
         let position = hyper.and_then(|hyper| hyper.wrapper).unwrap_or(position);
         if kinds[position] == CheckedNodeKind::Protocol(ProtocolForm::Compensation) {
-            if control_profiles[position].is_none() {
-                return Err(invalid(
-                    meter,
-                    at().key("clock").key("kind"),
-                    &row.declaration,
-                ));
-            }
             if clock_name(meter, position, 4) != Some(row.clock_name.as_ref()) {
                 return Err(invalid(meter, at().key("clock_name"), &row.declaration));
             }
@@ -1069,13 +1086,6 @@ pub(super) fn validate<B>(
             continue;
         }
         if is_await_node(position, kinds, terms) {
-            if control_profiles[position].is_none() {
-                return Err(invalid(
-                    meter,
-                    at().key("clock").key("kind"),
-                    &row.declaration,
-                ));
-            }
             if clock_name(meter, position, 1) != Some(row.clock_name.as_ref()) {
                 return Err(invalid(meter, at().key("clock_name"), &row.declaration));
             }
@@ -1767,6 +1777,238 @@ mod governing_control_tests {
             result_type: super::super::test_support::node_id('1'),
             arguments: vec![],
             temporal_profile: Some(profile),
+        }
+    }
+
+    #[test]
+    #[trace(
+        "FSpec-FR-322-AC-669",
+        "FSpec-FR-322-AC-671",
+        "FSpec-FR-322-AC-672",
+        "FSpec-FR-322-AC-675",
+        "FR-038-AC-511"
+    )]
+    fn governing_control_coverage_keeps_node_order_before_clock_comparisons() {
+        use super::super::graph_storage::OwnedBodies;
+        use std::sync::Arc;
+        for operator in ["compensate", "await"] {
+            for free_identity in [
+                "filament.temporal.infinite-trace/v1",
+                "filament.temporal.timed/v1",
+            ] {
+                for free_first in [true, false] {
+                    let free = usize::from(!free_first);
+                    let configured = 1 - free;
+                    let timed = reference(
+                        "filament",
+                        "filament.temporal.timestamped-event.finite-window/v1",
+                    );
+                    let clock_free = reference("filament", free_identity);
+                    let lock = lock(&[clock_free.clone(), timed.clone()]);
+                    let form = if operator == "await" {
+                        ProtocolForm::Control
+                    } else {
+                        ProtocolForm::Compensation
+                    };
+                    let kinds = [CheckedNodeKind::Protocol(form); 2];
+                    // Row key order is the reverse of node coverage order.
+                    let ids = [
+                        super::super::test_support::node_id('2'),
+                        super::super::test_support::node_id('1'),
+                    ];
+                    let nodes: Vec<_> = ids
+                        .iter()
+                        .map(|id| CheckedSemanticNodeV2 {
+                            node_id: id.clone(),
+                            schema_version: "test".into(),
+                            node_tag: "protocol".into(),
+                            semantic_form: if operator == "await" {
+                                "control"
+                            } else {
+                                "compensation"
+                            }
+                            .into(),
+                            semantic_type: id.clone(),
+                            dependencies: vec![],
+                            occurrences: vec![crate::checked_package::shared::CheckedOccurrence {
+                                role: CheckedOccurrenceRole::Declaration,
+                                ordinal: 0,
+                            }],
+                            recursion_group: None,
+                            declaration: None,
+                            owner: None,
+                            owner_model: None,
+                            check_mode: None,
+                            body: (),
+                        })
+                        .collect();
+                    let keys: Vec<_> = ids.iter().cloned().map(Arc::new).collect();
+                    let mut build = WorkMeter::new(u64::MAX);
+                    let index =
+                        GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut build)
+                            .unwrap();
+                    let raw_body = json!({"arguments":[null,
+                        {"term":"literal","value_kind":"text","value":"events"},null,null,
+                        {"term":"literal","value_kind":"text","value":"events"}]});
+                    let bodies =
+                        OwnedBodies::of_values(&[raw_body.clone(), raw_body], vec![vec![], vec![]]);
+                    for fault in [
+                        "none",
+                        "name",
+                        "kind",
+                        "missing",
+                        "unselected",
+                        "structural",
+                    ] {
+                        let mut terms: Vec<_> = (0..2).map(|position| {
+                            let mut term = body(if position == free {clock_free.clone()} else {timed.clone()});
+                            let CheckedTerm::Application {operation, ..} = &mut term else {unreachable!()};
+                            *operation = serde_json::from_value(json!({"identity":"filament.op.protocol.control", "laws":[], "mode":null,
+                                "member":{"kind":"profile_operator","operator":operator}, "leaves":[]})).unwrap();
+                            Some(term)
+                        }).collect();
+                        if fault == "unselected" {
+                            let Some(CheckedTerm::Application {
+                                temporal_profile: Some(named),
+                                ..
+                            }) = &mut terms[configured]
+                            else {
+                                unreachable!()
+                            };
+                            named.authority = "unselected".into();
+                        }
+                        let mut rows: Vec<_> = (0..2)
+                            .filter(|position| {
+                                !(*position == free && fault == "none"
+                                    || *position == configured && fault == "missing")
+                            })
+                            .map(|position| TemporalBinding {
+                                declaration: ids[position].clone(),
+                                occurrence: 0,
+                                clock_name: if position == configured && fault == "name" {
+                                    "wrong"
+                                } else if position == configured && fault == "structural" {
+                                    ""
+                                } else {
+                                    "events"
+                                }
+                                .into(),
+                                clock: if position == configured && fault == "kind" {
+                                    ClockConfiguration::EventPosition {
+                                        sequence_authority: "events".into(),
+                                    }
+                                } else {
+                                    ClockConfiguration::TimestampedEvent {
+                                        timestamp_unit: "s".into(),
+                                    }
+                                },
+                                trace: None,
+                                source_unit: None,
+                            })
+                            .collect();
+                        rows.sort_by(|left, right| left.declaration.cmp(&right.declaration));
+                        let run = |budget: &mut NativeJoinBudget| {
+                            let mut outcome = None;
+                            let allocated = allocation_counter::measure(|| {
+                                let mut meter = WorkMeter::over(budget);
+                                bodies.attach(&mut meter);
+                                outcome = Some(validate(
+                                    Some(&rows),
+                                    &nodes,
+                                    &kinds,
+                                    &terms,
+                                    &index,
+                                    &keys,
+                                    &lock,
+                                    &mut meter,
+                                ));
+                            })
+                            .bytes_total;
+                            (outcome.unwrap(), allocated)
+                        };
+                        let mut ample =
+                            NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+                        let (outcome, allocated) = run(&mut ample);
+                        assert_eq!(
+                            allocated,
+                            ample.read_storage_consumed(),
+                            "original storage owner: {operator}/{fault}"
+                        );
+                        if fault == "none" {
+                            outcome.as_ref().expect("clock-free no-row positive");
+                        } else {
+                            let Err(ValidationFailure::Refused(refusal)) = &outcome else {
+                                panic!("{operator}/{fault}: {outcome:?}")
+                            };
+                            let configured_row = rows
+                                .iter()
+                                .position(|row| row.declaration == ids[configured]);
+                            let expected = if fault == "structural" {
+                                assert_eq!(refusal.code, CheckedPackageRefusalCode::MalformedWire);
+                                format!("/temporal_bindings/{}/clock_name", configured_row.unwrap())
+                            } else {
+                                assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+                                if !free_first && fault == "missing" {
+                                    assert_eq!(
+                                        refusal.cause,
+                                        Some(CheckedPackageRefusalCause::TimedNodeReference)
+                                    );
+                                    format!("/semantic_graph/nodes/{configured}/body")
+                                } else if !free_first && fault == "unselected" {
+                                    assert_eq!(
+                                        refusal.cause,
+                                        Some(CheckedPackageRefusalCause::OperationLawUnselected)
+                                    );
+                                    format!(
+                                        "/semantic_graph/nodes/{configured}/body/temporal_profile"
+                                    )
+                                } else {
+                                    assert_eq!(
+                                        refusal.cause,
+                                        Some(CheckedPackageRefusalCause::TimedNodeReference)
+                                    );
+                                    format!(
+                                        "/temporal_bindings/{}/clock/kind",
+                                        rows.iter()
+                                            .position(|row| row.declaration == ids[free])
+                                            .unwrap()
+                                    )
+                                }
+                            };
+                            assert_eq!(
+                                refusal.loci[0].path.as_ref().unwrap().as_str(),
+                                expected,
+                                "{operator}/{free_identity}/{free_first}/{fault}"
+                            );
+                        }
+                        let work = ample.consumed().work;
+                        let storage = ample.read_storage_consumed();
+                        let mut exact =
+                            NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
+                        let exact_outcome = run(&mut exact).0;
+                        match (&outcome, &exact_outcome) {
+                            (Ok(()), Ok(())) => {}
+                            (
+                                Err(ValidationFailure::Refused(a)),
+                                Err(ValidationFailure::Refused(b)),
+                            ) => assert_eq!(a, b),
+                            _ => panic!(
+                                "exact funding changed full outcome: {outcome:?}/{exact_outcome:?}"
+                            ),
+                        }
+                        for mut short in [
+                            NativeJoinBudget::new(work - 1, 0).with_read_storage_limit(u64::MAX),
+                            NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(storage - 1),
+                        ] {
+                            assert!(matches!(
+                                run(&mut short).0,
+                                Err(ValidationFailure::Budget(_) | ValidationFailure::Incomplete(_))
+                            ));
+                            assert!(short.first_unpaid_locus().is_some());
+                        }
+                    }
+                }
+            }
         }
     }
 
