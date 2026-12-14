@@ -5502,190 +5502,76 @@
       "base_case": "each",
       "cause": "timed-node-reference",
       "code": "invalid_package",
-      "document_patch": [],
+      "document_patch": [
+        {
+          "op": "add",
+          "path": "/types/3/operations/0/params/-",
+          "value": {
+            "defaultKind": "none",
+            "identity": "ix://acme/orders/Order/size/i",
+            "multiplicity": {
+              "lower": 1,
+              "ordered": false,
+              "unique": true,
+              "upper": 1
+            },
+            "name": "i",
+            "nullable": false,
+            "origin": {
+              "source": {
+                "path": "orders/Order.md",
+                "sourceIdentity": "ix://acme/orders/spec",
+                "startColumn": 1,
+                "startLine": 1
+              }
+            },
+            "presence": "required",
+            "typeRef": "ix://filament/native/Integer"
+          }
+        }
+      ],
       "expected": "admitted",
       "locus": "",
       "patch": [
         {
           "op": "replace",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/0/target/path",
-          "value": [
-            "timed_model",
-            "clock_guard",
-            "operation",
-            {
-              "operand": 9
-            },
-            "parts",
-            "predicate",
-            {
-              "operand": 17
-            },
-            {
-              "operand": 18
-            },
-            {
-              "operand": 19
-            },
-            {
-              "operand": 8
-            },
-            {
-              "operand": 20
-            }
-          ]
+          "path": "/semantic_graph/nodes/52/body/members/5/value/members/0/target/path/15/operand",
+          "value": 18
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/52/body/members/5/value/members/0/target/path/22/operand",
+          "value": 19
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/52/body/members/5/value/members/0/target/path/24/operand",
+          "value": 20
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/52/body/members/5/value/members/0/target/path/31/operand",
+          "value": 21
         },
         {
           "op": "replace",
           "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/6/operand",
-          "value": 8
+          "value": 22
         },
         {
           "op": "replace",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/7",
-          "value": "families"
+          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/7/operand",
+          "value": 23
         },
         {
           "op": "replace",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/8",
-          "value": "part"
+          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/8/operand",
+          "value": 24
         },
         {
           "op": "replace",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/9",
-          "value": "0"
-        },
-        {
-          "op": "replace",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/10",
-          "value": "family"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "0"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "domain"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": {
-            "operand": 21
-          }
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "binders"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": {
-            "operand": 22
-          }
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "quantifier"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "each"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "parts"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "part"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "0"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "predicate"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": {
-            "operand": 23
-          }
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "constraints"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": {
-            "operand": 24
-          }
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "end_part"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "part"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "1"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "predicate"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": {
-            "operand": 8
-          }
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "constraints"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": {
-            "operand": 25
-          }
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "end_part"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/-",
-          "value": "end_family"
+          "path": "/semantic_graph/nodes/52/body/members/5/value/members/1/target/path/10/operand",
+          "value": 25
         },
         {
           "op": "replace",
@@ -5700,7 +5586,7 @@
         {
           "op": "replace",
           "path": "/semantic_graph/nodes/52/body/members/6/value/members/1/target/path/3/operand",
-          "value": 17
+          "value": 22
         },
         {
           "op": "replace",
@@ -5779,189 +5665,48 @@
         },
         {
           "op": "replace",
-          "path": "/semantic_graph/nodes/52/dependencies/12/path",
-          "value": [
-            "timed_model",
-            "clock_guard",
-            "operation",
-            {
-              "operand": 9
-            },
-            "parts",
-            "predicate",
-            {
-              "operand": 17
-            },
-            {
-              "operand": 18
-            },
-            {
-              "operand": 19
-            },
-            {
-              "operand": 8
-            },
-            {
-              "operand": 20
-            }
-          ]
+          "path": "/semantic_graph/nodes/52/dependencies/12/path/15/operand",
+          "value": 18
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/52/dependencies/12/path/22/operand",
+          "value": 19
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/52/dependencies/12/path/24/operand",
+          "value": 20
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/52/dependencies/12/path/31/operand",
+          "value": 21
         },
         {
           "op": "replace",
           "path": "/semantic_graph/nodes/52/dependencies/13/path/6/operand",
-          "value": 8
+          "value": 22
         },
         {
           "op": "replace",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/7",
-          "value": "families"
+          "path": "/semantic_graph/nodes/52/dependencies/13/path/7/operand",
+          "value": 23
         },
         {
           "op": "replace",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/8",
-          "value": "part"
+          "path": "/semantic_graph/nodes/52/dependencies/13/path/8/operand",
+          "value": 24
         },
         {
           "op": "replace",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/9",
-          "value": "0"
-        },
-        {
-          "op": "replace",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/10",
-          "value": "family"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "0"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "domain"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": {
-            "operand": 21
-          }
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "binders"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": {
-            "operand": 22
-          }
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "quantifier"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "each"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "parts"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "part"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "0"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "predicate"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": {
-            "operand": 23
-          }
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "constraints"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": {
-            "operand": 24
-          }
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "end_part"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "part"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "1"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "predicate"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": {
-            "operand": 8
-          }
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "constraints"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": {
-            "operand": 25
-          }
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "end_part"
-        },
-        {
-          "op": "add",
-          "path": "/semantic_graph/nodes/52/dependencies/13/path/-",
-          "value": "end_family"
+          "path": "/semantic_graph/nodes/52/dependencies/13/path/10/operand",
+          "value": 25
         },
         {
           "op": "replace",
           "path": "/semantic_graph/nodes/52/dependencies/29/path/3/operand",
-          "value": 17
+          "value": 22
         },
         {
           "op": "replace",
@@ -5977,11 +5722,6 @@
           "op": "replace",
           "path": "/semantic_graph/nodes/52/dependencies/30/path/5/operand",
           "value": 27
-        },
-        {
-          "op": "replace",
-          "path": "/semantic_graph/nodes/94/body/members/0/value/target/path/6",
-          "value": "touch"
         },
         {
           "op": "replace",
@@ -6141,7 +5881,7 @@
             {
               "operand": 1
             },
-            "touch",
+            "size",
             "frame",
             {
               "operand": 2
@@ -6603,48 +6343,43 @@
         },
         {
           "op": "replace",
-          "path": "/semantic_graph/operand_rows/52/17",
-          "value": 68
-        },
-        {
-          "op": "replace",
           "path": "/semantic_graph/operand_rows/52/18",
-          "value": 76
-        },
-        {
-          "op": "replace",
-          "path": "/semantic_graph/operand_rows/52/19",
-          "value": 77
-        },
-        {
-          "op": "replace",
-          "path": "/semantic_graph/operand_rows/52/20",
-          "value": 78
-        },
-        {
-          "op": "replace",
-          "path": "/semantic_graph/operand_rows/52/21",
-          "value": 91
-        },
-        {
-          "op": "replace",
-          "path": "/semantic_graph/operand_rows/52/22",
           "value": 95
         },
         {
           "op": "replace",
-          "path": "/semantic_graph/operand_rows/52/23",
+          "path": "/semantic_graph/operand_rows/52/19",
           "value": 96
         },
         {
           "op": "replace",
-          "path": "/semantic_graph/operand_rows/52/24",
+          "path": "/semantic_graph/operand_rows/52/20",
           "value": 92
         },
         {
           "op": "replace",
-          "path": "/semantic_graph/operand_rows/52/25",
+          "path": "/semantic_graph/operand_rows/52/21",
           "value": 93
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/operand_rows/52/22",
+          "value": 68
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/operand_rows/52/23",
+          "value": 76
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/operand_rows/52/24",
+          "value": 77
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/operand_rows/52/25",
+          "value": 78
         },
         {
           "op": "replace",
@@ -6683,11 +6418,6 @@
         },
         {
           "op": "replace",
-          "path": "/semantic_graph/operand_rows/94/2",
-          "value": 74
-        },
-        {
-          "op": "replace",
           "path": "/semantic_graph/operand_rows/94/9",
           "value": 57
         },
@@ -6704,7 +6434,7 @@
         {
           "op": "replace",
           "path": "/semantic_graph/operand_rows/94/12",
-          "value": 75
+          "value": 70
         },
         {
           "op": "replace",
@@ -6752,11 +6482,6 @@
         },
         {
           "op": "replace",
-          "path": "/source_map/94/node_id/path/3/node",
-          "value": 75
-        },
-        {
-          "op": "replace",
           "path": "/source_map/94/node_id/path/15/node",
           "value": 95
         },
@@ -6764,16 +6489,6 @@
           "op": "replace",
           "path": "/source_map/94/node_id/path/22/node",
           "value": 96
-        },
-        {
-          "op": "replace",
-          "path": "/source_map/94/regions/0/end",
-          "value": 1013
-        },
-        {
-          "op": "replace",
-          "path": "/source_map/94/regions/0/start",
-          "value": 1012
         },
         {
           "op": "add",
