@@ -15,6 +15,7 @@ use super::{
 };
 use ix_trace_rs::implements;
 
+#[implements("FSpec-FR-322-AC-568")]
 pub(super) fn wire_families(part: TermNode<'_>) -> Option<TermNode<'_>> {
     let member = part.get("members")?.items()?.nth(1)?;
     match member.view()? {
@@ -27,6 +28,7 @@ pub(super) fn wire_families(part: TermNode<'_>) -> Option<TermNode<'_>> {
     }
 }
 
+#[implements("FSpec-FR-322-AC-568")]
 pub(super) fn families(part: &CheckedTerm) -> Option<&CheckedTerm> {
     match typed_members(part).get(1)? {
         CheckedTerm::Binding { name, value, .. } if name.as_ref() == "families" => Some(value),
@@ -126,6 +128,7 @@ fn path(
     Ok(result)
 }
 
+#[implements("FSpec-FR-322-AC-569")]
 fn collect<'a>(
     body: &'a CheckedTerm,
     position: usize,
