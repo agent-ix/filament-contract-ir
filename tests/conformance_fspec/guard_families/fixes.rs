@@ -111,6 +111,89 @@ fn review_descendant_slot_bounds_and_prohibited_consumers() {
     }
 }
 
+#[trace("FSpec-FR-322-AC-568", "FSpec-FR-322-AC-569")]
+#[test]
+fn review_inherited_selectors_own_their_exact_collection_depth() {
+    for subject in [
+        "genuine-third-selector",
+        "independent-third-selector",
+        "independent-nonconsuming-selector",
+        "nested-present-outer-matching",
+        "nested-present-outer-mismatch",
+    ] {
+        check_review_case(subject);
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[trace("FR-038-AC-508", "FSpec-FR-322-AC-569", "FSpec-FR-772-AC-3")]
+#[test]
+fn review_domain_index_charges_actual_graph_and_consumer_visits_once() {
+    use filament_contract_model::{
+        CheckedPackageV2BudgetedReadResult as Result, NativeBudgetResource as Resource,
+    };
+    let mut counts = Vec::new();
+    for (subject, uses) in [
+        ("index-small", 1),
+        ("index-large", 1),
+        ("index-one-padded", 1),
+        ("index-three-uses", 3),
+    ] {
+        let (wire, document, _) = review_case(subject);
+        let (observed, events) = funded(&wire, &document, u64::MAX, u64::MAX);
+        assert!(
+            matches!(&observed.result, Result::Admitted(_)),
+            "{subject}: {:?}",
+            observed.result
+        );
+        let nodes = wire["semantic_graph"]["nodes"].as_array().unwrap().len() as u64;
+        let mut work = 0;
+        for event in events
+            .iter()
+            .filter(|event| event.resource == Resource::Work)
+        {
+            assert_eq!(
+                event.consumed_before, work,
+                "every real work request retains its original prefix"
+            );
+            assert!(event.admitted);
+            work += u64::try_from(event.amount).unwrap();
+        }
+        assert_eq!(work, observed.budget.consumed().work);
+        let charged = |form| {
+            events
+                .iter()
+                .filter(|event| {
+                    event.resource == Resource::Work
+                        && event.locus.is_some_and(|locus| locus.form == form)
+                })
+                .map(|event| u64::try_from(event.amount).unwrap())
+                .sum::<u64>()
+        };
+        assert_eq!(charged("guard_domain_index_init"), nodes);
+        assert_eq!(
+            charged("guard_domain_index"),
+            nodes,
+            "each graph node is visited once, independently of application count"
+        );
+        assert_eq!(
+            charged("guard_domain_register"),
+            uses,
+            "each actual family domain is registered once"
+        );
+        counts.push((nodes, uses));
+    }
+    assert_eq!(
+        counts[1].0 - counts[0].0,
+        4,
+        "graph size varies with the domain count held fixed"
+    );
+    assert_eq!(
+        counts[2].0, counts[3].0,
+        "domain application count varies with graph size held fixed"
+    );
+}
+
 #[cfg(feature = "test-support")]
 fn funded(
     wire: &Value,

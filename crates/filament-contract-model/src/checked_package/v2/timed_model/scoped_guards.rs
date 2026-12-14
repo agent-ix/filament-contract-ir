@@ -388,6 +388,7 @@ enum ScopeUse {
 fn scope_use(
     slots: &[CheckedTerm],
     binders: &[CheckedTerm],
+    at: stage_storage::Site<'_>,
     meter: &mut WorkMeter,
 ) -> Result<ScopeUse, ValidationFailure> {
     let Some(selected) = binders.last() else {
@@ -396,6 +397,7 @@ fn scope_use(
     let expected = binders.len() - 1;
     let mut found = false;
     for (index, slot) in slots.iter().enumerate() {
+        stage_storage::work(meter, &at, 1)?;
         if same_target(slot, selected, meter)? {
             if index != expected {
                 return Ok(ScopeUse::WrongPosition);
@@ -478,6 +480,7 @@ fn collection_read_matches<'a>(
     meter: &mut WorkMeter,
 ) -> Result<bool, ValidationFailure> {
     let mut remaining = domain.final_slot;
+    let mut outer_selector = domain.selectors.len().saturating_sub(1);
     loop {
         work(meter, node_path(position), 1)?;
         if remaining == 0
@@ -525,10 +528,10 @@ fn collection_read_matches<'a>(
                         == bound(step, 1).and_then(integer_value)
             }
             Some(PathStepKind::Slot) => {
-                let selector = domain.steps[..remaining - 1]
-                    .iter()
-                    .filter(|step| path_step_kind(step) == Some(PathStepKind::Slot))
-                    .count();
+                let Some(selector) = outer_selector.checked_sub(1) else {
+                    return Ok(false);
+                };
+                outer_selector = selector;
                 operation.identity() == Some("filament.op.collection.index")
                     && arguments.get(1).is_some()
                     && same_place_path(
@@ -690,7 +693,20 @@ fn authenticate_place(
         work(meter, node_path(scope.position), 1)?;
         let family = &scope.families[index];
         let domain = resolve_domain(graph, scope.position, family, meter)?;
-        match scope_use(read.selectors, domain.binders, meter)? {
+        let application_at = match read.at {
+            ReadAt::Application(position) => node_path(position).key("body").key("arguments"),
+            ReadAt::Constraint(_) => node_path(scope.position),
+        };
+        let site = match read.at {
+            ReadAt::Application(_) => application_at.site(),
+            ReadAt::Constraint(at) => stage_storage::Site::new(
+                super::super::PackageReadStage::Graph,
+                scope.position,
+                "guard_scope_read",
+                Trail::Base(at),
+            ),
+        };
+        match scope_use(read.selectors, domain.binders, site, meter)? {
             ScopeUse::Absent => {}
             ScopeUse::WrongPosition => {
                 for (at, selector) in read.selectors.iter().enumerate() {
@@ -1330,19 +1346,30 @@ mod tests {
     #[test]
     fn nested_scope_joins_only_its_fresh_selector_and_keeps_outer_reads() {
         let mut meter = WorkMeter::new(u64::MAX);
+        let at = Path::root();
         let binders = [selector("i"), selector("j")];
         assert_eq!(
-            scope_use(&[selector("i")], &binders, &mut meter).expect("outer-only read"),
+            scope_use(&[selector("i")], &binders, at.site(), &mut meter).expect("outer-only read"),
             ScopeUse::Absent
         );
         assert_eq!(
-            scope_use(&[selector("i"), selector("j")], &binders, &mut meter)
-                .expect("nested selected read"),
+            scope_use(
+                &[selector("i"), selector("j")],
+                &binders,
+                at.site(),
+                &mut meter
+            )
+            .expect("nested selected read"),
             ScopeUse::Selected
         );
         assert_eq!(
-            scope_use(&[selector("j"), selector("i")], &binders, &mut meter)
-                .expect("misplaced selector"),
+            scope_use(
+                &[selector("j"), selector("i")],
+                &binders,
+                at.site(),
+                &mut meter
+            )
+            .expect("misplaced selector"),
             ScopeUse::WrongPosition
         );
     }
