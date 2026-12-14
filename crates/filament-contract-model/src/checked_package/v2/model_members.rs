@@ -2640,6 +2640,7 @@ impl DomainModel {
         let mut seen: Vec<&str> = Vec::new();
         let mut layers = Vec::new();
         let mut clock_reference = false;
+        let mut clock_map = false;
         while let SelectedTypeRef::Declared(name) = current {
             runtime_work(&mut budget, 1)?;
             let Some(definition) = self.collection_types.get(name) else {
@@ -2671,7 +2672,10 @@ impl DomainModel {
                 SelectedTypeDefinition::Reference(target) => {
                     current = target;
                 }
-                SelectedTypeDefinition::Map(_) => return Ok(None),
+                SelectedTypeDefinition::Map(map) => {
+                    clock_map = true;
+                    current = &map.values;
+                }
             }
         }
         let leaf = if clock_reference {
@@ -2683,6 +2687,12 @@ impl DomainModel {
         let Some(mut element) = leaf else {
             return Ok(None);
         };
+        if clock_map {
+            // A clock-only map has no data node. Keep the resolved clock
+            // marker without introducing a map value type; maps with a data
+            // leaf retain their existing unresolved value-type outcome.
+            return Ok(matches!(element, MemberType::Clock).then_some(element));
+        }
         for layer in layers.into_iter().rev() {
             element = match layer {
                 SelectedValueLayer::Option => {

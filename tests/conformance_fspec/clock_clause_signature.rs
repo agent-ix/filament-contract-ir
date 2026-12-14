@@ -213,6 +213,20 @@ fn clock_clause_signatures_omit_optional_and_clock_only_collection_places() {
             json!({"lower":0,"upper":3,"ordered":ordered,"unique":unique});
         admits(&wire, &collection);
     }
+    for type_ref in ["ix://acme/orders/ClockRow", "ix://acme/orders/ClockMap"] {
+        let mut collection = document.clone();
+        operation(&mut collection)["params"][0]["typeRef"] = json!(type_ref);
+        admits(&wire, &collection);
+    }
+    let (no_data_binder, mut data_map) = positive(false);
+    operation(&mut data_map)["params"][0]["typeRef"] = json!("ix://acme/orders/ClockMap");
+    data_map["types"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|ty| ty["identity"] == "ix://acme/orders/ClockMap")
+        .unwrap()["values"] = json!("ix://filament/native/Integer");
+    refuse_signature(&no_data_binder, &data_map);
 }
 
 #[trace("FR-040-AC-40", "FSpec-FR-341-AC-28")]
