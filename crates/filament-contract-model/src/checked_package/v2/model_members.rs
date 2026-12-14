@@ -2630,6 +2630,7 @@ impl DomainModel {
         self.element_type_runtime_inner(type_ref, Some(budget))
     }
 
+    #[implements("FR-040-AC-40", "FSpec-FR-341-AC-28")]
     fn element_type_runtime_inner(
         &self,
         type_ref: &SelectedTypeRef,
