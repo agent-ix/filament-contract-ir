@@ -95,6 +95,7 @@ fn review_body_and_domain_type_precedence() {
     for subject in [
         "duplicate-before-unrelated-operation",
         "unrelated-operation-alone",
+        "typed-place-operand",
         "typed-outer-selector",
     ] {
         check_review_case(subject);

@@ -369,7 +369,6 @@ fn operation_parameter(
 }
 
 struct Domain<'a> {
-    position: usize,
     steps: &'a [CheckedTerm],
     selectors: Vec<(usize, &'a CheckedTerm)>,
     arguments: &'a [CheckedTerm],
@@ -462,7 +461,6 @@ fn resolve_domain<'a>(
     };
     let binders = bound(family.body, 1).map(typed_members).unwrap_or_default();
     Ok(Domain {
-        position: index,
         steps,
         selectors,
         arguments,
@@ -957,16 +955,26 @@ pub(super) fn validate(
     }
     let (visits, scopes) = collect(body, position, meter)?;
     for family in &scopes {
+        scoped_work(meter, position, &family.path, 1)?;
+        if let Some(&application) = bound(family.body, 0)
+            .and_then(typed_target)
+            .and_then(|id| graph.index.get(id))
+        {
+            if graph.kinds[application] == CheckedNodeKind::Expression(ExpressionForm::PresenceRead)
+                && matches!(graph.terms[application].as_ref(), Some(CheckedTerm::Application { operation, .. }) if operation.identity() == Some("filament.op.option.slots"))
+            {
+                super::super::operations::validate_scoped_slot_arguments(
+                    graph.nodes,
+                    graph.kinds,
+                    graph.terms,
+                    graph.index,
+                    owners,
+                    application,
+                    meter,
+                )?;
+            }
+        }
         let domain = resolve_domain(graph, position, family, meter)?;
-        super::super::operations::validate_scoped_slot_arguments(
-            graph.nodes,
-            graph.kinds,
-            graph.terms,
-            graph.index,
-            owners,
-            domain.position,
-            meter,
-        )?;
         let count = domain.selectors.len();
         let at = path(
             meter,
