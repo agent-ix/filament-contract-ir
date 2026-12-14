@@ -220,7 +220,12 @@ impl<'d> TermNode<'d> {
                     "result_type",
                     "arguments",
                 ]) || self.exact_members(&[
-                    "term", "operator", "operation", "result_type", "arguments", "temporal_profile",
+                    "term",
+                    "operator",
+                    "operation",
+                    "result_type",
+                    "arguments",
+                    "temporal_profile",
                 ]) =>
             {
                 Some(TermView::Application {

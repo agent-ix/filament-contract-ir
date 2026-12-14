@@ -456,10 +456,14 @@ fn control_profile(
     meter: &mut WorkMeter,
 ) -> Result<Option<TemporalProfile>, ValidationFailure> {
     let node = super::stage_storage::Path::root()
-        .key("semantic_graph").key("nodes").index(position);
+        .key("semantic_graph")
+        .key("nodes")
+        .index(position);
     let at = node.key("body").key("temporal_profile");
     let named = match term {
-        Some(super::CheckedTerm::Application { temporal_profile, .. }) => temporal_profile.as_ref(),
+        Some(super::CheckedTerm::Application {
+            temporal_profile, ..
+        }) => temporal_profile.as_ref(),
         _ => None,
     };
     let mut selected = false;
@@ -471,7 +475,10 @@ fn control_profile(
         }
         selected = true;
         if let Some(named) = named {
-            let work = named.authority.len().saturating_add(named.identity.len())
+            let work = named
+                .authority
+                .len()
+                .saturating_add(named.identity.len())
                 .saturating_add(selection.definition.authority.len())
                 .saturating_add(selection.definition.identity.len());
             let site = super::natural::site(meter, at);
@@ -483,19 +490,28 @@ fn control_profile(
     }
     if !selected {
         return Err(super::stage_storage::refuse(
-            meter, &super::natural::site(meter, node),
+            meter,
+            &super::natural::site(meter, node),
             super::stage_storage::Refusal::new(CheckedPackageRefusalCode::MissingDeclaration, node)
-                .because(CheckedPackageRefusalCause::MissingSelection).at_node(declaration),
+                .because(CheckedPackageRefusalCause::MissingSelection)
+                .at_node(declaration),
         ));
     }
     let (Some(named), 1) = (named, matches) else {
-        return Err(binding_refusal(meter, at, declaration, CheckedPackageRefusalCause::OperationLawUnselected));
+        return Err(binding_refusal(
+            meter,
+            at,
+            declaration,
+            CheckedPackageRefusalCause::OperationLawUnselected,
+        ));
     };
     let Some(profile) = TemporalProfile::from_wire(&named.identity) else {
         return Err(super::stage_storage::refuse(
-            meter, &super::natural::site(meter, at),
+            meter,
+            &super::natural::site(meter, at),
             super::stage_storage::Refusal::new(CheckedPackageRefusalCode::UnknownProfile, at)
-                .because(CheckedPackageRefusalCause::UnsupportedSelection).at_node(declaration),
+                .because(CheckedPackageRefusalCause::UnsupportedSelection)
+                .at_node(declaration),
         ));
     };
     Ok(clock_configured(profile))
@@ -905,11 +921,23 @@ pub(super) fn validate<B>(
     }
     let mut missing = None;
     for (position, node) in nodes.iter().enumerate() {
-        binding_work(meter, super::stage_storage::Path::root().key("semantic_graph").key("nodes").index(position))?;
+        binding_work(
+            meter,
+            super::stage_storage::Path::root()
+                .key("semantic_graph")
+                .key("nodes")
+                .index(position),
+        )?;
         if kinds[position] == CheckedNodeKind::Protocol(ProtocolForm::Compensation)
             || is_await_node(position, kinds, terms)
         {
-            control_profiles[position] = control_profile(position, terms[position].as_ref(), lock, &node.node_id, meter)?;
+            control_profiles[position] = control_profile(
+                position,
+                terms[position].as_ref(),
+                lock,
+                &node.node_id,
+                meter,
+            )?;
         }
         let role = if is_wrapper(position) {
             continue;
@@ -1013,7 +1041,11 @@ pub(super) fn validate<B>(
         let position = hyper.and_then(|hyper| hyper.wrapper).unwrap_or(position);
         if kinds[position] == CheckedNodeKind::Protocol(ProtocolForm::Compensation) {
             if control_profiles[position].is_none() {
-                return Err(invalid(meter, at().key("clock").key("kind"), &row.declaration));
+                return Err(invalid(
+                    meter,
+                    at().key("clock").key("kind"),
+                    &row.declaration,
+                ));
             }
             if clock_name(meter, position, 4) != Some(row.clock_name.as_ref()) {
                 return Err(invalid(meter, at().key("clock_name"), &row.declaration));
@@ -1029,7 +1061,11 @@ pub(super) fn validate<B>(
         }
         if is_await_node(position, kinds, terms) {
             if control_profiles[position].is_none() {
-                return Err(invalid(meter, at().key("clock").key("kind"), &row.declaration));
+                return Err(invalid(
+                    meter,
+                    at().key("clock").key("kind"),
+                    &row.declaration,
+                ));
             }
             if clock_name(meter, position, 1) != Some(row.clock_name.as_ref()) {
                 return Err(invalid(meter, at().key("clock_name"), &row.declaration));
@@ -1232,6 +1268,17 @@ mod tests {
             "profile_selections":[{"role":"temporal_profile","definition":{"authority":"filament","identity":"filament.temporal.event-position.false-extension/v1"}}],
             "definition_selections":[],"required_features":[],"dependency_selections":[]
         })).expect("fixture lock");
+        let terms = [Some(super::super::CheckedTerm::Application {
+            operator: super::super::ApplicationOperator::ProtocolControl,
+            operation: serde_json::from_value(json!({
+                "identity":"filament.op.protocol.control", "laws":[], "mode":null,
+                "member":{"kind":"profile_operator", "operator":"compensate"}, "leaves":[]
+            }))
+            .unwrap(),
+            result_type: id.clone(),
+            arguments: Vec::new(),
+            temporal_profile: Some(lock.profile_selections[0].definition.clone()),
+        })];
         let bodies = OwnedBodies::of_values(
             &[json!({"arguments":[null,null,null,null,
             {"term":"literal","value_kind":"text","value":"events"}]})],
@@ -1252,7 +1299,7 @@ mod tests {
                     Some(&rows),
                     &nodes,
                     &kinds,
-                    &[None],
+                    &terms,
                     &index,
                     &keys,
                     &lock,
@@ -1331,7 +1378,7 @@ mod tests {
                         Some(&refused_rows),
                         &nodes,
                         &kinds,
-                        &[None],
+                        &terms,
                         &index,
                         &keys,
                         &lock,

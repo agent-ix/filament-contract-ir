@@ -669,7 +669,8 @@ fn canonical_term_bytes(
     let site = super::natural::site(meter, Path::root());
     let mut count = Count(0);
     let mut charges = super::stage_storage::WriterCharges::new(meter, site);
-    let counted = filament_canonical::encode_with_reservation(&mut count, term, limits, &mut charges);
+    let counted =
+        filament_canonical::encode_with_reservation(&mut count, term, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
         return Err(failure);
     }
@@ -1072,20 +1073,36 @@ fn selected_protocol_profile<'a>(
     position: usize,
     meter: &mut WorkMeter,
 ) -> Result<Option<&'a CheckedArtifactRef>, ValidationFailure> {
-    let CheckedTerm::Application { operation, .. } = body else { return Ok(None) };
-    let [law] = operation.record().laws.as_slice() else { return Ok(None) };
-    if law.role.as_ref() != "protocol_profile" { return Ok(None) }
-    let at = node_path(position).key("body").key("operation").key("laws").index(0).key("definition");
+    let CheckedTerm::Application { operation, .. } = body else {
+        return Ok(None);
+    };
+    let [law] = operation.record().laws.as_slice() else {
+        return Ok(None);
+    };
+    if law.role.as_ref() != "protocol_profile" {
+        return Ok(None);
+    }
+    let at = node_path(position)
+        .key("body")
+        .key("operation")
+        .key("laws")
+        .index(0)
+        .key("definition");
     for selection in &lock.profile_selections {
         let work = if selection.role == CheckedSelectionRole::ProtocolProfile {
-            1_usize.saturating_add(law.definition.authority.len())
+            1_usize
+                .saturating_add(law.definition.authority.len())
                 .saturating_add(law.definition.identity.len())
                 .saturating_add(selection.definition.authority.len())
                 .saturating_add(selection.definition.identity.len())
-        } else { 1 };
+        } else {
+            1
+        };
         let site = super::natural::site(meter, at);
         super::natural::work_at(meter, site, work as u64)?;
-        if selection.role == CheckedSelectionRole::ProtocolProfile && selection.definition == law.definition {
+        if selection.role == CheckedSelectionRole::ProtocolProfile
+            && selection.definition == law.definition
+        {
             return Ok(Some(&law.definition));
         }
     }
@@ -7069,9 +7086,13 @@ pub(super) fn validate_protocol_nodes(
                 &node.node_id,
             ));
         }
-        let (operator, arguments) =
-            validate_envelope(form, body, &node.semantic_type, selected_protocol_profile(body, lock, position, meter)?)
-                .map_err(|defect| body_defect(meter, position, node, defect))?;
+        let (operator, arguments) = validate_envelope(
+            form,
+            body,
+            &node.semantic_type,
+            selected_protocol_profile(body, lock, position, meter)?,
+        )
+        .map_err(|defect| body_defect(meter, position, node, defect))?;
         if index
             .get(&node.semantic_type)
             .and_then(|&type_position| kinds.get(type_position))
@@ -7169,7 +7190,13 @@ pub(super) fn validate_protocol_nodes(
                 kinds,
                 terms,
                 index,
-                profile: selected_protocol_profile(terms[position].as_ref().expect("validated body"), lock, position, meter)?.expect("validated protocol profile law"),
+                profile: selected_protocol_profile(
+                    terms[position].as_ref().expect("validated body"),
+                    lock,
+                    position,
+                    meter,
+                )?
+                .expect("validated protocol profile law"),
             };
             check_member(&check, form, operator, arguments, &validated, owners, meter)?;
             check_observe_only(
@@ -7277,7 +7304,13 @@ pub(super) fn validate_protocol_nodes(
             kinds,
             terms,
             index,
-            profile: selected_protocol_profile(terms[position].as_ref().expect("validated body"), lock, position, meter)?.expect("validated protocol profile law"),
+            profile: selected_protocol_profile(
+                terms[position].as_ref().expect("validated body"),
+                lock,
+                position,
+                meter,
+            )?
+            .expect("validated protocol profile law"),
         };
         check_clause(&check, arguments, &validated, meter)?;
         check_clause_causality(&check, arguments, &validated, meter)?;
@@ -7792,7 +7825,7 @@ mod tests {
                 json!({"term": "binding", "name": binding.name, "value": value})
             })
             .collect();
-        json!({
+        let mut body = json!({
             "term": "application",
             "operator": "protocol_control",
             "operation": {
@@ -7804,7 +7837,13 @@ mod tests {
             },
             "result_type": id('b'),
             "arguments": arguments
-        })
+        });
+        if matches!(operator, "compensate" | "await") {
+            body["temporal_profile"] = json!({
+                "authority": "filament", "identity": "filament.temporal.event-position.false-extension/v1"
+            });
+        }
+        body
     }
 
     fn selected() -> Value {
