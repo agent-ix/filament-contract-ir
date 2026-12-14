@@ -1889,6 +1889,49 @@ mod governing_control_tests {
         );
         assert!(short.first_unpaid_locus().is_some());
     }
+
+    #[test]
+    #[trace("FSpec-FR-322-AC-669", "FSpec-FR-322-AC-675", "FR-038-AC-511")]
+    fn governing_control_refusals_pay_exact_and_one_short_actual_storage() {
+        let id = super::super::test_support::node_id('1');
+        let named = reference(
+            "unselected-authority",
+            "filament.temporal.timestamped-event.finite-window/v1",
+        );
+        let term = body(named.clone());
+        let unknown = reference("authority", "filament.temporal.unknown/v1");
+        for (term, lock) in [
+            (term.clone(), lock(&[])),
+            (
+                term,
+                lock(&[reference("selected-authority", &named.identity)]),
+            ),
+            (body(unknown.clone()), lock(&[unknown])),
+        ] {
+            let run = |budget: &mut NativeJoinBudget| {
+                let mut result = None;
+                let allocated = allocation_counter::measure(|| {
+                    let mut meter = WorkMeter::over(budget);
+                    meter.at_node(7, "compensation");
+                    result = Some(control_profile(7, Some(&term), &lock, &id, &mut meter));
+                })
+                .bytes_total;
+                (result.unwrap(), allocated)
+            };
+            let mut ample = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            let (expected, allocated) = run(&mut ample);
+            assert!(matches!(expected, Err(ValidationFailure::Refused(_))));
+            let paid = ample.read_storage_consumed();
+            assert_eq!(allocated, paid);
+            let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(paid);
+            assert_eq!(run(&mut exact), (expected, paid));
+            let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(paid - 1);
+            let (result, allocated) = run(&mut short);
+            assert!(matches!(result, Err(ValidationFailure::Budget(_))));
+            assert_eq!(allocated, short.read_storage_consumed());
+            assert!(short.first_unpaid_locus().is_some());
+        }
+    }
 }
 
 #[cfg(test)]

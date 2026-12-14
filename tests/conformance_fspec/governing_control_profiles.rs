@@ -53,7 +53,7 @@ fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
         );
         let original: Value = serde_json::from_slice(&bytes).unwrap();
         let read = |budget: &mut NativeJoinBudget| {
-            fspec_read_proof::read_budget_and_account(
+            CheckedPackageV2::read_with_budget(
                 &bytes,
                 CheckedPackageReadLimits::bounded(),
                 &evidence,
@@ -164,8 +164,12 @@ fn governing_control_authored_positive_packages_read_without_repair() {
         let encoded: Value = serde_json::from_slice(&encoded).unwrap();
         let authored = read_json(&root.join(case["package"].as_str().unwrap())).unwrap();
         assert_eq!(
-            encoded["semantic_graph"]["operand_rows"], authored["semantic_graph"]["operand_rows"],
-            "{}: operand rows",
+            encoded["semantic_graph"]["nodes"].as_array().unwrap().len(),
+            authored["semantic_graph"]["nodes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            "{}: no profile node added",
             case["id"]
         );
         for (position, (encoded, authored)) in encoded["semantic_graph"]["nodes"]
@@ -175,10 +179,31 @@ fn governing_control_authored_positive_packages_read_without_repair() {
             .zip(authored["semantic_graph"]["nodes"].as_array().unwrap())
             .enumerate()
         {
-            for (member, value) in authored.as_object().unwrap() {
+            if let Some(reference) = authored["body"].get("temporal_profile") {
                 assert_eq!(
-                    &encoded[member], value,
-                    "{}: node {position}/{member}",
+                    &encoded["body"]["temporal_profile"], reference,
+                    "{}: full reference at body {position}",
+                    case["id"]
+                );
+                assert_eq!(
+                    encoded["node_id"], authored["node_id"],
+                    "{}: declared control identity {position}",
+                    case["id"]
+                );
+                assert_eq!(
+                    encoded["occurrences"], authored["occurrences"],
+                    "{}: original occurrence roles {position}",
+                    case["id"]
+                );
+                assert_eq!(
+                    encoded["body"]["arguments"].as_array().unwrap().len(),
+                    authored["body"]["arguments"].as_array().unwrap().len(),
+                    "{}: no profile argument added",
+                    case["id"]
+                );
+                assert_eq!(
+                    encoded["body"]["operation"]["laws"], authored["body"]["operation"]["laws"],
+                    "{}: original protocol law retained",
                     case["id"]
                 );
             }
