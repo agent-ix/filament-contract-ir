@@ -340,6 +340,39 @@ struct Domain<'a> {
     final_slot: usize,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ScopeUse {
+    Absent,
+    Selected,
+    WrongPosition,
+}
+
+#[implements("FSpec-FR-322-AC-568", "FSpec-FR-322-AC-569")]
+fn scope_use(
+    slots: &[CheckedTerm],
+    binders: &[CheckedTerm],
+    meter: &mut WorkMeter,
+) -> Result<ScopeUse, ValidationFailure> {
+    let Some(selected) = binders.last() else {
+        return Ok(ScopeUse::Absent);
+    };
+    let expected = binders.len() - 1;
+    let mut found = false;
+    for (index, slot) in slots.iter().enumerate() {
+        if same_target(slot, selected, meter)? {
+            if index != expected {
+                return Ok(ScopeUse::WrongPosition);
+            }
+            found = true;
+        }
+    }
+    Ok(if found {
+        ScopeUse::Selected
+    } else {
+        ScopeUse::Absent
+    })
+}
+
 #[implements("FSpec-FR-322-AC-569", "FSpec-FR-772-AC-3")]
 fn resolve_domain<'a>(
     graph: &'a Graph<'_>,
@@ -790,8 +823,10 @@ pub(super) fn validate(
                 let slots = bound(constraint_body, 3)
                     .map(typed_members)
                     .unwrap_or_default();
-                for (slot, binder) in slots.iter().zip(domain.binders) {
-                    if same_target(slot, binder, meter)? {
+                match scope_use(slots, domain.binders, meter)? {
+                    ScopeUse::Absent => {}
+                    ScopeUse::WrongPosition => return Err(issue(graph, position, &at, meter)),
+                    ScopeUse::Selected => {
                         let place = target(graph, position, bound(constraint_body, 1), &at, meter)?;
                         let constraint_place = graph.body(meter, place)?;
                         let steps = bound(constraint_place, 1)
@@ -815,6 +850,11 @@ pub(super) fn validate(
                                 return Err(issue(graph, position, &at, meter));
                             }
                         }
+                        for (slot, outer) in slots.iter().zip(domain.arguments.iter().skip(2)) {
+                            if !same_place_path(slot, outer, meter, &node_path(position))? {
+                                return Err(issue(graph, position, &at, meter));
+                            }
+                        }
                     }
                 }
                 scope = family.parent;
@@ -822,6 +862,43 @@ pub(super) fn validate(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    use serde_json::json;
+
+    fn selector(name: &str) -> CheckedTerm {
+        CheckedTerm::Reference {
+            target: serde_json::from_value(
+                json!({"package":"scope","path":["value","parameter",name],"ordinal":0}),
+            )
+            .expect("selector id"),
+        }
+    }
+
+    #[trace("FSpec-FR-322-AC-568", "FSpec-FR-322-AC-569")]
+    #[test]
+    fn nested_scope_joins_only_its_fresh_selector_and_keeps_outer_reads() {
+        let mut meter = WorkMeter::new(u64::MAX);
+        let binders = [selector("i"), selector("j")];
+        assert_eq!(
+            scope_use(&[selector("i")], &binders, &mut meter).expect("outer-only read"),
+            ScopeUse::Absent
+        );
+        assert_eq!(
+            scope_use(&[selector("i"), selector("j")], &binders, &mut meter)
+                .expect("nested selected read"),
+            ScopeUse::Selected
+        );
+        assert_eq!(
+            scope_use(&[selector("j"), selector("i")], &binders, &mut meter)
+                .expect("misplaced selector"),
+            ScopeUse::WrongPosition
+        );
+    }
 }
 
 #[implements("FSpec-FR-322-AC-569")]
