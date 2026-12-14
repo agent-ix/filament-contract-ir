@@ -5973,27 +5973,35 @@ pub(super) fn read_semantic_ir(
     let mut records: Vec<(&str, FieldBearingTypeDecl)> = budget.vec(counts.records, F)?;
     let mut relationships: SortedMap<Box<str>, RelationshipDecl> =
         SortedMap::with_capacity(budget, counts.relationships, F)?;
-    let mut value_declarations = SortedMap::new();
-    if !scope.events.as_slice().is_empty() {
-        value_declarations = SortedMap::with_capacity(
-            budget,
-            counts.records + counts.tuple_types + counts.variant_types + counts.collection_types,
-            F,
-        )?;
-        for (node, classified) in &classified {
-            budget.charge(1)?;
-            if let Ok((declaration, kind)) = classified {
-                if matches!(
+    // Clock shape and event checks follow authored edges before any member
+    // bodies are read, including collections that sort after their owner.
+    let events = !scope.events.as_slice().is_empty();
+    let value_capacity = counts.collection_types
+        + if events {
+            counts.records + counts.tuple_types + counts.variant_types
+        } else {
+            0
+        };
+    let mut value_declarations = SortedMap::with_capacity(budget, value_capacity, F)?;
+    for (node, classified) in &classified {
+        budget.charge(1)?;
+        if let Ok((declaration, kind)) = classified {
+            let collection = matches!(
+                kind,
+                meaning::Kind::SequenceType
+                    | meaning::Kind::MapType
+                    | meaning::Kind::OptionType
+                    | meaning::Kind::ReferenceType
+            );
+            let event_value = events
+                && matches!(
                     kind,
                     meaning::Kind::RecordValueType
                         | meaning::Kind::TupleValueType
                         | meaning::Kind::VariantType
-                        | meaning::Kind::SequenceType
-                        | meaning::Kind::MapType
-                        | meaning::Kind::OptionType
-                ) {
-                    value_declarations.insert(budget, *node, (*declaration, *kind), F)?;
-                }
+                );
+            if collection || event_value {
+                value_declarations.insert(budget, *node, (*declaration, *kind), F)?;
             }
         }
     }
@@ -6829,6 +6837,50 @@ impl References<'_> {
         optional
     }
 
+    /// Resolve clock-only collection edges from the complete authored index,
+    /// without validating a later declaration ahead of its own refusal turn.
+    fn clock_slot_type(
+        &self,
+        slot: &TypedSlot,
+        budget: &mut Budget<'_, '_>,
+    ) -> Result<bool, ValidationFailure> {
+        let mut name = match slot.type_ref.as_ref() {
+            Some(SelectedTypeRef::Native(NativeTypeRef::Clock)) => return Ok(true),
+            Some(SelectedTypeRef::Declared(name)) => name.as_ref(),
+            _ => return Ok(false),
+        };
+        // Every followed edge names an alias or collection; a longer path
+        // repeats a node. Each lookup is paid before it is inspected.
+        let limit = self.model.aliases.len() + self.value_declarations.len();
+        for _ in 0..=limit {
+            budget.charge_form(1, SET_FORM)?;
+            if let Some(target) = self.model.aliases.get(name) {
+                name = target;
+                continue;
+            }
+            match SelectedTypeRef::admit(name) {
+                Some(Admitted::Native) => return Ok(name == "ix://filament/native/Clock"),
+                Some(Admitted::Declared(_)) => {}
+                _ => return Ok(false),
+            }
+            let Some(&(declaration, kind)) = self.value_declarations.get(name) else {
+                return Ok(false);
+            };
+            let member = match kind {
+                meaning::Kind::SequenceType => "items",
+                meaning::Kind::MapType => "values",
+                meaning::Kind::OptionType => "inner",
+                // Reference<Clock> and every type with a data part remain data.
+                _ => return Ok(false),
+            };
+            let Some(target) = declaration.get(member).and_then(View::as_str) else {
+                return Ok(false);
+            };
+            name = target;
+        }
+        Ok(false)
+    }
+
     #[implements("FR-040-AC-40", "FSpec-FR-341-AC-28", "FSpec-FR-154-AC-23")]
     fn clock_slot_shape(
         &self,
@@ -6839,13 +6891,7 @@ impl References<'_> {
         defects: &mut Defects,
         budget: &mut Budget<'_, '_>,
     ) -> Result<(), ValidationFailure> {
-        let Some(type_ref) = &slot.type_ref else {
-            return Ok(());
-        };
-        let Some((leaf, _, _)) = self.model.bottom(type_ref, budget, "declarations")? else {
-            return Ok(());
-        };
-        if !matches!(leaf, SelectedTypeRef::Native(NativeTypeRef::Clock)) {
+        if !self.clock_slot_type(slot, budget)? {
             return Ok(());
         }
         if value.get("nullable").and_then(View::as_bool) != Some(false) {

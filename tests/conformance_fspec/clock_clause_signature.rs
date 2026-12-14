@@ -453,3 +453,66 @@ fn clock_clause_signatures_preserve_original_data_parameter_presence() {
         assert_eq!(refusal.cause, Some(Cause::MalformedDeclaration));
     }
 }
+
+#[trace("FR-040-AC-40", "FSpec-FR-341-AC-28", "FSpec-FR-154-AC-23")]
+#[test]
+fn clock_clause_signatures_validate_early_and_late_collection_shapes_equally() {
+    let (wire, document) = positive(false);
+    let row = document["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ty| ty["identity"] == "ix://acme/orders/ClockRow")
+        .unwrap()
+        .clone();
+    for (name, alias) in [
+        ("AClockRow", false),
+        ("ZClockRow", false),
+        ("AClockRow", true),
+        ("ZClockRow", true),
+    ] {
+        for result in [false, true] {
+            for nullable in [false, true] {
+                let mut original = document.clone();
+                let identity = format!("ix://acme/orders/{name}");
+                let mut copy = row.clone();
+                copy["identity"] = json!(identity);
+                original["types"].as_array_mut().unwrap().push(copy);
+                let type_ref = if alias {
+                    let name = format!("{identity}Alias");
+                    original["types"].as_array_mut().unwrap().push(json!({
+                        "identity": name, "kind": "alias", "target": identity
+                    }));
+                    name
+                } else {
+                    identity
+                };
+                let member = if result {
+                    operation(&mut original)["returns"] = slot(&type_ref);
+                    &mut operation(&mut original)["returns"]
+                } else {
+                    operation(&mut original)["params"][0]["typeRef"] = json!(type_ref);
+                    &mut operation(&mut original)["params"][0]
+                };
+                member["nullable"] = json!(nullable);
+                if nullable {
+                    let CheckedPackageV2ReadResult::Refused(refusal) = read(&wire, &original)
+                    else {
+                        panic!(
+                            "{name}, alias={alias}, result={result}: original shape must refuse unchanged [self]"
+                        )
+                    };
+                    assert_eq!(refusal.code, Code::InvalidModelBinding);
+                    assert_eq!(refusal.cause, Some(Cause::MalformedDeclaration));
+                    assert!(refusal
+                        .document_pointer
+                        .unwrap()
+                        .as_str()
+                        .ends_with("/nullable"));
+                } else {
+                    admits(&wire, &original);
+                }
+            }
+        }
+    }
+}
