@@ -13,6 +13,7 @@ use super::{
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedPackageRefusalCause, CheckedPackageRefusalCode};
 use filament_canonical::{Encode, Error, FixedShape, Sink, Writer};
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 /// An exact number in a fixed-sample clock configuration.
@@ -448,6 +449,7 @@ fn configured_profile(
         }))
 }
 
+#[implements("FSpec-FR-322-AC-669", "FSpec-FR-322-AC-675")]
 fn control_profile(
     position: usize,
     term: Option<&super::CheckedTerm>,
@@ -710,6 +712,12 @@ fn hyper_nodes<'t>(
 }
 
 /// Validate row coverage before per-node joins and compare names before kinds.
+#[implements(
+    "FSpec-FR-322-AC-305",
+    "FSpec-FR-322-AC-671",
+    "FSpec-FR-322-AC-672",
+    "FSpec-FR-322-AC-675"
+)]
 pub(super) fn validate<B>(
     rows: Option<&[TemporalBinding]>,
     nodes: &[CheckedSemanticNodeV2<B>],

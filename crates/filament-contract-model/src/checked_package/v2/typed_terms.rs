@@ -3625,6 +3625,7 @@ impl CheckedTerm {
 }
 
 impl Encode for CheckedTerm {
+    #[implements("FSpec-FR-322-AC-673")]
     #[implements("FR-051-AC-4")]
     #[implements("FR-038-AC-672")]
     #[implements("FSpec-FR-322-AC-553")]

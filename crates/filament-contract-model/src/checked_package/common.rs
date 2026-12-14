@@ -17,6 +17,7 @@ use super::v2::{
     ApplicationOperator, BodyTerm, LiteralKind, NodeIdRead, StepIdentityField, StepIdentityKind,
 };
 use filament_walk::{Children, Walk};
+use ix_trace_rs::implements;
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -954,6 +955,7 @@ impl<'a, V: TermSource<'a>> Walk for TermWalk<'a, '_, '_, '_, '_, '_, V> {
 /// term's members are read, and each reference it carries reported to `visit`.
 /// An `application` or `aggregate` whose `arguments` or `members` is no array is
 /// refused here, at that member, before any subterm is entered.
+#[implements("FSpec-FR-322-AC-668")]
 fn validate_one<'a, V: TermSource<'a>>(
     wire: V,
     grammar: TermGrammar,
@@ -1184,6 +1186,7 @@ fn term_refusal(
 /// A body aggregate's `temporal_profile` is exactly a definition reference:
 /// an object of two non-empty texts, `authority` and `identity`. A defect is
 /// `malformed_wire` at the member, or at the text that is empty or not text.
+#[implements("FSpec-FR-322-AC-668")]
 fn check_temporal_profile<'a, V: TermSource<'a>>(
     wire: V,
     at: &Trail<'_>,

@@ -1007,6 +1007,7 @@ fn argument_text(term: &CheckedTerm, position: usize) -> Option<&str> {
 }
 
 #[ix_trace_rs::string_edge]
+#[implements("FSpec-FR-322-AC-674")]
 fn validate_envelope<'a>(
     form: ProtocolForm,
     body: &'a CheckedTerm,
@@ -1067,6 +1068,7 @@ fn validate_envelope<'a>(
 
 /// Authenticate this application's one protocol law without assigning meaning
 /// to the order of independent profile selections.
+#[implements("FSpec-FR-322-AC-674", "FSpec-FR-322-AC-675")]
 fn selected_protocol_profile<'a>(
     body: &'a CheckedTerm,
     lock: &CheckedPackageLockV2,
@@ -3799,6 +3801,7 @@ fn collect_protocol_membership(
 
 /// Resolve a protocol fairness target at its temporal reader-order position.
 /// Full protocol admission still reports its own shape and membership defects.
+#[implements("FSpec-FR-322-AC-674")]
 pub(super) fn validate_temporal_fairness(
     requirement: usize,
     fair: usize,
@@ -6977,6 +6980,7 @@ pub(super) struct ProtocolPass<'a> {
 }
 
 #[implements("FR-038-AC-285", "FR-038-AC-511", "FR-358-AC-13")]
+#[implements("FSpec-FR-322-AC-674")]
 pub(super) fn validate_protocol_nodes(
     nodes: &[RawSemanticNodeV2],
     kinds: &[CheckedNodeKind],

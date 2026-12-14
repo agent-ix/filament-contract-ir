@@ -210,6 +210,7 @@ impl<'d> TermNode<'d> {
 
     /// The closed shape of an ordinary term (an application, aggregate,
     /// binding, reference or literal with exactly its members), or `None`.
+    #[implements("FSpec-FR-322-AC-668")]
     pub(in crate::checked_package) fn view(self) -> Option<TermView<'d>> {
         match self.tag() {
             TermTag::Known(BodyTerm::Application)
@@ -1515,6 +1516,7 @@ fn flat_shape(node: TermNode<'_>, kind: FlatShape) -> bool {
 #[ix_trace_rs::string_edge]
 #[implements("FR-038-AC-672")]
 #[implements("FSpec-FR-322-AC-660")]
+#[implements("FSpec-FR-322-AC-673")]
 fn decode_term<'d>(
     context: &DecodeContext<'d>,
     document: &'d Arc<Document>,

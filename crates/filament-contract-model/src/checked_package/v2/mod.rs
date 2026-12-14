@@ -3794,6 +3794,7 @@ fn source_nominal_body(kind: CheckedNodeKind, term: Option<&str>) -> bool {
 /// reference edges `validate_graph` resolves for every other body.
 /// `at` is the body's own position, `/semantic_graph/nodes/{n}/body`.
 #[implements("FR-377-AC-5")]
+#[implements("FSpec-FR-322-AC-668")]
 fn validate_body<'a, V: TermSource<'a>>(
     kind: CheckedNodeKind,
     body: V,
