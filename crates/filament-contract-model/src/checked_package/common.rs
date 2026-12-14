@@ -1022,7 +1022,22 @@ fn validate_one<'a, V: TermSource<'a>>(
             }
         }
         BodyTerm::Application => {
-            if !(wire.exact_members(&["term", "operator", "operation", "result_type", "arguments"])
+            let timed_control = is_body_root
+                && wire.operator() == Some(ApplicationOperator::ProtocolControl)
+                && wire.member("operation")
+                    .and_then(|operation| operation.member("member"))
+                    .and_then(|member| member.member("operator"))
+                    .and_then(TermSource::text)
+                    .is_some_and(|operator| matches!(operator, "compensate" | "await"));
+            if timed_control {
+                check_temporal_profile(wire, at, ids)?;
+            }
+            let shape = if timed_control {
+                wire.exact_members(&["term", "operator", "operation", "result_type", "arguments", "temporal_profile"])
+            } else {
+                wire.exact_members(&["term", "operator", "operation", "result_type", "arguments"])
+            };
+            if !(shape
                 && wire.operator().is_some())
             {
                 return Err(invalid(at));

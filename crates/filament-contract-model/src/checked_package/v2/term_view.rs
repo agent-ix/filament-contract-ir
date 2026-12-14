@@ -219,6 +219,8 @@ impl<'d> TermNode<'d> {
                     "operation",
                     "result_type",
                     "arguments",
+                ]) || self.exact_members(&[
+                    "term", "operator", "operation", "result_type", "arguments", "temporal_profile",
                 ]) =>
             {
                 Some(TermView::Application {
@@ -1555,6 +1557,10 @@ fn decode_term<'d>(
             operation: decode_field(context, term, TermField::Operation)?,
             result_type: decode_field(context, term, TermField::ResultType)?,
             arguments: decode_children(context, document, term, TermField::Arguments)?,
+            temporal_profile: match term.field(TermField::TemporalProfile) {
+                None => None,
+                Some(_) => Some(decode_field(context, term, TermField::TemporalProfile)?),
+            },
         }),
         TermTag::Known(BodyTerm::Aggregate) => Ok(CheckedTerm::Aggregate {
             members: decode_children(context, document, term, TermField::Members)?,

@@ -448,12 +448,57 @@ fn configured_profile(
         }))
 }
 
-fn selected_profile(lock: &CheckedPackageLockV2) -> Option<TemporalProfile> {
-    let selection = lock
-        .profile_selections
-        .iter()
-        .find(|selection| selection.role == CheckedSelectionRole::TemporalProfile)?;
-    clock_configured(TemporalProfile::from_wire(&selection.definition.identity)?)
+fn control_profile(
+    position: usize,
+    term: Option<&super::CheckedTerm>,
+    lock: &CheckedPackageLockV2,
+    declaration: &CheckedNodeId,
+    meter: &mut WorkMeter,
+) -> Result<Option<TemporalProfile>, ValidationFailure> {
+    let node = super::stage_storage::Path::root()
+        .key("semantic_graph").key("nodes").index(position);
+    let at = node.key("body").key("temporal_profile");
+    let named = match term {
+        Some(super::CheckedTerm::Application { temporal_profile, .. }) => temporal_profile.as_ref(),
+        _ => None,
+    };
+    let mut selected = false;
+    let mut matches = 0_usize;
+    for selection in &lock.profile_selections {
+        binding_work(meter, at)?;
+        if selection.role != CheckedSelectionRole::TemporalProfile {
+            continue;
+        }
+        selected = true;
+        if let Some(named) = named {
+            let work = named.authority.len().saturating_add(named.identity.len())
+                .saturating_add(selection.definition.authority.len())
+                .saturating_add(selection.definition.identity.len());
+            let site = super::natural::site(meter, at);
+            super::natural::work_at(meter, site, work as u64)?;
+            if selection.definition == *named {
+                matches += 1;
+            }
+        }
+    }
+    if !selected {
+        return Err(super::stage_storage::refuse(
+            meter, &super::natural::site(meter, node),
+            super::stage_storage::Refusal::new(CheckedPackageRefusalCode::MissingDeclaration, node)
+                .because(CheckedPackageRefusalCause::MissingSelection).at_node(declaration),
+        ));
+    }
+    let (Some(named), 1) = (named, matches) else {
+        return Err(binding_refusal(meter, at, declaration, CheckedPackageRefusalCause::OperationLawUnselected));
+    };
+    let Some(profile) = TemporalProfile::from_wire(&named.identity) else {
+        return Err(super::stage_storage::refuse(
+            meter, &super::natural::site(meter, at),
+            super::stage_storage::Refusal::new(CheckedPackageRefusalCode::UnknownProfile, at)
+                .because(CheckedPackageRefusalCause::UnsupportedSelection).at_node(declaration),
+        ));
+    };
+    Ok(clock_configured(profile))
 }
 
 /// The clock-configured profile a finite-domain hyperproperty names in its
@@ -661,7 +706,7 @@ pub(super) fn validate<B>(
 ) -> Result<(), ValidationFailure> {
     let rows = rows.unwrap_or_default();
     validate_shape(rows, meter)?;
-    let compensation_profile = selected_profile(lock);
+    let mut control_profiles = meter.filled(nodes.len(), None)?;
     let hypers = hyper_nodes(kinds, terms, index, meter)?;
     for hyper in hypers.iter().filter(|hyper| !hyper.finite) {
         // A behaviours-domain hyperproperty keeps its law on its wrapper.
@@ -860,6 +905,12 @@ pub(super) fn validate<B>(
     }
     let mut missing = None;
     for (position, node) in nodes.iter().enumerate() {
+        binding_work(meter, super::stage_storage::Path::root().key("semantic_graph").key("nodes").index(position))?;
+        if kinds[position] == CheckedNodeKind::Protocol(ProtocolForm::Compensation)
+            || is_await_node(position, kinds, terms)
+        {
+            control_profiles[position] = control_profile(position, terms[position].as_ref(), lock, &node.node_id, meter)?;
+        }
         let role = if is_wrapper(position) {
             continue;
         } else if let Some(hyper) = hyper_of(position) {
@@ -887,7 +938,7 @@ pub(super) fn validate<B>(
             CheckedOccurrenceRole::Claim
         } else if (kinds[position] == CheckedNodeKind::Protocol(ProtocolForm::Compensation)
             || is_await_node(position, kinds, terms))
-            && compensation_profile.is_some()
+            && control_profiles[position].is_some()
         {
             CheckedOccurrenceRole::Declaration
         } else {
@@ -961,10 +1012,13 @@ pub(super) fn validate<B>(
         // A behaviours node reads its profile and clock name from its wrapper.
         let position = hyper.and_then(|hyper| hyper.wrapper).unwrap_or(position);
         if kinds[position] == CheckedNodeKind::Protocol(ProtocolForm::Compensation) {
+            if control_profiles[position].is_none() {
+                return Err(invalid(meter, at().key("clock").key("kind"), &row.declaration));
+            }
             if clock_name(meter, position, 4) != Some(row.clock_name.as_ref()) {
                 return Err(invalid(meter, at().key("clock_name"), &row.declaration));
             }
-            if !clock_matches(compensation_profile, &row.clock) {
+            if !clock_matches(control_profiles[position], &row.clock) {
                 return Err(invalid(
                     meter,
                     at().key("clock").key("kind"),
@@ -974,10 +1028,13 @@ pub(super) fn validate<B>(
             continue;
         }
         if is_await_node(position, kinds, terms) {
+            if control_profiles[position].is_none() {
+                return Err(invalid(meter, at().key("clock").key("kind"), &row.declaration));
+            }
             if clock_name(meter, position, 1) != Some(row.clock_name.as_ref()) {
                 return Err(invalid(meter, at().key("clock_name"), &row.declaration));
             }
-            if !clock_matches(compensation_profile, &row.clock) {
+            if !clock_matches(control_profiles[position], &row.clock) {
                 return Err(invalid(
                     meter,
                     at().key("clock").key("kind"),

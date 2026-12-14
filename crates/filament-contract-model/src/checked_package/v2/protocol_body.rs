@@ -1018,6 +1018,7 @@ fn validate_envelope<'a>(
         operation,
         result_type,
         arguments,
+        ..
     } = body
     else {
         return Err(D::OperatorIneligible);
@@ -1061,6 +1062,34 @@ fn validate_envelope<'a>(
         }
     })?;
     Ok((operator, arguments))
+}
+
+/// Authenticate this application's one protocol law without assigning meaning
+/// to the order of independent profile selections.
+fn selected_protocol_profile<'a>(
+    body: &'a CheckedTerm,
+    lock: &CheckedPackageLockV2,
+    position: usize,
+    meter: &mut WorkMeter,
+) -> Result<Option<&'a CheckedArtifactRef>, ValidationFailure> {
+    let CheckedTerm::Application { operation, .. } = body else { return Ok(None) };
+    let [law] = operation.record().laws.as_slice() else { return Ok(None) };
+    if law.role.as_ref() != "protocol_profile" { return Ok(None) }
+    let at = node_path(position).key("body").key("operation").key("laws").index(0).key("definition");
+    for selection in &lock.profile_selections {
+        let work = if selection.role == CheckedSelectionRole::ProtocolProfile {
+            1_usize.saturating_add(law.definition.authority.len())
+                .saturating_add(law.definition.identity.len())
+                .saturating_add(selection.definition.authority.len())
+                .saturating_add(selection.definition.identity.len())
+        } else { 1 };
+        let site = super::natural::site(meter, at);
+        super::natural::work_at(meter, site, work as u64)?;
+        if selection.role == CheckedSelectionRole::ProtocolProfile && selection.definition == law.definition {
+            return Ok(Some(&law.definition));
+        }
+    }
+    Ok(None)
 }
 
 /// The optional tail of a role beyond its two fixed arguments: `model_member`.
@@ -3762,11 +3791,6 @@ pub(super) fn validate_temporal_fairness(
     lock: &CheckedPackageLockV2,
     meter: &mut WorkMeter,
 ) -> Result<(), ValidationFailure> {
-    let selected_profile = lock
-        .profile_selections
-        .iter()
-        .find(|selection| selection.role == CheckedSelectionRole::ProtocolProfile)
-        .map(|selection| &selection.definition);
     meter.at_node(0, "protocol");
     let mut validated = meter.filled(graph.nodes.len(), None)?;
     for &position in graph.index.values() {
@@ -3781,7 +3805,7 @@ pub(super) fn validate_temporal_fairness(
             form,
             term,
             &graph.nodes[position].semantic_type,
-            selected_profile,
+            selected_protocol_profile(term, lock, position, meter)?,
         ) {
             if validate_layout(form, operator, arguments).is_ok() {
                 validated[position] = Some((operator, arguments));
@@ -6955,11 +6979,6 @@ pub(super) fn validate_protocol_nodes(
         index,
         structural_keys,
     };
-    let selected_profile = lock
-        .profile_selections
-        .iter()
-        .find(|selection| selection.role == CheckedSelectionRole::ProtocolProfile)
-        .map(|selection| &selection.definition);
     let has_temporal_profile = lock
         .profile_selections
         .iter()
@@ -7051,7 +7070,7 @@ pub(super) fn validate_protocol_nodes(
             ));
         }
         let (operator, arguments) =
-            validate_envelope(form, body, &node.semantic_type, selected_profile)
+            validate_envelope(form, body, &node.semantic_type, selected_protocol_profile(body, lock, position, meter)?)
                 .map_err(|defect| body_defect(meter, position, node, defect))?;
         if index
             .get(&node.semantic_type)
@@ -7150,7 +7169,7 @@ pub(super) fn validate_protocol_nodes(
                 kinds,
                 terms,
                 index,
-                profile: selected_profile.expect("validated protocol profile law"),
+                profile: selected_protocol_profile(terms[position].as_ref().expect("validated body"), lock, position, meter)?.expect("validated protocol profile law"),
             };
             check_member(&check, form, operator, arguments, &validated, owners, meter)?;
             check_observe_only(
@@ -7258,7 +7277,7 @@ pub(super) fn validate_protocol_nodes(
             kinds,
             terms,
             index,
-            profile: selected_profile.expect("validated protocol profile law"),
+            profile: selected_protocol_profile(terms[position].as_ref().expect("validated body"), lock, position, meter)?.expect("validated protocol profile law"),
         };
         check_clause(&check, arguments, &validated, meter)?;
         check_clause_causality(&check, arguments, &validated, meter)?;

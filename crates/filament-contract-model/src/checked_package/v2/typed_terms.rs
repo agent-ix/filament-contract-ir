@@ -2337,6 +2337,9 @@ pub enum CheckedTerm {
         result_type: CheckedNodeId,
         /// Typed argument terms in source order.
         arguments: Vec<CheckedTerm>,
+        /// Exact governing temporal selection of a compensate or await body.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        temporal_profile: Option<CheckedArtifactRef>,
     },
     /// An ordered aggregate.
     Aggregate {
@@ -3545,6 +3548,10 @@ impl CheckedTerm {
                 operation: field(wire, TermField::Operation)?,
                 result_type: field(wire, TermField::ResultType)?,
                 arguments: children(wire, TermField::Arguments)?,
+                temporal_profile: match wire.field(TermField::TemporalProfile) {
+                    None => None,
+                    Some(_) => Some(field(wire, TermField::TemporalProfile)?),
+                },
             }),
             TermTag::Known(BodyTerm::Aggregate) => Ok(Self::Aggregate {
                 members: children(wire, TermField::Members)?,
@@ -3710,6 +3717,7 @@ impl Encode for CheckedTerm {
                             operation,
                             result_type,
                             arguments,
+                            temporal_profile,
                         } => {
                             writer.name("term")?;
                             writer.string("application")?;
@@ -3721,6 +3729,10 @@ impl Encode for CheckedTerm {
                             result_type.encode_into(writer)?;
                             writer.name("arguments")?;
                             writer.begin_array()?;
+                            if let Some(profile) = temporal_profile {
+                                writer.reserve_list(&mut actions, 1)?;
+                                actions.push(Action::TemporalProfile(profile));
+                            }
                             writer.reserve_list(&mut actions, 1)?;
                             actions.push(Action::EndArray);
                             for argument in arguments.iter().rev() {
