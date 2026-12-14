@@ -2966,7 +2966,13 @@ fn clock_map_type_walk_charges_every_named_layer_on_clock_and_data_exit() {
             );
             let mut runtime = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let result = model.element_type_runtime(&selected, &mut runtime).unwrap();
-            assert_eq!(runtime.consumed().work, depth + 1);
+            // The runtime path also pays one unit to classify the leaf.
+            assert_eq!(runtime.consumed().work, depth + 2);
+            let mut tight = NativeJoinBudget::new(2, u64::MAX);
+            assert_eq!(
+                model.element_type_runtime(&selected, &mut tight).is_ok(),
+                depth == 0
+            );
             assert_eq!(
                 result,
                 if leaf.ends_with("/Clock") {
