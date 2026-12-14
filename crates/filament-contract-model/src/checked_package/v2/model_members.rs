@@ -240,6 +240,8 @@ pub(super) struct TypedSlot {
     /// operation parameter's name, which FR-346 compares with a frame entry's
     /// `parameters`.
     pub(super) name: Option<Box<str>>,
+    /// Operation-parameter presence; fields carry presence on `FieldDecl`.
+    pub(super) optional: bool,
     pub(super) type_ref: Option<SelectedTypeRef>,
     /// The bounds of the decimal policy the slot itself carries on a
     /// `typeRef` of the native `Decimal` (FR-322-AC-478): the type of its
@@ -3162,21 +3164,27 @@ impl DomainModel {
             return Ok(None);
         };
         let multiplicity = slot.multiplicity;
-        if (multiplicity.lower, multiplicity.upper) == (1, Some(1)) {
-            return Ok(Some(element));
-        }
-        let kind = CollectionKind::of(multiplicity.ordered, multiplicity.unique);
-        let bounds = match (multiplicity.lower, multiplicity.upper) {
-            (0, None) => None,
-            (_, None) => return Ok(None),
-            (lower, Some(upper)) => Some((lower, upper)),
+        let mut member = if (multiplicity.lower, multiplicity.upper) == (1, Some(1)) {
+            element
+        } else {
+            let kind = CollectionKind::of(multiplicity.ordered, multiplicity.unique);
+            let bounds = match (multiplicity.lower, multiplicity.upper) {
+                (0, None) => None,
+                (_, None) => return Ok(None),
+                (lower, Some(upper)) => Some((lower, upper)),
+            };
+            runtime_storage(&mut budget, 2)?;
+            MemberType::Collection {
+                kind,
+                element: Box::new(element),
+                bounds,
+            }
         };
-        runtime_storage(&mut budget, 2)?;
-        Ok(Some(MemberType::Collection {
-            kind,
-            element: Box::new(element),
-            bounds,
-        }))
+        if slot.optional {
+            runtime_storage(&mut budget, 2)?;
+            member = MemberType::Option(Box::new(member));
+        }
+        Ok(Some(member))
     }
 
     /// A field's type. Timed clock collections retain optionality on each
@@ -6777,10 +6785,97 @@ impl References<'_> {
         let (type_ref, decimal) = self.model.slot_decimal(value, type_ref, selected);
         Ok(TypedSlot {
             name,
+            optional: false,
             type_ref,
             decimal,
             multiplicity,
         })
+    }
+
+    fn parameter_presence(
+        &self,
+        value: View<'_>,
+        slot: &TypedSlot,
+        base: &[Segment],
+        defects: &mut Defects,
+    ) -> bool {
+        let optional = match value.get("presence").and_then(View::as_str) {
+            Some("required") => false,
+            Some("optional") => true,
+            _ => {
+                defects.push(
+                    Row::Meaning,
+                    &joined(base, Segment::Name("presence")),
+                    ModelRefusal::malformed(),
+                );
+                false
+            }
+        };
+        if optional
+            && (slot.multiplicity.lower, slot.multiplicity.upper) == (1, Some(1))
+            && matches!(&slot.type_ref, Some(SelectedTypeRef::Declared(name)) if self.scope.option_types.contains(name.as_ref()))
+        {
+            defects.push(
+                Row::Meaning,
+                &joined(base, Segment::Name("presence")),
+                ModelRefusal::malformed(),
+            );
+        }
+        optional
+    }
+
+    fn clock_slot_shape(
+        &self,
+        value: View<'_>,
+        slot: &TypedSlot,
+        parameter: bool,
+        base: &[Segment],
+        defects: &mut Defects,
+        budget: &mut Budget<'_, '_>,
+    ) -> Result<(), ValidationFailure> {
+        let Some(type_ref) = &slot.type_ref else {
+            return Ok(());
+        };
+        let Some((leaf, _, _)) = self.model.bottom(type_ref, budget, "declarations")? else {
+            return Ok(());
+        };
+        if !matches!(leaf, SelectedTypeRef::Native(NativeTypeRef::Clock)) {
+            return Ok(());
+        }
+        if value.get("nullable").and_then(View::as_bool) != Some(false) {
+            defects.push(
+                Row::Meaning,
+                &joined(base, Segment::Name("nullable")),
+                ModelRefusal::malformed(),
+            );
+        }
+        let default = value.get("defaultKind").and_then(View::as_str);
+        if (parameter || value.get("defaultKind").is_some()) && default != Some("none") {
+            defects.push(
+                Row::Meaning,
+                &joined(base, Segment::Name("defaultKind")),
+                ModelRefusal::malformed(),
+            );
+        }
+        for member in ["defaultValue", "unit", "decimal", "textProfile"] {
+            if value.get(member).is_some() {
+                defects.push(
+                    Row::Meaning,
+                    &joined(base, Segment::Name(member)),
+                    ModelRefusal::malformed(),
+                );
+            }
+        }
+        if value.get("constraints").is_some_and(|constraints| {
+            !constraints.as_array().is_some_and(|items| items.is_empty())
+        }) {
+            defects.push(
+                Row::Meaning,
+                &joined(base, Segment::Name("constraints")),
+                ModelRefusal::malformed(),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -7461,17 +7556,20 @@ fn semantic_ir_object_type<'v>(
                     defects,
                 );
             }
-            parameters.push(references.slot(parameter, &at, defects, budget)?);
+            let mut slot = references.slot(parameter, &at, defects, budget)?;
+            slot.optional = references.parameter_presence(parameter, &slot, &at, defects);
+            references.clock_slot_shape(parameter, &slot, true, &at, defects, budget)?;
+            parameters.push(slot);
         }
         drop(colliding_params);
         defects.context(operation);
         let result = match operation.get("returns") {
-            Some(returns) => Some(references.slot(
-                returns,
-                &joined(&base, Segment::Name("returns")),
-                defects,
-                budget,
-            )?),
+            Some(returns) => {
+                let at = joined(&base, Segment::Name("returns"));
+                let slot = references.slot(returns, &at, defects, budget)?;
+                references.clock_slot_shape(returns, &slot, false, &at, defects, budget)?;
+                Some(slot)
+            }
             None => None,
         };
         let frame = match operation.get("frame") {

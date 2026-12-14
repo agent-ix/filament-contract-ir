@@ -2928,3 +2928,50 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
         None
     );
 }
+
+#[trace("FR-040-AC-40", "FSpec-FR-341-AC-28", "FR-038-AC-30")]
+#[test]
+fn clock_map_type_walk_charges_every_named_layer_on_clock_and_data_exit() {
+    for leaf in ["ix://filament/native/Clock", "ix://filament/native/Integer"] {
+        for depth in [0, 8] {
+            let mut types = vec![object_type(WIDGET, &[], vec![])];
+            let mut value = leaf.to_owned();
+            for index in 0..depth {
+                let identity = format!("ix://acme/orders/Layer{index}");
+                types.push(json!({"identity":identity,"kind":"sequence","items":value}));
+                value = identity;
+            }
+            let map = "ix://acme/orders/ClockMap";
+            types.push(json!({"identity":map,"kind":"map","keys":"ix://filament/native/Integer","values":value,"bound":{"lower":0,"upper":3}}));
+            let model = read(&document(types)).expect("selected map model");
+            let selected = SelectedTypeRef::Declared(map.into());
+            let run = |limit| {
+                let mut meter = WorkMeter::new(limit);
+                let mut budget = Budget::new(&mut meter, 0, BYTES);
+                let result = model
+                    .bottom(&selected, &mut budget, "member_type")
+                    .map(|_| ());
+                (result, budget.work())
+            };
+            let (result, work) = run(u64::MAX);
+            assert!(result.is_ok());
+            assert_eq!(work, depth + 1);
+            assert_eq!(
+                run(1).0.is_ok(),
+                depth == 0,
+                "each named layer needs prepaid work, including a non-Clock exit"
+            );
+            let mut runtime = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let result = model.element_type_runtime(&selected, &mut runtime).unwrap();
+            assert_eq!(runtime.consumed().work, depth + 1);
+            assert_eq!(
+                result,
+                if leaf.ends_with("/Clock") {
+                    Some(MemberType::Clock)
+                } else {
+                    None
+                }
+            );
+        }
+    }
+}

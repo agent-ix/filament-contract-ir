@@ -342,3 +342,114 @@ fn clock_clause_signatures_refuse_wrong_types_bad_slots_and_foreign_operations()
         Some("/semantic_graph/nodes/9/body/members/1")
     );
 }
+
+#[trace(
+    "FR-040-AC-40",
+    "FSpec-FR-341-AC-28",
+    "FSpec-FR-154-AC-23",
+    "FSpec-FR-154-AC-52"
+)]
+#[test]
+fn clock_clause_signatures_reject_original_clock_member_shape_defects() {
+    let (wire, document) = positive(false);
+    admits(&wire, &document);
+    let mut optional = document.clone();
+    operation(&mut optional)["params"][0]["presence"] = json!("optional");
+    admits(&wire, &optional);
+    for result in [false, true] {
+        let mut valid = document.clone();
+        if result {
+            operation(&mut valid)["returns"] = slot("ix://filament/native/Clock");
+        }
+        admits(&wire, &valid);
+        let mut edits = vec![
+            ("nullable", Some(json!(true))),
+            ("nullable", Some(Value::Null)),
+            ("nullable", None),
+            ("defaultKind", Some(json!("semantic"))),
+            ("defaultValue", Some(json!(0))),
+            ("unit", Some(json!("ms"))),
+            ("decimal", Some(json!({}))),
+            ("textProfile", Some(json!("nfc"))),
+            ("constraints", Some(json!([{}]))),
+        ];
+        if !result {
+            edits.extend([
+                ("presence", Some(json!("maybe"))),
+                ("presence", Some(Value::Null)),
+                ("presence", None),
+                ("defaultKind", None),
+            ]);
+        }
+        for (member, value) in edits {
+            let mut bad = valid.clone();
+            let original = if result {
+                &mut operation(&mut bad)["returns"]
+            } else {
+                &mut operation(&mut bad)["params"][0]
+            };
+            match value {
+                Some(value) => {
+                    original[member] = value;
+                }
+                None => {
+                    original.as_object_mut().unwrap().remove(member);
+                }
+            }
+            let CheckedPackageV2ReadResult::Refused(refusal) = read(&wire, &bad) else {
+                panic!("invalid original Clock {member}, result={result}, must refuse with binders unchanged")
+            };
+            assert_eq!(
+                refusal.code,
+                Code::InvalidModelBinding,
+                "{member}: {refusal:#?}"
+            );
+            assert_eq!(refusal.cause, Some(Cause::MalformedDeclaration));
+        }
+    }
+}
+
+#[trace("FR-040-AC-40", "FSpec-FR-341-AC-28", "FSpec-FR-154-AC-52")]
+#[test]
+fn clock_clause_signatures_preserve_original_data_parameter_presence() {
+    let (wire, document) = positive(true);
+    admits(&wire, &document);
+    let mut optional = document.clone();
+    operation(&mut optional)["params"][1]["presence"] = json!("optional");
+    refuse_signature(&wire, &optional);
+    let mut wrapped = wire.clone();
+    let integer = wrapped["semantic_graph"]["nodes"][1]["node_id"].clone();
+    let key =
+        json!({"package":"example","path":["composite_type","option",{"node":1}],"ordinal":0});
+    let mut option = wrapped["semantic_graph"]["nodes"][5].clone();
+    option["node_id"] = key.clone();
+    option["semantic_type"] = key.clone();
+    option["semantic_form"] = json!("option");
+    option["body"] = json!({"term":"aggregate","members":[{"term":"reference","target":integer}]});
+    option["dependencies"] = json!([integer]);
+    let at = add_node(&mut wrapped, option);
+    let previous = wrapped["semantic_graph"]["nodes"][7]["node_id"].clone();
+    wrapped["semantic_graph"]["nodes"][7]["semantic_type"] = key;
+    wrapped["semantic_graph"]["nodes"][7]["node_id"]["path"][8] = json!({"node":at});
+    let current = wrapped["semantic_graph"]["nodes"][7]["node_id"].clone();
+    fixture_support::reassign_node_id(&mut wrapped, &previous, &current);
+    admits(&wrapped, &optional);
+    refuse_signature(&wrapped, &document);
+    for presence in [None, Some(Value::Null), Some(json!("maybe"))] {
+        let mut bad = document.clone();
+        match presence {
+            Some(value) => operation(&mut bad)["params"][1]["presence"] = value,
+            None => {
+                operation(&mut bad)["params"][1]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("presence");
+            }
+        }
+        let CheckedPackageV2ReadResult::Refused(refusal) = read(&wire, &bad) else {
+            panic!("invalid data parameter presence must refuse")
+        };
+        assert_eq!(refusal.code, Code::InvalidModelBinding);
+        assert_eq!(refusal.cause, Some(Cause::MalformedDeclaration));
+    }
+}

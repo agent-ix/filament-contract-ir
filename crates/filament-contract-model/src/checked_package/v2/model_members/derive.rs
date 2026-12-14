@@ -61,7 +61,7 @@ impl DomainModel {
     /// counted; `None` where the tables give it no type. The walk allocates
     /// nothing: a chain with no repeat is at most as long as the table.
     #[implements("FR-040-AC-40", "FSpec-FR-341-AC-28")]
-    fn bottom<'a>(
+    pub(super) fn bottom<'a>(
         &'a self,
         type_ref: &'a SelectedTypeRef,
         budget: &mut Budget<'_, '_>,
@@ -72,6 +72,7 @@ impl DomainModel {
         let mut followed = 0_usize;
         let mut clock_map = false;
         while let SelectedTypeRef::Declared(name) = current {
+            budget.charge_form(1, form)?;
             let Some(definition) = self.collection_types.get(name) else {
                 break;
             };
@@ -90,7 +91,6 @@ impl DomainModel {
                 )) => break,
                 SelectedTypeDefinition::Reference(target) => current = target,
                 SelectedTypeDefinition::Map(map) => {
-                    budget.charge_form(1, form)?;
                     clock_map = true;
                     current = &map.values;
                 }
@@ -220,7 +220,7 @@ impl DomainModel {
             type_ref,
             slot.decimal,
             slot.multiplicity,
-            optional,
+            optional || slot.optional,
             budget,
             form,
         )

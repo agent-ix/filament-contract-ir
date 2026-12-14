@@ -5484,6 +5484,7 @@ mod tests {
             identity: "ix://acme/orders/Order/v".into(),
             slot: TypedSlot {
                 name: Some("v".into()),
+                optional: false,
                 type_ref: Some(SelectedTypeRef::Native(NativeTypeRef::Clock)),
                 decimal: None,
                 multiplicity: Multiplicity {
@@ -5760,6 +5761,7 @@ mod tests {
             identity: "ix://acme/orders/Order/v".into(),
             slot: TypedSlot {
                 name: Some("v".into()),
+                optional: false,
                 type_ref: Some(SelectedTypeRef::Native(NativeTypeRef::Clock)),
                 decimal: None,
                 multiplicity: Multiplicity {
