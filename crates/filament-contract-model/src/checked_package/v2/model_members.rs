@@ -5500,7 +5500,7 @@ pub(super) fn read_semantic_ir_of(
 /// remaining nodes in ascending IR identity; each node's own failures report
 /// in FR-154's table order.
 /// Every node and every member read is charged to `budget`.
-#[implements("FR-322-AC-478", "FR-038-AC-681")]
+#[implements("FR-322-AC-478", "FR-038-AC-681", "FR-040-AC-40")]
 pub(super) fn read_semantic_ir(
     document: View<'_>,
     checked_package: &str,
@@ -6839,6 +6839,7 @@ impl References<'_> {
 
     /// Resolve clock-only collection edges from the complete authored index,
     /// without validating a later declaration ahead of its own refusal turn.
+    #[implements("FR-040-AC-40", "FSpec-FR-341-AC-28", "FSpec-FR-154-AC-23")]
     fn clock_slot_type(
         &self,
         slot: &TypedSlot,
