@@ -1979,14 +1979,14 @@ fn selected_event_invalid_clause_languages_refuse_before_absent_or_empty_invaria
             for mixed in [false, true] {
                 let mut document = model.clone();
                 document["types"][0]["clauses"] = json!([
-                    {"clauseId":"Old", "language":language, "text":"original event body"}
+                    {"identity":"ix://acme/owners/OrderPlaced/Old", "clauseId":"Old", "language":language, "text":"original event body"}
                 ]);
                 if mixed {
                     document["types"][0]["clauses"]
                         .as_array_mut()
                         .unwrap()
                         .push(json!({
-                            "clauseId":"New", "language":"filament", "text":"new event body"
+                            "identity":"ix://acme/owners/OrderPlaced/New", "clauseId":"New", "language":"filament", "text":"new event body"
                         }));
                 }
                 let CheckedPackageV2ReadResult::Refused(refused) =

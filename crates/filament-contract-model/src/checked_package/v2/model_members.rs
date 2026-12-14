@@ -468,6 +468,14 @@ pub(super) struct FieldDecl {
     pub(super) redefines: Option<Box<str>>,
 }
 
+/// Original selected-model text coordinates for one Filament contract entry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ImportedOperationSource {
+    pub(super) position: u64,
+    pub(super) clause: Box<str>,
+    pub(super) bytes: u64,
+}
+
 /// One operation member record.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct OperationDecl {
@@ -479,6 +487,10 @@ pub(super) struct OperationDecl {
     pub(super) frame: SourceOperationFrame,
     /// The IR node identity of the member this one redefines.
     pub(super) redefines: Option<Box<str>>,
+    /// Original pre-list positions whose clause language is Filament.
+    pub(super) imported_preconditions: Vec<ImportedOperationSource>,
+    /// Original post-list positions whose clause language is Filament.
+    pub(super) imported_postconditions: Vec<ImportedOperationSource>,
 }
 
 /// Shallow Semantic IR operation-frame members; absent arrays mean empty effects.
@@ -3379,6 +3391,10 @@ pub(super) struct ModelOwners<'m> {
 }
 
 impl<'m> ModelOwners<'m> {
+    /// Selected model documents in their authenticated selection order.
+    pub(super) fn selected_models(&self) -> impl Iterator<Item = (usize, &'m DomainModel)> + '_ {
+        self.models.iter().enumerate()
+    }
     #[implements("FSpec-FR-322-AC-553")]
     pub(super) fn variant_is_enum(&self, key: &CheckedNodeId) -> bool {
         let Some(owner) = self.owner_by_key(key) else {
@@ -7109,6 +7125,89 @@ fn valid_clause_language(language: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
+/// Retain only original pre/post indices whose referenced clause is Filament.
+/// The checked subset is independent of submitted checked-package rows.
+#[implements("FSpec-FR-341-AC-24", "FSpec-FR-341-AC-26")]
+fn imported_operation_positions<'v>(
+    operation: View<'v>,
+    clauses: &List<'v>,
+    member: &'static str,
+    base: &[Segment],
+    defects: &mut Defects<'v>,
+    budget: &mut Budget<'_, '_>,
+) -> Result<Vec<ImportedOperationSource>, ValidationFailure> {
+    let entries = items_at(
+        operation,
+        member,
+        &joined(base, Segment::Name(member)),
+        defects,
+    );
+    let mut positions = budget.vec(entries.len(), SET_FORM)?;
+    for (position, entry) in entries.iter().enumerate() {
+        budget.charge(1)?;
+        let mut found = None;
+        for clause in clauses.iter() {
+            budget.charge(
+                1_u64
+                    .saturating_add(entry.as_str().map_or(0, |id| units(id.len())))
+                    .saturating_add(
+                        clause
+                            .get("clauseId")
+                            .and_then(View::as_str)
+                            .map_or(0, |id| units(id.len())),
+                    ),
+            )?;
+            if entry.as_str().is_some()
+                && clause.get("clauseId").and_then(View::as_str) == entry.as_str()
+            {
+                found = Some(clause);
+                break;
+            }
+        }
+        match found {
+            Some(clause) if clause.get("language").and_then(View::as_str) == Some("filament") => {
+                if let (Ok(position), Some(text)) = (
+                    u64::try_from(position),
+                    clause.get("text").and_then(View::as_str),
+                ) {
+                    let Some(key) = clause.get("identity").and_then(View::as_str) else {
+                        continue;
+                    };
+                    positions.push(ImportedOperationSource {
+                        position,
+                        clause: budget.text(key, SET_FORM)?,
+                        bytes: units(text.len()),
+                    });
+                } else {
+                    defects.context(clause);
+                    defects.push(Row::Meaning, base, ModelRefusal::malformed());
+                }
+            }
+            Some(_) => {}
+            None => {
+                defects.context(operation);
+                defects.push(
+                    if entry.as_str().is_some() {
+                        Row::Reference
+                    } else {
+                        Row::Meaning
+                    },
+                    &joined(
+                        &joined(base, Segment::Name(member)),
+                        Segment::Index(position),
+                    ),
+                    if entry.as_str().is_some() {
+                        ModelRefusal::missing_name()
+                    } else {
+                        ModelRefusal::malformed()
+                    },
+                );
+            }
+        }
+    }
+    Ok(positions)
+}
+
 /// One object type or systems interface; every failure of the node is
 /// recorded in `defects`, and the declaration returned is meaningful only
 /// when there is none.
@@ -7194,6 +7293,26 @@ fn semantic_ir_object_type<'v>(
         .iter()
         .enumerate()
     {
+        defects.context(clause);
+        let base = [Segment::Name("clauses"), Segment::Index(index)];
+        let id = clause.get("clauseId").and_then(View::as_str);
+        let identity_bytes = clause
+            .get("identity")
+            .and_then(View::as_str)
+            .map_or(0, |identity| units(identity.len()));
+        budget.charge(
+            identity_bytes
+                .saturating_add(units(node.len()))
+                .saturating_add(id.map_or(0, |id| units(id.len()))),
+        )?;
+        let identity = identity_of(clause, node, &base, defects, budget)?;
+        if !id.is_some_and(|id| is_member_name(id) && identity.rsplit('/').next() == Some(id)) {
+            defects.push(
+                Row::MemberName,
+                &joined(&base, Segment::Name("clauseId")),
+                ModelRefusal::malformed(),
+            );
+        }
         if !clause
             .get("language")
             .and_then(View::as_str)
@@ -7345,6 +7464,22 @@ fn semantic_ir_object_type<'v>(
             result,
             frame,
             redefines: references.redefinition(operation, &base, defects, budget)?,
+            imported_preconditions: imported_operation_positions(
+                operation,
+                &clause_rows,
+                "pre",
+                &base,
+                defects,
+                budget,
+            )?,
+            imported_postconditions: imported_operation_positions(
+                operation,
+                &clause_rows,
+                "post",
+                &base,
+                defects,
+                budget,
+            )?,
         });
     }
     defects.context(value);

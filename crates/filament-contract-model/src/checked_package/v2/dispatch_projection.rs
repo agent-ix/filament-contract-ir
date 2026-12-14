@@ -182,6 +182,7 @@ fn source_occurrences<'w, Body>(
 // These already-admitted facts share the original stage meter; none is rebuilt here.
 #[allow(clippy::too_many_arguments)]
 #[implements("FR-038-AC-657", "FR-038-AC-612", "FR-038-AC-663")]
+#[implements("FSpec-FR-341-AC-25")]
 pub(super) fn validate_checked_term_data<Body>(
     data: &CheckedTermDataV2,
     wire: &CheckedPackageWireV2<Body>,
@@ -191,6 +192,7 @@ pub(super) fn validate_checked_term_data<Body>(
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     indexes: super::use_locations::AdmissionIndexes<'_, '_>,
     own_claim_rows: &[bool],
+    imported: &[super::state::ImportedSource],
     meter: &mut WorkMeter,
 ) -> Result<super::use_locations::Retained, ValidationFailure> {
     let root = Path::root().key("checked_term_data");
@@ -461,6 +463,7 @@ pub(super) fn validate_checked_term_data<Body>(
         structural_keys,
         indexes,
         own_claim_rows,
+        imported,
         meter,
     )
 }
@@ -734,6 +737,7 @@ mod metadata_tests {
                     &models,
                     &structural_keys,
                     indexes,
+                    &[],
                     &[],
                     &mut WorkMeter::over(&mut budget),
                 ));

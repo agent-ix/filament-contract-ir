@@ -311,6 +311,7 @@ pub use checked_package::{
 };
 
 pub use checked_package::CheckedFieldReadForm;
+pub use checked_package::CheckedImportedOperationClause;
 pub use checked_package::{
     encode_checked_package_v2_with_protocol_correlation_occurrences, ProtocolCorrelationGroup,
     ProtocolCorrelationProvenance, ProtocolCorrelationReadError, ProtocolCorrelationRow,

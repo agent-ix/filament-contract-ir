@@ -227,6 +227,7 @@ impl OperationWire {
         }
     }
 
+    #[implements("FSpec-FR-341-AC-21")]
     fn admitted_views(
         &self,
         entry: &OperationCatalogEntry,
@@ -289,7 +290,7 @@ impl OperationWire {
             _ => None,
         };
         let state_clause_kind = match member.as_ref() {
-            Some(CheckedOperationMember::StateClause { clause }) => Some(*clause),
+            Some(CheckedOperationMember::StateClause { clause, .. }) => Some(*clause),
             _ => None,
         };
         let mode_view = match self.mode.as_ref() {

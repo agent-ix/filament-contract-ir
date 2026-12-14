@@ -45,7 +45,13 @@ use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{CheckedPackageRefusalCause, CheckedPackageRefusalCode};
 use crate::checked_package::terms::{At, Cursor, TermSource};
 use filament_walk::{Children, Walk};
+use ix_trace_rs::implements;
 use std::ops::ControlFlow;
+
+#[implements("FSpec-FR-341-AC-22")]
+fn imported_operation_wire_shape(value: TermNode<'_>) -> bool {
+    value.exact_members(&["position"]) && value.get("position").and_then(TermNode::as_u64).is_some()
+}
 
 /// The charge site of the flat-wire check at graph node `index`.
 fn flat_site(index: usize) -> Site {
@@ -177,6 +183,7 @@ fn transition_profile_wire_shape(operation: Option<TermNode<'_>>) -> bool {
 /// grammar, nodes first, in document order, then the diagnostics' `details`.
 /// Closed node headers refuse before checking the single shipped graph, using
 /// the same header decoder as the graph stage.
+#[implements("FSpec-FR-341-AC-22")]
 pub(super) fn check(
     wire: &CheckedPackageWireV2,
     bodies: &[CheckedJson],
@@ -404,6 +411,13 @@ pub(super) fn check(
                             return Err(flat_refusal(&meter, position, CheckedPackageRefusalCode::MalformedWire, at.key("operation").key("member").key("operator")));
                         }
                         let member = member_of(operation, "member");
+                        if let Some(imported) = member_of(member, "imported_operation") {
+                            if !imported_operation_wire_shape(imported) {
+                                return Err(flat_refusal(&meter, position,
+                                    CheckedPackageRefusalCode::MalformedWire,
+                                    at.key("operation").key("member").key("imported_operation")));
+                            }
+                        }
                         // FSpec FR-322 "Named type arguments", rule 1: the
                         // optional `alias` label of a `type_argument` member
                         // is `{package, node}`, two nonempty strings, and

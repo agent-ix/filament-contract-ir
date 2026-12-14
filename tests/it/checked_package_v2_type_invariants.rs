@@ -18,8 +18,8 @@ fn selected() -> Value {
         &[field("amount", "ix://filament/native/Integer")],
     );
     money["clauses"] = json!([
-        {"clauseId":"NonNegative", "language":"filament", "text":"self.amount >= 0"},
-        {"clauseId":"OtherLanguage", "language":"ocl", "text":"not executable"},
+        {"identity":orders("Money/NonNegative"), "clauseId":"NonNegative", "language":"filament", "text":"self.amount >= 0"},
+        {"identity":orders("Money/OtherLanguage"), "clauseId":"OtherLanguage", "language":"ocl", "text":"not executable"},
     ]);
     let mut selected = document(vec![
         money,
@@ -176,7 +176,8 @@ fn original_inherited_invariant_is_lent_without_source_or_a_second_graph() {
         panic!("original Boolean comparison body");
     };
     assert_eq!(operation.identity(), Some("filament.op.integer.ge"));
-    let filament_canonical::Node::String(identity) = first[0].clause.get("clauseId").unwrap().node()
+    let filament_canonical::Node::String(identity) =
+        first[0].clause.get("clauseId").unwrap().node()
     else {
         panic!("original clause identity");
     };
@@ -264,14 +265,14 @@ fn invalid_clause_languages_refuse_before_absent_empty_or_populated_invariant_ta
                 }
                 let mut model = selected();
                 model["types"][0]["clauses"] = json!([
-                    {"clauseId":"NonNegative", "language":language, "text":"self.amount >= 0"}
+                    {"identity":orders("Money/NonNegative"), "clauseId":"NonNegative", "language":language, "text":"self.amount >= 0"}
                 ]);
                 if mixed {
                     model["types"][0]["clauses"]
                         .as_array_mut()
                         .unwrap()
                         .push(json!({
-                            "clauseId":"New", "language":"filament", "text":"true"
+                            "identity":orders("Money/New"), "clauseId":"New", "language":"filament", "text":"true"
                         }));
                 }
                 let evidence = evidence_with_document(&wire, IDENTITY, &model);
@@ -1093,7 +1094,7 @@ fn row_order_coverage_and_an_earlier_ordinary_defect_keep_their_precedence() {
     model["types"][0]["clauses"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"clauseId":"Positive","language":"filament","text":"self.amount >= 0"}));
+        .push(json!({"identity":orders("Money/Positive"),"clauseId":"Positive","language":"filament","text":"self.amount >= 0"}));
     let evidence = evidence_with_document(&base, IDENTITY, &model);
     refusal(
         &base,
@@ -1236,8 +1237,8 @@ fn original_contract_and_guard_roles_are_not_effective_invariants() {
     let mut model = selected();
     let mut machine = typed_object("Machine", "machine", &[], &[]);
     machine["clauses"] = json!([
-        {"clauseId":"Guard","language":"filament","text":"true"},
-        {"clauseId":"Contract","language":"filament","text":"true"}
+        {"identity":orders("Machine/Guard"),"clauseId":"Guard","language":"filament","text":"true"},
+        {"identity":orders("Machine/Contract"),"clauseId":"Contract","language":"filament","text":"true"}
     ]);
     machine["operations"] = json!([{"identity":format!("{}/step",orders("Machine")),"name":"step","params":[],"pre":["Contract"]}]);
     machine["states"] = json!([{"identity":format!("{}/ready",orders("Machine")),"name":"ready"}]);
@@ -1255,8 +1256,118 @@ fn original_contract_and_guard_roles_are_not_effective_invariants() {
         .as_array_mut()
         .unwrap()
         .push(declaration);
+    let reference_key = format!("composite_type/reference/{key}");
+    let reference_type = wire_node(
+        &reference_key,
+        "composite_type",
+        "reference",
+        &reference_key,
+        &[&key],
+        json!({"term":"aggregate","members":[reference(&key)]}),
+    );
+    let binding = |name: &str, value: Value| json!({"term":"binding","name":name,"value":value});
+    let literal = |ty: &str, kind: &str, value: Value| json!({"term":"literal","type":node_id(ty),"value_kind":kind,"value":value});
+    let mut parameter = wire_node(
+        "machine/contract-self",
+        "value",
+        "parameter",
+        &reference_key,
+        &[],
+        json!({"term":"aggregate","members":[
+            binding("name",literal("scalar_type/text","text",json!("self"))),
+            binding("level",literal("scalar_type/integer","integer",json!("0")))
+        ]}),
+    );
+    parameter["occurrences"][0]["role"] = json!("expression");
+    let mut condition = wire_node(
+        "machine/contract-true",
+        "value",
+        "literal",
+        "scalar_type/boolean",
+        &[],
+        literal("scalar_type/boolean", "boolean", json!(true)),
+    );
+    condition["occurrences"][0]["role"] = json!("expression");
+    let mut frame = wire_node(
+        "machine/contract-frame",
+        "state",
+        "frame",
+        &key,
+        &[],
+        json!({"term":"frame","modifies":[],"creates":[],"deletes":[],"deletes_scoped":[]}),
+    );
+    frame["occurrences"][0]["role"] = json!("generated");
+    let mut anchor = wire_node(
+        "machine/contract-anchor",
+        "state",
+        "operation_anchor",
+        &key,
+        &[&key, "machine/contract-frame"],
+        json!({"term":"aggregate","members":[
+            binding("context",reference(&key)),
+            binding("operation",literal("scalar_type/text","text",json!("step"))),
+            binding("frame",reference("machine/contract-frame"))
+        ]}),
+    );
+    anchor["occurrences"][0]["role"] = json!("anchor");
+    let mut contract = wire_node(
+        "machine/contract-clause",
+        "state",
+        "state_clause",
+        "scalar_type/boolean",
+        &[
+            "machine/contract-self",
+            "machine/contract-anchor",
+            "machine/contract-true",
+        ],
+        json!({"term":"application","operator":"state_clause",
+            "operation":{"identity":"filament.op.state.clause","laws":[],"mode":null,"member":{
+                "kind":"state_clause","clause":"precondition","imported_operation":{"position":0}},"leaves":[]},
+            "result_type":node_id("scalar_type/boolean"),"arguments":[
+                {"term":"aggregate","members":[reference("machine/contract-self")]},
+                reference("machine/contract-anchor"),reference("machine/contract-true")]}),
+    );
+    contract["occurrences"][0]["role"] = json!("claim");
+    wire["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            reference_type,
+            parameter,
+            condition,
+            frame,
+            anchor,
+            contract,
+        ]);
     settle(&mut wire);
     index_fixture_node_ids(&mut wire);
+    let contract = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["body"]["operation"]["member"]["imported_operation"]["position"] == 0)
+        .unwrap()["node_id"]
+        .clone();
+    if let Some(names) = wire["claim_names"].as_array_mut() {
+        names.retain(|row| row["declaration"] != contract);
+        if names.is_empty() {
+            wire.as_object_mut().unwrap().remove("claim_names");
+        }
+    }
+    let source = json!({"authority":IDENTITY,"identity":orders("Machine/Contract")});
+    for entry in wire["source_map"].as_array_mut().unwrap() {
+        if entry["node_id"] == contract && entry["role"] == "claim" {
+            entry["regions"] = json!([{"source":source,"start":0,"end":4}]);
+        }
+    }
+    let sources = wire["lock"]["sources"].as_array_mut().unwrap();
+    sources.push(source);
+    sources.sort_by(|left, right| {
+        left["authority"]
+            .as_str()
+            .cmp(&right["authority"].as_str())
+            .then(left["identity"].as_str().cmp(&right["identity"].as_str()))
+    });
     let evidence = evidence_with_document(&wire, IDENTITY, &model);
     let _ = admit(&wire, &evidence);
     // The guard is a clause id string (FR-208); its clause carries the language.
