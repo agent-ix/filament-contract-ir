@@ -315,8 +315,18 @@ fn authored_scoped_guard_reordering_keeps_original_keys_and_meaning() {
                 "{label}: rebuilt key at {old}"
             );
             assert_eq!(
-                after.resolved_graph().nodes[new],
-                before.resolved_graph().nodes[old],
+                serde_json::to_vec(&candidate["semantic_graph"]["nodes"][new]).unwrap(),
+                serde_json::to_vec(&original["semantic_graph"]["nodes"][old]).unwrap(),
+                "{label}: unchanged canonical node bytes at {old}"
+            );
+            // Admitted values retain graph indexes. Compare their observed
+            // meaning in the original coordinate frame after admission;
+            // neither input nor its authored keys are repaired.
+            let mut observed = serde_json::to_value(&after.resolved_graph().nodes[new]).unwrap();
+            remap(&mut observed, &order);
+            assert_eq!(
+                observed,
+                serde_json::to_value(&before.resolved_graph().nodes[old]).unwrap(),
                 "{label}: typed node meaning at {old}"
             );
         }
