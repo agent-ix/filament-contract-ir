@@ -359,7 +359,7 @@ fn document() -> Value {
     let one = json!({"lower": 1, "upper": 1, "ordered": false, "unique": true});
     for operation in 0..2 {
         document["types"][0]["operations"][operation]["params"] = json!([{
-            "name": "n", "typeRef": "ix://filament/native/Integer", "multiplicity": one,
+            "name": "n", "typeRef": "ix://filament/native/Integer", "multiplicity": one, "presence":"required",
         }]);
     }
     document

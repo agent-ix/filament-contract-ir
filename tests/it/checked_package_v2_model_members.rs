@@ -191,6 +191,12 @@ fn slot(identity: Option<&str>, type_ref: &str) -> Value {
     slot
 }
 
+fn parameter_slot(type_ref: &str) -> Value {
+    let mut parameter = slot(None, type_ref);
+    parameter["presence"] = json!("required");
+    parameter
+}
+
 /// The domain package document: an `Order` with the operation
 /// `total(Integer): Integer`, plus `extra` merged into `Order`.
 fn domain_document(extra: Value) -> Value {
@@ -201,7 +207,8 @@ fn domain_document(extra: Value) -> Value {
         "supertypes": [], "fields": [],
         "operations": [{
             "identity": "ix://acme/orders/Order/total", "name": "total",
-            "params": [slot(None, "ix://filament/native/Integer")],
+            "params": [{"presence":"required", "typeRef":"ix://filament/native/Integer",
+                "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}],
             "returns": slot(None, "ix://filament/native/Integer"),
         }],
     });
@@ -877,7 +884,7 @@ fn selected_native_parameters_and_results_keep_their_type_nodes() {
             "presence": "required", "nullable": false, "defaultKind": "none",
             "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true},
         }]);
-        document["types"][0]["operations"][0]["params"] = json!([slot(None, &type_ref)]);
+        document["types"][0]["operations"][0]["params"] = json!([parameter_slot(&type_ref)]);
         document["types"][0]["operations"][0]["returns"] = slot(None, &type_ref);
         let (mut package, evidence) = package_over(&document, "total");
         let key = format!("scalar/{form}");
@@ -1122,7 +1129,7 @@ fn variant_package_named(
                 json!({"lower": 0, "upper": 3, "ordered": true, "unique": false})
             ),
         ]);
-        order["operations"][0]["params"] = json!([slot(None, declared)]);
+        order["operations"][0]["params"] = json!([parameter_slot(declared)]);
         order["operations"][0]["returns"] = slot(None, declared);
     }
     let (mut package, evidence) = package_over(&document, "total");
@@ -2961,7 +2968,7 @@ fn unit_dispatch_call(
     result_unit: bool,
 ) -> (Value, filament_contract_model::CheckedPackageEvidence) {
     let mut document = domain_document(json!({}));
-    document["types"][0]["operations"][0]["params"] = json!([slot(None, "ix://filament/unit/ms")]);
+    document["types"][0]["operations"][0]["params"] = json!([parameter_slot("ix://filament/unit/ms")]);
     if result_unit {
         document["types"][0]["operations"][0]["returns"] = slot(None, "ix://filament/unit/ms");
     }
@@ -4777,7 +4784,7 @@ fn decimal_subject_document(policy: Option<Value>, constraints: Value) -> Value 
         soc["decimal"] = policy;
     }
     document["types"].as_array_mut().expect("types").push(soc);
-    document["types"][0]["operations"][0]["params"] = json!([slot(None, "ix://acme/orders/Soc")]);
+    document["types"][0]["operations"][0]["params"] = json!([parameter_slot("ix://acme/orders/Soc")]);
     document["types"][0]["operations"][0]["returns"] = slot(None, "ix://acme/orders/Soc");
     document
 }
@@ -4835,7 +4842,8 @@ fn decimal_subject_package(
 #[trace("TC-2056", "FR-322-AC-478")]
 #[test]
 fn a_policy_bearing_decimal_value_type_is_a_decimal_subject_with_scaled_bounds() {
-    let bound = |keyword: &str, value: &str| json!({"keyword": keyword, "operands": {"value": value}});
+    let bound =
+        |keyword: &str, value: &str| json!({"keyword": keyword, "operands": {"value": value}});
     for (policy, constraints, key) in [
         (
             json!({"precision": 5, "scale": 2}),

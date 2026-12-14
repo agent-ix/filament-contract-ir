@@ -950,7 +950,7 @@ fn tc_230_selected_model_operation_parameter_and_result_resolve_checked_unit() {
     });
     document["types"][0]["operations"] = json!([{
         "identity": "ix://acme/owners/Point/advance", "name": "advance",
-        "params": [slot.clone()], "returns": slot,
+        "params": [{"presence":"required", "typeRef":slot["typeRef"], "multiplicity":slot["multiplicity"]}], "returns": slot,
     }]);
     refresh_identity(&mut package);
     assert!(matches!(

@@ -172,7 +172,7 @@ fn selected_form_document() -> Value {
     declared["operations"] = json!([{
         "identity":format!("ix://{MODEL_IDENTITY}/Flow/go"), "name": "go",
         "params":[{"identity":format!("ix://{MODEL_IDENTITY}/Flow/go/step"),
-            "name":"step", "typeRef":"ix://filament/native/Integer",
+            "name":"step", "presence":"required", "typeRef":"ix://filament/native/Integer",
             "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}],
         "returns":{"typeRef":"ix://filament/native/Integer",
             "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}
@@ -1006,7 +1006,7 @@ fn catalog_free_operation_package_config_with_document(
         "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}
     }]);
     document["types"][0]["operations"][0]["params"] = json!([{
-        "identity":format!("{MODEL_NODE}/toggle/target"), "name":"target",
+        "identity":format!("{MODEL_NODE}/toggle/target"), "name":"target", "presence":"required",
         "typeRef":format!("ix://{MODEL_IDENTITY}/Account"),
         "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}
     }]);
@@ -6764,8 +6764,8 @@ fn operation_model_nodes() -> (Value, Value, Value, Value) {
             "operations": [{
                 "identity": "ix://test/refinement/Worker/run", "name": "run",
                 "params": [
-                    {"identity":"ix://test/refinement/Worker/run/count", "name":"count", "typeRef":"ix://filament/native/Integer", "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}},
-                    {"identity":"ix://test/refinement/Worker/run/confirmed", "name":"confirmed", "typeRef":"ix://filament/native/Boolean", "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}
+                    {"identity":"ix://test/refinement/Worker/run/count", "name":"count", "presence":"required", "typeRef":"ix://filament/native/Integer", "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}},
+                    {"identity":"ix://test/refinement/Worker/run/confirmed", "name":"confirmed", "presence":"required", "typeRef":"ix://filament/native/Boolean", "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}
                 ]
             }]
         }));
@@ -8986,7 +8986,7 @@ fn recommend_fixture() -> (Value, CheckedPackageEvidence) {
     let one = json!({"lower": 1, "upper": 1, "ordered": false, "unique": true});
     let mut family = crate::support::checked_package::family_model_document();
     family["types"][0]["operations"][1]["params"] = json!([{
-        "name": "k", "typeRef": "ix://filament/native/Integer", "multiplicity": one,
+        "name": "k", "typeRef": "ix://filament/native/Integer", "multiplicity": one, "presence":"required",
     }]);
     family["types"][0]["operations"][1]["returns"] =
         json!({"typeRef": "ix://filament/native/Integer", "multiplicity": one});

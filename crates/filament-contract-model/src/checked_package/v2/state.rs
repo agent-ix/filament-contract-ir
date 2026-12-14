@@ -673,6 +673,7 @@ pub(super) type OperationResolution<'m> =
 /// The operation a model-owned context declares under `name`: `Ok(None)`
 /// when the context is not a model declaration node, else the owner and
 /// the operation, or the refusal FR-342's operation check determines.
+#[implements("FR-040-AC-7", "FR-040-AC-40")]
 pub(super) fn resolve_operation<'m, Body: super::model_members::EmptyAggregateBody>(
     context: &super::CheckedSemanticNodeV2<Body>,
     context_kind: CheckedNodeKind,
@@ -714,6 +715,7 @@ pub(super) fn resolve_operation<'m, Body: super::model_members::EmptyAggregateBo
 }
 
 /// FR-342's checks over one anchor: context, frame, types, operation, scoped deletes.
+#[implements("FR-040-AC-7", "FR-040-AC-40")]
 fn check_anchor(
     anchor: &CheckedSemanticNodeV2,
     position: usize,
@@ -830,6 +832,13 @@ fn check_anchor(
 }
 
 /// FR-341's checks over one clause: anchor, parameters, signature.
+#[implements(
+    "FR-040-AC-9",
+    "FR-040-AC-40",
+    "FSpec-FR-341-AC-5",
+    "FSpec-FR-341-AC-27",
+    "FSpec-FR-341-AC-28"
+)]
 fn check_clause(
     clause: &CheckedSemanticNodeV2,
     position: usize,
@@ -954,11 +963,8 @@ fn check_clause(
         .as_ref()
         .filter(|_| body.clause == StateClauseKind::Postcondition);
     let expected = result.into_iter().chain(&operation.parameters);
-    let bound = parameters.get(1..).unwrap_or_default();
-    if bound.len() != expected.clone().count() {
-        return Err(signature_refusal(meter));
-    }
-    for (parameter, slot) in bound.iter().zip(expected) {
+    let mut bound = parameters.get(1..).unwrap_or_default().iter();
+    for slot in expected {
         let Some(slot_type) = owner.package.slot_type_charged(
             slot,
             false,
@@ -968,6 +974,14 @@ fn check_clause(
         else {
             return Err(signature_refusal(meter));
         };
+        if slot_type.is_clock_only(&mut super::model_members::Budget::new(
+            meter,
+            owner.package.root,
+            owner.package.bytes,
+        ))? {
+            continue;
+        }
+        let parameter = bound.next().ok_or_else(|| signature_refusal(meter))?;
         let expected = slot_type
             .node_id_in(
                 &clause.node_id.package,
@@ -998,6 +1012,9 @@ fn check_clause(
         if !same {
             return Err(signature_refusal(meter));
         }
+    }
+    if bound.next().is_some() {
+        return Err(signature_refusal(meter));
     }
     check_clause_point(meter, clause, position, &body, Some(anchor_body))
 }

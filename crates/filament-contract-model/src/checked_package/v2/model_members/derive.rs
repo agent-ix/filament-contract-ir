@@ -60,17 +60,25 @@ impl DomainModel {
     /// What `type_ref` bottoms out at, the outer layers it passes through
     /// counted; `None` where the tables give it no type. The walk allocates
     /// nothing: a chain with no repeat is at most as long as the table.
-    fn bottom<'a>(&'a self, type_ref: &'a SelectedTypeRef) -> Option<(&'a SelectedTypeRef, usize)> {
+    #[implements("FR-040-AC-40", "FSpec-FR-341-AC-28", "FR-038-AC-30")]
+    pub(super) fn bottom<'a>(
+        &'a self,
+        type_ref: &'a SelectedTypeRef,
+        budget: &mut Budget<'_, '_>,
+        form: &'static str,
+    ) -> Result<Option<(&'a SelectedTypeRef, usize, bool)>, ValidationFailure> {
         let mut current = type_ref;
         let mut layers = 0_usize;
         let mut followed = 0_usize;
+        let mut clock_map = false;
         while let SelectedTypeRef::Declared(name) = current {
+            budget.charge_form(1, form)?;
             let Some(definition) = self.collection_types.get(name) else {
                 break;
             };
             followed += 1;
             if followed > self.collection_types.len() {
-                return None;
+                return Ok(None);
             }
             match definition {
                 SelectedTypeDefinition::Sequence(items) | SelectedTypeDefinition::Option(items) => {
@@ -82,10 +90,13 @@ impl DomainModel {
                     NativeTypeRef::Clock,
                 )) => break,
                 SelectedTypeDefinition::Reference(target) => current = target,
-                SelectedTypeDefinition::Map(_) => return None,
+                SelectedTypeDefinition::Map(map) => {
+                    clock_map = true;
+                    current = &map.values;
+                }
             }
         }
-        Some((current, layers))
+        Ok(Some((current, layers, clock_map)))
     }
 
     /// The leaf of a type reference that bottoms out, borrowed. A Duration
@@ -194,7 +205,7 @@ impl DomainModel {
 
     /// A slot's type as [`Self::slot_type`] derives it (`optional` false) or,
     /// with `optional`, including the field's optionality wrapper.
-    #[implements("FR-322-AC-478")]
+    #[implements("FR-322-AC-478", "FR-040-AC-40", "FSpec-FR-154-AC-52")]
     pub(in crate::checked_package::v2) fn slot_type_charged(
         &self,
         slot: &TypedSlot,
@@ -209,7 +220,7 @@ impl DomainModel {
             type_ref,
             slot.decimal,
             slot.multiplicity,
-            optional,
+            optional || slot.optional,
             budget,
             form,
         )
@@ -237,7 +248,7 @@ impl DomainModel {
 
     /// `decimal` is the bounds of the decimal policy the slot itself carries
     /// (FR-322-AC-478), which type its leaf in place of the `typeRef`'s.
-    #[implements("FR-322-AC-478")]
+    #[implements("FR-322-AC-478", "FR-040-AC-40", "FSpec-FR-341-AC-28")]
     fn derive_type_charged(
         &self,
         type_ref: &SelectedTypeRef,
@@ -247,7 +258,7 @@ impl DomainModel {
         budget: &mut Budget<'_, '_>,
         form: &'static str,
     ) -> Result<Option<MemberType>, ValidationFailure> {
-        let Some((bottom, layers)) = self.bottom(type_ref) else {
+        let Some((bottom, layers, clock_map)) = self.bottom(type_ref, budget, form)? else {
             return Ok(None);
         };
         let leaf = match decimal {
@@ -270,6 +281,9 @@ impl DomainModel {
                 bounds,
             ))
         };
+        if clock_map {
+            return Ok(matches!(leaf, Leaf::Plain(MemberType::Clock)).then_some(MemberType::Clock));
+        }
         let clock = matches!(type_ref, SelectedTypeRef::Native(NativeTypeRef::Clock));
         let mut wraps = [None; 2];
         match (optional, collection) {

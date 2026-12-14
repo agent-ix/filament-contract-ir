@@ -319,6 +319,13 @@ fn ledger_document() -> Value {
     };
     let money = iri(LEDGER, "Money");
     let operation = |name: &str, params: Vec<Value>, returns: &str| {
+        let params: Vec<_> = params
+            .into_iter()
+            .map(|mut parameter| {
+                parameter["presence"] = json!("required");
+                parameter
+            })
+            .collect();
         json!({
             "identity": iri(LEDGER, &format!("Ledger/{name}")),
             "name": name,

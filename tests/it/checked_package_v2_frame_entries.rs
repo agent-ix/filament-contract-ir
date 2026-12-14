@@ -87,7 +87,7 @@ fn step_model_document() -> Value {
         .expect("fields")
         .push(low_field);
     document["types"][0]["operations"][0]["params"] = json!([{
-        "name": "i", "typeRef": "ix://filament/native/Integer",
+        "name": "i", "presence": "required", "typeRef": "ix://filament/native/Integer",
         "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true},
     }]);
     document
@@ -2210,7 +2210,7 @@ fn tc_056_shared_frame_checks_scoped_deletes_for_each_anchor() {
         })
         .expect("first operation");
     valid["params"] = json!([{
-        "name": "a", "typeRef": "ix://test/families/Account",
+        "name": "a", "presence": "required", "typeRef": "ix://test/families/Account",
         "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true}
     }]);
     refresh_identity(&mut package);
@@ -3645,6 +3645,7 @@ fn slot(type_ref: &str) -> Value {
 fn named_slot(type_ref: &str, name: &str) -> Value {
     let mut value = slot(type_ref);
     value["name"] = json!(name);
+    value["presence"] = json!("required");
     value
 }
 
@@ -7396,7 +7397,7 @@ fn vault_model_document() -> Value {
             "operations": [{
                 "identity": "ix://test/vault/Vault/step", "name": "step",
                 "frame": {"modifies_receiver": ["ix://test/vault/Vault/l"]},
-                "params": [{"name": "i", "typeRef": "ix://test/vault/Bit", "multiplicity": one}],
+                "params": [{"name": "i", "presence": "required", "typeRef": "ix://test/vault/Bit", "multiplicity": one}],
             }],
         }],
     })

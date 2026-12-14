@@ -41,20 +41,20 @@ fn document_with(chain: usize) -> Value {
     let mut document = family_model_document();
     let one = json!({"lower": 1, "upper": 1, "ordered": false, "unique": true});
     document["types"][0]["operations"][0]["params"] = json!([{
-        "name": "n", "typeRef": "ix://filament/native/Integer", "multiplicity": one,
+        "name": "n", "presence": "required", "typeRef": "ix://filament/native/Integer", "multiplicity": one,
     }]);
     document["types"][0]["operations"][1]["params"] = json!([
-        {"name": "d", "typeRef": "ix://test/families/Millis", "multiplicity": one},
-        {"name": "t", "typeRef": "ix://filament/unit/ms", "multiplicity": one},
-        {"name": "r", "typeRef": "ix://test/families/Ratio", "multiplicity": one},
-        {"name": "r2", "typeRef": "ix://test/families/RatioFrom2", "multiplicity": one},
-        {"name": "l", "typeRef": "ix://test/families/Label", "multiplicity": one},
-        {"name": "lb", "typeRef": "ix://test/families/LabelBytes", "multiplicity": one},
-        {"name": "ls", "typeRef": "ix://test/families/LabelScalars", "multiplicity": one},
-        {"name": "ld", "typeRef": "ix://test/families/LabelNfd", "multiplicity": one},
-        {"name": "lk", "typeRef": "ix://test/families/LabelNfkc", "multiplicity": one},
-        {"name": "lq", "typeRef": "ix://test/families/LabelNfkd", "multiplicity": one},
-        {"name": "c", "typeRef": "ix://test/families/Money", "multiplicity": one},
+        {"name": "d", "presence": "required", "typeRef": "ix://test/families/Millis", "multiplicity": one},
+        {"name": "t", "presence": "required", "typeRef": "ix://filament/unit/ms", "multiplicity": one},
+        {"name": "r", "presence": "required", "typeRef": "ix://test/families/Ratio", "multiplicity": one},
+        {"name": "r2", "presence": "required", "typeRef": "ix://test/families/RatioFrom2", "multiplicity": one},
+        {"name": "l", "presence": "required", "typeRef": "ix://test/families/Label", "multiplicity": one},
+        {"name": "lb", "presence": "required", "typeRef": "ix://test/families/LabelBytes", "multiplicity": one},
+        {"name": "ls", "presence": "required", "typeRef": "ix://test/families/LabelScalars", "multiplicity": one},
+        {"name": "ld", "presence": "required", "typeRef": "ix://test/families/LabelNfd", "multiplicity": one},
+        {"name": "lk", "presence": "required", "typeRef": "ix://test/families/LabelNfkc", "multiplicity": one},
+        {"name": "lq", "presence": "required", "typeRef": "ix://test/families/LabelNfkd", "multiplicity": one},
+        {"name": "c", "presence": "required", "typeRef": "ix://test/families/Money", "multiplicity": one},
     ]);
     let above = |index: usize| format!("ix://{PACKAGE}/Up{index}");
     let base_supers = if chain == 0 {
@@ -89,10 +89,10 @@ fn document_with(chain: usize) -> Value {
             .map(|operation| {
                 let params = if (name.as_str(), operation) == ("Leaf", "run") {
                     json!([
-                        {"name": "flag", "typeRef": "ix://filament/native/Boolean",
+                        {"name": "flag", "presence": "required", "typeRef": "ix://filament/native/Boolean",
                          "multiplicity": one},
-                        {"name": "tier", "typeRef": TIER, "multiplicity": one},
-                        {"name": "mixed", "typeRef": MIXED, "multiplicity": one},
+                        {"name": "tier", "presence": "required", "typeRef": TIER, "multiplicity": one},
+                        {"name": "mixed", "presence": "required", "typeRef": MIXED, "multiplicity": one},
                     ])
                 } else {
                     json!([])
