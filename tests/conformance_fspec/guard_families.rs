@@ -24,7 +24,7 @@ fn read(wire: &Value, document: &Value) -> CheckedPackageV2ReadResult {
 #[test]
 fn authored_scoped_guard_family_admits_without_fixture_repair() {
     let proposal = proposal_dir_of(&fixtures_dir());
-    let wire = read_json(&fixtures_dir().join("positive-guard-families.json"))
+    let wire = read_json_wire(&fixtures_dir().join("positive-guard-families.json"))
         .expect("authored guard package");
     let document = read_json(&proposal.join("domain-package-acme-guard-families.json"))
         .expect("authored selected document");
@@ -44,9 +44,9 @@ fn authored_scoped_guard_family_admits_without_fixture_repair() {
 #[test]
 fn authored_scoped_guard_family_reader_vectors() {
     let proposal = proposal_dir_of(&fixtures_dir());
-    let vectors =
-        read_json(&proposal.join("guard-family-vectors.json")).expect("authored guard vectors");
-    let base = read_json(&proposal.join(vectors["fixture"].as_str().expect("fixture path")))
+    let vectors = read_json_wire(&proposal.join("guard-family-vectors.json"))
+        .expect("authored guard vectors");
+    let base = read_json_wire(&proposal.join(vectors["fixture"].as_str().expect("fixture path")))
         .expect("guard fixture");
     let document = read_json(&proposal.join(vectors["document"].as_str().expect("document path")))
         .expect("selected guard document");
@@ -85,7 +85,7 @@ fn authored_scoped_guard_family_reader_vectors() {
 #[test]
 fn existing_bounded_guard_canonical_bytes_survive_reader_writer_roundtrip() {
     let proposal = proposal_dir_of(&fixtures_dir());
-    let wire = read_json(&fixtures_dir().join("positive-timed-clause-nodes.json"))
+    let wire = read_json_wire(&fixtures_dir().join("positive-timed-clause-nodes.json"))
         .expect("legacy bounded package");
     let document = read_json(&proposal.join("domain-package-acme-timed-clauses.json"))
         .expect("legacy selected document");
