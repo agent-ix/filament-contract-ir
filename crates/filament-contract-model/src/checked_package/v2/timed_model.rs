@@ -4222,7 +4222,7 @@ pub(super) fn validate_models<'a>(
                     root_model,
                     true,
                 )?;
-                scoped_guards::validate(&graph, position, body, anchor, meter)?;
+                scoped_guards::validate(&graph, position, body, anchor, owners, meter)?;
                 for (part_index, part) in bound(body, 1)
                     .map(typed_members)
                     .unwrap_or_default()
