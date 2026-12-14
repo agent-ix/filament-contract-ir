@@ -4,7 +4,7 @@
 //! Read provider-authored package bytes without changing fields or identities.
 use super::*;
 
-fn read_authored(path: &Path, document: &Path) -> CheckedPackageV2ReadResult {
+fn authored_inputs(path: &Path, document: &Path) -> (Vec<u8>, CheckedPackageEvidence) {
     let bytes = std::fs::read(path).expect("published package bytes");
     let wire: Value = serde_json::from_slice(&bytes).expect("published package JSON");
     let mut evidence = CheckedPackageEvidence::new();
@@ -21,7 +21,87 @@ fn read_authored(path: &Path, document: &Path) -> CheckedPackageV2ReadResult {
             document_bytes,
         )
         .expect("original selected model evidence");
+    (bytes, evidence)
+}
+
+fn read_authored(path: &Path, document: &Path) -> CheckedPackageV2ReadResult {
+    let (bytes, evidence) = authored_inputs(path, document);
     crate::read_and_account(&bytes, CheckedPackageReadLimits::bounded(), &evidence)
+}
+
+#[test]
+#[trace("FSpec-FR-322-AC-675", "FR-038-AC-511")]
+fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
+    use filament_contract_model::{
+        CheckedPackageV2BudgetedReadResult as Budgeted, NativeJoinBudget,
+    };
+    let (root, manifest) = vectors();
+    for id in [
+        "same-kind-authorities-forward",
+        "unselected-authority",
+        "row-copy",
+    ] {
+        let case = manifest["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["id"] == id)
+            .unwrap();
+        let (bytes, evidence) = authored_inputs(
+            &root.join(case["package"].as_str().unwrap()),
+            &root.join(manifest["document"].as_str().unwrap()),
+        );
+        let original: Value = serde_json::from_slice(&bytes).unwrap();
+        let read = |budget: &mut NativeJoinBudget| {
+            fspec_read_proof::read_budget_and_account(
+                &bytes,
+                CheckedPackageReadLimits::bounded(),
+                &evidence,
+                budget,
+            )
+        };
+        let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+        let result = read(&mut ample);
+        assert!(
+            matches!(result, Budgeted::Admitted(_) | Budgeted::Refused(_)),
+            "{id}: {result:#?}"
+        );
+        let work = ample.consumed().work;
+        let storage = ample.read_storage_consumed();
+        assert!(work > 0 && storage > 0);
+        let mut exact = NativeJoinBudget::new(work, u64::MAX).with_read_storage_limit(storage);
+        let exact_result = read(&mut exact);
+        assert_eq!(
+            std::mem::discriminant(&exact_result),
+            std::mem::discriminant(&result),
+            "{id}: exact original caller allowance"
+        );
+        for mut short in [
+            NativeJoinBudget::new(work - 1, u64::MAX).with_read_storage_limit(u64::MAX),
+            NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(storage - 1),
+        ] {
+            let result = read(&mut short);
+            assert!(
+                matches!(
+                    result,
+                    Budgeted::BudgetIncomplete(_) | Budgeted::Exhausted(_)
+                ),
+                "{id}: no partial admission or refusal after caller denial: {result:#?}"
+            );
+            assert!(
+                short.first_unpaid_locus().is_some(),
+                "{id}: original caller locus retained"
+            );
+            if let Budgeted::BudgetIncomplete(ref incomplete) = result {
+                if let Some(path) = &incomplete.path {
+                    assert!(
+                        original.pointer(path.as_str()).is_some(),
+                        "{id}: denial pointer resolves in original bytes: {path}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn vectors() -> (PathBuf, Value) {
@@ -54,6 +134,43 @@ fn governing_control_authored_positive_packages_read_without_repair() {
         assert!(
             matches!(&result, CheckedPackageV2ReadResult::Admitted(_)),
             "{}: {result:#?}",
+            case["id"]
+        );
+        let CheckedPackageV2ReadResult::Admitted(checked) = result else {
+            unreachable!()
+        };
+        let encoded = encode_checked_package_v2(
+            checked.name(),
+            checked.lock(),
+            &checked.graph().to_owned_wire(),
+            CheckedPackageSourceCorrespondenceRef {
+                source_map: checked.source_map(),
+                refinement_step_rows: checked.refinement_step_rows(),
+            },
+            filament_contract_model::CheckedPackageSidecarsRef {
+                temporal_clause_names: checked.temporal_clause_names(),
+                claim_names: checked.claim_names(),
+                operation_effects: None,
+                operation_bodies: None,
+                checked_term_data: checked.checked_term_data(),
+                temporal_bindings: checked.temporal_bindings(),
+                schedulability_claims: None,
+            },
+            checked.capability_report(),
+            checked.diagnostics(),
+            filament_canonical::Limits::new(1 << 24),
+        )
+        .expect("admitted canonical control material encodes");
+        let encoded: Value = serde_json::from_slice(&encoded).unwrap();
+        let authored = read_json(&root.join(case["package"].as_str().unwrap())).unwrap();
+        assert_eq!(
+            encoded["semantic_graph"], authored["semantic_graph"],
+            "{}: exact body references, node IDs and operand accounting",
+            case["id"]
+        );
+        assert_eq!(
+            encoded["lock"], authored["lock"],
+            "{}: complete selected references retained",
             case["id"]
         );
         count += 1;
