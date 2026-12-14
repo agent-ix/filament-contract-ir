@@ -68,7 +68,7 @@ fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
         );
         let work = ample.consumed().work;
         let storage = ample.read_storage_consumed();
-        assert!(work > 0 && storage > 0);
+        assert!(work > 0 && storage > 0, "{id}: work={work}, storage={storage}");
         let mut exact = NativeJoinBudget::new(work, u64::MAX).with_read_storage_limit(storage);
         let exact_result = read(&mut exact);
         assert_eq!(
