@@ -1130,6 +1130,7 @@ fn closed_narrow(
         operation,
         result_type,
         arguments,
+        ..
     }) = graph.term(node)
     else {
         return Ok(false);
