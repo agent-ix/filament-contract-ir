@@ -791,6 +791,8 @@ pub(super) fn validate<B>(
     let mut resolved = meter.vec(rows.len())?;
     // Coverage is in node order, whereas rows are in structural-key order.
     // Retain each original first row index without rescanning the row table.
+    let row_index_site = super::natural::site(meter, super::stage_storage::Path::root());
+    super::natural::work_at(meter, row_index_site, super::count(nodes.len()))?;
     let mut first_rows: Vec<Option<usize>> = meter.filled(nodes.len(), None)?;
     // The first row's `source_unit` of each clause node, by node position.
     let mut clause_units: Vec<(
