@@ -864,43 +864,6 @@ pub(super) fn validate(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ix_trace_rs::trace;
-    use serde_json::json;
-
-    fn selector(name: &str) -> CheckedTerm {
-        CheckedTerm::Reference {
-            target: serde_json::from_value(
-                json!({"package":"scope","path":["value","parameter",name],"ordinal":0}),
-            )
-            .expect("selector id"),
-        }
-    }
-
-    #[trace("FSpec-FR-322-AC-568", "FSpec-FR-322-AC-569")]
-    #[test]
-    fn nested_scope_joins_only_its_fresh_selector_and_keeps_outer_reads() {
-        let mut meter = WorkMeter::new(u64::MAX);
-        let binders = [selector("i"), selector("j")];
-        assert_eq!(
-            scope_use(&[selector("i")], &binders, &mut meter).expect("outer-only read"),
-            ScopeUse::Absent
-        );
-        assert_eq!(
-            scope_use(&[selector("i"), selector("j")], &binders, &mut meter)
-                .expect("nested selected read"),
-            ScopeUse::Selected
-        );
-        assert_eq!(
-            scope_use(&[selector("j"), selector("i")], &binders, &mut meter)
-                .expect("misplaced selector"),
-            ScopeUse::WrongPosition
-        );
-    }
-}
-
 #[implements("FSpec-FR-322-AC-569")]
 pub(super) fn constraints<'a>(
     body: &'a CheckedTerm,
@@ -994,4 +957,41 @@ pub(super) fn order(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    use serde_json::json;
+
+    fn selector(name: &str) -> CheckedTerm {
+        CheckedTerm::Reference {
+            target: serde_json::from_value(
+                json!({"package":"scope","path":["value","parameter",name],"ordinal":0}),
+            )
+            .expect("selector id"),
+        }
+    }
+
+    #[trace("FSpec-FR-322-AC-568", "FSpec-FR-322-AC-569")]
+    #[test]
+    fn nested_scope_joins_only_its_fresh_selector_and_keeps_outer_reads() {
+        let mut meter = WorkMeter::new(u64::MAX);
+        let binders = [selector("i"), selector("j")];
+        assert_eq!(
+            scope_use(&[selector("i")], &binders, &mut meter).expect("outer-only read"),
+            ScopeUse::Absent
+        );
+        assert_eq!(
+            scope_use(&[selector("i"), selector("j")], &binders, &mut meter)
+                .expect("nested selected read"),
+            ScopeUse::Selected
+        );
+        assert_eq!(
+            scope_use(&[selector("j"), selector("i")], &binders, &mut meter)
+                .expect("misplaced selector"),
+            ScopeUse::WrongPosition
+        );
+    }
 }
