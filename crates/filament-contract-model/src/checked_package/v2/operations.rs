@@ -6613,11 +6613,17 @@ fn check_place_slot_domain(
     let Some(path_steps) = operation_bound(place_body, 1).map(operation_typed_members) else {
         return Ok(false);
     };
-    let Some(last_step) = path_steps.last() else {
+    let Some(mut last_step) = path_steps.last() else {
         return Err(refuse(meter, arguments_at.index(0)));
     };
     if operation_spelling(operation_bound(last_step, 0)) != Some("slot") {
-        return Err(refuse(meter, arguments_at.index(0)));
+        if !super::timed_model::scoped_guard_uses_domain(graph.terms,graph.kinds,&application.node.node_id,meter)? {
+            return Err(refuse(meter, arguments_at.index(0)));
+        }
+        let Some(slot) = path_steps.iter().rfind(|step| operation_spelling(operation_bound(step,0))==Some("slot")) else {
+            return Err(refuse(meter,arguments_at.index(0)));
+        };
+        last_step=slot;
     }
     let Some((model, selectors)) = super::timed_model::place_template(place_body) else {
         return Err(refuse(meter, arguments_at.index(0)));

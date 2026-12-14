@@ -24,6 +24,7 @@ use crate::checked_package::shared::{
 
 mod source_place;
 mod scoped_guards;
+pub(super) use scoped_guards::uses_domain as scoped_guard_uses_domain;
 
 // Timed-model records name at most sixteen closed-schema steps. Arbitrary
 // term depth is inspected by retained handles and never extends these paths.
@@ -4379,6 +4380,14 @@ pub(super) fn validate_models<'a>(
                         Cause::TimedNodeReference,
                         binding_at(guard, 0).key("target"),
                     ));
+                }
+            }
+            for member in scoped_guards::constraints(guard_body, guard, meter)? {
+                if let Some(target) = typed_target(member) {
+                    if search_id_refs(&listed_constraints, target, meter)?.is_err() {
+                        return Err(graph.issue(meter, guard, Cause::TimedNodeReference, binding_at(guard, 1)));
+                    }
+                    insert_id_ref(&mut used_constraints, target, meter)?;
                 }
             }
             for (part_index, part) in bound(guard_body, 1)
