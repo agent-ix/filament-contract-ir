@@ -71,12 +71,20 @@ fn published_clock_clause_signatures_have_exact_strict_reader_outcomes() {
                 2,
                 "each positive retains real precondition and postcondition nodes"
             );
-        } else {
+        } else if case["expected"] == "refused" {
             let CheckedPackageV2ReadResult::Refused(refusal) = result else {
                 panic!("{}: expected refusal, got {result:#?}", case["id"])
             };
             assert_eq!(refusal.code, Code::IllTyped, "{}: {refusal:#?}", case["id"]);
             assert_eq!(refusal.cause, Some(Cause::OperatorIneligible));
+            assert_eq!(
+                code_word(refusal.code),
+                case["expected_code"].as_str().unwrap()
+            );
+            assert_eq!(
+                cause_word(refusal.cause.unwrap()),
+                case["expected_cause"].as_str().unwrap()
+            );
             assert_eq!(
                 refusal.loci[0].path.as_ref().map(|path| path.as_str()),
                 Some(format!("{}/body/arguments/0", case["locus"].as_str().unwrap()).as_str())
@@ -84,6 +92,11 @@ fn published_clock_clause_signatures_have_exact_strict_reader_outcomes() {
             assert_eq!(
                 serde_json::to_value(refusal.locus.as_ref().unwrap()).unwrap(),
                 wire["semantic_graph"]["nodes"][10]["node_id"]
+            );
+        } else {
+            panic!(
+                "unknown published Clock signature outcome: {}",
+                case["expected"]
             );
         }
     }
