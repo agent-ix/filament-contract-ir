@@ -69,7 +69,7 @@ fn refinement_catalog_reads_unit_record_channel_binders_from_original_producer()
     wrong["semantic_graph"]["nodes"][refinement]["body"]["class_catalog"]["concrete"][0]
         ["binder_types"] = json!([]);
     let result = CheckedPackageV2::read(
-        &canonical(&wrong),
+        &serde_json::to_vec(&wrong).expect("canonical original wire with one edited array"),
         CheckedPackageReadLimits::bounded(),
         &evidence,
     );
