@@ -3,7 +3,16 @@
 
 //! Guard-only recursive families. All walks use caller-charged heap stacks.
 
-use super::*;
+use super::{
+    aggregate, binding_at, bindings, bound, check_reference_order, guard_part_constraint_start,
+    integer_value, malformed, matches_id, node_path, path_step_kind, read_charge, reference,
+    references, same_place_path, spelling, stage_storage, text_member, typed_members, typed_target,
+    word, work, Budget, CheckedNodeId, CheckedNodeKind, CheckedPackageRefusalCause,
+    CheckedPackageRefusalCode, CheckedTerm, ExpressionForm, Graph, MemberKind, ModelOwners,
+    NativeJoinBudget, OrderAt, Path, PathStepKind, Refusal, Resolved, Site, SourceOrderKey, Step,
+    TermNode, TimedModelForm, Trail, ValidationFailure, ValueForm, WireFailure, WorkMeter,
+};
+use ix_trace_rs::implements;
 
 pub(super) fn wire_families(part: TermNode<'_>) -> Option<TermNode<'_>> {
     let member = part.get("members")?.items()?.nth(1)?;
