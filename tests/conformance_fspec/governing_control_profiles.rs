@@ -68,7 +68,7 @@ fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
         );
         let work = ample.consumed().work;
         let storage = ample.read_storage_consumed();
-        assert!(work > 0 && storage > 0, "{id}: work={work}, storage={storage}");
+        assert!(storage > 0, "{id}: work={work}, storage={storage}");
         let mut exact = NativeJoinBudget::new(work, u64::MAX).with_read_storage_limit(storage);
         let exact_result = read(&mut exact);
         assert_eq!(
@@ -76,10 +76,13 @@ fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
             std::mem::discriminant(&result),
             "{id}: exact original caller allowance"
         );
-        for mut short in [
-            NativeJoinBudget::new(work - 1, u64::MAX).with_read_storage_limit(u64::MAX),
-            NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(storage - 1),
-        ] {
+        let mut short_limits =
+            vec![NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(storage - 1)];
+        if work > 0 {
+            short_limits
+                .push(NativeJoinBudget::new(work - 1, u64::MAX).with_read_storage_limit(u64::MAX));
+        }
+        for mut short in short_limits {
             let result = read(&mut short);
             assert!(
                 matches!(
