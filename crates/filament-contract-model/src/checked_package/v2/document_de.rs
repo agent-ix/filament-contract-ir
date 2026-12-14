@@ -470,7 +470,20 @@ impl<'d> DecodeContext<'d> {
                 length += 1;
             }
         }
-        let code = if matches!(self.schema_error.get(), Some(Error::UnknownMember)) {
+        let row_profile = matches!(
+            &steps[..length],
+            [
+                Step::Key("temporal_bindings"),
+                Step::Index(_),
+                Step::Key("temporal_profile")
+            ]
+        );
+        let code = if row_profile {
+            // The governing reference belongs only to the control body. Its
+            // copy changes the closed row shape, whose locus is the row.
+            length -= 1;
+            CheckedPackageRefusalCode::MalformedWire
+        } else if matches!(self.schema_error.get(), Some(Error::UnknownMember)) {
             CheckedPackageRefusalCode::UnknownMember
         } else {
             CheckedPackageRefusalCode::MalformedWire
