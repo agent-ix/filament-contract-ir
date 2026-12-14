@@ -3,6 +3,7 @@
 
 //! Guard-only recursive families. All walks use caller-charged heap stacks.
 
+use super::super::StateClauseKind;
 use super::{
     aggregate, binding_at, bindings, bound, check_reference_order, guard_part_constraint_start,
     integer_value, malformed, matches_id, node_path, path_step_kind, read_charge, reference,
@@ -304,12 +305,16 @@ fn operation_parameter(
                 }
             }
         }
+        return Ok(false);
     }
     for term in graph.terms.iter().flatten() {
         work(meter, node_path(parameter), 1)?;
         let Some(clause) = super::super::structural::typed_clause_body(term) else {
             continue;
         };
+        if clause.clause != StateClauseKind::Precondition {
+            continue;
+        }
         if !meter
             .compare_ids(clause.anchor, &graph.nodes[anchor].node_id)?
             .is_eq()
