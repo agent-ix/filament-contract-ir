@@ -367,6 +367,9 @@ pub(crate) fn apply_vector_patch(package: &mut Value, patch: &Value) {
         ("replace", Value::Object(map)) => {
             *map.get_mut(member).expect("replaced member") = patch["value"].clone();
         }
+        ("replace", Value::Array(items)) => {
+            items[member.parse::<usize>().expect("array index")] = patch["value"].clone();
+        }
         ("remove", Value::Array(items)) => {
             items.remove(member.parse::<usize>().expect("array index"));
         }

@@ -54,7 +54,7 @@ fn authored_scoped_guard_family_reader_vectors() {
     for case in vectors["reader_cases"].as_array().expect("reader cases") {
         let mut wire = base.clone();
         for patch in case["patch"].as_array().expect("authored patch") {
-            super::timed_model::apply_published_timed_patch(&mut wire, patch);
+            fspec_inputs::apply_vector_patch(&mut wire, patch);
         }
         let result = read(&wire, &document);
         if case["expected"] == "admitted" {
