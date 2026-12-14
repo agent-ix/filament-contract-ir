@@ -169,6 +169,7 @@ fn all_forms() -> CheckedTerm {
             operation,
             result_type: id("excluded-result"),
             arguments: vec![reference("argument")],
+            temporal_profile: None,
         },
         CheckedTerm::OperationAnchorBody(Box::new(CheckedOperationAnchorBody {
             members: [
