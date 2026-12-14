@@ -363,6 +363,100 @@
       "subject": "unrelated-operation-alone"
     },
     {
+      "base_case": "each",
+      "cause": "operator-ineligible",
+      "code": "ill_typed",
+      "document_patch": [],
+      "expected": "refused",
+      "locus": "/semantic_graph/nodes/91/body/arguments/0",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/91/body/arguments/0/target/path",
+          "value": [
+            "Example",
+            "enabled"
+          ]
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/91/body/arguments/1/target/path/3/operand",
+          "value": 0
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/91/body/arguments/1/target/path/6/operand",
+          "value": 1
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/91/body/arguments/1/target/path/8/operand",
+          "value": 2
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/91/body/result_type/path/2/operand",
+          "value": 1
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/91/dependencies/0/path",
+          "value": [
+            "Example",
+            "enabled"
+          ]
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/91/dependencies/1/path/3/operand",
+          "value": 0
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/91/dependencies/1/path/6/operand",
+          "value": 1
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/91/dependencies/1/path/8/operand",
+          "value": 2
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/91/node_id/path/2/operand",
+          "value": 3
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/91/node_id/path/3/operand",
+          "value": 4
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/91/node_id/path/6/operand",
+          "value": 5
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/nodes/91/semantic_type/path/2/operand",
+          "value": 1
+        },
+        {
+          "op": "replace",
+          "path": "/semantic_graph/operand_rows/91",
+          "value": [
+            23,
+            24,
+            26,
+            89,
+            65,
+            90
+          ]
+        }
+      ],
+      "subject": "typed-place-operand"
+    },
+    {
       "base_case": "valid-prefix",
       "cause": "type-mismatch",
       "code": "ill_typed",

@@ -416,9 +416,8 @@ pub(super) fn validate_operations(
         terms,
     };
     let references = DependencyReferences::new(dependencies);
-    let scoped_domains = super::timed_model::scoped_guard_domain_index(
-        terms, kinds, order.wire_index, meter,
-    )?;
+    let scoped_domains =
+        super::timed_model::scoped_guard_domain_index(terms, kinds, order.wire_index, meter)?;
     let mut admitted_views = Vec::new();
     // Temporal placement precedes every operation refusal, including one at
     // a structurally earlier node (FR-038-AC-67).
@@ -2710,7 +2709,12 @@ fn operation_defect(
     let place_reference =
         check_place_reference(application, &operation, graph, owners, catalog, meter)?;
     let place_slot_domain = check_place_slot_domain(
-        application, &operation.identity, graph, owners, scoped_domain, meter,
+        application,
+        &operation.identity,
+        graph,
+        owners,
+        scoped_domain,
+        meter,
     )?;
     if !place_presence && !place_slot_domain && !place_reference {
         if let Some(failure) = check_operands(
@@ -6724,15 +6728,28 @@ pub(super) fn validate_scoped_slot_arguments<'g>(
     position: usize,
     meter: &mut WorkMeter,
 ) -> Result<(), ValidationFailure> {
-    let Some(CheckedTerm::Application { operation, .. }) = terms.get(position).and_then(Option::as_ref) else {
+    let Some(CheckedTerm::Application { operation, .. }) =
+        terms.get(position).and_then(Option::as_ref)
+    else {
         return Ok(());
     };
     let Some(identity) = operation.identity() else { return Ok(()); };
-    let graph = Graph { nodes, kinds, terms, index, structural_keys: &[] };
+    let graph = Graph {
+        nodes,
+        kinds,
+        terms,
+        index,
+        structural_keys: &[],
+    };
     let previous = meter.site();
     meter.at_node(position, "guard_domain_arguments");
     let checked = check_place_slot_domain(
-        Application { node: &nodes[position], position }, identity, &graph, owners, true, meter,
+        Application { node: &nodes[position], position },
+        identity,
+        &graph,
+        owners,
+        true,
+        meter,
     );
     meter.restore_site(previous);
     checked.map(|_| ())
