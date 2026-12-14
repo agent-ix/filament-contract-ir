@@ -24,22 +24,7 @@ use crate::checked_package::shared::{
 
 mod scoped_guards;
 mod source_place;
-pub(super) use scoped_guards::uses_domain as scoped_guard_uses_domain;
-
-/// Whether guard-domain typing must precede scoped identity joins.
-#[implements("FSpec-FR-772-AC-3")]
-pub(super) fn has_scoped_guards(kinds: &[CheckedNodeKind], terms: &[Option<CheckedTerm>]) -> bool {
-    kinds.iter().zip(terms).any(|(kind, body)| {
-        *kind == CheckedNodeKind::TimedModel(TimedModelForm::Guard)
-            && body
-                .as_ref()
-                .and_then(|body| bound(body, 1))
-                .map(typed_members)
-                .unwrap_or_default()
-                .iter()
-                .any(|part| scoped_guards::families(part).is_some())
-    })
-}
+pub(super) use scoped_guards::domain_index as scoped_guard_domain_index;
 
 // Timed-model records name at most sixteen closed-schema steps. Arbitrary
 // term depth is inspected by retained handles and never extends these paths.
@@ -945,8 +930,19 @@ fn check_wire_shape(
     Ok(())
 }
 
-fn work(meter: &mut WorkMeter, at: impl Into<Path>, amount: u64) -> Result<(), ValidationFailure> {
-    super::natural::work_at(meter, at.into().site(), amount)
+enum WorkAt<'a> {
+    Fixed(Path),
+    Nested(stage_storage::Site<'a>),
+}
+impl From<Path> for WorkAt<'_> { fn from(path: Path) -> Self { Self::Fixed(path) } }
+impl From<&Path> for WorkAt<'_> { fn from(path: &Path) -> Self { Self::Fixed(*path) } }
+impl<'a> From<stage_storage::Site<'a>> for WorkAt<'a> { fn from(site: stage_storage::Site<'a>) -> Self { Self::Nested(site) } }
+fn work<'a>(meter: &mut WorkMeter, at: impl Into<WorkAt<'a>>, amount: u64) -> Result<(), ValidationFailure> {
+    match at.into() {
+        WorkAt::Fixed(at) => super::natural::work_at(meter, at.site(), amount),
+        WorkAt::Nested(at) if at.form == "guard_family_order" => stage_storage::work(meter, &at, amount),
+        WorkAt::Nested(at) => super::natural::work_at(meter, at, amount),
+    }
 }
 
 use super::{
@@ -2459,7 +2455,7 @@ fn compare_keys(
 fn quantity_key<'g>(
     term: Option<&CheckedTerm>,
     meter: &mut WorkMeter,
-    at: &Path,
+    at: stage_storage::Site<'_>,
 ) -> Result<Option<OrderPart<'g>>, ValidationFailure> {
     let Some(value) = term.and_then(spelling) else {
         return Ok(None);
@@ -2490,7 +2486,7 @@ fn term_key<'g>(
     term: Option<&'g CheckedTerm>,
     active: &mut [bool],
     meter: &mut WorkMeter,
-    at: &Path,
+    at: stage_storage::Site<'_>,
 ) -> Result<Option<Vec<OrderPart<'g>>>, ValidationFailure> {
     enum Visit<'g> {
         Term(&'g CheckedTerm),
@@ -2686,7 +2682,7 @@ struct KeyWork<'w, 'g, 'b> {
     graph: &'w Graph<'g>,
     active: &'w mut [bool],
     meter: &'w mut WorkMeter<'b>,
-    at: &'w Path,
+    at: stage_storage::Site<'w>,
 }
 
 impl<'g> KeyWork<'_, 'g, '_> {
@@ -2862,7 +2858,7 @@ fn structural_order_key<'g>(
     position: usize,
     active: &mut [bool],
     meter: &mut WorkMeter,
-    at: &Path,
+    at: stage_storage::Site<'_>,
 ) -> Result<Option<Vec<OrderPart<'g>>>, ValidationFailure> {
     KeyWork {
         graph,
@@ -3080,12 +3076,19 @@ fn check_reference_order<'g>(
     let mut previous: Option<(SourceOrderKey<'_>, Vec<OrderPart<'g>>)> = None;
     for (index, member) in members.iter().enumerate() {
         let member_at = at.base.key("members").index(index + first_index);
-        work(meter, member_at, 1)?;
+        let nested = Trail::Base(at.nested.unwrap_or(&[]));
+        let nested_members = nested.key("members");
+        let nested_member = nested_members.index(index + first_index);
+        let site = match at.nested {
+            Some(_) => stage_storage::Site::new(super::PackageReadStage::Graph, match at.base.steps[2] { Step::Index(position) => position, _ => 0 }, "guard_family_order", nested_member),
+            None => member_at.site(),
+        };
+        work(meter, site, 1)?;
         let Some(target) = typed_target(member) else {
             continue;
         };
         let member_key = match graph.index.get(target) {
-            Some(&target) => structural_order_key(graph, target, active, meter, &member_at)?,
+            Some(&target) => structural_order_key(graph, target, active, meter, site)?,
             None => None,
         };
         let source = find_id(keys, target, meter)?.map(|position| keys[position].1);
@@ -3097,7 +3100,7 @@ fn check_reference_order<'g>(
         };
         work(
             meter,
-            member_at,
+            site,
             u64::try_from(key.1.len()).unwrap_or(u64::MAX),
         )?;
         if let Some(before) = previous.as_ref() {
@@ -3106,32 +3109,12 @@ fn check_reference_order<'g>(
                 order => order,
             };
             if order != Ordering::Greater {
-                if let Some(prefix) = at.nested {
-                    let prefix = Trail::Base(prefix);
-                    let members_at = prefix.key("members");
-                    let trail = members_at.index(index + first_index);
-                    let position = match at.base.steps[2] {
-                        Step::Index(position) => position,
-                        _ => 0,
-                    };
-                    let site = stage_storage::Site::new(
-                        super::PackageReadStage::Graph,
-                        position,
-                        "guard_family_order",
-                        trail,
-                    );
-                    return Err(stage_storage::refuse(
-                        meter,
-                        &site,
-                        Refusal::new(CheckedPackageRefusalCode::InvalidSemanticGraph, trail),
-                    ));
-                }
                 return Err(stage_storage::refuse(
                     meter,
-                    &member_at.site(),
+                    &site,
                     Refusal::new(
                         CheckedPackageRefusalCode::InvalidSemanticGraph,
-                        member_at.trail(),
+                        site.at,
                     ),
                 ));
             }
@@ -3336,7 +3319,7 @@ fn check_clock_predicates<'g>(
                     graph.index.resolved_at(target, structural_keys),
                 )?;
                 let Some(next) =
-                    structural_order_key(graph, target, &mut active, meter, &member_at)?
+                    structural_order_key(graph, target, &mut active, meter, member_at.site())?
                 else {
                     continue;
                 };
@@ -5664,7 +5647,7 @@ mod tests {
         let mut meter = WorkMeter::over(&mut budget);
         let mut active = vec![false; 2];
         let at = Path::root();
-        let key = term_key(&graph, terms[0].as_ref(), &mut active, &mut meter, &at);
+        let key = term_key(&graph, terms[0].as_ref(), &mut active, &mut meter, at.site());
         let words = key.ok().flatten().map(|key| {
             key.iter()
                 .map(|part| match part {

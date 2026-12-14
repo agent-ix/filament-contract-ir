@@ -9,7 +9,7 @@ use super::{
     integer_value, malformed, matches_id, node_path, path_step_kind, read_charge, reference,
     references, same_place_path, spelling, stage_storage, text_member, typed_members, typed_target,
     word, work, Budget, CheckedNodeId, CheckedNodeKind, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedTerm, ExpressionForm, Graph, MemberKind, ModelOwners,
+    CheckedPackageRefusalCode, CheckedTerm, ExpressionForm, Graph, GraphIndex, MemberKind, ModelOwners,
     NativeJoinBudget, OrderAt, Path, PathStepKind, Refusal, Resolved, Site, SourceOrderKey, Step,
     TermNode, TimedModelForm, Trail, ValidationFailure, ValueForm, WireFailure, WorkMeter,
 };
@@ -122,10 +122,17 @@ fn path(
     prefix: &[Step<'static>],
     suffix: &[Step<'static>],
 ) -> Result<Vec<Step<'static>>, ValidationFailure> {
-    let mut result = meter.vec(prefix.len().saturating_add(suffix.len()))?;
+    let trail = Trail::Base(prefix);
+    let position = match prefix { [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(position), ..] => *position, _ => 0 };
+    let site = stage_storage::Site::new(super::super::PackageReadStage::Graph, position, "guard_scope_path", trail);
+    let mut result = stage_storage::vec(meter, &site, prefix.len().saturating_add(suffix.len()))?;
     result.extend_from_slice(prefix);
     result.extend_from_slice(suffix);
     Ok(result)
+}
+
+fn scoped_work(meter: &mut WorkMeter, position: usize, at: &[Step<'static>], amount: u64) -> Result<(), ValidationFailure> {
+    stage_storage::work(meter, &stage_storage::Site::new(super::super::PackageReadStage::Graph, position, "guard_scope_visit", Trail::Base(at)), amount)
 }
 
 #[implements("FSpec-FR-322-AC-569")]
@@ -176,6 +183,7 @@ fn collect<'a>(
                         Step::Index(index),
                     ],
                 )?;
+                scoped_work(meter, position, &at, 1)?;
                 let scope = scopes.len();
                 let child_base = path(
                     meter,
@@ -202,6 +210,7 @@ fn collect<'a>(
                     .enumerate()
                 {
                     let at = path(meter, &child_base, &[Step::Index(child_index)])?;
+                    scoped_work(meter, position, &at, 1)?;
                     meter.push(
                         &mut visits,
                         Visit {
@@ -337,7 +346,9 @@ fn operation_parameter(
 }
 
 struct Domain<'a> {
+    position: usize,
     steps: &'a [CheckedTerm],
+    selectors: Vec<(usize, &'a CheckedTerm)>,
     arguments: &'a [CheckedTerm],
     binders: &'a [CheckedTerm],
     final_slot: usize,
@@ -414,15 +425,19 @@ fn resolve_domain<'a>(
     }
     let place_body = graph.body(meter, place)?;
     let steps = bound(place_body, 1).map(typed_members).unwrap_or_default();
-    let Some(final_slot) = steps
-        .iter()
-        .rposition(|step| path_step_kind(step) == Some(PathStepKind::Slot))
-    else {
+    let mut selectors = meter.vec(0)?;
+    for (step_index, step) in steps.iter().enumerate() {
+        scoped_work(meter, position, &at, 1)?;
+        if path_step_kind(step) == Some(PathStepKind::Slot) { meter.push(&mut selectors, (step_index, step))?; }
+    }
+    let Some(&(final_slot, _)) = selectors.last() else {
         return Err(issue(graph, position, &at, meter));
     };
     let binders = bound(family.body, 1).map(typed_members).unwrap_or_default();
     Ok(Domain {
+        position: index,
         steps,
+        selectors,
         arguments,
         binders,
         final_slot,
@@ -611,11 +626,10 @@ pub(super) fn validate(
     let (visits, scopes) = collect(body, position, meter)?;
     for family in &scopes {
         let domain = resolve_domain(graph, position, family, meter)?;
-        let count = domain
-            .steps
-            .iter()
-            .filter(|step| path_step_kind(step) == Some(PathStepKind::Slot))
-            .count();
+        super::super::operations::validate_scoped_slot_arguments(
+            graph.nodes, graph.kinds, graph.terms, graph.index, owners, domain.position, meter,
+        )?;
+        let count = domain.selectors.len();
         let at = path(
             meter,
             &family.path,
@@ -631,21 +645,18 @@ pub(super) fn validate(
         }
         for (index, binder) in domain.binders.iter().enumerate() {
             let binder_at = path(meter, &at, &[Step::Index(index), Step::Key("target")])?;
+            scoped_work(meter, position, &binder_at, 1)?;
             let binder_position = target(graph, position, Some(binder), &binder_at, meter)?;
             if graph.kinds[binder_position] != CheckedNodeKind::Value(ValueForm::Parameter) {
                 return Err(issue(graph, position, &binder_at, meter));
             }
-            let selector = domain
-                .steps
-                .iter()
-                .filter(|step| path_step_kind(step) == Some(PathStepKind::Slot))
-                .nth(index)
-                .and_then(|step| bound(step, 2))
+            let selector = bound(domain.selectors[index].1, 2)
                 .and_then(typed_target);
             if !matches_id(selector, &graph.nodes[binder_position].semantic_type, meter)? {
                 return Err(issue(graph, position, &binder_at, meter));
             }
             for earlier in &domain.binders[..index] {
+                scoped_work(meter, position, &binder_at, 1)?;
                 if matches_id(
                     typed_target(earlier),
                     &graph.nodes[binder_position].node_id,
@@ -684,9 +695,11 @@ pub(super) fn validate(
                 return Err(issue(graph, position, &binder_at, meter));
             }
         }
-        for binder in domain.binders.iter().take(count.saturating_sub(1)) {
+        for (selector_index, binder) in domain.binders.iter().take(count.saturating_sub(1)).enumerate() {
+            let binder_at = path(meter, &at, &[Step::Index(selector_index), Step::Key("target")])?;
             let mut parent = family.parent;
             while let Some(parent_index) = parent {
+                scoped_work(meter, position, &binder_at, 1)?;
                 let outer = &scopes[parent_index];
                 if let Some(outer_binder) = bound(outer.body, 1)
                     .map(typed_members)
@@ -695,6 +708,16 @@ pub(super) fn validate(
                 {
                     if same_target(outer_binder, binder, meter)? {
                         let outer_domain = resolve_domain(graph, position, outer, meter)?;
+                        if outer_domain.binders.len() != selector_index + 1
+                            || outer_domain.final_slot != domain.selectors[selector_index].0
+                            || outer_domain.arguments.len() != selector_index + 2
+                        {
+                            return Err(issue(graph, position, &binder_at, meter));
+                        }
+                        for (left, right) in domain.binders[..=selector_index].iter().zip(outer_domain.binders) {
+                            scoped_work(meter, position, &binder_at, 1)?;
+                            if !same_target(left, right, meter)? { return Err(issue(graph, position, &binder_at, meter)); }
+                        }
                         let domain_at = path(
                             meter,
                             &family.path,
@@ -719,6 +742,7 @@ pub(super) fn validate(
                             .iter()
                             .zip(&outer_domain.steps[..=outer_domain.final_slot])
                         {
+                            scoped_work(meter, position, &domain_at, 1)?;
                             if !same_place_path(left, right, meter, &node_path(position))? {
                                 return Err(issue(graph, position, &domain_at, meter));
                             }
@@ -729,6 +753,7 @@ pub(super) fn validate(
                             .skip(2)
                             .zip(outer_domain.arguments.iter().skip(2))
                         {
+                            scoped_work(meter, position, &domain_at, 1)?;
                             if !same_place_path(left, right, meter, &node_path(position))? {
                                 return Err(issue(graph, position, &domain_at, meter));
                             }
@@ -892,35 +917,35 @@ pub(super) fn constraints<'a>(
 }
 
 #[implements("FSpec-FR-772-AC-3")]
-pub(in super::super) fn uses_domain(
+pub(in super::super) fn domain_index(
     terms: &[Option<CheckedTerm>],
     kinds: &[CheckedNodeKind],
-    id: &CheckedNodeId,
+    index: &GraphIndex<'_>,
     meter: &mut WorkMeter,
-) -> Result<bool, ValidationFailure> {
+) -> Result<Vec<bool>, ValidationFailure> {
+    if !terms.iter().zip(kinds).any(|(body, kind)| {
+        *kind == CheckedNodeKind::TimedModel(TimedModelForm::Guard)
+            && body.as_ref().and_then(|body| bound(body, 1)).map(typed_members).unwrap_or_default().iter().any(|part| families(part).is_some())
+    }) { return Ok(Vec::new()); }
+    work(meter, Path::root().key("semantic_graph").key("nodes"), u64::try_from(terms.len()).unwrap_or(u64::MAX))?;
+    let mut domains = meter.filled(terms.len(), false)?;
     for (position, (body, kind)) in terms.iter().zip(kinds).enumerate() {
+        work(meter, node_path(position), 1)?;
         if *kind != CheckedNodeKind::TimedModel(TimedModelForm::Guard) {
             continue;
         }
         let Some(body) = body else {
             continue;
         };
-        if !bound(body, 1)
-            .map(typed_members)
-            .unwrap_or_default()
-            .iter()
-            .any(|part| families(part).is_some())
-        {
-            continue;
-        }
         let (_, scopes) = collect(body, position, meter)?;
         for family in scopes {
-            if matches_id(bound(family.body, 0).and_then(typed_target), id, meter)? {
-                return Ok(true);
+            work(meter, node_path(position), 1)?;
+            if let Some(position) = bound(family.body, 0).and_then(typed_target).and_then(|id| index.get(id)) {
+                domains[*position] = true;
             }
         }
     }
-    Ok(false)
+    Ok(domains)
 }
 
 #[implements("FSpec-FR-322-AC-569")]

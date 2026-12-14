@@ -416,6 +416,9 @@ pub(super) fn validate_operations(
         terms,
     };
     let references = DependencyReferences::new(dependencies);
+    let scoped_domains = super::timed_model::scoped_guard_domain_index(
+        terms, kinds, order.wire_index, meter,
+    )?;
     let mut admitted_views = Vec::new();
     // Temporal placement precedes every operation refusal, including one at
     // a structurally earlier node (FR-038-AC-67).
@@ -469,6 +472,7 @@ pub(super) fn validate_operations(
                 owners,
                 references,
                 OperationResolution {
+                    scoped_domain: scoped_domains.get(position).copied().unwrap_or(false),
                     catalog,
                     fast_index: Some(&flat_index),
                     binder_reads: Some(&binder_reads),
@@ -2214,6 +2218,7 @@ fn check_sequence_bounds(
 
 #[derive(Clone, Copy)]
 struct OperationResolution<'a> {
+    scoped_domain: bool,
     catalog: &'a OperationCatalog,
     fast_index: Option<&'a FlatWireIndex<'a>>,
     binder_reads: Option<&'a BinderReads<'a>>,
@@ -2330,6 +2335,7 @@ fn operation_defect(
     admitted_views: &mut Vec<(usize, CheckedOperationViews)>,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let OperationResolution {
+        scoped_domain,
         catalog,
         fast_index,
         binder_reads,
@@ -2703,7 +2709,9 @@ fn operation_defect(
     let place_presence = check_place_presence(application, &operation, graph, owners, meter)?;
     let place_reference =
         check_place_reference(application, &operation, graph, owners, catalog, meter)?;
-    let place_slot_domain = check_place_slot_domain(application, &operation, graph, owners, meter)?;
+    let place_slot_domain = check_place_slot_domain(
+        application, &operation.identity, graph, owners, scoped_domain, meter,
+    )?;
     if !place_presence && !place_slot_domain && !place_reference {
         if let Some(failure) = check_operands(
             application,
@@ -6568,12 +6576,13 @@ fn reference_owner_conforms(
 #[implements("FSpec-FR-772-AC-3")]
 fn check_place_slot_domain(
     application: Application<'_>,
-    operation: &OperationWire,
+    identity: &str,
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
+    scoped_domain: bool,
     meter: &mut WorkMeter,
 ) -> Result<bool, ValidationFailure> {
-    if operation.identity.as_ref() != "filament.op.option.slots" {
+    if identity != "filament.op.option.slots" {
         return Ok(false);
     }
     if application.node.semantic_form.as_ref() != "presence_read" {
@@ -6619,12 +6628,7 @@ fn check_place_slot_domain(
         return Err(refuse(meter, arguments_at.index(0)));
     };
     if operation_spelling(operation_bound(last_step, 0)) != Some("slot") {
-        if !super::timed_model::scoped_guard_uses_domain(
-            graph.terms,
-            graph.kinds,
-            &application.node.node_id,
-            meter,
-        )? {
+        if !scoped_domain {
             return Err(refuse(meter, arguments_at.index(0)));
         }
         let Some(slot) = path_steps
@@ -6707,6 +6711,31 @@ fn check_place_slot_domain(
     // A slot domain omits the last selector from its arguments; the loop above
     // checks only the outer selectors that remain in the path.
     Ok(true)
+}
+
+/// Check only this family's slot application at the timed-model step.
+/// Catalog/law checks and unrelated applications retain the operation step.
+pub(super) fn validate_scoped_slot_arguments<'g>(
+    nodes: &'g [CheckedSemanticNodeV2],
+    kinds: &'g [CheckedNodeKind],
+    terms: &'g [Option<CheckedTerm>],
+    index: &'g GraphIndex<'g>,
+    owners: &ModelOwners<'_>,
+    position: usize,
+    meter: &mut WorkMeter,
+) -> Result<(), ValidationFailure> {
+    let Some(CheckedTerm::Application { operation, .. }) = terms.get(position).and_then(Option::as_ref) else {
+        return Ok(());
+    };
+    let Some(identity) = operation.identity() else { return Ok(()); };
+    let graph = Graph { nodes, kinds, terms, index, structural_keys: &[] };
+    let previous = meter.site();
+    meter.at_node(position, "guard_domain_arguments");
+    let checked = check_place_slot_domain(
+        Application { node: &nodes[position], position }, identity, &graph, owners, true, meter,
+    );
+    meter.restore_site(previous);
+    checked.map(|_| ())
 }
 
 fn slot_domain_result_matches(
@@ -9932,6 +9961,7 @@ mod tests {
             &ModelOwners::default(),
             DependencyReferences::new(&SuppliedDependencies::default()),
             super::OperationResolution {
+                scoped_domain: false,
                 catalog: operation_catalog(),
                 fast_index: None,
                 binder_reads: None,
@@ -9981,6 +10011,7 @@ mod tests {
             &ModelOwners::default(),
             DependencyReferences::new(&SuppliedDependencies::default()),
             super::OperationResolution {
+                scoped_domain: false,
                 catalog: operation_catalog(),
                 fast_index: None,
                 binder_reads: None,
@@ -10106,6 +10137,7 @@ mod tests {
             &ModelOwners::default(),
             DependencyReferences::new(&SuppliedDependencies::default()),
             super::OperationResolution {
+                scoped_domain: false,
                 catalog: operation_catalog(),
                 fast_index: None,
                 binder_reads: None,
@@ -14033,6 +14065,7 @@ mod tests {
             &ModelOwners::default(),
             DependencyReferences::new(&SuppliedDependencies::default()),
             super::OperationResolution {
+                scoped_domain: false,
                 catalog: operation_catalog(),
                 fast_index: None,
                 binder_reads: None,
@@ -15402,9 +15435,10 @@ mod tests {
                 node: &nodes[0],
                 position: 0,
             },
-            &operation,
+            &operation.identity,
             &graph,
             &ModelOwners::default(),
+            false,
             &mut WorkMeter::new(100),
         ) else {
             panic!("slot domains require the presence_read semantic form");
@@ -15574,9 +15608,10 @@ mod tests {
                     node: &nodes[0],
                     position: 0,
                 },
-                &operation,
+                &operation.identity,
                 &graph,
                 &ModelOwners::default(),
+                false,
                 &mut WorkMeter::new(1_000),
             );
             nodes.clear();
