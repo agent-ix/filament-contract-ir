@@ -1037,6 +1037,7 @@ impl MemberType {
     /// Whether a resolved member is a clock place without a data part.
     /// Options and collection layers preserve that property; clock references
     /// and declared data-part types remain value slots.
+    #[implements("FR-040-AC-40", "FSpec-FR-341-AC-28")]
     pub(super) fn is_clock_only(
         &self,
         budget: &mut Budget<'_, '_>,

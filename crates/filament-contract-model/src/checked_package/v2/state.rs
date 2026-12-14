@@ -673,6 +673,7 @@ pub(super) type OperationResolution<'m> =
 /// The operation a model-owned context declares under `name`: `Ok(None)`
 /// when the context is not a model declaration node, else the owner and
 /// the operation, or the refusal FR-342's operation check determines.
+#[implements("FR-040-AC-7", "FR-040-AC-40")]
 pub(super) fn resolve_operation<'m, Body: super::model_members::EmptyAggregateBody>(
     context: &super::CheckedSemanticNodeV2<Body>,
     context_kind: CheckedNodeKind,
@@ -714,6 +715,7 @@ pub(super) fn resolve_operation<'m, Body: super::model_members::EmptyAggregateBo
 }
 
 /// FR-342's checks over one anchor: context, frame, types, operation, scoped deletes.
+#[implements("FR-040-AC-7", "FR-040-AC-40")]
 fn check_anchor(
     anchor: &CheckedSemanticNodeV2,
     position: usize,
@@ -830,6 +832,13 @@ fn check_anchor(
 }
 
 /// FR-341's checks over one clause: anchor, parameters, signature.
+#[implements(
+    "FR-040-AC-9",
+    "FR-040-AC-40",
+    "FSpec-FR-341-AC-5",
+    "FSpec-FR-341-AC-27",
+    "FSpec-FR-341-AC-28"
+)]
 fn check_clause(
     clause: &CheckedSemanticNodeV2,
     position: usize,
