@@ -26,6 +26,10 @@ mod source_place;
 mod scoped_guards;
 pub(super) use scoped_guards::uses_domain as scoped_guard_uses_domain;
 
+pub(super) fn has_scoped_guards(kinds:&[CheckedNodeKind],terms:&[Option<CheckedTerm>])->bool {
+    kinds.iter().zip(terms).any(|(kind,body)|*kind==CheckedNodeKind::TimedModel(TimedModelForm::Guard) && body.as_ref().and_then(|body|bound(body,1)).map(typed_members).unwrap_or_default().iter().any(|part|scoped_guards::families(part).is_some()))
+}
+
 // Timed-model records name at most sixteen closed-schema steps. Arbitrary
 // term depth is inspected by retained handles and never extends these paths.
 #[derive(Clone, Copy)]
@@ -3045,10 +3049,15 @@ fn source_order_keys<'a>(
     Ok(keys)
 }
 
+struct OrderAt<'a> {
+    base: Path,
+    nested: Option<&'a [Step<'static>]>,
+}
+
 fn check_reference_order<'g>(
     graph: &Graph<'g>,
     members: &'g [CheckedTerm],
-    at: &Path,
+    at: OrderAt<'_>,
     first_index: usize,
     keys: &[(&CheckedNodeId, SourceOrderKey<'_>)],
     active: &mut [bool],
@@ -3056,7 +3065,7 @@ fn check_reference_order<'g>(
 ) -> Result<(), ValidationFailure> {
     let mut previous: Option<(SourceOrderKey<'_>, Vec<OrderPart<'g>>)> = None;
     for (index, member) in members.iter().enumerate() {
-        let member_at = at.key("members").index(index + first_index);
+        let member_at = at.base.key("members").index(index + first_index);
         work(meter, member_at, 1)?;
         let Some(target) = typed_target(member) else {
             continue;
@@ -3083,6 +3092,13 @@ fn check_reference_order<'g>(
                 order => order,
             };
             if order != Ordering::Greater {
+                if let Some(prefix)=at.nested {
+                    let prefix=Trail::Base(prefix);
+                    let members_at=prefix.key("members");
+                    let trail=members_at.index(index+first_index);
+                    let site=stage_storage::Site::new(super::PackageReadStage::Graph,match at.base.steps[2] {Step::Index(position)=>position,_=>0},"guard_family_order",trail);
+                    return Err(stage_storage::refuse(meter,&site,Refusal::new(CheckedPackageRefusalCode::InvalidSemanticGraph,trail)));
+                }
                 return Err(stage_storage::refuse(
                     meter,
                     &member_at.site(),
@@ -3124,7 +3140,7 @@ fn check_timed_reference_order(
             check_reference_order(
                 graph,
                 bound(body, binding).map(typed_members).unwrap_or_default(),
-                &binding_at(position, binding),
+                OrderAt {base:binding_at(position, binding),nested:None},
                 0,
                 &keys,
                 &mut active,
@@ -3134,6 +3150,7 @@ fn check_timed_reference_order(
         if graph.kinds.get(position) != Some(&CheckedNodeKind::TimedModel(TimedModelForm::Guard)) {
             continue;
         }
+        scoped_guards::order(graph,position,body,&keys,&mut active,meter)?;
         for (part_index, part) in bound(body, 1)
             .map(typed_members)
             .unwrap_or_default()
@@ -3146,7 +3163,7 @@ fn check_timed_reference_order(
                 check_reference_order(
                     graph,
                     members,
-                    &at,
+                    OrderAt {base:at,nested:None},
                     first_constraint,
                     &keys,
                     &mut active,

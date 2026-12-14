@@ -5238,7 +5238,8 @@ fn validate_graph<'w>(
         generic_source_map(meter)?;
     }
     let early_operation_views =
-        if kinds.contains(&CheckedNodeKind::Temporal(TemporalForm::MonitorPlan)) {
+        if kinds.contains(&CheckedNodeKind::Temporal(TemporalForm::MonitorPlan))
+            || timed_model::has_scoped_guards(&kinds,&terms) {
             Some(validate_operations(
                 &graph.nodes,
                 &kinds,
