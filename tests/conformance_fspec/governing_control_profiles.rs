@@ -135,6 +135,66 @@ fn vectors() -> (PathBuf, Value) {
     (root, manifest)
 }
 
+fn assert_authored_order_pair(root: &Path, manifest: &Value, case: &Value) {
+    let Some(forward_id) = case.get("reverse_of").and_then(Value::as_str) else {
+        return;
+    };
+    let forward_case = manifest["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == forward_id)
+        .expect("named forward case");
+    for member in ["expected", "code", "cause", "locus"] {
+        assert_eq!(
+            case[member], forward_case[member],
+            "{}: same ordered outcome {member}",
+            case["id"]
+        );
+    }
+    let forward = read_json(&root.join(forward_case["package"].as_str().unwrap())).unwrap();
+    let reverse = read_json(&root.join(case["package"].as_str().unwrap())).unwrap();
+    assert!(
+        forward["lock"]["profile_selections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .eq(reverse["lock"]["profile_selections"].as_array().unwrap()),
+        "{}: actual reversed selections",
+        case["id"]
+    );
+    assert!(forward
+        .as_object()
+        .unwrap()
+        .keys()
+        .eq(reverse.as_object().unwrap().keys()));
+    assert!(forward["lock"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .eq(reverse["lock"].as_object().unwrap().keys()));
+    for (member, value) in forward.as_object().unwrap() {
+        if member == "lock" {
+            for (member, value) in value.as_object().unwrap() {
+                if member != "profile_selections" {
+                    assert_eq!(
+                        value, &reverse["lock"][member],
+                        "{}: unchanged lock {member}",
+                        case["id"]
+                    );
+                }
+            }
+        } else {
+            assert_eq!(
+                value, &reverse[member],
+                "{}: unchanged {member}",
+                case["id"]
+            );
+        }
+    }
+}
+
 #[test]
 #[trace(
     "FSpec-FR-322-AC-668",
@@ -152,6 +212,7 @@ fn governing_control_authored_positive_packages_read_without_repair() {
         .iter()
         .filter(|case| case["expected"] == "admitted")
     {
+        assert_authored_order_pair(&root, &manifest, case);
         let result = read_authored(
             &root.join(case["package"].as_str().unwrap()),
             &root.join(manifest["document"].as_str().unwrap()),
@@ -261,6 +322,7 @@ fn governing_control_authored_negative_packages_refuse_at_exact_loci() {
         .iter()
         .filter(|case| case["expected"] == "refused")
     {
+        assert_authored_order_pair(&root, &manifest, case);
         let result = read_authored(
             &root.join(case["package"].as_str().unwrap()),
             &root.join(manifest["document"].as_str().unwrap()),
