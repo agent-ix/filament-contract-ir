@@ -954,11 +954,8 @@ fn check_clause(
         .as_ref()
         .filter(|_| body.clause == StateClauseKind::Postcondition);
     let expected = result.into_iter().chain(&operation.parameters);
-    let bound = parameters.get(1..).unwrap_or_default();
-    if bound.len() != expected.clone().count() {
-        return Err(signature_refusal(meter));
-    }
-    for (parameter, slot) in bound.iter().zip(expected) {
+    let mut bound = parameters.get(1..).unwrap_or_default().iter();
+    for slot in expected {
         let Some(slot_type) = owner.package.slot_type_charged(
             slot,
             false,
@@ -968,6 +965,14 @@ fn check_clause(
         else {
             return Err(signature_refusal(meter));
         };
+        if slot_type.is_clock_only(&mut super::model_members::Budget::new(
+            meter,
+            owner.package.root,
+            owner.package.bytes,
+        ))? {
+            continue;
+        }
+        let parameter = bound.next().ok_or_else(|| signature_refusal(meter))?;
         let expected = slot_type
             .node_id_in(
                 &clause.node_id.package,
@@ -998,6 +1003,9 @@ fn check_clause(
         if !same {
             return Err(signature_refusal(meter));
         }
+    }
+    if bound.next().is_some() {
+        return Err(signature_refusal(meter));
     }
     check_clause_point(meter, clause, position, &body, Some(anchor_body))
 }

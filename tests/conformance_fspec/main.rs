@@ -87,6 +87,7 @@ mod checked_package_v2_graph_read_storage;
 mod checked_package_v2_map_type;
 mod clock_payload_tuple;
 mod clock_predicate;
+mod clock_clause_signature;
 use checked_package_v2_map_type as map_type;
 mod claim_names;
 mod model_root;

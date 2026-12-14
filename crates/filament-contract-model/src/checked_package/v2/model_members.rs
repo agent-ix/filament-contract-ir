@@ -1034,6 +1034,24 @@ impl NodeAlloc for Budget<'_, '_> {
 }
 
 impl MemberType {
+    /// Whether a resolved member is a clock place without a data part.
+    /// Options and collection layers preserve that property; clock references
+    /// and declared data-part types remain value slots.
+    pub(super) fn is_clock_only(
+        &self,
+        budget: &mut Budget<'_, '_>,
+    ) -> Result<bool, ValidationFailure> {
+        let mut current = self;
+        loop {
+            budget.charge_form(1, "member_type")?;
+            match current {
+                Self::Option(inner) | Self::Collection { element: inner, .. } => current = inner,
+                Self::Clock => return Ok(true),
+                _ => return Ok(false),
+            }
+        }
+    }
+
     /// Builds the selected member type's structural identity, reserving every
     /// owned path, text, wrapper and shared-node block before construction.
     pub(super) fn node_id_in<A: NodeAlloc>(
