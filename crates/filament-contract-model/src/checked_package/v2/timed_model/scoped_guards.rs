@@ -1255,7 +1255,8 @@ pub(in super::super) fn domain_index(
         &initialize,
         u64::try_from(terms.len()).unwrap_or(u64::MAX),
     )?;
-    let mut domains = meter.filled(terms.len(), false)?;
+    let mut domains = stage_storage::vec(meter, &initialize, terms.len())?;
+    domains.resize(terms.len(), false);
     for (position, (body, kind)) in terms.iter().zip(kinds).enumerate() {
         let node_at = node_path(position);
         let mut scan = node_at.site();

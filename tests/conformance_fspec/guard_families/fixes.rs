@@ -36,6 +36,25 @@ fn review_case(subject: &str) -> (Value, Value, Value) {
         .unwrap()
         .clone();
     let (mut wire, mut document) = authored(case["base_case"].as_str().unwrap());
+    if let Some(parent) = case.get("parent_case").and_then(Value::as_str) {
+        let parent = vectors["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["subject"] == parent)
+            .unwrap();
+        assert!(
+            parent.get("parent_case").is_none(),
+            "authored patch composition has one explicit base"
+        );
+        assert_eq!(parent["base_case"], case["base_case"]);
+        for patch in parent["patch"].as_array().unwrap() {
+            fspec_inputs::apply_vector_patch(&mut wire, patch);
+        }
+        for patch in parent["document_patch"].as_array().unwrap() {
+            fspec_inputs::apply_vector_patch(&mut document, patch);
+        }
+    }
     for patch in case["patch"].as_array().unwrap() {
         fspec_inputs::apply_vector_patch(&mut wire, patch);
     }
@@ -181,6 +200,33 @@ fn review_domain_index_charges_actual_graph_and_consumer_visits_once() {
             uses,
             "each actual family domain is registered once"
         );
+        let first_scan = *events
+            .iter()
+            .find(|event| {
+                event.resource == Resource::Work
+                    && event
+                        .locus
+                        .is_some_and(|locus| locus.form == "guard_domain_index")
+            })
+            .unwrap();
+        let bound = first_scan.consumed_before + u64::try_from(first_scan.amount).unwrap() - 1;
+        let (denied, denial_events) = funded(&wire, &document, bound, u64::MAX);
+        let _ = crate::fspec_read_proof::assert_native_denial(
+            &denied,
+            first_scan,
+            bound,
+            &denial_events,
+        );
+        assert_eq!(denied.budget.consumed().work, first_scan.consumed_before);
+        let Result::BudgetIncomplete(incomplete) = &denied.result else {
+            panic!("{subject}: first index visit must deny without partial admission");
+        };
+        assert_eq!(
+            incomplete.path.as_ref().map(|path| path.as_str()),
+            Some("/semantic_graph/nodes/0")
+        );
+        assert!(wire.pointer("/semantic_graph/nodes/0").is_some());
+        eprintln!("guard-index {subject}: nodes={nodes} registrations={uses} work={} first-scan-prefix={} attempted={}", observed.budget.consumed().work, first_scan.consumed_before, first_scan.amount);
         counts.push((nodes, uses));
     }
     assert_eq!(
@@ -265,6 +311,7 @@ fn scoped_order_work_denial_uses_the_actual_nested_member() {
             wire.pointer(&expected).is_some(),
             "the denied member resolves in the actual input"
         );
+        eprintln!("guard-order {subject}: exact-work={needed} paid-prefix={} attempted={} locus={expected}", charge.consumed_before, charge.amount);
     }
 }
 
@@ -314,6 +361,10 @@ fn scoped_path_storage_denial_retains_its_original_request_and_locus() {
         .as_str();
     assert_eq!(path, "/semantic_graph/nodes/94/body/members/1/value");
     assert!(wire.pointer(path).is_some());
+    eprintln!(
+        "guard-storage: exact-read-storage={needed} paid-prefix={} attempted={} locus={path}",
+        charge.consumed_before, charge.amount
+    );
 }
 
 #[trace("FSpec-FR-322-AC-569")]
