@@ -71,10 +71,32 @@ fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
         assert!(storage > 0, "{id}: work={work}, storage={storage}");
         let mut exact = NativeJoinBudget::new(work, u64::MAX).with_read_storage_limit(storage);
         let exact_result = read(&mut exact);
+        match (&exact_result, &result) {
+            (Budgeted::Admitted(exact), Budgeted::Admitted(generous)) => {
+                assert_eq!(
+                    exact.lock(),
+                    generous.lock(),
+                    "{id}: complete selected references"
+                );
+                assert!(
+                    exact.graph().to_owned_wire() == generous.graph().to_owned_wire(),
+                    "{id}: exact-funded admission retains every body reference and graph payload"
+                );
+            }
+            (Budgeted::Refused(exact), Budgeted::Refused(generous)) => {
+                assert_eq!(exact, generous, "{id}: complete refusal details");
+            }
+            _ => panic!("{id}: exact allowance changed the original outcome"),
+        }
         assert_eq!(
-            std::mem::discriminant(&exact_result),
-            std::mem::discriminant(&result),
-            "{id}: exact original caller allowance"
+            exact.consumed(),
+            ample.consumed(),
+            "{id}: original caller accounting retained"
+        );
+        assert_eq!(
+            exact.read_storage_consumed(),
+            storage,
+            "{id}: original storage accounting retained"
         );
         let mut short_limits =
             vec![NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(storage - 1)];
@@ -218,7 +240,7 @@ fn governing_control_authored_positive_packages_read_without_repair() {
         );
         count += 1;
     }
-    assert_eq!(count, 12);
+    assert_eq!(count, 16);
     println!("{count} authored positive packages admitted");
 }
 
@@ -255,6 +277,6 @@ fn governing_control_authored_negative_packages_refuse_at_exact_loci() {
         );
         count += 1;
     }
-    assert_eq!(count, 18);
+    assert_eq!(count, 34);
     println!("{count} authored negative packages refused at exact loci");
 }
