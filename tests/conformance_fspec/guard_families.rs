@@ -120,3 +120,104 @@ fn existing_bounded_guard_canonical_bytes_survive_reader_writer_roundtrip() {
         serde_json::to_vec(&wire["semantic_graph"]["nodes"][47]).expect("authored bounded bytes")
     );
 }
+
+#[trace(
+    "FSpec-FR-322-AC-95",
+    "FSpec-FR-322-AC-280",
+    "FSpec-FR-322-AC-568",
+    "FSpec-FR-322-AC-570"
+)]
+#[test]
+fn authored_scoped_guard_reordering_keeps_original_keys_and_meaning() {
+    let proposal = proposal_dir_of(&fixtures_dir());
+    let original = read_json_wire(&fixtures_dir().join("positive-guard-families.json"))
+        .expect("authored guard package");
+    let document = read_json_wire(&proposal.join("domain-package-acme-guard-families.json"))
+        .expect("authored selected document");
+    // These two records have no incoming numeric index. Moving their paired
+    // rows changes no operand target, node id, reference or source-map byte.
+    let rows = original["semantic_graph"]["operand_rows"]
+        .as_array()
+        .expect("operand rows");
+    assert!(rows
+        .iter()
+        .flat_map(|row| row.as_array().expect("row"))
+        .all(|target| target.as_u64() != Some(94) && target.as_u64() != Some(95)));
+    let mut reordered = original.clone();
+    reordered["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .swap(94, 95);
+    reordered["semantic_graph"]["operand_rows"]
+        .as_array_mut()
+        .expect("operand rows")
+        .swap(94, 95);
+    assert_eq!(
+        reordered["semantic_graph"]["nodes"][95],
+        original["semantic_graph"]["nodes"][94]
+    );
+    assert_eq!(
+        reordered["semantic_graph"]["nodes"][94],
+        original["semantic_graph"]["nodes"][95]
+    );
+    assert_eq!(reordered["source_map"], original["source_map"]);
+    let mut restored = reordered.clone();
+    restored["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .swap(94, 95);
+    restored["semantic_graph"]["operand_rows"]
+        .as_array_mut()
+        .expect("operand rows")
+        .swap(94, 95);
+    assert_eq!(
+        restored, original,
+        "only graph record order changes; no key or carrier repair"
+    );
+    let CheckedPackageV2ReadResult::Admitted(before) = read(&original, &document) else {
+        panic!("original guard must admit");
+    };
+    let result = read(&reordered, &document);
+    let CheckedPackageV2ReadResult::Admitted(after) = result else {
+        panic!("reordered authored guard must admit without key repair: {result:#?}");
+    };
+    let before_nodes: std::collections::BTreeMap<_, _> = before
+        .resolved_graph()
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| {
+            (
+                before
+                    .structural_key_at(index)
+                    .expect("original structural key")
+                    .clone(),
+                node.clone(),
+            )
+        })
+        .collect();
+    let after_nodes: std::collections::BTreeMap<_, _> = after
+        .resolved_graph()
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| {
+            (
+                after
+                    .structural_key_at(index)
+                    .expect("reordered structural key")
+                    .clone(),
+                node.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        before_nodes, after_nodes,
+        "every structural key retains the same typed node meaning"
+    );
+    assert_eq!(
+        before.structural_key_at(94),
+        after.structural_key_at(95),
+        "the scoped guard moves without changing its key"
+    );
+}
