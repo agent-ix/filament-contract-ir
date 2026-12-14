@@ -675,6 +675,7 @@ mod tests {
             operation,
             result_type: at.clone(),
             arguments: vec![CheckedTerm::reference(at.clone())],
+            temporal_profile: None,
         };
         let mut events = Vec::new();
         selected(&term, &at, |event| {

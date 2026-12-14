@@ -5169,6 +5169,7 @@ mod tests {
             operation,
             result_type: original.clone(),
             arguments: Vec::new(),
+            temporal_profile: None,
         };
         let mut visits = 0;
         term.map_node_ids(|id| {
@@ -5250,6 +5251,7 @@ mod tests {
             operation,
             result_type: original.clone(),
             arguments: Vec::new(),
+            temporal_profile: None,
         };
         let mut visits = 0;
         term.map_node_ids(|seen| {
@@ -5868,6 +5870,7 @@ mod tests {
                 operation,
                 result_type: original.clone(),
                 arguments: Vec::new(),
+                temporal_profile: None,
             };
             let mut visits = 0;
             term.map_node_ids(|id| {

@@ -2138,6 +2138,7 @@ mod budget_tests {
             operation,
             result_type: id(1),
             arguments,
+            temporal_profile: None,
         }
     }
     fn node(
