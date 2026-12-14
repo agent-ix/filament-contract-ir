@@ -6560,7 +6560,8 @@ fn reference_owner_conforms(
         .conforms_to(actual_owner.node, expected_owner.node, &mut budget)
 }
 
-/// FR-772: admit the derived slot set only as a collection-quantifier domain.
+/// FR-772: admit the derived slot set as a collection-quantifier domain or
+/// an authenticated scoped guard-family domain.
 /// The clock place is a structural operand, followed by its owner and every
 /// selector except the final slot selector.
 #[ix_trace_rs::string_edge]
@@ -6618,13 +6619,21 @@ fn check_place_slot_domain(
         return Err(refuse(meter, arguments_at.index(0)));
     };
     if operation_spelling(operation_bound(last_step, 0)) != Some("slot") {
-        if !super::timed_model::scoped_guard_uses_domain(graph.terms,graph.kinds,&application.node.node_id,meter)? {
+        if !super::timed_model::scoped_guard_uses_domain(
+            graph.terms,
+            graph.kinds,
+            &application.node.node_id,
+            meter,
+        )? {
             return Err(refuse(meter, arguments_at.index(0)));
         }
-        let Some(slot) = path_steps.iter().rfind(|step| operation_spelling(operation_bound(step,0))==Some("slot")) else {
-            return Err(refuse(meter,arguments_at.index(0)));
+        let Some(slot) = path_steps
+            .iter()
+            .rfind(|step| operation_spelling(operation_bound(step, 0)) == Some("slot"))
+        else {
+            return Err(refuse(meter, arguments_at.index(0)));
         };
-        last_step=slot;
+        last_step = slot;
     }
     let Some((model, selectors)) = super::timed_model::place_template(place_body) else {
         return Err(refuse(meter, arguments_at.index(0)));

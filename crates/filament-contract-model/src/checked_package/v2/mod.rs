@@ -5240,7 +5240,8 @@ fn validate_graph<'w>(
     }
     let early_operation_views =
         if kinds.contains(&CheckedNodeKind::Temporal(TemporalForm::MonitorPlan))
-            || timed_model::has_scoped_guards(&kinds,&terms) {
+            || timed_model::has_scoped_guards(&kinds, &terms)
+        {
             Some(validate_operations(
                 &graph.nodes,
                 &kinds,

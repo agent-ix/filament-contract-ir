@@ -274,7 +274,7 @@ pub(crate) fn evidence_for_node_index_ni40(
     Ok(evidence)
 }
 
-pub(crate) const POSITIVE_ALL: [&str; 21] = [
+pub(crate) const POSITIVE_ALL: [&str; 22] = [
     "clock-clause-clock-only.json",
     "clock-clause-mixed.json",
     "positive-all-families.json",
@@ -283,6 +283,7 @@ pub(crate) const POSITIVE_ALL: [&str; 21] = [
     "positive-dependency-call.json",
     "positive-dependency-library.json",
     "positive-extension-nodes.json",
+    "positive-guard-families.json",
     "positive-integer-literal-references.json",
     "positive-model-tuple-union.json",
     "positive-nominal-identities.json",

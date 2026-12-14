@@ -613,15 +613,15 @@ pub(super) fn validate(
                     return Err(issue(graph, position, &binder_at, meter));
                 }
             }
-            if index + 1 < count {
-                if !same_place_path(
+            if index + 1 < count
+                && !same_place_path(
                     binder,
                     &domain.arguments[index + 2],
                     meter,
                     &node_path(position),
-                )? {
-                    return Err(issue(graph, position, &binder_at, meter));
-                }
+                )?
+            {
+                return Err(issue(graph, position, &binder_at, meter));
             }
             let mut parent = family.parent;
             let mut found = false;

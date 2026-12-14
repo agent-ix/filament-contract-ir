@@ -22,12 +22,25 @@ use crate::checked_package::shared::{
     CheckedSourceMapEntry,
 };
 
-mod source_place;
 mod scoped_guards;
+mod source_place;
 pub(super) use scoped_guards::uses_domain as scoped_guard_uses_domain;
 
-pub(super) fn has_scoped_guards(kinds:&[CheckedNodeKind],terms:&[Option<CheckedTerm>])->bool {
-    kinds.iter().zip(terms).any(|(kind,body)|*kind==CheckedNodeKind::TimedModel(TimedModelForm::Guard) && body.as_ref().and_then(|body|bound(body,1)).map(typed_members).unwrap_or_default().iter().any(|part|scoped_guards::families(part).is_some()))
+/// Whether guard-domain typing must precede scoped identity joins.
+pub(super) fn has_scoped_guards(
+    kinds: &[CheckedNodeKind],
+    terms: &[Option<CheckedTerm>],
+) -> bool {
+    kinds.iter().zip(terms).any(|(kind, body)| {
+        *kind == CheckedNodeKind::TimedModel(TimedModelForm::Guard)
+            && body
+                .as_ref()
+                .and_then(|body| bound(body, 1))
+                .map(typed_members)
+                .unwrap_or_default()
+                .iter()
+                .any(|part| scoped_guards::families(part).is_some())
+    })
 }
 
 // Timed-model records name at most sixteen closed-schema steps. Arbitrary
@@ -3095,12 +3108,25 @@ fn check_reference_order<'g>(
                 order => order,
             };
             if order != Ordering::Greater {
-                if let Some(prefix)=at.nested {
-                    let prefix=Trail::Base(prefix);
-                    let members_at=prefix.key("members");
-                    let trail=members_at.index(index+first_index);
-                    let site=stage_storage::Site::new(super::PackageReadStage::Graph,match at.base.steps[2] {Step::Index(position)=>position,_=>0},"guard_family_order",trail);
-                    return Err(stage_storage::refuse(meter,&site,Refusal::new(CheckedPackageRefusalCode::InvalidSemanticGraph,trail)));
+                if let Some(prefix) = at.nested {
+                    let prefix = Trail::Base(prefix);
+                    let members_at = prefix.key("members");
+                    let trail = members_at.index(index + first_index);
+                    let position = match at.base.steps[2] {
+                        Step::Index(position) => position,
+                        _ => 0,
+                    };
+                    let site = stage_storage::Site::new(
+                        super::PackageReadStage::Graph,
+                        position,
+                        "guard_family_order",
+                        trail,
+                    );
+                    return Err(stage_storage::refuse(
+                        meter,
+                        &site,
+                        Refusal::new(CheckedPackageRefusalCode::InvalidSemanticGraph, trail),
+                    ));
                 }
                 return Err(stage_storage::refuse(
                     meter,
@@ -3144,7 +3170,7 @@ fn check_timed_reference_order(
             check_reference_order(
                 graph,
                 bound(body, binding).map(typed_members).unwrap_or_default(),
-                OrderAt {base:binding_at(position, binding),nested:None},
+                OrderAt { base: binding_at(position, binding), nested: None },
                 0,
                 &keys,
                 &mut active,
@@ -3154,7 +3180,7 @@ fn check_timed_reference_order(
         if graph.kinds.get(position) != Some(&CheckedNodeKind::TimedModel(TimedModelForm::Guard)) {
             continue;
         }
-        scoped_guards::order(graph,position,body,&keys,&mut active,meter)?;
+        scoped_guards::order(graph, position, body, &keys, &mut active, meter)?;
         for (part_index, part) in bound(body, 1)
             .map(typed_members)
             .unwrap_or_default()
@@ -3167,7 +3193,7 @@ fn check_timed_reference_order(
                 check_reference_order(
                     graph,
                     members,
-                    OrderAt {base:at,nested:None},
+                    OrderAt { base: at, nested: None },
                     first_constraint,
                     &keys,
                     &mut active,
@@ -4407,7 +4433,12 @@ pub(super) fn validate_models<'a>(
             for member in scoped_guards::constraints(guard_body, guard, meter)? {
                 if let Some(target) = typed_target(member) {
                     if search_id_refs(&listed_constraints, target, meter)?.is_err() {
-                        return Err(graph.issue(meter, guard, Cause::TimedNodeReference, binding_at(guard, 1)));
+                        return Err(graph.issue(
+                            meter,
+                            guard,
+                            Cause::TimedNodeReference,
+                            binding_at(guard, 1),
+                        ));
                     }
                     insert_id_ref(&mut used_constraints, target, meter)?;
                 }
