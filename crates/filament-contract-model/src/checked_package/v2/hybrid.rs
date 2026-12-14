@@ -40,12 +40,7 @@ impl Path {
     }
     fn holder(&self) -> usize {
         match self.steps[..self.len] {
-            [
-                Step::Key("semantic_graph"),
-                Step::Key("nodes"),
-                Step::Index(index),
-                ..,
-            ] => index,
+            [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(index), ..] => index,
             _ => unreachable!("hybrid positions are graph-node positions"),
         }
     }

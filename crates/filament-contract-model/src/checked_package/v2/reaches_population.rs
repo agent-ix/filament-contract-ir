@@ -4,7 +4,7 @@
 use super::relationship_end::ReachesLookup;
 use super::{BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedPackageV2};
 use crate::checked_package::selected_population::{
-    CheckedSelectedPopulationSelector, least_type_occurrence,
+    least_type_occurrence, CheckedSelectedPopulationSelector,
 };
 use thiserror::Error;
 
@@ -79,10 +79,10 @@ impl CheckedPackageV2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checked_package::v2::CheckedSemanticNodeV2;
     use crate::checked_package::v2::relationship_end::tests::{admitted, raw_id};
+    use crate::checked_package::v2::CheckedSemanticNodeV2;
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use std::collections::BTreeMap;
 
     type Mutation = Box<dyn Fn(&mut CheckedPackageV2, &BTreeMap<char, CheckedNodeId>)>;

@@ -3883,11 +3883,30 @@ fn validate_body<'a, V: TermSource<'a>>(
             identity::NominalBodyKind::Enum { members, .. } => members.len() as u64,
         });
     }
-    // Claim profiles are canonical material of the root aggregate.
+    // Governing profiles are canonical material of the eligible root body.
+    let temporal_control = body.kind() == Some(BodyTerm::Application)
+        && body.operator() == Some(ApplicationOperator::ProtocolControl)
+        && matches!(
+            (
+                kind,
+                body.member("operation")
+                    .and_then(|operation| operation.member("member"))
+                    .and_then(|member| member.member("operator"))
+                    .and_then(TermSource::text)
+            ),
+            (
+                CheckedNodeKind::Protocol(ProtocolForm::Compensation),
+                Some("compensate")
+            ) | (
+                CheckedNodeKind::Protocol(ProtocolForm::Control),
+                Some("await")
+            )
+        );
     if !matches!(
         kind,
         CheckedNodeKind::Claim(ClaimForm::Hyperproperty | ClaimForm::ProbabilisticClaim)
-    ) && body.member("temporal_profile").is_some()
+    ) && !temporal_control
+        && body.member("temporal_profile").is_some()
     {
         return Err(refuse(
             CheckedPackageRefusalCode::MalformedWire,

@@ -2,7 +2,7 @@
 //! Bounded effective-operation declaration reads from admitted model evidence.
 
 use super::model_members::{
-    Budget, DeclarationForm, MemberKind, ModelFailure, OperationDecl, Resolved, member_name,
+    member_name, Budget, DeclarationForm, MemberKind, ModelFailure, OperationDecl, Resolved,
 };
 use super::{CheckedMemberType, CheckedNodeId, CheckedPackageV2, WorkMeter};
 use crate::{CheckedPackageRefusalCode, JsonPointer};

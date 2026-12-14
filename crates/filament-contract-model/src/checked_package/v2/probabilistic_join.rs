@@ -13,8 +13,8 @@ use unicode_normalization::{is_nfc, is_nfd, is_nfkc, is_nfkd};
 
 use super::model_fields::RetainedModels;
 use super::model_members::{
-    DeclarationForm, DecimalBounds, DomainModel, FieldBearingTypeDecl, MemberType, NativeTypeRef,
-    OperationDecl, SelectedTypeRef, TypedSlot, member_name,
+    member_name, DecimalBounds, DeclarationForm, DomainModel, FieldBearingTypeDecl, MemberType,
+    NativeTypeRef, OperationDecl, SelectedTypeRef, TypedSlot,
 };
 use super::native_join_budget::PackageReadStage;
 use super::operation_effects::own_operation;
@@ -452,7 +452,7 @@ pub(super) trait ExactParse {
 
     /// `text` as an exact integer, `None` when it is not the canonical spelling.
     fn exact_integer(&mut self, text: &str)
-    -> Result<Option<filament_exact::Integer>, Self::Error>;
+        -> Result<Option<filament_exact::Integer>, Self::Error>;
 
     /// `text` as a canonical reduced rational: its numerator and denominator.
     fn canonical_rational(
@@ -567,7 +567,11 @@ impl<'t> DecimalSpelling<'t> {
 /// coefficient at that scale is within the bounds. Decided on the normalised
 /// pair the parse produced, so no second copy of the number is made.
 #[implements("FR-369-AC-29")]
-fn decimal_is_member(kind: &filament_exact::DecimalType, coefficient: &filament_exact::Integer, scale: u32) -> bool {
+fn decimal_is_member(
+    kind: &filament_exact::DecimalType,
+    coefficient: &filament_exact::Integer,
+    scale: u32,
+) -> bool {
     let effective = scale.max(kind.min_scale());
     let shift = u64::from(effective - scale);
     effective <= kind.max_scale()

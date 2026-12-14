@@ -133,10 +133,10 @@ pub(super) fn validate(
 #[cfg(test)]
 mod tests {
     use super::super::native_join_budget::NativeJoinBudget;
-    use super::super::{ModelForm, test_support::node_id};
+    use super::super::{test_support::node_id, ModelForm};
     use super::*;
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn region(start: u64) -> Value {
         json!([{"source": {"authority": "agent-ix", "identity": "example"},

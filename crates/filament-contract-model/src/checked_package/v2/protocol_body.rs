@@ -7850,6 +7850,39 @@ mod tests {
         json!({"authority": "filament", "identity": "filament.protocol.finite-global/v1"})
     }
 
+    #[test]
+    #[trace("FSpec-FR-322-AC-674", "FR-038-AC-454")]
+    fn protocol_envelopes_authenticate_their_own_law_in_both_lock_orders() {
+        let mut authored = body(ProtocolForm::Role, "role");
+        authored["operation"]["laws"][0]["definition"]["authority"] = json!("second-authority");
+        let term: CheckedTerm = serde_json::from_value(authored).unwrap();
+        let a = selected();
+        let b = json!({"authority":"second-authority", "identity":"filament.protocol.finite-global/v1"});
+        let id = serde_json::from_value(id('b')).unwrap();
+        for definitions in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
+            let lock: CheckedPackageLockV2 = serde_json::from_value(json!({
+                "sources":[], "edition":{"role":"edition","definition":{"authority":"test","identity":"edition"}},
+                "profile_selections":definitions.into_iter().map(|definition| json!({"role":"protocol_profile","definition":definition})).collect::<Vec<_>>(),
+                "definition_selections":[], "required_features":[], "dependency_selections":[]
+            })).unwrap();
+            let named =
+                selected_protocol_profile(&term, &lock, 0, &mut WorkMeter::new(u64::MAX)).unwrap();
+            assert_eq!(serde_json::to_value(named.unwrap()).unwrap(), b);
+            assert!(validate_envelope(ProtocolForm::Role, &term, &id, named).is_ok());
+            let mut unselected = lock;
+            unselected
+                .profile_selections
+                .retain(|selection| selection.definition.authority.as_ref() != "second-authority");
+            let named =
+                selected_protocol_profile(&term, &unselected, 0, &mut WorkMeter::new(u64::MAX))
+                    .unwrap();
+            assert_eq!(
+                validate_envelope(ProtocolForm::Role, &term, &id, named),
+                Err(ProtocolBodyDefect::LawUnselected)
+            );
+        }
+    }
+
     fn text(value: &str) -> Value {
         json!({
             "term": "literal", "value_kind": "text", "value": value,

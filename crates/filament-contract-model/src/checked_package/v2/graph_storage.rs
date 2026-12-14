@@ -1471,7 +1471,10 @@ mod rank_tests {
         });
         let holder = Arc::new(CheckedNodeId {
             package: "p".into(),
-            path: vec![Segment::Name("holder".into()), Segment::Node(Arc::clone(&leaf))],
+            path: vec![
+                Segment::Name("holder".into()),
+                Segment::Node(Arc::clone(&leaf)),
+            ],
             ordinal: 0,
         });
         let keys = [leaf, Arc::clone(&holder)];

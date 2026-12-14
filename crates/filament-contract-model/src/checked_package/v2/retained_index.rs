@@ -352,8 +352,8 @@ pub(in crate::checked_package) fn source_index(
 #[cfg(test)]
 mod identity_handle_tests {
     use super::{
-        AtomicOrdering, AtomicU64, HandleNamespaceExhausted, NodeHandle, NodeIdMap, PositionIndex,
-        reserve_handle_range,
+        reserve_handle_range, AtomicOrdering, AtomicU64, HandleNamespaceExhausted, NodeHandle,
+        NodeIdMap, PositionIndex,
     };
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment};
     use ix_trace_rs::trace;

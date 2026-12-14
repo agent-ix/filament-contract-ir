@@ -216,7 +216,7 @@ mod tests {
     use super::*;
     use crate::checked_package::shared::CheckedSourceMapEntry;
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     const MEMBERS: usize = 64;
 

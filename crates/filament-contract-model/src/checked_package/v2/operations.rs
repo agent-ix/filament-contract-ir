@@ -6741,7 +6741,9 @@ pub(super) fn validate_scoped_slot_arguments<'g>(
     else {
         return Ok(());
     };
-    let Some(identity) = operation.identity() else { return Ok(()); };
+    let Some(identity) = operation.identity() else {
+        return Ok(());
+    };
     let graph = Graph {
         nodes,
         kinds,
@@ -6752,7 +6754,10 @@ pub(super) fn validate_scoped_slot_arguments<'g>(
     let previous = meter.site();
     meter.at_node(position, "guard_domain_arguments");
     let checked = check_place_slot_domain(
-        Application { node: &nodes[position], position },
+        Application {
+            node: &nodes[position],
+            position,
+        },
         identity,
         &graph,
         owners,

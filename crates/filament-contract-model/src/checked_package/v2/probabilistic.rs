@@ -42,12 +42,7 @@ impl Path {
     }
     fn holder(&self) -> usize {
         match self.steps[..self.len] {
-            [
-                Step::Key("semantic_graph"),
-                Step::Key("nodes"),
-                Step::Index(index),
-                ..,
-            ] => index,
+            [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(index), ..] => index,
             _ => unreachable!("probabilistic positions are graph-node positions"),
         }
     }
@@ -446,7 +441,7 @@ mod tests {
     use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::{CheckedPackageRefusalCause, CheckedPackageRefusalCode};
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn id(name: &str) -> Value {
         json!({"package": "test/probabilistic", "path": [name], "ordinal": 0})

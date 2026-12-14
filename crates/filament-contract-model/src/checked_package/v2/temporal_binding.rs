@@ -921,6 +921,7 @@ pub(super) fn validate<B>(
     }
     let mut missing = None;
     for (position, node) in nodes.iter().enumerate() {
+        meter.at_node(position, super::graph_storage::node_form(&node.node_tag));
         binding_work(
             meter,
             super::stage_storage::Path::root()
@@ -1725,6 +1726,168 @@ mod timed_clock_tests {
                 "{violating}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod governing_control_tests {
+    use super::super::{ApplicationOperator, CheckedArtifactRef, CheckedTerm, NativeJoinBudget};
+    use super::*;
+    use ix_trace_rs::trace;
+    use serde_json::json;
+
+    fn reference(authority: &str, identity: &str) -> CheckedArtifactRef {
+        serde_json::from_value(json!({"authority":authority, "identity":identity})).unwrap()
+    }
+
+    fn lock(definitions: &[CheckedArtifactRef]) -> CheckedPackageLockV2 {
+        serde_json::from_value(json!({
+            "sources":[], "edition":{"role":"edition","definition":{"authority":"test","identity":"edition"}},
+            "profile_selections":definitions.iter().map(|definition| json!({"role":"temporal_profile","definition":definition})).collect::<Vec<_>>(),
+            "definition_selections":[], "required_features":[], "dependency_selections":[]
+        })).unwrap()
+    }
+
+    fn body(profile: CheckedArtifactRef) -> CheckedTerm {
+        CheckedTerm::Application {
+            operator: ApplicationOperator::ProtocolControl,
+            operation: serde_json::from_value(json!({
+                "identity":"filament.op.protocol.control", "laws":[], "mode":null,
+                "member":{"kind":"profile_operator","operator":"compensate"}, "leaves":[]
+            }))
+            .unwrap(),
+            result_type: super::super::test_support::node_id('1'),
+            arguments: vec![],
+            temporal_profile: Some(profile),
+        }
+    }
+
+    #[test]
+    #[trace("FSpec-FR-322-AC-669", "FSpec-FR-322-AC-673")]
+    fn governing_control_full_references_authenticate_in_both_lock_orders() {
+        let timestamped = "filament.temporal.timestamped-event.finite-window/v1";
+        let a = reference("first-authority", timestamped);
+        let b = reference("second-authority", timestamped);
+        let infinite = reference("first-authority", "filament.temporal.infinite-trace/v1");
+        let id = super::super::test_support::node_id('1');
+        for definitions in [
+            vec![infinite.clone(), a.clone(), b.clone()],
+            vec![b.clone(), a.clone(), infinite.clone()],
+        ] {
+            let lock = lock(&definitions);
+            for named in [&a, &b, &infinite] {
+                let term = body(named.clone());
+                let got =
+                    control_profile(7, Some(&term), &lock, &id, &mut WorkMeter::new(u64::MAX))
+                        .unwrap();
+                assert_eq!(
+                    got,
+                    if named == &infinite {
+                        None
+                    } else {
+                        Some(TemporalProfile::TimestampedEventFiniteWindow)
+                    }
+                );
+                assert_eq!(
+                    serde_json::to_value(&term).unwrap()["temporal_profile"],
+                    serde_json::to_value(named).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[trace("FSpec-FR-322-AC-669", "FSpec-FR-322-AC-673")]
+    fn governing_control_authentication_refuses_exact_reference_faults() {
+        let id = super::super::test_support::node_id('1');
+        let selected = reference(
+            "first-authority",
+            "filament.temporal.timestamped-event.finite-window/v1",
+        );
+        let other = reference("unselected-authority", &selected.identity);
+        let unknown = reference("first-authority", "filament.temporal.unknown/v1");
+        for (named, definitions, code, cause, path) in [
+            (
+                selected.clone(),
+                vec![],
+                CheckedPackageRefusalCode::MissingDeclaration,
+                CheckedPackageRefusalCause::MissingSelection,
+                "/semantic_graph/nodes/7",
+            ),
+            (
+                other,
+                vec![selected.clone()],
+                CheckedPackageRefusalCode::InvalidPackage,
+                CheckedPackageRefusalCause::OperationLawUnselected,
+                "/semantic_graph/nodes/7/body/temporal_profile",
+            ),
+            (
+                selected.clone(),
+                vec![selected.clone(), selected],
+                CheckedPackageRefusalCode::InvalidPackage,
+                CheckedPackageRefusalCause::OperationLawUnselected,
+                "/semantic_graph/nodes/7/body/temporal_profile",
+            ),
+            (
+                unknown.clone(),
+                vec![unknown],
+                CheckedPackageRefusalCode::UnknownProfile,
+                CheckedPackageRefusalCause::UnsupportedSelection,
+                "/semantic_graph/nodes/7/body/temporal_profile",
+            ),
+        ] {
+            let term = body(named);
+            let Err(ValidationFailure::Refused(refusal)) = control_profile(
+                7,
+                Some(&term),
+                &lock(&definitions),
+                &id,
+                &mut WorkMeter::new(u64::MAX),
+            ) else {
+                panic!("typed refusal")
+            };
+            assert_eq!(refusal.code, code);
+            assert_eq!(refusal.cause, Some(cause));
+            assert_eq!(refusal.locus.as_ref(), Some(&id));
+            assert_eq!(refusal.loci[0].path.as_ref().unwrap().as_str(), path);
+        }
+    }
+
+    #[test]
+    #[trace("FSpec-FR-322-AC-675", "FR-038-AC-511")]
+    fn governing_control_authentication_pays_exact_and_one_short_work() {
+        let id = super::super::test_support::node_id('1');
+        let named = reference(
+            "authority-with-a-long-authenticated-name",
+            "filament.temporal.timestamped-event.finite-window/v1",
+        );
+        let lock = lock(&[
+            reference("unrelated", "filament.temporal.infinite-trace/v1"),
+            named.clone(),
+        ]);
+        let term = body(named);
+        let mut ample = WorkMeter::new(u64::MAX);
+        let expected = control_profile(7, Some(&term), &lock, &id, &mut ample).unwrap();
+        let paid = ample.consumed();
+        assert!(paid > 2);
+        assert_eq!(
+            control_profile(7, Some(&term), &lock, &id, &mut WorkMeter::new(paid)).unwrap(),
+            expected
+        );
+        let mut short = NativeJoinBudget::new(paid - 1, 0).with_read_storage_limit(u64::MAX);
+        let mut meter = WorkMeter::over(&mut short);
+        meter.at_node(7, "compensation");
+        let Err(ValidationFailure::Budget(stop)) =
+            control_profile(7, Some(&term), &lock, &id, &mut meter)
+        else {
+            panic!("no partial result on original caller denial")
+        };
+        assert_eq!(stop.resource, super::super::PackageReadResource::Work);
+        assert_eq!(
+            stop.path.as_ref().unwrap().as_str(),
+            "/semantic_graph/nodes/7/body/temporal_profile"
+        );
+        assert!(short.first_unpaid_locus().is_some());
     }
 }
 
