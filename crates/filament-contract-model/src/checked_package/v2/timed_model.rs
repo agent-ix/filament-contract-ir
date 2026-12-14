@@ -27,10 +27,7 @@ mod source_place;
 pub(super) use scoped_guards::uses_domain as scoped_guard_uses_domain;
 
 /// Whether guard-domain typing must precede scoped identity joins.
-pub(super) fn has_scoped_guards(
-    kinds: &[CheckedNodeKind],
-    terms: &[Option<CheckedTerm>],
-) -> bool {
+pub(super) fn has_scoped_guards(kinds: &[CheckedNodeKind], terms: &[Option<CheckedTerm>]) -> bool {
     kinds.iter().zip(terms).any(|(kind, body)| {
         *kind == CheckedNodeKind::TimedModel(TimedModelForm::Guard)
             && body
@@ -3170,7 +3167,10 @@ fn check_timed_reference_order(
             check_reference_order(
                 graph,
                 bound(body, binding).map(typed_members).unwrap_or_default(),
-                OrderAt { base: binding_at(position, binding), nested: None },
+                OrderAt {
+                    base: binding_at(position, binding),
+                    nested: None,
+                },
                 0,
                 &keys,
                 &mut active,
@@ -3193,7 +3193,10 @@ fn check_timed_reference_order(
                 check_reference_order(
                     graph,
                     members,
-                    OrderAt { base: at, nested: None },
+                    OrderAt {
+                        base: at,
+                        nested: None,
+                    },
                     first_constraint,
                     &keys,
                     &mut active,
