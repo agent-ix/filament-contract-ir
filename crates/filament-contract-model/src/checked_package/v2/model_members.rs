@@ -6796,10 +6796,11 @@ impl References<'_> {
     }
 
     #[implements("FR-040-AC-40", "FSpec-FR-154-AC-52")]
-    fn parameter_presence(
+    fn member_presence(
         &self,
         value: View<'_>,
         slot: &TypedSlot,
+        row: Row,
         base: &[Segment],
         defects: &mut Defects,
     ) -> bool {
@@ -6808,7 +6809,7 @@ impl References<'_> {
             Some("optional") => true,
             _ => {
                 defects.push(
-                    Row::ParameterPresence,
+                    row,
                     &joined(base, Segment::Name("presence")),
                     ModelRefusal::malformed(),
                 );
@@ -6820,7 +6821,7 @@ impl References<'_> {
             && matches!(&slot.type_ref, Some(SelectedTypeRef::Declared(name)) if self.scope.option_types.contains(name.as_ref()))
         {
             defects.push(
-                Row::ParameterPresence,
+                row,
                 &joined(base, Segment::Name("presence")),
                 ModelRefusal::malformed(),
             );
@@ -7487,38 +7488,9 @@ fn semantic_ir_object_type<'v>(
                 );
             }
         }
-        let optional = match text(field, "presence") {
-            Ok("required") => false,
-            Ok("optional") => true,
-            Ok(_) => {
-                defects.push(
-                    Row::Meaning,
-                    &joined(&base, Segment::Name("presence")),
-                    ModelRefusal::malformed(),
-                );
-                false
-            }
-            Err(refusal) => {
-                defects.push(
-                    Row::Meaning,
-                    &joined(&base, Segment::Name("presence")),
-                    refusal,
-                );
-                false
-            }
-        };
         let redefines = references.redefinition(field, &base, defects, budget)?;
         let slot = references.slot(field, &base, defects, budget)?;
-        if optional
-            && (slot.multiplicity.lower, slot.multiplicity.upper) == (1, Some(1))
-            && matches!(&slot.type_ref, Some(SelectedTypeRef::Declared(name)) if references.scope.option_types.contains(name.as_ref()))
-        {
-            defects.push(
-                Row::Meaning,
-                &joined(&base, Segment::Name("presence")),
-                ModelRefusal::malformed(),
-            );
-        }
+        let optional = references.member_presence(field, &slot, Row::Meaning, &base, defects);
         if !repeated_members.contains(&(0, index)) {
             check_member_name(field, node, field, &base, Row::MemberName, defects);
         }
@@ -7566,7 +7538,8 @@ fn semantic_ir_object_type<'v>(
             }
             let mut slot = references.slot(parameter, &at, defects, budget)?;
             defects.context(operation);
-            slot.optional = references.parameter_presence(parameter, &slot, &at, defects);
+            slot.optional =
+                references.member_presence(parameter, &slot, Row::ParameterPresence, &at, defects);
             defects.context(parameter);
             references.clock_slot_shape(parameter, &slot, true, &at, defects, budget)?;
             parameters.push(slot);
