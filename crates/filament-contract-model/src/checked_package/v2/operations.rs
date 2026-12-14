@@ -6564,6 +6564,7 @@ fn reference_owner_conforms(
 /// The clock place is a structural operand, followed by its owner and every
 /// selector except the final slot selector.
 #[ix_trace_rs::string_edge]
+#[implements("FSpec-FR-772-AC-3")]
 fn check_place_slot_domain(
     application: Application<'_>,
     operation: &OperationWire,

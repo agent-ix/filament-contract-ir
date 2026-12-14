@@ -510,6 +510,7 @@ fn clock_predicate_shape(
 }
 
 #[ix_trace_rs::string_edge]
+#[implements("FSpec-FR-322-AC-568", "FSpec-FR-322-AC-569")]
 fn check_wire_shape(
     node: &CheckedSemanticNodeV2,
     form: TimedModelForm,
@@ -2215,6 +2216,7 @@ fn is_guard_part_quantifier(term: Option<&CheckedTerm>) -> bool {
     matches!(term, Some(CheckedTerm::Binding { name, .. }) if name.as_ref() == "quantifier")
 }
 
+#[implements("FSpec-FR-322-AC-568")]
 fn guard_part_constraint_start(part: &CheckedTerm) -> usize {
     if scoped_guards::families(part).is_some() {
         return 2;
@@ -3054,6 +3056,7 @@ struct OrderAt<'a> {
     nested: Option<&'a [Step<'static>]>,
 }
 
+#[implements("FSpec-FR-322-AC-569")]
 fn check_reference_order<'g>(
     graph: &Graph<'g>,
     members: &'g [CheckedTerm],
@@ -3114,6 +3117,7 @@ fn check_reference_order<'g>(
     Ok(())
 }
 
+#[implements("FSpec-FR-322-AC-569")]
 fn check_timed_reference_order(
     graph: &Graph<'_>,
     source_map: &[CheckedSourceMapEntry],
@@ -3640,6 +3644,7 @@ impl super::CheckedPackageV2 {
 
 /// Join the retained timed roots, members and local typed targets in structural ID order.
 #[implements("FR-038-AC-651")]
+#[implements("FSpec-FR-322-AC-568", "FSpec-FR-322-AC-569")]
 #[ix_trace_rs::string_edge]
 #[allow(clippy::too_many_arguments)] // each argument is a separate admitted table the timed joins read
 pub(super) fn validate_models<'a>(

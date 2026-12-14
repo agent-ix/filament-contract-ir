@@ -260,6 +260,7 @@ fn same_target(
     }
 }
 
+#[implements("FSpec-FR-322-AC-569")]
 fn operation_parameter(
     graph: &Graph<'_>,
     anchor: usize,
@@ -334,6 +335,7 @@ struct Domain<'a> {
     final_slot: usize,
 }
 
+#[implements("FSpec-FR-322-AC-569", "FSpec-FR-772-AC-3")]
 fn resolve_domain<'a>(
     graph: &'a Graph<'_>,
     position: usize,
@@ -386,6 +388,7 @@ fn resolve_domain<'a>(
     })
 }
 
+#[implements("FSpec-FR-322-AC-569")]
 fn collection_read_matches<'a>(
     graph: &'a Graph<'_>,
     mut term: &'a CheckedTerm,
@@ -816,6 +819,7 @@ pub(super) fn validate(
     Ok(())
 }
 
+#[implements("FSpec-FR-322-AC-569")]
 pub(super) fn constraints<'a>(
     body: &'a CheckedTerm,
     position: usize,
@@ -839,6 +843,7 @@ pub(super) fn constraints<'a>(
     Ok(result)
 }
 
+#[implements("FSpec-FR-772-AC-3")]
 pub(in super::super) fn uses_domain(
     terms: &[Option<CheckedTerm>],
     kinds: &[CheckedNodeKind],
