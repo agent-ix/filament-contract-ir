@@ -606,7 +606,7 @@ fn add_identity_application(
         .as_array_mut()
         .expect("nodes")
         .extend(added);
-    let arguments = operand_nodes.map_or([first, first + 1], |both| both);
+    let arguments = operand_nodes.unwrap_or([first, first + 1]);
     let argument_ids: Vec<Value> = arguments
         .iter()
         .map(|position| nodes(package)[*position]["node_id"].clone())

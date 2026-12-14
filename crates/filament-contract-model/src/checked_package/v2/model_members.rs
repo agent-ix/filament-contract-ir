@@ -4613,7 +4613,7 @@ fn alias_decimal(
     let (mut policies, mut bounded) = (0_usize, false);
     let terminal = alias_chain(model, rows, start, budget, |row| {
         policies += usize::from(row.get("decimal").is_some());
-        bounded |= list(row, "constraints").is_ok_and(|constraints| constraints.len() > 0);
+        bounded |= list(row, "constraints").is_ok_and(|constraints| !constraints.is_empty());
     })?;
     let Some(terminal) = terminal else {
         return Ok(None);
