@@ -88,3 +88,209 @@ fn published_clock_clause_signatures_have_exact_strict_reader_outcomes() {
         }
     }
 }
+
+fn operation(document: &mut Value) -> &mut Value {
+    &mut document["types"]
+        .as_array_mut()
+        .expect("types")
+        .iter_mut()
+        .find(|ty| ty["identity"] == "ix://acme/orders/Order")
+        .expect("Order")["operations"][0]
+}
+
+fn slot(type_ref: &str) -> Value {
+    json!({"typeRef":type_ref,"nullable":false,
+        "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}})
+}
+
+fn refuse_signature(wire: &Value, document: &Value) {
+    let CheckedPackageV2ReadResult::Refused(refusal) = read(wire, document) else {
+        panic!("invalid data signature must refuse")
+    };
+    assert_eq!(refusal.code, Code::IllTyped, "{refusal:#?}");
+    assert_eq!(refusal.cause, Some(Cause::OperatorIneligible));
+    assert!(
+        refusal.loci[0]
+            .path
+            .as_ref()
+            .is_some_and(|path| path.as_str().ends_with("/body/arguments/0")),
+        "{refusal:#?}"
+    );
+}
+
+fn set_binders(wire: &mut Value, clause: usize, indexes: &[usize]) {
+    let nodes = wire["semantic_graph"]["nodes"].as_array().expect("nodes");
+    let ids: Vec<_> = indexes
+        .iter()
+        .map(|index| nodes[*index]["node_id"].clone())
+        .collect();
+    let mut dependencies = ids.clone();
+    dependencies.push(nodes[9]["node_id"].clone());
+    dependencies.sort_by(|left, right| {
+        fixture_support::resolved_fixture_id(left, nodes)
+            .cmp(&fixture_support::resolved_fixture_id(right, nodes))
+    });
+    dependencies.dedup();
+    wire["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["members"] = json!(ids
+        .into_iter()
+        .map(|id| json!({"term":"reference","target":id}))
+        .collect::<Vec<_>>());
+    wire["semantic_graph"]["nodes"][clause]["dependencies"] = json!(dependencies);
+}
+
+fn add_node(wire: &mut Value, node: Value) -> usize {
+    let at = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .len();
+    let root_region = wire["source_map"][3]["regions"].clone();
+    let row = json!({"node_id":node["node_id"],"role":node["occurrences"][0]["role"],"ordinal":0,"regions":root_region});
+    wire["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .push(node);
+    wire["source_map"]
+        .as_array_mut()
+        .expect("source map")
+        .push(row);
+    at
+}
+
+fn data_result(wire: &mut Value, document: &mut Value) -> (usize, usize) {
+    operation(document)["returns"] = slot("ix://filament/native/Boolean");
+    let mut result = wire["semantic_graph"]["nodes"][7].clone();
+    result["body"]["members"][0]["value"]["value"] = json!("result");
+    result["semantic_type"] = wire["semantic_graph"]["nodes"][0]["node_id"].clone();
+    result["node_id"] = json!({"package":"example","path":["value","parameter","name",{"node":2},"result","level",{"node":1},"1",{"node":0}],"ordinal":0});
+    let result = add_node(wire, result);
+    let mut n = wire["semantic_graph"]["nodes"][7].clone();
+    n["body"]["members"][1]["value"]["value"] = json!("2");
+    n["node_id"]["path"][7] = json!("2");
+    let n = add_node(wire, n);
+    set_binders(wire, 11, &[6, result, n]);
+    (result, n)
+}
+
+#[trace(
+    "FR-040-AC-40",
+    "FR-040-AC-9",
+    "FSpec-FR-341-AC-5",
+    "FSpec-FR-341-AC-27"
+)]
+#[test]
+fn clock_clause_signatures_preserve_clock_results_and_distinct_data_result_order() {
+    for mixed in [false, true] {
+        let (wire, mut document) = positive(mixed);
+        operation(&mut document)["returns"] = slot("ix://filament/native/Clock");
+        admits(&wire, &document);
+    }
+    let (mut wire, mut document) = positive(true);
+    let (result, n) = data_result(&mut wire, &mut document);
+    admits(&wire, &document);
+    let mut reordered = wire.clone();
+    set_binders(&mut reordered, 11, &[6, n, result]);
+    refuse_signature(&reordered, &document);
+    let mut missing_result = wire.clone();
+    set_binders(&mut missing_result, 11, &[6, n]);
+    refuse_signature(&missing_result, &document);
+    wire["semantic_graph"]["nodes"][result]["semantic_type"] =
+        wire["semantic_graph"]["nodes"][1]["node_id"].clone();
+    refuse_signature(&wire, &document);
+}
+
+#[trace("FR-040-AC-40", "FSpec-FR-341-AC-28")]
+#[test]
+fn clock_clause_signatures_omit_optional_and_clock_only_collection_places() {
+    let (wire, document) = positive(true);
+    let mut optional = document.clone();
+    operation(&mut optional)["params"][0]["presence"] = json!("optional");
+    operation(&mut optional)["returns"] = slot("ix://filament/native/Clock");
+    operation(&mut optional)["returns"]["multiplicity"]["lower"] = json!(0);
+    admits(&wire, &optional);
+    for (ordered, unique) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut collection = document.clone();
+        operation(&mut collection)["params"][0]["multiplicity"] =
+            json!({"lower":0,"upper":3,"ordered":ordered,"unique":unique});
+        admits(&wire, &collection);
+    }
+}
+
+#[trace("FR-040-AC-40", "FSpec-FR-341-AC-28")]
+#[test]
+fn clock_clause_signatures_retain_clock_reference_and_data_part_binders() {
+    for data_part in [false, true] {
+        let (mut wire, mut document) = positive(false);
+        let ty = if data_part {
+            "ix://acme/orders/Timer"
+        } else {
+            "ix://acme/orders/ClockRef"
+        };
+        if !data_part {
+            document["types"].as_array_mut().unwrap().push(json!({"identity":ty,"kind":"reference","target":"ix://filament/native/Clock","displayName":"ClockRef","constraints":[],"roles":[],"extensions":[],"unknownPolicy":"reject"}));
+        }
+        operation(&mut document)["params"][0]["typeRef"] = json!(ty);
+        let mut type_node = wire["semantic_graph"]["nodes"][if data_part { 4 } else { 0 }].clone();
+        let key = if data_part {
+            type_node["semantic_form"] = json!("record_value_type");
+            type_node["owner"]["node"] = json!(ty);
+            json!({"package":"acme/orders","path":["model","record_value_type",ty],"ordinal":0})
+        } else {
+            type_node["semantic_form"] = json!("clock_reference");
+            json!({"package":"example","path":["scalar_type","clock_reference"],"ordinal":0})
+        };
+        type_node["node_id"] = key.clone();
+        type_node["semantic_type"] = key.clone();
+        let type_index = add_node(&mut wire, type_node);
+        wire["semantic_graph"]["nodes"][7]["semantic_type"] = key;
+        wire["semantic_graph"]["nodes"][7]["body"]["members"][0]["value"]["value"] = json!("c");
+        wire["semantic_graph"]["nodes"][7]["node_id"]["path"][4] = json!("c");
+        wire["semantic_graph"]["nodes"][7]["node_id"]["path"][8] = json!({"node":type_index});
+        set_binders(&mut wire, 10, &[6, 7]);
+        set_binders(&mut wire, 11, &[6, 7]);
+        admits(&wire, &document);
+        set_binders(&mut wire, 10, &[6]);
+        refuse_signature(&wire, &document);
+    }
+}
+
+#[trace("FR-040-AC-40", "FR-040-AC-9", "FSpec-FR-341-AC-28")]
+#[test]
+fn clock_clause_signatures_refuse_wrong_types_bad_slots_and_foreign_operations() {
+    let (wire, document) = positive(true);
+    let mut wrong_type = wire.clone();
+    wrong_type["semantic_graph"]["nodes"][7]["semantic_type"] =
+        wire["semantic_graph"]["nodes"][0]["node_id"].clone();
+    refuse_signature(&wrong_type, &document);
+    for result in [false, true] {
+        for malformed in [false, true] {
+            let mut bad = document.clone();
+            let slot = if result {
+                operation(&mut bad)["returns"] = slot("ix://filament/native/Integer");
+                &mut operation(&mut bad)["returns"]
+            } else {
+                &mut operation(&mut bad)["params"][1]
+            };
+            if malformed {
+                slot.as_object_mut().unwrap().remove("typeRef");
+            } else {
+                slot["typeRef"] = json!("ix://acme/orders/Unresolved");
+            }
+            assert!(
+                matches!(read(&wire, &bad), CheckedPackageV2ReadResult::Refused(_)),
+                "bad data slot must not disappear beside a Clock"
+            );
+        }
+    }
+    let mut foreign = wire.clone();
+    foreign["semantic_graph"]["nodes"][9]["body"]["members"][1]["value"]["value"] =
+        json!("AnotherWork");
+    let CheckedPackageV2ReadResult::Refused(refusal) = read(&foreign, &document) else {
+        panic!("foreign operation must refuse")
+    };
+    assert_eq!(refusal.code, Code::MissingDeclaration);
+    assert_eq!(refusal.cause, Some(Cause::MissingName));
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some("/semantic_graph/nodes/9/body/members/1")
+    );
+}

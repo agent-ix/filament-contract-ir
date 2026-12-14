@@ -929,7 +929,7 @@ fn assert_fspec_operation_record(
             assert_eq!(member["kind"], "profile_operator");
             assert_eq!(operator.as_deref(), member["operator"].as_str());
         }
-        Some(CheckedOperationMember::StateClause { clause }) => {
+        Some(CheckedOperationMember::StateClause { clause, .. }) => {
             assert_eq!(member["kind"], "state_clause");
             assert_eq!(member["clause"], clause.as_wire());
         }
