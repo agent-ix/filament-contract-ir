@@ -6635,10 +6635,15 @@ fn check_place_slot_domain(
         if !scoped_domain {
             return Err(refuse(meter, arguments_at.index(0)));
         }
-        let Some(slot) = path_steps
-            .iter()
-            .rfind(|step| operation_spelling(operation_bound(step, 0)) == Some("slot"))
-        else {
+        let mut selected = None;
+        for step in path_steps.iter().rev() {
+            work_at_path(meter, &OperationPath::Read(arguments_at.index(0)), 1)?;
+            if operation_spelling(operation_bound(step, 0)) == Some("slot") {
+                selected = Some(step);
+                break;
+            }
+        }
+        let Some(slot) = selected else {
             return Err(refuse(meter, arguments_at.index(0)));
         };
         last_step = slot;
