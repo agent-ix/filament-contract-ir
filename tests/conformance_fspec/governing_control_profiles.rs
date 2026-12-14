@@ -19,15 +19,77 @@ fn read_authored(path: &Path, document: &Path) -> CheckedPackageV2ReadResult {
     crate::read_and_account(&bytes, CheckedPackageReadLimits::bounded(), &evidence)
 }
 
+fn vectors() -> (PathBuf, Value) {
+    let root = fixtures_dir().join("governing-control-profiles");
+    let manifest = read_json(&root.join("vectors.json")).expect("authored control vectors");
+    (root, manifest)
+}
+
 #[test]
-#[trace("FSpec-FR-322-AC-668", "FSpec-FR-322-AC-669", "FSpec-FR-322-AC-305")]
-fn governing_control_provider_protocol_base_reads_without_carrier_repair() {
-    let fixtures = fixtures_dir();
-    let manifest = read_json(&fixtures.join("protocol-node-mutation-manifest.json")).unwrap();
-    let document = fixtures.join(manifest["base"]["domain_document"].as_str().unwrap());
-    let result = read_authored(&fixtures.join("protocol-node-base.json"), &document);
-    assert!(
-        matches!(&result, CheckedPackageV2ReadResult::Admitted(_)),
-        "{result:#?}"
-    );
+#[trace(
+    "FSpec-FR-322-AC-668",
+    "FSpec-FR-322-AC-670",
+    "FSpec-FR-322-AC-671",
+    "FSpec-FR-322-AC-673",
+    "FSpec-FR-322-AC-674"
+)]
+fn governing_control_authored_positive_packages_read_without_repair() {
+    let (root, manifest) = vectors();
+    let mut count = 0;
+    for case in manifest["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|case| case["expected"] == "admitted")
+    {
+        let result = read_authored(
+            &root.join(case["package"].as_str().unwrap()),
+            &root.join(manifest["document"].as_str().unwrap()),
+        );
+        assert!(
+            matches!(&result, CheckedPackageV2ReadResult::Admitted(_)),
+            "{}: {result:#?}",
+            case["id"]
+        );
+        count += 1;
+    }
+    assert_eq!(count, 12);
+    println!("{count} authored positive packages admitted");
+}
+
+#[test]
+#[trace(
+    "FSpec-FR-322-AC-668",
+    "FSpec-FR-322-AC-669",
+    "FSpec-FR-322-AC-671",
+    "FSpec-FR-322-AC-672",
+    "FSpec-FR-322-AC-673"
+)]
+fn governing_control_authored_negative_packages_refuse_at_exact_loci() {
+    let (root, manifest) = vectors();
+    let mut count = 0;
+    for case in manifest["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|case| case["expected"] == "refused")
+    {
+        let result = read_authored(
+            &root.join(case["package"].as_str().unwrap()),
+            &root.join(manifest["document"].as_str().unwrap()),
+        );
+        let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+            panic!("{}: {result:#?}", case["id"])
+        };
+        let got = json!({"code":refusal.code, "cause":refusal.cause, "locus":refusal.loci[0].path.as_ref().map(ToString::to_string)});
+        assert_eq!(
+            got,
+            json!({"code":case["code"], "cause":case["cause"], "locus":case["locus"]}),
+            "{}",
+            case["id"]
+        );
+        count += 1;
+    }
+    assert_eq!(count, 18);
+    println!("{count} authored negative packages refused at exact loci");
 }
