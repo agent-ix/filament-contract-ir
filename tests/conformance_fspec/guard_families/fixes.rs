@@ -227,7 +227,12 @@ fn review_domain_index_charges_actual_graph_and_consumer_visits_once() {
             Some("/semantic_graph/nodes/0")
         );
         assert!(wire.pointer("/semantic_graph/nodes/0").is_some());
-        eprintln!("guard-index {subject}: nodes={nodes} registrations={uses} work={} first-scan-prefix={} attempted={}", observed.budget.consumed().work, first_scan.consumed_before, first_scan.amount);
+        eprintln!(
+            "guard-index {subject}: nodes={nodes} registrations={uses} work={} first-scan-prefix={} attempted={}",
+            observed.budget.consumed().work,
+            first_scan.consumed_before,
+            first_scan.amount
+        );
         counts.push((nodes, uses));
     }
     assert_eq!(
@@ -303,7 +308,9 @@ fn scoped_order_work_denial_uses_the_actual_nested_member() {
         let Result::BudgetIncomplete(incomplete) = &denied.result else {
             panic!("work denial owns its diagnostic: {:?}", denied.result);
         };
-        let expected = format!("/semantic_graph/nodes/94/body/members/1/value/members/0/members/1/value/members/0/members/3/value/members/0/members/{member}");
+        let expected = format!(
+            "/semantic_graph/nodes/94/body/members/1/value/members/0/members/1/value/members/0/members/3/value/members/0/members/{member}"
+        );
         assert_eq!(
             incomplete.path.as_ref().map(ToString::to_string),
             Some(expected.clone())
@@ -312,7 +319,10 @@ fn scoped_order_work_denial_uses_the_actual_nested_member() {
             wire.pointer(&expected).is_some(),
             "the denied member resolves in the actual input"
         );
-        eprintln!("guard-order {subject}: exact-work={needed} paid-prefix={} attempted={} locus={expected}", charge.consumed_before, charge.amount);
+        eprintln!(
+            "guard-order {subject}: exact-work={needed} paid-prefix={} attempted={} locus={expected}",
+            charge.consumed_before, charge.amount
+        );
     }
 }
 
