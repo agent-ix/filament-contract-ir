@@ -474,6 +474,17 @@ pub(super) struct AdmissionIndexes<'read, 'wire> {
     pub(super) sources: &'read super::source_map::ValidatedSources<'wire>,
 }
 
+pub(super) struct ValidationInput<'read, 'wire, Body> {
+    pub(super) wire: &'read CheckedPackageWireV2<Body>,
+    pub(super) kinds: &'read [CheckedNodeKind],
+    pub(super) terms: &'read [CheckedTerm],
+    pub(super) rows: &'read [CheckedUseSemanticLocation],
+    pub(super) keys: &'read [std::sync::Arc<CheckedNodeId>],
+    pub(super) indexes: AdmissionIndexes<'read, 'wire>,
+    pub(super) own_claim_rows: &'read [bool],
+    pub(super) imported: &'read [super::state::ImportedSource],
+}
+
 /// Join the formula's exact expression occurrence and selected whole operator.
 #[implements("FR-038-AC-612", "FR-038-AC-663")]
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-665", "FSpec-FR-322-AC-666")]
@@ -571,16 +582,19 @@ fn has_captured_interval<C: Charge>(
 )]
 #[implements("FSpec-FR-341-AC-25")]
 pub(super) fn validate<Body>(
-    wire: &CheckedPackageWireV2<Body>,
-    kinds: &[CheckedNodeKind],
-    terms: &[CheckedTerm],
-    rows: &[CheckedUseSemanticLocation],
-    keys: &[std::sync::Arc<CheckedNodeId>],
-    indexes: AdmissionIndexes<'_, '_>,
-    own_claim_rows: &[bool],
-    imported: &[super::state::ImportedSource],
+    input: ValidationInput<'_, '_, Body>,
     meter: &mut WorkMeter,
 ) -> Result<Retained, ValidationFailure> {
+    let ValidationInput {
+        wire,
+        kinds,
+        terms,
+        rows,
+        keys,
+        indexes,
+        own_claim_rows,
+        imported,
+    } = input;
     let mut cost = Admission { meter };
     cost.work(
         Locus::Root,

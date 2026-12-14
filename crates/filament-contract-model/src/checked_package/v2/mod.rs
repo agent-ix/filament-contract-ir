@@ -3080,14 +3080,16 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         require_probabilistic_sidecar(&kinds, &mut meter)?;
         body_locations::validate(wire, &kinds, &terms, &[], &mut meter)?;
         use_locations::validate(
-            wire,
-            &kinds,
-            &terms,
-            &[],
-            &structural_keys,
-            use_indexes,
-            &own_claim_rows,
-            &imported_sources,
+            use_locations::ValidationInput {
+                wire,
+                kinds: &kinds,
+                terms: &terms,
+                rows: &[],
+                keys: &structural_keys,
+                indexes: use_indexes,
+                own_claim_rows: &own_claim_rows,
+                imported: &imported_sources,
+            },
             &mut meter,
         )?
     };
