@@ -7,15 +7,20 @@ use super::*;
 fn read_authored(path: &Path, document: &Path) -> CheckedPackageV2ReadResult {
     let bytes = std::fs::read(path).expect("published package bytes");
     let wire: Value = serde_json::from_slice(&bytes).expect("published package JSON");
-    let evidence = fspec_inputs::evidence_for_published(
-        &wire,
-        "governing control profile",
-        document,
-        true,
-        None,
-        &fixtures_dir(),
-    )
-    .expect("authored selected document evidence");
+    let mut evidence = CheckedPackageEvidence::new();
+    for feature in wire["lock"]["required_features"].as_array().unwrap() {
+        evidence.support_feature(feature.as_str().unwrap());
+    }
+    let document_bytes = std::fs::read(document).expect("original selected model bytes");
+    let selected: Value = serde_json::from_slice(&document_bytes).unwrap();
+    evidence
+        .insert_domain_package_document(
+            selected["package"]["identity"]
+                .as_str()
+                .expect("original model identity"),
+            document_bytes,
+        )
+        .expect("original selected model evidence");
     crate::read_and_account(&bytes, CheckedPackageReadLimits::bounded(), &evidence)
 }
 
