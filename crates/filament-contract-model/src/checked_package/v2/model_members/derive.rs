@@ -60,6 +60,7 @@ impl DomainModel {
     /// What `type_ref` bottoms out at, the outer layers it passes through
     /// counted; `None` where the tables give it no type. The walk allocates
     /// nothing: a chain with no repeat is at most as long as the table.
+    #[implements("FR-040-AC-40", "FSpec-FR-341-AC-28")]
     fn bottom<'a>(
         &'a self,
         type_ref: &'a SelectedTypeRef,
@@ -247,7 +248,7 @@ impl DomainModel {
 
     /// `decimal` is the bounds of the decimal policy the slot itself carries
     /// (FR-322-AC-478), which type its leaf in place of the `typeRef`'s.
-    #[implements("FR-322-AC-478")]
+    #[implements("FR-322-AC-478", "FR-040-AC-40", "FSpec-FR-341-AC-28")]
     fn derive_type_charged(
         &self,
         type_ref: &SelectedTypeRef,
