@@ -3930,6 +3930,7 @@ enum CatalogSignatures<'a, 'm> {
 }
 
 impl CatalogSignatures<'_, '_> {
+    #[implements("FR-038-AC-325", "FSpec-FR-432-AC-14")]
     fn record_binder_types(
         &self,
         key: &CheckedNodeId,
@@ -3951,6 +3952,7 @@ impl CatalogSignatures<'_, '_> {
         }
     }
 
+    #[implements("FR-038-AC-325", "FSpec-FR-432-AC-14")]
     fn is_record(&self, key: &CheckedNodeId) -> bool {
         match self {
             Self::Local(owners) => owners.record_by_key(key).is_some(),
@@ -4054,6 +4056,7 @@ fn protocol_clause_prefix(member: &[Box<str>], path: &[Box<str>]) -> bool {
         })
 }
 
+#[implements("FR-038-AC-325", "FSpec-FR-375-AC-23", "FSpec-FR-375-AC-27")]
 fn protocol_classes(
     nodes: &[ProtocolCatalogNode<'_>],
     model: &CheckedNodeId,
@@ -4491,6 +4494,7 @@ fn catalog_operator(kind: super::CheckedNodeKind, operator: &str) -> Option<Cata
     })
 }
 
+#[implements("FR-038-AC-325", "FSpec-FR-432-AC-14")]
 fn protocol_binder_types(
     operator: CatalogOperator,
     arguments: &[CheckedTerm],
@@ -4559,6 +4563,7 @@ fn protocol_binder_types(
     binder_signature(binder_type, nodes, signatures, at, meter)
 }
 
+#[implements("FR-038-AC-325", "FSpec-FR-432-AC-14")]
 fn binder_signature(
     binder_type: &CheckedNodeId,
     nodes: &[ProtocolCatalogNode<'_>],
@@ -4586,6 +4591,12 @@ fn binder_signature(
 
 /// Source records carry their checked field types in their own graph body.
 /// Selected model records retain their separate effective-field projection.
+#[implements(
+    "FR-038-AC-325",
+    "FSpec-FR-432-AC-14",
+    "FR-038-AC-504",
+    "FR-038-AC-511"
+)]
 fn graph_record_binder_types(
     key: &CheckedNodeId,
     nodes: &[ProtocolCatalogNode<'_>],
@@ -4741,6 +4752,7 @@ fn protocol_clause_path(name: &[Box<str>]) -> Option<ProtocolClausePath<'_>> {
     (!name.is_empty()).then_some(ProtocolClausePath(name))
 }
 
+#[implements("FR-038-AC-325", "FSpec-FR-375-AC-23")]
 fn compare_declared_classes(
     actual: &[RefinementConcreteClass],
     expected: &[DeclaredGraphClass],
@@ -4835,6 +4847,7 @@ fn compare_declared_classes(
     Ok(())
 }
 
+#[implements("FR-038-AC-325", "FSpec-FR-375-AC-23")]
 fn compare_abstract_classes(
     actual: &[RefinementAbstractClass],
     expected: &[DeclaredGraphClass],
