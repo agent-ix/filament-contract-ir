@@ -188,10 +188,26 @@ mod unit_record_binder_tests {
                 matches!(result, Err(ValidationFailure::Budget(_))),
                 "denial publishes no signature"
             );
-            assert!(
-                budget.first_unpaid_locus().is_some(),
+            assert_eq!(
+                budget.first_unpaid_locus(),
+                Some(super::super::NativeJoinLocus {
+                    source: super::super::NativeJoinLocusSource::PackageRead(
+                        super::super::PackageReadStage::Graph,
+                        7
+                    ),
+                    form: "refinement",
+                }),
                 "denial keeps the original caller locus"
             );
+            if work != u64::MAX {
+                let Err(ValidationFailure::Budget(stop)) = result else {
+                    unreachable!()
+                };
+                assert_eq!(
+                    stop.path.as_ref().unwrap().as_str(),
+                    "/semantic_graph/nodes/7/body/class_catalog"
+                );
+            }
         }
     }
 
