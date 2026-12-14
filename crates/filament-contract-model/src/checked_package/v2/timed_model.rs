@@ -27,6 +27,7 @@ mod source_place;
 pub(super) use scoped_guards::uses_domain as scoped_guard_uses_domain;
 
 /// Whether guard-domain typing must precede scoped identity joins.
+#[implements("FSpec-FR-772-AC-3")]
 pub(super) fn has_scoped_guards(kinds: &[CheckedNodeKind], terms: &[Option<CheckedTerm>]) -> bool {
     kinds.iter().zip(terms).any(|(kind, body)| {
         *kind == CheckedNodeKind::TimedModel(TimedModelForm::Guard)
