@@ -235,6 +235,7 @@ pub(super) struct Multiplicity {
 
 /// A declared `typeRef` with its multiplicity: a field, parameter or result.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[implements("FR-040-AC-40", "FSpec-FR-154-AC-52")]
 pub(super) struct TypedSlot {
     /// The declared `name`, when the slot's member carries one: an
     /// operation parameter's name, which FR-346 compares with a frame entry's
@@ -3144,7 +3145,7 @@ impl DomainModel {
         self.slot_type_inner(slot, None).ok().flatten()
     }
 
-    #[implements("FR-322-AC-478")]
+    #[implements("FR-322-AC-478", "FR-040-AC-40", "FSpec-FR-154-AC-52")]
     fn slot_type_inner(
         &self,
         slot: &TypedSlot,
@@ -6794,6 +6795,7 @@ impl References<'_> {
         })
     }
 
+    #[implements("FR-040-AC-40", "FSpec-FR-154-AC-52")]
     fn parameter_presence(
         &self,
         value: View<'_>,
@@ -6826,6 +6828,7 @@ impl References<'_> {
         optional
     }
 
+    #[implements("FR-040-AC-40", "FSpec-FR-341-AC-28", "FSpec-FR-154-AC-23")]
     fn clock_slot_shape(
         &self,
         value: View<'_>,
@@ -7346,7 +7349,10 @@ fn imported_operation_positions<'v>(
     "FR-038-AC-681",
     "FR-154-AC-12",
     "FR-154-AC-20",
-    "FR-379-AC-5"
+    "FR-379-AC-5",
+    "FR-040-AC-40",
+    "FSpec-FR-154-AC-23",
+    "FSpec-FR-154-AC-52"
 )]
 fn semantic_ir_object_type<'v>(
     value: View<'v>,

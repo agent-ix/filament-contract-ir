@@ -60,7 +60,7 @@ impl DomainModel {
     /// What `type_ref` bottoms out at, the outer layers it passes through
     /// counted; `None` where the tables give it no type. The walk allocates
     /// nothing: a chain with no repeat is at most as long as the table.
-    #[implements("FR-040-AC-40", "FSpec-FR-341-AC-28")]
+    #[implements("FR-040-AC-40", "FSpec-FR-341-AC-28", "FR-038-AC-30")]
     pub(super) fn bottom<'a>(
         &'a self,
         type_ref: &'a SelectedTypeRef,
@@ -205,7 +205,7 @@ impl DomainModel {
 
     /// A slot's type as [`Self::slot_type`] derives it (`optional` false) or,
     /// with `optional`, including the field's optionality wrapper.
-    #[implements("FR-322-AC-478")]
+    #[implements("FR-322-AC-478", "FR-040-AC-40", "FSpec-FR-154-AC-52")]
     pub(in crate::checked_package::v2) fn slot_type_charged(
         &self,
         slot: &TypedSlot,
