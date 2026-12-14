@@ -945,6 +945,7 @@ impl From<&Path> for WorkAt<'_> {
 impl<'a> From<stage_storage::Site<'a>> for WorkAt<'a> {
     fn from(site: stage_storage::Site<'a>) -> Self { Self::Legacy(site) }
 }
+#[implements("FR-038-AC-26", "FR-038-AC-508")]
 fn work<'a>(
     meter: &mut WorkMeter,
     at: impl Into<WorkAt<'a>>,
@@ -2464,6 +2465,7 @@ fn compare_keys(
     Ok(left.len().cmp(&right.len()))
 }
 
+#[implements("FR-038-AC-26", "FR-038-AC-508")]
 fn quantity_key<'g>(
     term: Option<&CheckedTerm>,
     meter: &mut WorkMeter,
@@ -2493,6 +2495,7 @@ fn quantity_key<'g>(
 /// source regions therefore cannot decide the order of a shared term.
 /// `active` marks the positions on the current reference path, all clear on
 /// entry and on return.
+#[implements("FR-038-AC-26", "FR-038-AC-508")]
 fn term_key<'g>(
     graph: &Graph<'g>,
     term: Option<&'g CheckedTerm>,
@@ -2865,6 +2868,7 @@ impl<'g> KeyWork<'_, 'g, '_> {
     }
 }
 
+#[implements("FR-038-AC-26")]
 fn structural_order_key<'g>(
     graph: &Graph<'g>,
     position: usize,
@@ -3076,6 +3080,7 @@ struct OrderAt<'a> {
 }
 
 #[implements("FSpec-FR-322-AC-569")]
+#[implements("FR-038-AC-26", "FR-038-AC-508")]
 fn check_reference_order<'g>(
     graph: &Graph<'g>,
     members: &'g [CheckedTerm],

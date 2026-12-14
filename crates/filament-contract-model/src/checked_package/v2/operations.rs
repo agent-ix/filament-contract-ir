@@ -395,6 +395,7 @@ pub(super) struct OperationNodeOrder<'a> {
     pub(super) allow_unselected_law_definitions: bool,
 }
 
+#[implements("FSpec-FR-772-AC-3", "FR-038-AC-508")]
 pub(super) fn validate_operations(
     nodes: &[CheckedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
@@ -2322,6 +2323,7 @@ fn check_type_argument_alias(
 #[allow(clippy::too_many_arguments)] // The event walk marks outlive each application.
 #[ix_trace_rs::string_edge]
 #[implements("FR-038-AC-24", "FR-019-AC-15", "FR-322-AC-482")]
+#[implements("FSpec-FR-772-AC-3")]
 fn operation_defect(
     application: Application<'_>,
     graph: &Graph<'_>,
@@ -6724,6 +6726,7 @@ fn check_place_slot_domain(
 
 /// Check only this family's slot application at the timed-model step.
 /// Catalog/law checks and unrelated applications retain the operation step.
+#[implements("FSpec-FR-772-AC-3", "FR-038-AC-321")]
 pub(super) fn validate_scoped_slot_arguments<'g>(
     nodes: &'g [CheckedSemanticNodeV2],
     kinds: &'g [CheckedNodeKind],

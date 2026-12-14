@@ -4586,7 +4586,7 @@ fn structural_key<'a>(
 #[allow(clippy::too_many_arguments)] // the catalog and the node bodies are two inputs of one graph check
 #[implements("FR-038-AC-612", "FR-038-AC-663")]
 #[implements("FR-038-AC-683")]
-#[implements("FSpec-FR-772-AC-3")]
+#[implements("FR-038-AC-321")]
 fn validate_graph<'w>(
     catalog: &operation_catalog::OperationCatalog,
     wire: &'w RawCheckedPackageWireV2,

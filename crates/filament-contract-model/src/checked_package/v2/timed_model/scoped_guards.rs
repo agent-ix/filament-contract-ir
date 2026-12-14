@@ -118,6 +118,7 @@ struct Family<'a> {
     parent: Option<usize>,
 }
 
+#[implements("FR-038-AC-26")]
 fn path(
     meter: &mut WorkMeter,
     prefix: &[Step<'static>],
@@ -140,6 +141,7 @@ fn path(
     Ok(result)
 }
 
+#[implements("FR-038-AC-26", "FR-038-AC-508")]
 fn scoped_work(
     meter: &mut WorkMeter,
     position: usize,
@@ -159,6 +161,7 @@ fn scoped_work(
 }
 
 #[implements("FSpec-FR-322-AC-569")]
+#[implements("FR-038-AC-26", "FR-038-AC-508")]
 fn collect<'a>(
     body: &'a CheckedTerm,
     position: usize,
@@ -384,6 +387,7 @@ enum ScopeUse {
 }
 
 #[implements("FSpec-FR-322-AC-568", "FSpec-FR-322-AC-569")]
+#[implements("FR-038-AC-508")]
 fn scope_use(
     slots: &[CheckedTerm],
     binders: &[CheckedTerm],
@@ -412,6 +416,7 @@ fn scope_use(
 }
 
 #[implements("FSpec-FR-322-AC-569", "FSpec-FR-772-AC-3")]
+#[implements("FR-038-AC-508")]
 fn resolve_domain<'a>(
     graph: &'a Graph<'_>,
     position: usize,
@@ -581,6 +586,7 @@ enum ReadAt<'a> {
     Application(usize),
 }
 
+#[implements("FSpec-FR-322-AC-569")]
 fn bad_read(
     graph: &Graph<'_>,
     scope: &Scope<'_, '_, '_>,
@@ -611,6 +617,7 @@ fn bad_read(
     }
 }
 
+#[implements("FSpec-FR-322-AC-569")]
 fn selector_bound(
     graph: &Graph<'_>,
     selector: &CheckedTerm,
@@ -666,6 +673,7 @@ struct PlaceRead<'a> {
     at: ReadAt<'a>,
 }
 
+#[implements("FSpec-FR-322-AC-569")]
 fn authenticate_place(
     graph: &Graph<'_>,
     read: PlaceRead<'_>,
@@ -754,6 +762,7 @@ fn authenticate_place(
 }
 
 #[implements("FSpec-FR-322-AC-569")]
+#[implements("FR-038-AC-508")]
 fn predicate_reads<'g>(
     graph: &'g Graph<'g>,
     position: usize,
@@ -1237,6 +1246,7 @@ pub(super) fn constraints<'a>(
 }
 
 #[implements("FSpec-FR-772-AC-3")]
+#[implements("FR-038-AC-508")]
 pub(in super::super) fn domain_index(
     terms: &[Option<CheckedTerm>],
     kinds: &[CheckedNodeKind],
