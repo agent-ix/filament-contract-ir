@@ -73,7 +73,7 @@ pub struct TemporalBinding {
     /// hyperproperty's body wrapper.
     pub declaration: CheckedNodeId,
     /// Ordinal of the clause's or hyperproperty's claim occurrence, or of the
-    /// compensation's declaration occurrence.
+    /// compensation's or await's declaration occurrence.
     pub occurrence: u64,
     /// Exact nonempty clock name: the declaration's clock argument (a
     /// hyperproperty's wrapper's, under a behaviours domain) or, for a
