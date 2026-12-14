@@ -741,7 +741,7 @@ fn authenticate_place(
 
 #[implements("FSpec-FR-322-AC-569")]
 fn predicate_reads<'g>(
-    graph: &Graph<'g>,
+    graph: &'g Graph<'g>,
     position: usize,
     predicate: usize,
     visit: &Visit<'g>,
