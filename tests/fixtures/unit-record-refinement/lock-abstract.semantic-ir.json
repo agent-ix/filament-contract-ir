@@ -1,0 +1,263 @@
+{
+  "contractVersion": "2.0.0",
+  "canonicalization": {
+    "algorithm": "rfc8785-v1"
+  },
+  "source": {
+    "identity": "ix://example/lock-abstract/spec",
+    "version": "1.0.0",
+    "dialect": "spec-bundle"
+  },
+  "package": {
+    "identity": "example/lock-abstract",
+    "version": "1.0.0",
+    "mappingVersions": [],
+    "profileVersions": []
+  },
+  "occurrences": [],
+  "extensions": [],
+  "constructs": [
+    {
+      "kind": {
+        "module": "example/lock-abstract",
+        "name": "object_type"
+      },
+      "moduleVersion": "1.0.0",
+      "construct": {
+        "identity": "none",
+        "shape": "record",
+        "members": {},
+        "meaning": "filament.meaning.model.object-type/v1"
+      }
+    },
+    {
+      "kind": {
+        "module": "example/lock-abstract",
+        "name": "population"
+      },
+      "moduleVersion": "1.0.0",
+      "construct": {
+        "identity": "none",
+        "shape": "record",
+        "members": {},
+        "meaning": "filament.meaning.model.population/v1"
+      }
+    },
+    {
+      "kind": {
+        "module": "example/lock-abstract",
+        "name": "value_type"
+      },
+      "moduleVersion": "1.0.0",
+      "construct": {
+        "identity": "none",
+        "shape": "record",
+        "members": {},
+        "meaning": "filament.meaning.model.value-type/v1"
+      }
+    }
+  ],
+  "types": [
+    {
+      "identity": "ix://example/lock-abstract/Holder",
+      "displayName": "Holder",
+      "kind": {
+        "module": "example/lock-abstract",
+        "name": "value_type"
+      },
+      "roles": [],
+      "origin": {
+        "generated": {
+          "generatorIdentity": "ix://example/lock-abstract/Holder",
+          "generatorVersion": "1.0.0",
+          "inputIdentities": [
+            "ix://example/lock-abstract/Holder"
+          ]
+        }
+      },
+      "extensions": [],
+      "unknownPolicy": "reject",
+      "scalar": "integer",
+      "constraints": [
+        {
+          "identity": "ix://example/lock-abstract/Holder/constraints/min",
+          "keyword": "min",
+          "operands": {
+            "value": "0"
+          },
+          "appliesTo": "ix://filament/native/Integer",
+          "diagnosticCode": "bound.min",
+          "origin": {
+            "generated": {
+              "generatorIdentity": "ix://example/lock-abstract/Holder",
+              "generatorVersion": "1.0.0",
+              "inputIdentities": [
+                "ix://example/lock-abstract/Holder"
+              ]
+            }
+          }
+        },
+        {
+          "identity": "ix://example/lock-abstract/Holder/constraints/max",
+          "keyword": "max",
+          "operands": {
+            "value": "2"
+          },
+          "appliesTo": "ix://filament/native/Integer",
+          "diagnosticCode": "bound.max",
+          "origin": {
+            "generated": {
+              "generatorIdentity": "ix://example/lock-abstract/Holder",
+              "generatorVersion": "1.0.0",
+              "inputIdentities": [
+                "ix://example/lock-abstract/Holder"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "identity": "ix://example/lock-abstract/Lock",
+      "displayName": "Lock",
+      "kind": {
+        "module": "example/lock-abstract",
+        "name": "object_type"
+      },
+      "roles": [],
+      "origin": {
+        "generated": {
+          "generatorIdentity": "ix://example/lock-abstract/Lock",
+          "generatorVersion": "1.0.0",
+          "inputIdentities": [
+            "ix://example/lock-abstract/Lock"
+          ]
+        }
+      },
+      "constraints": [],
+      "extensions": [],
+      "unknownPolicy": "reject",
+      "supertypes": [],
+      "fields": [
+        {
+          "identity": "ix://example/lock-abstract/Lock/owner",
+          "name": "owner",
+          "typeRef": "ix://example/lock-abstract/Holder",
+          "presence": "required",
+          "nullable": false,
+          "defaultKind": "none",
+          "multiplicity": {
+            "lower": 1,
+            "upper": 1,
+            "ordered": false,
+            "unique": true
+          },
+          "origin": {
+            "generated": {
+              "generatorIdentity": "ix://example/lock-abstract/Lock/owner",
+              "generatorVersion": "1.0.0",
+              "inputIdentities": [
+                "ix://example/lock-abstract/Lock/owner"
+              ]
+            }
+          }
+        }
+      ],
+      "operations": [
+        {
+          "identity": "ix://example/lock-abstract/Lock/acquire",
+          "name": "acquire",
+          "params": [
+            {
+              "identity": "ix://example/lock-abstract/Lock/acquire/p",
+              "name": "p",
+              "typeRef": "ix://example/lock-abstract/Holder",
+              "presence": "required",
+              "nullable": false,
+              "defaultKind": "none",
+              "multiplicity": {
+                "lower": 1,
+                "upper": 1,
+                "ordered": false,
+                "unique": true
+              },
+              "origin": {
+                "generated": {
+                  "generatorIdentity": "ix://example/lock-abstract/Lock/acquire/p",
+                  "generatorVersion": "1.0.0",
+                  "inputIdentities": [
+                    "ix://example/lock-abstract/Lock/acquire/p"
+                  ]
+                }
+              }
+            }
+          ],
+          "pre": [],
+          "post": [],
+          "origin": {
+            "generated": {
+              "generatorIdentity": "ix://example/lock-abstract/Lock/acquire",
+              "generatorVersion": "1.0.0",
+              "inputIdentities": [
+                "ix://example/lock-abstract/Lock/acquire"
+              ]
+            }
+          },
+          "frame": {
+            "modifies": [
+              "ix://example/lock-abstract/Lock/owner"
+            ],
+            "creates": [],
+            "deletes": []
+          }
+        },
+        {
+          "identity": "ix://example/lock-abstract/Lock/release",
+          "name": "release",
+          "params": [],
+          "pre": [],
+          "post": [],
+          "origin": {
+            "generated": {
+              "generatorIdentity": "ix://example/lock-abstract/Lock/release",
+              "generatorVersion": "1.0.0",
+              "inputIdentities": [
+                "ix://example/lock-abstract/Lock/release"
+              ]
+            }
+          },
+          "frame": {
+            "modifies": [
+              "ix://example/lock-abstract/Lock/owner"
+            ],
+            "creates": [],
+            "deletes": []
+          }
+        }
+      ]
+    }
+  ],
+  "populations": [
+    {
+      "identity": "ix://example/lock-abstract/locks",
+      "displayName": "locks",
+      "kind": {
+        "module": "example/lock-abstract",
+        "name": "population"
+      },
+      "members": [
+        "ix://example/lock-abstract/Lock"
+      ],
+      "extent": "closed",
+      "origin": {
+        "generated": {
+          "generatorIdentity": "ix://example/lock-abstract/locks",
+          "generatorVersion": "1.0.0",
+          "inputIdentities": [
+            "ix://example/lock-abstract/locks"
+          ]
+        }
+      }
+    }
+  ]
+}
