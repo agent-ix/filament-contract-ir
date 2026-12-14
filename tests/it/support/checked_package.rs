@@ -3110,7 +3110,10 @@ pub fn refresh_temporal_bindings(package: &mut Value) {
                 } else {
                     argument
                 };
-                (node["body"]["temporal_profile"]["identity"].as_str()?, value["value"].as_str()?)
+                (
+                    node["body"]["temporal_profile"]["identity"].as_str()?,
+                    value["value"].as_str()?,
+                )
             } else {
                 return None;
             };

@@ -8912,7 +8912,8 @@ pub(super) fn compensation_clock_case(
             .expect("nodes")
         {
             if node["node_tag"] == "protocol" && node["semantic_form"] == "compensation" {
-                node["body"]["temporal_profile"]["identity"] = json!("filament.temporal.infinite-trace/v1");
+                node["body"]["temporal_profile"]["identity"] =
+                    json!("filament.temporal.infinite-trace/v1");
             }
             if let Some(laws) = node
                 .get_mut("body")
