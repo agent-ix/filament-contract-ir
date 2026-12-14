@@ -6,16 +6,18 @@ use super::*;
 
 fn read(wire: &Value, document: &Value) -> CheckedPackageV2ReadResult {
     let proposal = proposal_dir_of(&fixtures_dir());
-    let bytes = serde_json::to_vec(document).expect("selected document bytes");
-    read_package_with_document_override(
+    let document_bytes = serde_json::to_vec(document).expect("selected document bytes");
+    let evidence = fspec_inputs::evidence_for_published(
         wire,
         "scoped guard family",
         &proposal.join("domain-package-acme-guard-families.json"),
         true,
-        CheckedPackageReadLimits::bounded(),
-        Some(&bytes),
+        Some(&document_bytes),
+        &fixtures_dir(),
     )
-    .expect("guard reader outcome")
+    .expect("authored guard evidence");
+    let bytes = serde_json::to_vec(wire).expect("authored canonical JSON");
+    crate::read_and_account(&bytes, CheckedPackageReadLimits::bounded(), &evidence)
 }
 
 #[trace("FSpec-FR-322-AC-568", "FSpec-FR-772-AC-3")]
@@ -26,16 +28,7 @@ fn authored_scoped_guard_family_admits_without_fixture_repair() {
         .expect("authored guard package");
     let document = read_json(&proposal.join("domain-package-acme-guard-families.json"))
         .expect("authored selected document");
-    let bytes = serde_json::to_vec(&document).expect("selected document bytes");
-    let result = read_package_with_document_override(
-        &wire,
-        "scoped guard family",
-        &proposal.join("domain-package-acme-guard-families.json"),
-        true,
-        CheckedPackageReadLimits::bounded(),
-        Some(&bytes),
-    )
-    .expect("guard reader outcome");
+    let result = read(&wire, &document);
     assert!(
         matches!(&result, CheckedPackageV2ReadResult::Admitted(_)),
         "authored guard package must admit without repair: {result:#?}"
@@ -85,5 +78,45 @@ fn authored_scoped_guard_family_reader_vectors() {
     assert!(
         defects.is_empty(),
         "authored scoped reader defects: {defects:#?}"
+    );
+}
+
+#[trace("FSpec-FR-322-AC-570")]
+#[test]
+fn existing_bounded_guard_canonical_bytes_survive_reader_writer_roundtrip() {
+    let proposal = proposal_dir_of(&fixtures_dir());
+    let wire = read_json(&fixtures_dir().join("positive-timed-clause-nodes.json"))
+        .expect("legacy bounded package");
+    let document = read_json(&proposal.join("domain-package-acme-timed-clauses.json"))
+        .expect("legacy selected document");
+    let document_bytes = serde_json::to_vec(&document).expect("selected document bytes");
+    let evidence = fspec_inputs::evidence_for_published(
+        &wire,
+        "legacy guard bytes",
+        &proposal.join("domain-package-acme-timed-clauses.json"),
+        true,
+        Some(&document_bytes),
+        &fixtures_dir(),
+    )
+    .expect("legacy evidence");
+    let bytes = serde_json::to_vec(&wire).expect("legacy canonical wire bytes");
+    let CheckedPackageV2ReadResult::Admitted(package) =
+        crate::read_and_account(&bytes, CheckedPackageReadLimits::bounded(), &evidence)
+    else {
+        panic!("legacy bounded package must admit");
+    };
+    let emitted: Value = serde_json::from_slice(&super::timed_model::encode_package(&package))
+        .expect("emitted package");
+    assert_eq!(
+        emitted["semantic_graph"]["nodes"][47],
+        wire["semantic_graph"]["nodes"][47]
+    );
+    assert_eq!(
+        emitted["semantic_graph"]["operand_rows"][47],
+        wire["semantic_graph"]["operand_rows"][47]
+    );
+    assert_eq!(
+        serde_json::to_vec(&emitted["semantic_graph"]["nodes"][47]).expect("emitted bounded bytes"),
+        serde_json::to_vec(&wire["semantic_graph"]["nodes"][47]).expect("authored bounded bytes")
     );
 }

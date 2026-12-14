@@ -325,7 +325,7 @@ struct Domain<'a> {
     final_slot: usize,
 }
 
-fn domain<'a>(
+fn resolve_domain<'a>(
     graph: &'a Graph<'_>,
     position: usize,
     family: &Family<'a>,
@@ -377,9 +377,9 @@ fn domain<'a>(
     })
 }
 
-fn collection_read_matches(
-    graph: &Graph<'_>,
-    mut term: &CheckedTerm,
+fn collection_read_matches<'a>(
+    graph: &'a Graph<'_>,
+    mut term: &'a CheckedTerm,
     domain: &Domain<'_>,
     position: usize,
     meter: &mut WorkMeter,
@@ -502,7 +502,7 @@ fn predicate_reads(
                         let mut scope = visit.scope;
                         while let Some(scope_index) = scope {
                             let family = &scopes[scope_index];
-                            let d = domain(graph, position, family, meter)?;
+                            let d = resolve_domain(graph, position, family, meter)?;
                             if let Some(binder) = d.binders.last() {
                                 if same_target(&arguments[1], binder, meter)?
                                     && !collection_read_matches(
@@ -557,7 +557,7 @@ pub(super) fn validate(
     }
     let (visits, scopes) = collect(body, position, meter)?;
     for family in &scopes {
-        let domain = domain(graph, position, family, meter)?;
+        let domain = resolve_domain(graph, position, family, meter)?;
         let count = domain
             .steps
             .iter()
@@ -629,6 +629,61 @@ pub(super) fn validate(
             }
             if (index + 1 < count && !found) || (index + 1 == count && found) {
                 return Err(issue(graph, position, &binder_at, meter));
+            }
+            if index + 1 < count {
+                let mut parent = family.parent;
+                while let Some(parent_index) = parent {
+                    let outer = &scopes[parent_index];
+                    if let Some(outer_binder) = bound(outer.body, 1)
+                        .map(typed_members)
+                        .unwrap_or_default()
+                        .last()
+                    {
+                        if same_target(outer_binder, binder, meter)? {
+                            let outer_domain = resolve_domain(graph, position, outer, meter)?;
+                            let domain_at = path(
+                                meter,
+                                &family.path,
+                                &[
+                                    Step::Key("members"),
+                                    Step::Index(0),
+                                    Step::Key("value"),
+                                    Step::Key("target"),
+                                ],
+                            )?;
+                            if domain.steps.len() <= outer_domain.final_slot
+                                || !same_place_path(
+                                    &domain.arguments[1],
+                                    &outer_domain.arguments[1],
+                                    meter,
+                                    &node_path(position),
+                                )?
+                            {
+                                return Err(issue(graph, position, &domain_at, meter));
+                            }
+                            for (left, right) in domain.steps[..=outer_domain.final_slot]
+                                .iter()
+                                .zip(&outer_domain.steps[..=outer_domain.final_slot])
+                            {
+                                if !same_place_path(left, right, meter, &node_path(position))? {
+                                    return Err(issue(graph, position, &domain_at, meter));
+                                }
+                            }
+                            for (left, right) in domain
+                                .arguments
+                                .iter()
+                                .skip(2)
+                                .zip(outer_domain.arguments.iter().skip(2))
+                            {
+                                if !same_place_path(left, right, meter, &node_path(position))? {
+                                    return Err(issue(graph, position, &domain_at, meter));
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    parent = outer.parent;
+                }
             }
         }
     }
@@ -714,7 +769,7 @@ pub(super) fn validate(
             let mut scope = visit.scope;
             while let Some(scope_index) = scope {
                 let family = &scopes[scope_index];
-                let domain = domain(graph, position, family, meter)?;
+                let domain = resolve_domain(graph, position, family, meter)?;
                 let slots = bound(constraint_body, 3)
                     .map(typed_members)
                     .unwrap_or_default();
