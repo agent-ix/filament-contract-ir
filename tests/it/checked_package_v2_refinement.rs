@@ -30,17 +30,61 @@ fn refinement_catalog_reads_unit_record_channel_binders_from_original_producer()
     let bytes = include_bytes!("../fixtures/unit-record-refinement/package.json");
     let wire: Value = serde_json::from_slice(bytes).expect("original producer JSON");
     let mut evidence = CheckedPackageEvidence::new();
-    for feature in wire["lock"]["required_features"].as_array().expect("features") {
+    for feature in wire["lock"]["required_features"]
+        .as_array()
+        .expect("features")
+    {
         evidence.support_feature(feature.as_str().expect("feature name"));
     }
     for (identity, document) in [
-        ("example/lock", include_bytes!("../fixtures/unit-record-refinement/lock.semantic-ir.json").as_slice()),
-        ("example/lock-abstract", include_bytes!("../fixtures/unit-record-refinement/lock-abstract.semantic-ir.json").as_slice()),
+        (
+            "example/lock",
+            include_bytes!("../fixtures/unit-record-refinement/lock.semantic-ir.json").as_slice(),
+        ),
+        (
+            "example/lock-abstract",
+            include_bytes!("../fixtures/unit-record-refinement/lock-abstract.semantic-ir.json")
+                .as_slice(),
+        ),
     ] {
-        evidence.insert_domain_package_document(identity, document).expect("original selected document");
+        evidence
+            .insert_domain_package_document(identity, document)
+            .expect("original selected document");
     }
     let result = CheckedPackageV2::read(bytes, CheckedPackageReadLimits::bounded(), &evidence);
-    assert!(matches!(result, CheckedPackageV2ReadResult::Admitted(_)), "unit records flatten to their declared fields: {result:?}");
+    assert!(
+        matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
+        "unit records flatten to their declared fields: {result:?}"
+    );
+
+    // The original declaration identities and dependency set stay intact:
+    // the other channel and finish signatures still name Boolean.
+    let mut wrong = wire;
+    let refinement = wrong["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|node| node["semantic_form"] == "refinement")
+        .unwrap();
+    wrong["semantic_graph"]["nodes"][refinement]["body"]["class_catalog"]["concrete"][0]
+        ["binder_types"] = json!([]);
+    let result = CheckedPackageV2::read(
+        &canonical(&wrong),
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+    );
+    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+        panic!("wrong record signature admitted: {result:?}");
+    };
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidModelBinding);
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::MalformedDeclaration)
+    );
+    assert_eq!(
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
+        format!("/semantic_graph/nodes/{refinement}/body/class_catalog/concrete/0")
+    );
 }
 
 fn node_id_order(left: &Value, right: &Value) -> std::cmp::Ordering {
