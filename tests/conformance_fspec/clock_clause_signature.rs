@@ -241,10 +241,13 @@ fn clock_clause_signatures_retain_clock_reference_and_data_part_binders() {
         type_node["node_id"] = key.clone();
         type_node["semantic_type"] = key.clone();
         let type_index = add_node(&mut wire, type_node);
+        let previous = wire["semantic_graph"]["nodes"][7]["node_id"].clone();
         wire["semantic_graph"]["nodes"][7]["semantic_type"] = key;
         wire["semantic_graph"]["nodes"][7]["body"]["members"][0]["value"]["value"] = json!("c");
         wire["semantic_graph"]["nodes"][7]["node_id"]["path"][4] = json!("c");
         wire["semantic_graph"]["nodes"][7]["node_id"]["path"][8] = json!({"node":type_index});
+        let current = wire["semantic_graph"]["nodes"][7]["node_id"].clone();
+        fixture_support::reassign_node_id(&mut wire, &previous, &current);
         set_binders(&mut wire, 10, &[6, 7]);
         set_binders(&mut wire, 11, &[6, 7]);
         admits(&wire, &document);
