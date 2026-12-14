@@ -767,7 +767,7 @@ pub(super) fn model_fact_monitor_with_status(
     );
     let mut document = fixture_support::family_model_document();
     document["types"][0]["operations"][0]["params"] = json!([{
-        "name":"delta","typeRef":"ix://filament/native/Integer",
+        "name":"delta","typeRef":"ix://filament/native/Integer", "presence":"required",
         "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}
     }]);
     document["types"][0]["operations"][0]["returns"] = json!({

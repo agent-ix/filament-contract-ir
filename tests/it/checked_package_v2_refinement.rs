@@ -1006,7 +1006,7 @@ fn catalog_free_operation_package_config_with_document(
         "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}
     }]);
     document["types"][0]["operations"][0]["params"] = json!([{
-        "identity":format!("{MODEL_NODE}/toggle/target"), "name":"target",
+        "identity":format!("{MODEL_NODE}/toggle/target"), "name":"target", "presence":"required",
         "typeRef":format!("ix://{MODEL_IDENTITY}/Account"),
         "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}
     }]);
@@ -8986,7 +8986,7 @@ fn recommend_fixture() -> (Value, CheckedPackageEvidence) {
     let one = json!({"lower": 1, "upper": 1, "ordered": false, "unique": true});
     let mut family = crate::support::checked_package::family_model_document();
     family["types"][0]["operations"][1]["params"] = json!([{
-        "name": "k", "typeRef": "ix://filament/native/Integer", "multiplicity": one,
+        "name": "k", "typeRef": "ix://filament/native/Integer", "multiplicity": one, "presence":"required",
     }]);
     family["types"][0]["operations"][1]["returns"] =
         json!({"typeRef": "ix://filament/native/Integer", "multiplicity": one});
