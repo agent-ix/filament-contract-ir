@@ -23,6 +23,7 @@ use crate::checked_package::shared::{
 };
 
 mod source_place;
+mod scoped_guards;
 
 // Timed-model records name at most sixteen closed-schema steps. Arbitrary
 // term depth is inspected by retained handles and never extends these paths.
@@ -719,8 +720,12 @@ fn check_wire_shape(
             if parts.is_empty() {
                 return Err(malformed(body_at, failure_at));
             }
+            scoped_guards::wire(&parts, &body_at, budget, site, failure_at)?;
             for (index, part) in parts.iter().enumerate() {
                 let at = b[1].1.key("members").index(index);
+                if scoped_guards::wire_families(*part).is_some() {
+                    continue;
+                }
                 let members = aggregate(*part, &at, budget, site, failure_at)?;
                 if members.len() < 2 {
                     return Err(malformed(body_at, failure_at));
@@ -2206,6 +2211,9 @@ fn is_guard_part_quantifier(term: Option<&CheckedTerm>) -> bool {
 }
 
 fn guard_part_constraint_start(part: &CheckedTerm) -> usize {
+    if scoped_guards::families(part).is_some() {
+        return 2;
+    }
     if !is_quantified_binders(typed_members(part).get(1)) {
         return 1;
     }
@@ -4196,6 +4204,7 @@ pub(super) fn validate_models<'a>(
                     root_model,
                     true,
                 )?;
+                scoped_guards::validate(&graph, position, body, anchor, meter)?;
                 for (part_index, part) in bound(body, 1)
                     .map(typed_members)
                     .unwrap_or_default()
@@ -4203,6 +4212,9 @@ pub(super) fn validate_models<'a>(
                     .enumerate()
                 {
                     let at = binding_at(position, 1).key("members").index(part_index);
+                    if scoped_guards::families(part).is_some() {
+                        continue;
+                    }
                     graph.boolean(
                         meter,
                         position,
