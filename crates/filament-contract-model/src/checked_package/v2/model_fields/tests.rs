@@ -2047,7 +2047,7 @@ fn tc_472_declaration_tables_allocate_exactly_what_they_request() {
 fn tc_472_retained_operations_and_relationships_allocate_exactly_what_they_request() {
     use crate::checked_package::v2::model_members::tests::{relationship, GADGET, WIDGET};
     let parameter = |name: &str, type_ref: &str, lower: u64, upper: Option<u64>| {
-        json!({"identity": format!("{WIDGET}/act/{name}"), "name": name,
+        json!({"identity": format!("{WIDGET}/act/{name}"), "name": name, "presence":"required",
             "typeRef": type_ref, "multiplicity": multiplicity(lower, upper)})
     };
     let mut widget = object_type(WIDGET, &[], vec![]);
@@ -2187,7 +2187,7 @@ fn retained_operation_classes_allocate_exactly_what_they_request() {
     let original = format!("{ORDERS}Widget");
     let mut object = object_type(&original, &[], vec![]);
     object["operations"] = json!([{"identity":format!("{original}/act"), "name": "act", "params":[{
-        "identity":format!("{original}/act/value"), "name":"value", "typeRef":"ix://filament/native/Integer", "multiplicity":multiplicity(1, Some(1))
+        "identity":format!("{original}/act/value"), "name":"value", "presence":"required", "typeRef":"ix://filament/native/Integer", "multiplicity":multiplicity(1, Some(1))
     }]}]);
     let fixture = build_fixture(
         &document(vec![object]),

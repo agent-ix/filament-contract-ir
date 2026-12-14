@@ -201,7 +201,8 @@ fn domain_document(extra: Value) -> Value {
         "supertypes": [], "fields": [],
         "operations": [{
             "identity": "ix://acme/orders/Order/total", "name": "total",
-            "params": [slot(None, "ix://filament/native/Integer")],
+            "params": [{"presence":"required", "typeRef":"ix://filament/native/Integer",
+                "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}],
             "returns": slot(None, "ix://filament/native/Integer"),
         }],
     });
@@ -4835,7 +4836,8 @@ fn decimal_subject_package(
 #[trace("TC-2056", "FR-322-AC-478")]
 #[test]
 fn a_policy_bearing_decimal_value_type_is_a_decimal_subject_with_scaled_bounds() {
-    let bound = |keyword: &str, value: &str| json!({"keyword": keyword, "operands": {"value": value}});
+    let bound =
+        |keyword: &str, value: &str| json!({"keyword": keyword, "operands": {"value": value}});
     for (policy, constraints, key) in [
         (
             json!({"precision": 5, "scale": 2}),

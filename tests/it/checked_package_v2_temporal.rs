@@ -58,6 +58,8 @@ fn domain_type(node: &str, supertypes: &[&str], operations: Value) -> Value {
 /// `Order { scaled(Integer): Integer; reset() }`, `Sub: Order`, and
 /// `Both: Left, Right` where `Left` and `Right` each declare `act`.
 pub(super) fn orders_document() -> Value {
+    let mut parameter = slot(NATIVE_INTEGER);
+    parameter["presence"] = json!("required");
     let act =
         |owner: &str| json!([{"identity": format!("{owner}/act"), "name": "act", "params": []}]);
     json!({
@@ -69,7 +71,7 @@ pub(super) fn orders_document() -> Value {
         }],
         "types": [
             domain_type(ORDER_NODE, &[], json!([
-                {"identity": format!("{ORDER_NODE}/scaled"), "name": "scaled", "params": [slot(NATIVE_INTEGER)],
+                {"identity": format!("{ORDER_NODE}/scaled"), "name": "scaled", "params": [parameter],
                  "returns": slot(NATIVE_INTEGER)},
                 {"identity": format!("{ORDER_NODE}/reset"), "name": "reset", "params": []},
             ])),

@@ -89,10 +89,10 @@ fn document_with(chain: usize) -> Value {
             .map(|operation| {
                 let params = if (name.as_str(), operation) == ("Leaf", "run") {
                     json!([
-                        {"name": "flag", "typeRef": "ix://filament/native/Boolean",
+                        {"name": "flag", "presence": "required", "typeRef": "ix://filament/native/Boolean",
                          "multiplicity": one},
-                        {"name": "tier", "typeRef": TIER, "multiplicity": one},
-                        {"name": "mixed", "typeRef": MIXED, "multiplicity": one},
+                        {"name": "tier", "presence": "required", "typeRef": TIER, "multiplicity": one},
+                        {"name": "mixed", "presence": "required", "typeRef": MIXED, "multiplicity": one},
                     ])
                 } else {
                     json!([])

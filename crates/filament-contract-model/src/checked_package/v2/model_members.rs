@@ -4755,6 +4755,8 @@ enum Row {
     ParameterName,
     /// A reference names no node or member of the package.
     Reference,
+    /// Parameter presence follows its name and type-reference refusals.
+    ParameterPresence,
     /// A field, operation, clause, state, transition or step repeats the
     /// identity of an earlier member of its owner.
     MemberDuplicate,
@@ -6804,7 +6806,7 @@ impl References<'_> {
             Some("optional") => true,
             _ => {
                 defects.push(
-                    Row::Meaning,
+                    Row::ParameterPresence,
                     &joined(base, Segment::Name("presence")),
                     ModelRefusal::malformed(),
                 );
@@ -6816,7 +6818,7 @@ impl References<'_> {
             && matches!(&slot.type_ref, Some(SelectedTypeRef::Declared(name)) if self.scope.option_types.contains(name.as_ref()))
         {
             defects.push(
-                Row::Meaning,
+                Row::ParameterPresence,
                 &joined(base, Segment::Name("presence")),
                 ModelRefusal::malformed(),
             );
@@ -7557,7 +7559,9 @@ fn semantic_ir_object_type<'v>(
                 );
             }
             let mut slot = references.slot(parameter, &at, defects, budget)?;
+            defects.context(operation);
             slot.optional = references.parameter_presence(parameter, &slot, &at, defects);
+            defects.context(parameter);
             references.clock_slot_shape(parameter, &slot, true, &at, defects, budget)?;
             parameters.push(slot);
         }

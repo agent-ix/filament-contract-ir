@@ -116,6 +116,7 @@ fn domain_operation(owner: &str, name: &str, parameters: &[&str]) -> Value {
             let mut declared = slot(NATIVE_INTEGER);
             declared["identity"] = json!(format!("{identity}/{parameter}"));
             declared["name"] = json!(parameter);
+            declared["presence"] = json!("required");
             declared
         })
         .collect::<Vec<_>>();

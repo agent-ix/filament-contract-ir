@@ -172,7 +172,7 @@ fn selected_form_document() -> Value {
     declared["operations"] = json!([{
         "identity":format!("ix://{MODEL_IDENTITY}/Flow/go"), "name": "go",
         "params":[{"identity":format!("ix://{MODEL_IDENTITY}/Flow/go/step"),
-            "name":"step", "typeRef":"ix://filament/native/Integer",
+            "name":"step", "presence":"required", "typeRef":"ix://filament/native/Integer",
             "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}],
         "returns":{"typeRef":"ix://filament/native/Integer",
             "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}
@@ -6764,8 +6764,8 @@ fn operation_model_nodes() -> (Value, Value, Value, Value) {
             "operations": [{
                 "identity": "ix://test/refinement/Worker/run", "name": "run",
                 "params": [
-                    {"identity":"ix://test/refinement/Worker/run/count", "name":"count", "typeRef":"ix://filament/native/Integer", "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}},
-                    {"identity":"ix://test/refinement/Worker/run/confirmed", "name":"confirmed", "typeRef":"ix://filament/native/Boolean", "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}
+                    {"identity":"ix://test/refinement/Worker/run/count", "name":"count", "presence":"required", "typeRef":"ix://filament/native/Integer", "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}},
+                    {"identity":"ix://test/refinement/Worker/run/confirmed", "name":"confirmed", "presence":"required", "typeRef":"ix://filament/native/Boolean", "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}
                 ]
             }]
         }));
