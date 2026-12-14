@@ -3097,7 +3097,7 @@ pub fn refresh_temporal_bindings(package: &mut Value) {
                 }
             } else if node["node_tag"] == "protocol" && node["semantic_form"] == "compensation" {
                 (
-                    selected_profile?,
+                    node["body"]["temporal_profile"]["identity"].as_str()?,
                     node["body"]["arguments"][4]["value"]["value"].as_str()?,
                 )
             } else if node["node_tag"] == "protocol"
@@ -3110,7 +3110,10 @@ pub fn refresh_temporal_bindings(package: &mut Value) {
                 } else {
                     argument
                 };
-                (selected_profile?, value["value"].as_str()?)
+                (
+                    node["body"]["temporal_profile"]["identity"].as_str()?,
+                    value["value"].as_str()?,
+                )
             } else {
                 return None;
             };

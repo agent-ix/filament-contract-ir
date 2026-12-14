@@ -5716,6 +5716,9 @@ pub(super) fn protocol_holder_case_on(mut package: Value, operator: &str) -> (Va
     };
     let mut body = leaf_body;
     body["operation"]["member"]["operator"] = json!(operator);
+    if operator == "await" {
+        body["temporal_profile"] = json!({"authority":"agent-ix", "identity":"filament.temporal.event-position.false-extension/v1"});
+    }
     body["arguments"] = match operator {
         "choice" => json!([
             binding("owner", reference(&role_target)),
@@ -7299,6 +7302,7 @@ fn compensation_template(package: &mut Value, declaration: &[&str]) -> Value {
         package["semantic_graph"]["nodes"][protocol_position(package, "control")]["body"].clone();
     let mut compensation = protocol_named_node("compensation", declaration, body, &[]);
     compensation["body"]["operation"]["member"]["operator"] = json!("compensate");
+    compensation["body"]["temporal_profile"] = json!({"authority":"agent-ix", "identity":"filament.temporal.event-position.false-extension/v1"});
     compensation["body"]["arguments"] = json!([
         binding("forward", reference(&effect_target)),
         binding("forward_binder", reference(&forward_binder)),
@@ -8907,6 +8911,10 @@ pub(super) fn compensation_clock_case(
             .as_array_mut()
             .expect("nodes")
         {
+            if node["node_tag"] == "protocol" && node["semantic_form"] == "compensation" {
+                node["body"]["temporal_profile"]["identity"] =
+                    json!("filament.temporal.infinite-trace/v1");
+            }
             if let Some(laws) = node
                 .get_mut("body")
                 .and_then(|body| body.get_mut("operation"))

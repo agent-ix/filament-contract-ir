@@ -1137,6 +1137,7 @@ fn check_transition(
         operation: project,
         result_type: subject_result,
         arguments,
+        ..
     }) = terms.get(subject_position).and_then(Option::as_ref)
     else {
         return Err(malformed_subject(meter));

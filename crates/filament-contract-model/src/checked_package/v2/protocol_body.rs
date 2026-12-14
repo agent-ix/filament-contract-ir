@@ -669,7 +669,8 @@ fn canonical_term_bytes(
     let site = super::natural::site(meter, Path::root());
     let mut count = Count(0);
     let mut charges = super::stage_storage::WriterCharges::new(meter, site);
-    let counted = filament_canonical::encode_with_reservation(&mut count, term, limits, &mut charges);
+    let counted =
+        filament_canonical::encode_with_reservation(&mut count, term, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
         return Err(failure);
     }
@@ -1006,6 +1007,7 @@ fn argument_text(term: &CheckedTerm, position: usize) -> Option<&str> {
 }
 
 #[ix_trace_rs::string_edge]
+#[implements("FSpec-FR-322-AC-674")]
 fn validate_envelope<'a>(
     form: ProtocolForm,
     body: &'a CheckedTerm,
@@ -1018,6 +1020,7 @@ fn validate_envelope<'a>(
         operation,
         result_type,
         arguments,
+        ..
     } = body
     else {
         return Err(D::OperatorIneligible);
@@ -1061,6 +1064,51 @@ fn validate_envelope<'a>(
         }
     })?;
     Ok((operator, arguments))
+}
+
+/// Authenticate this application's one protocol law without assigning meaning
+/// to the order of independent profile selections.
+#[implements("FSpec-FR-322-AC-674", "FSpec-FR-322-AC-675")]
+fn selected_protocol_profile<'a>(
+    body: &'a CheckedTerm,
+    lock: &CheckedPackageLockV2,
+    position: usize,
+    meter: &mut WorkMeter,
+) -> Result<Option<&'a CheckedArtifactRef>, ValidationFailure> {
+    let CheckedTerm::Application { operation, .. } = body else {
+        return Ok(None);
+    };
+    let [law] = operation.record().laws.as_slice() else {
+        return Ok(None);
+    };
+    if law.role.as_ref() != "protocol_profile" {
+        return Ok(None);
+    }
+    let at = node_path(position)
+        .key("body")
+        .key("operation")
+        .key("laws")
+        .index(0)
+        .key("definition");
+    for selection in &lock.profile_selections {
+        let work = if selection.role == CheckedSelectionRole::ProtocolProfile {
+            1_usize
+                .saturating_add(law.definition.authority.len())
+                .saturating_add(law.definition.identity.len())
+                .saturating_add(selection.definition.authority.len())
+                .saturating_add(selection.definition.identity.len())
+        } else {
+            1
+        };
+        let site = super::natural::site(meter, at);
+        super::natural::work_at(meter, site, work as u64)?;
+        if selection.role == CheckedSelectionRole::ProtocolProfile
+            && selection.definition == law.definition
+        {
+            return Ok(Some(&law.definition));
+        }
+    }
+    Ok(None)
 }
 
 /// The optional tail of a role beyond its two fixed arguments: `model_member`.
@@ -3753,6 +3801,7 @@ fn collect_protocol_membership(
 
 /// Resolve a protocol fairness target at its temporal reader-order position.
 /// Full protocol admission still reports its own shape and membership defects.
+#[implements("FSpec-FR-322-AC-674")]
 pub(super) fn validate_temporal_fairness(
     requirement: usize,
     fair: usize,
@@ -3762,11 +3811,6 @@ pub(super) fn validate_temporal_fairness(
     lock: &CheckedPackageLockV2,
     meter: &mut WorkMeter,
 ) -> Result<(), ValidationFailure> {
-    let selected_profile = lock
-        .profile_selections
-        .iter()
-        .find(|selection| selection.role == CheckedSelectionRole::ProtocolProfile)
-        .map(|selection| &selection.definition);
     meter.at_node(0, "protocol");
     let mut validated = meter.filled(graph.nodes.len(), None)?;
     for &position in graph.index.values() {
@@ -3781,7 +3825,7 @@ pub(super) fn validate_temporal_fairness(
             form,
             term,
             &graph.nodes[position].semantic_type,
-            selected_profile,
+            selected_protocol_profile(term, lock, position, meter)?,
         ) {
             if validate_layout(form, operator, arguments).is_ok() {
                 validated[position] = Some((operator, arguments));
@@ -6936,6 +6980,7 @@ pub(super) struct ProtocolPass<'a> {
 }
 
 #[implements("FR-038-AC-285", "FR-038-AC-511", "FR-358-AC-13")]
+#[implements("FSpec-FR-322-AC-674")]
 pub(super) fn validate_protocol_nodes(
     nodes: &[RawSemanticNodeV2],
     kinds: &[CheckedNodeKind],
@@ -6955,11 +7000,6 @@ pub(super) fn validate_protocol_nodes(
         index,
         structural_keys,
     };
-    let selected_profile = lock
-        .profile_selections
-        .iter()
-        .find(|selection| selection.role == CheckedSelectionRole::ProtocolProfile)
-        .map(|selection| &selection.definition);
     let has_temporal_profile = lock
         .profile_selections
         .iter()
@@ -7050,9 +7090,13 @@ pub(super) fn validate_protocol_nodes(
                 &node.node_id,
             ));
         }
-        let (operator, arguments) =
-            validate_envelope(form, body, &node.semantic_type, selected_profile)
-                .map_err(|defect| body_defect(meter, position, node, defect))?;
+        let (operator, arguments) = validate_envelope(
+            form,
+            body,
+            &node.semantic_type,
+            selected_protocol_profile(body, lock, position, meter)?,
+        )
+        .map_err(|defect| body_defect(meter, position, node, defect))?;
         if index
             .get(&node.semantic_type)
             .and_then(|&type_position| kinds.get(type_position))
@@ -7150,7 +7194,13 @@ pub(super) fn validate_protocol_nodes(
                 kinds,
                 terms,
                 index,
-                profile: selected_profile.expect("validated protocol profile law"),
+                profile: selected_protocol_profile(
+                    terms[position].as_ref().expect("validated body"),
+                    lock,
+                    position,
+                    meter,
+                )?
+                .expect("validated protocol profile law"),
             };
             check_member(&check, form, operator, arguments, &validated, owners, meter)?;
             check_observe_only(
@@ -7258,7 +7308,13 @@ pub(super) fn validate_protocol_nodes(
             kinds,
             terms,
             index,
-            profile: selected_profile.expect("validated protocol profile law"),
+            profile: selected_protocol_profile(
+                terms[position].as_ref().expect("validated body"),
+                lock,
+                position,
+                meter,
+            )?
+            .expect("validated protocol profile law"),
         };
         check_clause(&check, arguments, &validated, meter)?;
         check_clause_causality(&check, arguments, &validated, meter)?;
@@ -7773,7 +7829,7 @@ mod tests {
                 json!({"term": "binding", "name": binding.name, "value": value})
             })
             .collect();
-        json!({
+        let mut body = json!({
             "term": "application",
             "operator": "protocol_control",
             "operation": {
@@ -7785,11 +7841,50 @@ mod tests {
             },
             "result_type": id('b'),
             "arguments": arguments
-        })
+        });
+        if matches!(operator, "compensate" | "await") {
+            body["temporal_profile"] = json!({
+                "authority": "filament", "identity": "filament.temporal.event-position.false-extension/v1"
+            });
+        }
+        body
     }
 
     fn selected() -> Value {
         json!({"authority": "filament", "identity": "filament.protocol.finite-global/v1"})
+    }
+
+    #[test]
+    #[trace("FSpec-FR-322-AC-674", "FR-038-AC-454")]
+    fn protocol_envelopes_authenticate_their_own_law_in_both_lock_orders() {
+        let mut authored = body(ProtocolForm::Role, "role");
+        authored["operation"]["laws"][0]["definition"]["authority"] = json!("second-authority");
+        let term: CheckedTerm = serde_json::from_value(authored).unwrap();
+        let a = selected();
+        let b = json!({"authority":"second-authority", "identity":"filament.protocol.finite-global/v1"});
+        let id = serde_json::from_value(id('b')).unwrap();
+        for definitions in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
+            let lock: CheckedPackageLockV2 = serde_json::from_value(json!({
+                "sources":[], "edition":{"role":"edition","definition":{"authority":"test","identity":"edition"}},
+                "profile_selections":definitions.into_iter().map(|definition| json!({"role":"protocol_profile","definition":definition})).collect::<Vec<_>>(),
+                "definition_selections":[], "required_features":[], "dependency_selections":[]
+            })).unwrap();
+            let named =
+                selected_protocol_profile(&term, &lock, 0, &mut WorkMeter::new(u64::MAX)).unwrap();
+            assert_eq!(serde_json::to_value(named.unwrap()).unwrap(), b);
+            assert!(validate_envelope(ProtocolForm::Role, &term, &id, named).is_ok());
+            let mut unselected = lock;
+            unselected
+                .profile_selections
+                .retain(|selection| selection.definition.authority.as_ref() != "second-authority");
+            let named =
+                selected_protocol_profile(&term, &unselected, 0, &mut WorkMeter::new(u64::MAX))
+                    .unwrap();
+            assert_eq!(
+                validate_envelope(ProtocolForm::Role, &term, &id, named),
+                Err(ProtocolBodyDefect::LawUnselected)
+            );
+        }
     }
 
     fn text(value: &str) -> Value {

@@ -1512,6 +1512,7 @@ fn tc_056_execution_points_rekey_and_round_trip_as_bare_wire_objects() {
             operation,
             result_type,
             arguments,
+            ..
         } = &admitted
             .graph()
             .node(clause)
@@ -1530,6 +1531,7 @@ fn tc_056_execution_points_rekey_and_round_trip_as_bare_wire_objects() {
             ),
             result_type: result_type.clone(),
             arguments: arguments.clone(),
+            temporal_profile: None,
         };
         assert_eq!(
             constructed,

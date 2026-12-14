@@ -210,6 +210,7 @@ impl<'d> TermNode<'d> {
 
     /// The closed shape of an ordinary term (an application, aggregate,
     /// binding, reference or literal with exactly its members), or `None`.
+    #[implements("FSpec-FR-322-AC-668")]
     pub(in crate::checked_package) fn view(self) -> Option<TermView<'d>> {
         match self.tag() {
             TermTag::Known(BodyTerm::Application)
@@ -219,6 +220,13 @@ impl<'d> TermNode<'d> {
                     "operation",
                     "result_type",
                     "arguments",
+                ]) || self.exact_members(&[
+                    "term",
+                    "operator",
+                    "operation",
+                    "result_type",
+                    "arguments",
+                    "temporal_profile",
                 ]) =>
             {
                 Some(TermView::Application {
@@ -1508,6 +1516,7 @@ fn flat_shape(node: TermNode<'_>, kind: FlatShape) -> bool {
 #[ix_trace_rs::string_edge]
 #[implements("FR-038-AC-672")]
 #[implements("FSpec-FR-322-AC-660")]
+#[implements("FSpec-FR-322-AC-673")]
 fn decode_term<'d>(
     context: &DecodeContext<'d>,
     document: &'d Arc<Document>,
@@ -1555,6 +1564,10 @@ fn decode_term<'d>(
             operation: decode_field(context, term, TermField::Operation)?,
             result_type: decode_field(context, term, TermField::ResultType)?,
             arguments: decode_children(context, document, term, TermField::Arguments)?,
+            temporal_profile: match term.field(TermField::TemporalProfile) {
+                None => None,
+                Some(_) => Some(decode_field(context, term, TermField::TemporalProfile)?),
+            },
         }),
         TermTag::Known(BodyTerm::Aggregate) => Ok(CheckedTerm::Aggregate {
             members: decode_children(context, document, term, TermField::Members)?,

@@ -362,8 +362,14 @@ pub(super) fn select_profile(package: &mut Value, identity: &str) {
         {
             node["body"]["arguments"][1]["value"] = json!("fixture-clock");
         }
-        // A finite-domain hyperproperty names its profile in its own body.
-        if node["node_tag"] == "claim" && node["semantic_form"] == "hyperproperty" {
+        // Mutate each already-authored body reference with this selected profile.
+        if (node["node_tag"] == "claim" && node["semantic_form"] == "hyperproperty")
+            || (node["node_tag"] == "protocol"
+                && matches!(
+                    node["body"]["operation"]["member"]["operator"].as_str(),
+                    Some("compensate" | "await")
+                ))
+        {
             if let Some(member) = node
                 .get_mut("body")
                 .and_then(|body| body.get_mut("temporal_profile"))
