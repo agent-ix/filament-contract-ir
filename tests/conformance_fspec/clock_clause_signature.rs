@@ -284,6 +284,24 @@ fn clock_clause_signatures_refuse_wrong_types_bad_slots_and_foreign_operations()
             );
         }
     }
+    // A resolved native with no value-node derivation is not proof of a
+    // clock-only place. Supply no binder so a filter-on-None would admit.
+    for result in [false, true] {
+        let (no_data_binder, mut unmapped) = positive(false);
+        if result {
+            operation(&mut unmapped)["returns"] = slot("ix://filament/native/Rational");
+        } else {
+            let mut parameter = operation(&mut unmapped)["params"][0].clone();
+            parameter["name"] = json!("unmapped");
+            parameter["identity"] = json!("ix://acme/orders/Order/Work/unmapped");
+            parameter["typeRef"] = json!("ix://filament/native/Rational");
+            operation(&mut unmapped)["params"]
+                .as_array_mut()
+                .unwrap()
+                .push(parameter);
+        }
+        refuse_signature(&no_data_binder, &unmapped);
+    }
     let mut foreign = wire.clone();
     foreign["semantic_graph"]["nodes"][9]["body"]["members"][1]["value"]["value"] =
         json!("AnotherWork");
