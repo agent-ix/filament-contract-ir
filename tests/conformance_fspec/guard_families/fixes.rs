@@ -23,6 +23,94 @@ fn authored(subject: &str) -> (Value, Value) {
     (wire, document)
 }
 
+fn review_case(subject: &str) -> (Value, Value, Value) {
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../fixtures/guard-family-review-vectors.json"
+    ))
+    .unwrap();
+    let case = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["subject"] == subject)
+        .unwrap()
+        .clone();
+    let (mut wire, mut document) = authored(case["base_case"].as_str().unwrap());
+    for patch in case["patch"].as_array().unwrap() {
+        fspec_inputs::apply_vector_patch(&mut wire, patch);
+    }
+    for patch in case["document_patch"].as_array().unwrap() {
+        fspec_inputs::apply_vector_patch(&mut document, patch);
+    }
+    (wire, document, case)
+}
+
+fn check_review_case(subject: &str) {
+    let (wire, document, case) = review_case(subject);
+    let result = read(&wire, &document);
+    if case["expected"] == "admitted" {
+        assert!(
+            matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
+            "{subject}: {result:#?}"
+        );
+    } else {
+        let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+            panic!("{subject}: {result:#?}");
+        };
+        let actual = json!({"code":refusal.code,"cause":refusal.cause,"locus":refusal.loci[0].path.as_ref().map(ToString::to_string)});
+        assert_eq!(
+            actual,
+            json!({"code":case["code"],"cause":case["cause"],"locus":case["locus"]}),
+            "{subject}"
+        );
+        assert!(
+            wire.pointer(case["locus"].as_str().unwrap()).is_some(),
+            "{subject}: exact refusal locus resolves"
+        );
+    }
+}
+
+#[trace("FR-038-AC-321", "FSpec-FR-322-AC-569", "FSpec-FR-772-AC-3")]
+#[test]
+fn review_body_and_domain_type_precedence() {
+    for subject in [
+        "duplicate-before-unrelated-operation",
+        "unrelated-operation-alone",
+        "typed-outer-selector",
+    ] {
+        check_review_case(subject);
+    }
+}
+
+#[trace("FSpec-FR-322-AC-568", "FSpec-FR-322-AC-569")]
+#[test]
+fn review_place_reads_authenticate_identity_and_retain_genuine_inputs() {
+    for subject in [
+        "present-matching",
+        "present-wrong-owner",
+        "present-wrong-collection",
+        "present-free-selector",
+        "present-lexical-selector",
+        "present-operation-selector",
+    ] {
+        check_review_case(subject);
+    }
+}
+
+#[trace("FSpec-FR-772-AC-3")]
+#[test]
+fn review_descendant_slot_bounds_and_prohibited_consumers() {
+    for subject in [
+        "bounded-descendant",
+        "trailing-row-bound",
+        "count-domain-operand-zero",
+        "forall-domain-operand-one",
+        "exists-domain-operand-one",
+    ] {
+        check_review_case(subject);
+    }
+}
+
 #[cfg(feature = "test-support")]
 fn funded(
     wire: &Value,
