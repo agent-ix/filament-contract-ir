@@ -89,6 +89,7 @@ mod clock_payload_tuple;
 mod clock_predicate;
 mod clock_clause_signature;
 mod guard_families;
+mod governing_control_profiles;
 use checked_package_v2_map_type as map_type;
 mod claim_names;
 mod model_root;
