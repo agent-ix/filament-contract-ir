@@ -779,7 +779,7 @@ pub(super) type ReferenceVisitor<'v> = dyn FnMut(
     ) -> Result<(), ValidationFailure>
     + 'v;
 
-/// The literal-value grammar a semantic term is validated against.
+/// The semantic-term grammar, including the authorized root body shape.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TermGrammar {
     /// V2 `SemanticTerm`: a numeric literal value must be an integer token
