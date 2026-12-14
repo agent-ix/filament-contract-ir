@@ -40,6 +40,7 @@ mod unit_record_binder_tests {
     use super::super::{CheckedNodeKind, CompositeTypeForm, WorkMeter};
     use super::*;
     use ix_trace_rs::trace;
+    use serde_json::json;
 
     fn id(name: &str) -> CheckedNodeId {
         CheckedNodeId::from_value(&json!({"package":"unit-record", "path":[name], "ordinal":0}))
@@ -96,14 +97,16 @@ mod unit_record_binder_tests {
             &key,
             &nodes,
             CatalogSignatures::External(&retained),
+            Path::root(),
             &mut WorkMeter::new(u64::MAX),
         )
         .unwrap();
-        assert_eq!(known(signature), [boolean.clone(), option, nested]);
+        assert_eq!(known(signature), [boolean.clone(), option, nested.clone()]);
         let signature = binder_signature(
             &boolean,
             &nodes,
             CatalogSignatures::External(&retained),
+            Path::root(),
             &mut WorkMeter::new(u64::MAX),
         )
         .unwrap();
@@ -122,6 +125,7 @@ mod unit_record_binder_tests {
                 &key,
                 &nodes,
                 CatalogSignatures::External(&retained),
+                Path::root(),
                 &mut WorkMeter::new(u64::MAX)
             )
             .unwrap()
@@ -137,6 +141,7 @@ mod unit_record_binder_tests {
                 &key,
                 &nodes,
                 CatalogSignatures::External(&retained),
+                Path::root(),
                 &mut WorkMeter::new(u64::MAX)
             )
             .unwrap(),
@@ -158,7 +163,12 @@ mod unit_record_binder_tests {
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.at_node(7, "refinement");
-                result = Some(graph_record_binder_types(&key, &nodes, &mut meter));
+                result = Some(graph_record_binder_types(
+                    &key,
+                    &nodes,
+                    node_at(7).key("body").key("class_catalog"),
+                    &mut meter,
+                ));
             });
             (result.unwrap(), measured.bytes_total, budget)
         };
@@ -181,6 +191,138 @@ mod unit_record_binder_tests {
             assert!(
                 budget.first_unpaid_locus().is_some(),
                 "denial keeps the original caller locus"
+            );
+        }
+    }
+
+    #[trace("FR-038-AC-325", "FSpec-FR-375-AC-23", "FSpec-FR-432-AC-14")]
+    #[test]
+    fn unit_record_catalog_binders_keep_identity_on_dependency_and_binder_routes() {
+        let bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/unit-record-refinement/package.json"
+        ));
+        let wire: Value = serde_json::from_slice(bytes).unwrap();
+        let mut evidence = super::super::CheckedPackageEvidence::new();
+        for feature in wire["lock"]["required_features"].as_array().unwrap() {
+            evidence.support_feature(feature.as_str().unwrap());
+        }
+        for (identity, document) in [
+            (
+                "example/lock",
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../tests/fixtures/unit-record-refinement/lock.semantic-ir.json"
+                ))
+                .as_slice(),
+            ),
+            (
+                "example/lock-abstract",
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../tests/fixtures/unit-record-refinement/lock-abstract.semantic-ir.json"
+                ))
+                .as_slice(),
+            ),
+        ] {
+            evidence
+                .insert_domain_package_document(identity, document)
+                .unwrap();
+        }
+        let read = super::super::CheckedPackageV2::read(
+            bytes,
+            super::super::CheckedPackageReadLimits::bounded(),
+            &evidence,
+        );
+        let super::super::CheckedPackageV2ReadResult::Admitted(package) = read else {
+            panic!("original producer must admit: {read:?}");
+        };
+        let mut meter = WorkMeter::new(u64::MAX);
+        let nodes = dependency_protocol_nodes(&package, &mut meter).unwrap();
+        let root = nodes.iter().find(|node| matches!(node.owner, Some(super::super::CheckedNodeOwner::ModelRoot { identity }) if identity.as_ref() == "example/lock")).unwrap();
+        let clause = nodes
+            .iter()
+            .find(|node| {
+                node.kind == CheckedNodeKind::Protocol(super::super::ProtocolForm::ProtocolClause)
+            })
+            .unwrap();
+        for dependency in [None, Some("selected/library")] {
+            let classes = protocol_classes(
+                &nodes,
+                root.id,
+                Some(clause.id),
+                dependency,
+                CatalogSignatures::External(&package.models),
+                Path::root(),
+                &mut meter,
+            )
+            .unwrap();
+            assert_eq!(classes.len(), 5, "four channel steps and finish");
+            for class in classes {
+                let BinderSignature::Known(types) = class.binder_types else {
+                    panic!("all five signatures are authenticated");
+                };
+                assert_eq!(types.len(), 1);
+                let key = match (&class.node, &types[0]) {
+                    (RefinementKey::Local(_), RefinementKey::Local(key))
+                        if dependency.is_none() =>
+                    {
+                        key
+                    }
+                    (RefinementKey::External(node), RefinementKey::External(key))
+                        if dependency == Some(node.package.as_ref())
+                            && node.package == key.package =>
+                    {
+                        &key.node
+                    }
+                    _ => panic!("class and binder retain their selected package"),
+                };
+                assert_eq!(
+                    package.node_kind(key),
+                    Some(CheckedNodeKind::ScalarType(
+                        super::super::ScalarTypeForm::Boolean
+                    ))
+                );
+            }
+        }
+        let send = nodes
+            .iter()
+            .find_map(|node| match node.term {
+                Some(CheckedTerm::Application {
+                    operation,
+                    arguments,
+                    ..
+                }) if operation.member_text("operator") == Some("send") => {
+                    Some(arguments.as_slice())
+                }
+                _ => None,
+            })
+            .unwrap();
+        // Event/effect/commit and finish read the same exact binder edge;
+        // send and receive read the exact channel carries edge.
+        for operator in [
+            CatalogOperator::Send,
+            CatalogOperator::Receive,
+            CatalogOperator::Event,
+            CatalogOperator::Finish,
+        ] {
+            let types = known(
+                protocol_binder_types(
+                    operator,
+                    send,
+                    &nodes,
+                    CatalogSignatures::External(&package.models),
+                    Path::root(),
+                    &mut meter,
+                )
+                .unwrap(),
+            );
+            assert_eq!(types.len(), 1);
+            assert_eq!(
+                package.node_kind(&types[0]),
+                Some(CheckedNodeKind::ScalarType(
+                    super::super::ScalarTypeForm::Boolean
+                ))
             );
         }
     }
@@ -4011,7 +4153,7 @@ fn protocol_classes(
                             .into_string();
                         let node = copy_class_key(clause.id, package, meter)?;
                         let binder_types =
-                            binder_signature(trigger_type, nodes, signatures, meter)?
+                            binder_signature(trigger_type, nodes, signatures, at, meter)?
                                 .map(meter, |id, meter| owned_class_key(id, package, meter))?;
                         meter.push(
                             &mut classes,
@@ -4064,7 +4206,7 @@ fn protocol_classes(
             let binder_types = if matches!(operator, CatalogOperator::Role) {
                 BinderSignature::Unspecified
             } else {
-                protocol_binder_types(operator, arguments, nodes, signatures, meter)?
+                protocol_binder_types(operator, arguments, nodes, signatures, at, meter)?
                     .map(meter, |id, meter| owned_class_key(id, package, meter))?
             };
             for class in classes_for_node {
@@ -4354,6 +4496,7 @@ fn protocol_binder_types(
     arguments: &[CheckedTerm],
     nodes: &[ProtocolCatalogNode<'_>],
     signatures: CatalogSignatures<'_, '_>,
+    at: Path<'_>,
     meter: &mut super::WorkMeter,
 ) -> Result<BinderSignature<CheckedNodeId>, ValidationFailure> {
     if matches!(
@@ -4413,16 +4556,17 @@ fn protocol_binder_types(
         | CatalogOperator::Fence
         | CatalogOperator::TimeoutFromAwait => return Ok(BinderSignature::Known(Vec::new())),
     };
-    binder_signature(binder_type, nodes, signatures, meter)
+    binder_signature(binder_type, nodes, signatures, at, meter)
 }
 
 fn binder_signature(
     binder_type: &CheckedNodeId,
     nodes: &[ProtocolCatalogNode<'_>],
     signatures: CatalogSignatures<'_, '_>,
+    at: Path<'_>,
     meter: &mut super::WorkMeter,
 ) -> Result<BinderSignature<CheckedNodeId>, ValidationFailure> {
-    if let Some(signature) = graph_record_binder_types(binder_type, nodes, meter)? {
+    if let Some(signature) = graph_record_binder_types(binder_type, nodes, at, meter)? {
         return Ok(signature);
     }
     Ok(if signatures.is_record(binder_type) {
@@ -4445,11 +4589,12 @@ fn binder_signature(
 fn graph_record_binder_types(
     key: &CheckedNodeId,
     nodes: &[ProtocolCatalogNode<'_>],
+    at: Path<'_>,
     meter: &mut super::WorkMeter,
 ) -> Result<Option<BinderSignature<CheckedNodeId>>, ValidationFailure> {
     let mut found = None;
     for node in nodes {
-        meter.charge(1)?;
+        charge_at(meter, at)?;
         if meter.compare_ids(node.id, key)? == std::cmp::Ordering::Equal {
             found = Some(node);
             break;
@@ -4465,7 +4610,7 @@ fn graph_record_binder_types(
     };
     let mut types = meter.vec(fields.len())?;
     for field in fields {
-        meter.charge(1)?;
+        charge_at(meter, at)?;
         let CheckedTerm::Binding { value, .. } = field else {
             return Ok(Some(BinderSignature::Malformed));
         };
@@ -4474,7 +4619,7 @@ fn graph_record_binder_types(
                 let [optional] = members.as_slice() else {
                     return Ok(Some(BinderSignature::Malformed));
                 };
-                meter.charge(1)?;
+                charge_at(meter, at)?;
                 let Some(value) = super::structural::typed_binding(optional, "optional") else {
                     return Ok(Some(BinderSignature::Malformed));
                 };
