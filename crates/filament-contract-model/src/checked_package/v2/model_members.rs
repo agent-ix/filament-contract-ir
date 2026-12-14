@@ -6795,7 +6795,7 @@ impl References<'_> {
         })
     }
 
-    #[implements("FR-040-AC-40", "FSpec-FR-154-AC-52")]
+    #[implements("FR-040-AC-40", "FSpec-FR-154-AC-40", "FSpec-FR-154-AC-52")]
     fn member_presence(
         &self,
         value: View<'_>,
