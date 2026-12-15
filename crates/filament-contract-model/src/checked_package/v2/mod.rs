@@ -316,7 +316,9 @@ pub use protocol_correlation::{
 };
 pub use reaches_population::CheckedReachesPopulationError;
 pub use refinement::*;
-pub use relationship_end::{CheckedRelationshipEnd, CheckedRelationshipEndError};
+pub use relationship_end::{
+    CheckedRelationshipEnd, CheckedRelationshipEndError, CheckedRelationshipEndFlags,
+};
 pub use runtime_type_projection::{
     SelectedTypeDeclarations, SelectedTypeDeclarationsError, SelectedTypeDimension,
     SelectedTypeModelUnit, SelectedTypeObject, SelectedTypeObjectField,

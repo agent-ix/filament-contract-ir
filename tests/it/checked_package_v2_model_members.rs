@@ -22,8 +22,9 @@ use filament_contract_model::{
     CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
     CheckedPackageV2ReadResult, CheckedRelationshipEnd, CheckedRelationshipEndError,
-    SelectedModelEnumDeclarationRow, SelectedModelEnumErrorCode, SelectedModelEnumMemberRow,
-    SelectedModelEnumShapeCaseRow, SelectedModelEnumShapeRow, SelectedModelEnums,
+    CheckedRelationshipEndFlags, SelectedModelEnumDeclarationRow, SelectedModelEnumErrorCode,
+    SelectedModelEnumMemberRow, SelectedModelEnumShapeCaseRow, SelectedModelEnumShapeRow,
+    SelectedModelEnums,
 };
 use filament_exact::{EnumShape, NodeKey, PathSegment, VariantId};
 use ix_trace_rs::trace;
@@ -4344,6 +4345,13 @@ fn tc_048_relationship_end_returns_the_declared_bounds_role_and_derived_type() {
         );
         let (package, application) = admitted_reaching(relation, "links");
         assert_eq!(
+            package.relationship_end_flags(&application),
+            Ok(CheckedRelationshipEndFlags {
+                forward: true,
+                unique
+            })
+        );
+        assert_eq!(
             package.relationship_end(&application),
             Ok(expected_end(
                 &application,
@@ -4439,19 +4447,70 @@ fn tc_048_relationship_end_returns_the_declared_bounds_role_and_derived_type() {
 
 #[trace("TC-048", "FR-038-AC-264")]
 #[test]
-fn tc_048_relationship_end_refuses_every_node_that_is_not_a_reaches_application() {
+fn tc_048_relationship_end_navigates_both_directions_of_an_asymmetric_self_edge() {
+    let relation = relationship_of(
+        end_json(Some("links"), 1, 1, false, false),
+        end_json(Some("peer"), 2, 3, true, false),
+    );
+    let order = order_declaration_id();
+    let (wire, evidence) = navigation_with_result(relation.clone(), NavigationResult::Set(2, 3));
+    let package = admitted(&wire, &evidence);
+    let forward = application_of(&package, "filament.op.model.navigate");
+    assert_eq!(
+        package.relationship_end_flags(&forward),
+        Ok(CheckedRelationshipEndFlags {
+            forward: true,
+            unique: true
+        })
+    );
+    assert_eq!(
+        package.relationship_end(&forward),
+        Ok(expected_end(
+            &forward,
+            &order,
+            Some("peer"),
+            (2, 3, true),
+            true
+        ))
+    );
+
+    let (wire, evidence) = relationship_package(relation, "peer");
+    let package = admitted(&wire, &evidence);
+    let inverse = application_of(&package, "filament.op.model.navigate");
+    assert_eq!(
+        package.relationship_end_flags(&inverse),
+        Ok(CheckedRelationshipEndFlags {
+            forward: false,
+            unique: false
+        })
+    );
+    assert_eq!(
+        package.relationship_end(&inverse),
+        Ok(expected_end(
+            &inverse,
+            &order,
+            Some("links"),
+            (1, 1, false),
+            false
+        ))
+    );
+}
+
+#[trace("TC-048", "FR-038-AC-264")]
+#[test]
+fn tc_048_relationship_end_refuses_unknown_ids_and_unrelated_operations() {
     let refusal = Err(CheckedRelationshipEndError::NotReachesApplication);
     let (navigate, evidence) = relationship_package(authored_relationship(), "links");
     let package = admitted(&navigate, &evidence);
+    assert_eq!(
+        package.relationship_end_flags(&typed_id(&"f".repeat(64))),
+        Err(CheckedRelationshipEndError::UnknownNode)
+    );
     assert_eq!(
         package.relationship_end(&typed_id(&"f".repeat(64))),
         Err(CheckedRelationshipEndError::UnknownNode)
     );
     for (label, node) in [
-        (
-            "navigate",
-            application_of(&package, "filament.op.model.navigate"),
-        ),
         ("relationship", relationship_id()),
         ("object declaration", order_declaration_id()),
     ] {
@@ -4465,6 +4524,10 @@ fn tc_048_relationship_end_refuses_every_node_that_is_not_a_reaches_application(
 
     let package = crate::checked_package_v2_model_fields::integer_add_control();
     let add = application_of(&package, "filament.op.integer.add");
+    assert_eq!(
+        package.relationship_end_flags(&add),
+        Err(CheckedRelationshipEndError::NotReachesApplication)
+    );
     assert_eq!(package.relationship_end(&add), refusal, "integer.add");
     let literal = package
         .resolved_graph()

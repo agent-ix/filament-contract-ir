@@ -383,8 +383,8 @@ it admits in its own reader — `crates/filament-contract-model/src/checked_pack
   declared name and level, `parameter_declaration`; see "Typed parameter
   declaration" (FR-038-AC-258 through FR-038-AC-261, IR-832).
 - A typed accessor on the admitted package for the destination end of a
-  `filament.op.model.reaches` application, `relationship_end`; see "Typed relationship
-  end of a reaches application" (FR-038-AC-262 through FR-038-AC-268, IR-851).
+  `filament.op.model.reaches` or `filament.op.model.navigate` application.
+  See "Typed relationship end" (FR-038-AC-262 through FR-038-AC-268).
 - A typed accessor on the admitted package for the finite model-object population
   a `filament.op.model.reaches` or `filament.op.model.reaches_field` application walks,
   `reaches_population`, returning the selector FR-053 reads; see "Typed population
@@ -4355,41 +4355,38 @@ provides no lookup from a name to a parameter node or an operand ordinal, no
 value store, and no evaluation. A caller whose operands include two parameter
 nodes of one name tells them apart by the returned `level` and node id.
 
-### Typed relationship end of a reaches application
+### Typed relationship end
 
-Measured at `origin/main` (IR-851, whose own text is a claim and was
-re-measured). The reader resolves a `filament.op.model.reaches` application's
-named relationship end while it admits the package (`check_relationship_member`
-in `operations.rs`) and then drops the result. The end record
-(`RelationshipEnd`: role, type reference and multiplicity), the relationship
-declaration and the direction are `pub(super)`; `RetainedModels` keeps only the
-declaration index, the object types' field tables and the operation parameter
-types, so an admitted `CheckedPackageV2` holds no relationship end. The only
-public multiplicity-bearing accessor is `model_object_fields`, which returns an
-object type's edge FIELDS; a relationship end is not a field. A consumer that
-must draw a finite number of targets for a reachability claim (the
-bounded-harness consumer, CG FR-015) has no typed way to read the end's bounds,
-and decoding the application's `body` and the selected domain package document
-would duplicate the reader's derivation.
+Navigation and reachability both name a relationship end. The reader retains
+the selected declaration so consumers can read the destination's multiplicity
+and direction even when both ends have the same object type.
 
 `CheckedPackageV2::relationship_end(&self, application: &CheckedNodeId) ->
 Result<CheckedRelationshipEnd, CheckedRelationshipEndError>` shall return the
 destination end the reader resolved for that application, as typed Rust values.
-`application` is the node whose body root is the `filament.op.model.reaches`
-application (the reachability expression), not the `state_clause` or other node
-that encloses it; a consumer that holds a clause and an argument path supplies
-the id of the application at that path. The IR-owned public types are:
+`application` is the node whose body root is a `filament.op.model.reaches`
+or `filament.op.model.navigate` application. A consumer that holds a clause
+and an argument path supplies the id of the application at that path.
+The IR-owned public types follow.
 
 | Public type | Exposed fields or closed variants |
 | --- | --- |
 | `CheckedRelationshipEnd` | `application: CheckedNodeId`, `relationship: CheckedNodeId`, `role: Option<Box<str>>`, `destination_type: CheckedNodeId`, `lower: u64`, `upper: Option<u64>`, `ordered: bool`, `unique: bool`, `forward: bool` |
+| `CheckedRelationshipEndFlags` | `forward: bool`, `unique: bool` |
 | `CheckedRelationshipEndError` | Closed variants `UnknownNode`, `NotReachesApplication` and `UnresolvedEnd` |
 
-These types are exported at the model root and listed in
-[FR-019](../../model/functional/FR-019-rust-library-interface.md)'s Public items
-table, which lists only exported items (FR-019-AC-5). The code change that
-exports them adds that row; this specification change does not, because the
-table lists exported items only.
+The model root exports these types as listed in the Public items table in
+[FR-019](../../model/functional/FR-019-rust-library-interface.md) (FR-019-AC-5).
+
+`CheckedPackageV2::relationship_end_flags(&self, application: &CheckedNodeId)
+-> Result<CheckedRelationshipEndFlags, CheckedRelationshipEndError>` shall read
+the same retained selection without allocating. The two fields equal the
+corresponding fields of `relationship_end`. This lets a caller with a storage
+budget project the traversal without copying the destination role or any node
+id. Supply the application id from `resolved_graph()`. On that domain both
+accessors return the same error for each failed selection. An id with a raw
+operand slot returns `UnknownNode` from `relationship_end_flags` before any
+slot view is built. The owned accessor retains its existing input domain.
 
 **Selection.** The accessor reads the application's `operation.member`
 (`declaration` and `name`) and resolves them through the same rule as
@@ -4435,12 +4432,16 @@ properties and promises nothing beyond them: it returns the declared `lower`,
 `upper` and `unique` (for example `{0,3}` unique, `{0,3}` not unique, `{2,3}`,
 `{0,1}`, `{1,1}`).
 
-An unknown id shall refuse `UnknownNode`. A node whose body root is not a
-`filament.op.model.reaches` application shall refuse `NotReachesApplication`,
-whatever its tag, including a `filament.op.model.navigate` application over a
-`relationship_end` member (a relationship-end application that is not a
-reachability application), a relationship declaration node, a field read and an
-application of any other operation. A reaches application whose
+For navigation, admission checks the receiver, direction and destination
+multiplicity under AC-170. The accessor returns that destination's declared
+end and the supplied `destination_type` using the same selection rule.
+The separate `reaches_population` accessor still refuses navigation.
+
+An unknown id shall refuse `UnknownNode`. A node whose body root is neither a
+`filament.op.model.reaches` nor a `filament.op.model.navigate` application
+shall refuse `NotReachesApplication`. This includes a relationship declaration
+node, a field read and an application of any other operation.
+A reaches or navigate application whose
 `operation.member` no longer resolves as admission resolved it shall refuse
 `UnresolvedEnd`: a member that is absent, whose `kind` is not `relationship_end`,
 whose `declaration` is not a node id or does not resolve to a retained
@@ -7573,8 +7574,8 @@ the minimum the read uses.
 | FR-038-AC-261 | Implemented (IR-832). For an admitted `filament.op.integer.add` application whose two operands reference parameters `a` and `b`, each typed at `Int[0, 9]` (a finite `bounded_domain`/`integer_range`, so that `scalar_application_operands` returns `Ok` and not `UnboundedRange`), calling `parameter_declaration` on each `GraphChild` id returned by `scalar_application_operands` yields `a` then `b` in operand ordinal order, and the same application with its arguments swapped in a separately admitted package yields `b` then `a`. An `InlineLiteral` operand carries no operand `CheckedNodeId`: the only id its `CheckedScalarOperandChild::InlineLiteral` holds is `application`, the containing application's, and `parameter_declaration` over that id refuses `NotParameter`. | Test (TC-048) |
 | FR-038-AC-262 | Implemented (IR-851); V2 wire amendment planned (IR-1141). When `relationship_end` is called with the id of an admitted `filament.op.model.reaches` application over a bidirectional homogeneous relationship (the direction under which both a forward and an inverse application admit) whose source end is `{1,1}` and whose target end is `{2,3}` unique with role `peer`, it returns `Ok` with `application` equal to the supplied id, `relationship` equal to the relationship node the application names, `forward` true when the application names the source role, and `lower` 2, `upper` `Some(3)`, `unique` true, `ordered` false and `role` `Some("peer")`; for a second admitted application over the same relationship naming the target role it returns `forward` false and the source end's `lower` 1, `upper` `Some(1)`, `unique` false and its own `role`, so a swap of the two ends fails. `destination_type` equals the producer-supplied structural `NodeId` in that admitted application's `relationship_end` member, without reader derivation or resolution; that member is required and its malformed shapes refuse `malformed_wire` under FSpec FR-322-AC-271. | Test (TC-048) |
 | FR-038-AC-263 | Implemented (IR-851); V2 wire amendment planned (IR-1141). For admitted reaches applications over a destination end of `{0,3}` unique, `{0,3}` not unique, `{2,3}`, `{0,1}` and `{1,1}`, `relationship_end` returns exactly that `lower`, `upper` and `unique` with `ordered` false and `upper` `Some`, and for a destination end that omits its role it returns `role` `None`; an `unbounded` or `ordered` destination end is refused at admission by FR-038-AC-255, so no application exists to be read. For an admitted application whose operand 1 is a subtype of the receiver endpoint type, `destination_type` remains the producer-supplied id from the member, not the subtype operand's id; the result is `Ok` even when the graph holds no node with that destination id. A present destination node is also admitted and the id returned verbatim (FSpec FR-322-AC-270). | Test (TC-048) |
-| FR-038-AC-264 | Implemented (IR-851). `relationship_end` over an id absent from the graph refuses `UnknownNode`; over an admitted `filament.op.model.navigate` application with a `relationship_end` member, an application of `filament.op.integer.add`, the relationship declaration node, an object type's declaration node, a field-read node and a `value`/`literal` node it refuses `NotReachesApplication` for each. Every refusal returns only the typed error and no partial end. | Test (TC-048) |
-| FR-038-AC-265 | Implemented (IR-851). When a crate-internal post-admission mutation of an admitted reaches application removes its `operation.member`, sets the member `kind` to a value other than `relationship_end`, sets its `declaration` to a non-node-id value, points it at a node that resolves to no retained relationship, sets its `name` to a non-text value, to a text equal to neither role or to a text equal to both roles, `relationship_end` refuses `UnresolvedEnd` for each and returns no partial end; the defects that the reader can see in a package given to it are refused at admission as before. | Test (TC-048) |
+| FR-038-AC-264 | For admitted `filament.op.model.navigate` applications naming each role of the bidirectional self-relationship in AC-262, `relationship_end` returns the opposite end's role, bounds, ordering and uniqueness with the corresponding direction, application id, relationship id and supplied `destination_type`. For resolved navigation and reachability ids, `relationship_end_flags` returns the same direction and destination uniqueness without allocating. A raw operand slot refuses `UnknownNode` on this flags accessor without building a slot view. An absent id refuses `UnknownNode`. An application of `filament.op.integer.add`, a relationship declaration node, an object type's declaration node, a field-read node and a `value`/`literal` node each refuse `NotReachesApplication`. Every refusal returns only the typed error and no partial end. | Test (TC-048) |
+| FR-038-AC-265 | For admitted navigation and reachability, removing the retained relationship after admission makes `relationship_end` refuse `UnresolvedEnd` without a partial end. The same error applies when a crate-internal mutation of an admitted reaches application removes its `operation.member`, changes its `kind`, replaces its `declaration` with a non-node-id value or an unresolved relationship, or sets its `name` to a non-text value or text matching neither or both roles. Reader-visible defects are still refused at admission. | Test (TC-048) |
 | FR-038-AC-266 | Implemented (IR-851). When `relationship_end` is called twice on an admitted reaches application and on a clone of the admitted package, the results are equal, the package equals its pre-call self, the accessor charges no work, and every package of FR-038-AC-252 through FR-038-AC-257 yields its pre-change admission or refusal outcome at the same pointer and the same refusal order. | Test (TC-048) |
 | FR-038-AC-267 | Implemented (IR-851). An external Rust API fixture calls `relationship_end` with `&CheckedNodeId`, exhaustively matches `CheckedRelationshipEndError` without a wildcard arm and constructs `CheckedRelationshipEnd` field by field with exactly the nine fields of the table, so a tenth public field or a `serde_json::Value`, `CheckedMemberType` or population member fails to compile. The FR-019 Public items row for the two new types is added by the code change that exports them, not by this specification change. | Test (TC-048) |
 | FR-038-AC-268 | Implemented (IR-851). `model_object_fields` over the object type named by a relationship returns the same fields as before this change and no relationship end, and no `selected_population` item is `pub use`d at the model crate root or re-exported from the `filament-contract-ir` root (FR-053-AC-5); `selected_population` stays reachable only by its module path. | Test (TC-048) |
