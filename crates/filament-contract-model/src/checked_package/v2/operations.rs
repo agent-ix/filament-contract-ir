@@ -499,7 +499,9 @@ pub(super) fn validate_operations(
             // Every built diagnostic keeps its charge. Move only the payment
             // marker with its candidate, so a later defect cannot pay for or
             // erase payment of the structurally first refusal.
-            let paid = meter.budget_mut().and_then(super::NativeJoinBudget::take_paid);
+            let paid = meter
+                .budget_mut()
+                .and_then(super::NativeJoinBudget::take_paid);
             if first_refusal.as_ref().is_none_or(|(first, _, _)| {
                 order
                     .wire_index
@@ -730,7 +732,9 @@ fn model_correspondence_literal_defect(
     };
     // Keep the member path on the stack. Only a denied work charge or a
     // malformed literal needs an owned pointer, paid before construction.
-    let members_at = stage_storage::node_path(position).key("body").key("members");
+    let members_at = stage_storage::node_path(position)
+        .key("body")
+        .key("members");
     for (member_index, member) in members.iter().enumerate() {
         let member_at = members_at.index(member_index);
         stage_storage::charge_at(meter, member_at)?;
