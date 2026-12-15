@@ -792,6 +792,7 @@ impl CheckedPackageV2 {
     /// performs no validation, allocation or budget use and carries no checked
     /// semantic meaning. Use `type_invariant_forms_with_budget` for semantic
     /// reading under the original caller's funding and cancellation.
+    #[implements("FR-379-AC-6")]
     pub fn type_invariant_form_rows(&self) -> Option<&[TypeInvariantFormRow]> {
         self.wire.type_invariant_forms.as_deref()
     }
