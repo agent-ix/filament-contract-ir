@@ -12,6 +12,7 @@ use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrenceRole, Check
 use crate::checked_package::v2::{
     CheckedNodeKind, CheckedNodeTag, RawSemanticNodeV2 as CheckedSemanticNodeV2, ScalarTypeForm,
 };
+use ix_trace_rs::implements;
 
 /// One FSL-checked path guard mapped to the exact IR source occurrence.
 ///
@@ -126,6 +127,7 @@ impl ContractPackageV1 {
     /// reached view is validated once per query; repeated occurrences reuse
     /// that validation while retaining their individual order, polarity and
     /// source correspondence.
+    #[implements("FR-050-AC-1")]
     pub fn guard_context(
         &self,
         expression: &CheckedNodeId,
@@ -220,20 +222,6 @@ impl ContractPackageV1 {
                     },
                 )));
             }
-            let source_output = index.sources.keys().copied().find(|output| {
-                self.frames
-                    .source_equals_output(&occurrence.node_id, output)
-            });
-            let source_entries =
-                source_output.and_then(|output| index.sources.get(output).copied());
-            let source = source_entries.and_then(|sources| {
-                sources.iter().find(|entry| {
-                    self.frames
-                        .source_equals_source(&entry.node_id, &occurrence.node_id)
-                        && entry.role == occurrence.role
-                        && entry.ordinal == occurrence.ordinal
-                })
-            });
             let failure = |cause, source: Option<&CheckedSourceMapEntry>| {
                 ContractGuardContextErrorV1::Guard(Box::new(ContractGuardContextFailureV1 {
                     position,
@@ -242,6 +230,26 @@ impl ContractPackageV1 {
                     source: source.cloned(),
                 }))
             };
+            let mut source_output = None;
+            for output in index.sources.keys().copied() {
+                if let Err(error) = query_work.charge(1) {
+                    return Err(failure(
+                        ContractGuardContextFailureCauseV1::InvalidBody(
+                            ContractRootViewError::Incomplete(error),
+                        ),
+                        None,
+                    ));
+                }
+                if self
+                    .frames
+                    .source_equals_output(&occurrence.node_id, output)
+                {
+                    source_output = Some(output);
+                    break;
+                }
+            }
+            let source_entries =
+                source_output.and_then(|output| index.sources.get(output).copied());
             if let Err(error) = query_work.charge(
                 1_u64.saturating_add(
                     source_entries
@@ -256,6 +264,14 @@ impl ContractPackageV1 {
                     None,
                 ));
             }
+            let source = source_entries.and_then(|sources| {
+                sources.iter().find(|entry| {
+                    self.frames
+                        .source_equals_source(&entry.node_id, &occurrence.node_id)
+                        && entry.role == occurrence.role
+                        && entry.ordinal == occurrence.ordinal
+                })
+            });
 
             if occurrence.role != CheckedOccurrenceRole::Expression {
                 return Err(failure(
@@ -358,10 +374,10 @@ impl ContractPackageV1 {
                 }
                 validated_roots.insert(
                     occurrence.node_id.clone(),
-                    (expression_node, reached.selected_references, root_output_id),
+                    (expression_node, reached.selected_references),
                 );
             }
-            let Some((expression_node, selected_references, root_output_id)) =
+            let Some((expression_node, selected_references)) =
                 validated_roots.get(&occurrence.node_id)
             else {
                 return Err(failure(
@@ -370,32 +386,6 @@ impl ContractPackageV1 {
                     ),
                     Some(source),
                 ));
-            };
-            let reached_source_entries = index.sources.get(root_output_id).copied();
-            let reached_source = reached_source_entries.and_then(|sources| {
-                sources.iter().find(|entry| {
-                    self.frames
-                        .source_equals_source(&entry.node_id, &occurrence.node_id)
-                        && entry.role == occurrence.role
-                        && entry.ordinal == occurrence.ordinal
-                })
-            });
-            let Some(reached_source_entries) = reached_source_entries else {
-                return Err(failure(
-                    ContractGuardContextFailureCauseV1::MissingSourceMapEntry,
-                    None,
-                ));
-            };
-            let Some(reached_source) = reached_source else {
-                let cause = if reached_source_entries
-                    .iter()
-                    .any(|entry| entry.role == CheckedOccurrenceRole::Expression)
-                {
-                    ContractGuardContextFailureCauseV1::StaleOccurrenceOrdinal
-                } else {
-                    ContractGuardContextFailureCauseV1::WrongOccurrenceRole
-                };
-                return Err(failure(cause, reached_source_entries.first()));
             };
             if let Err(error) = query_work.charge(
                 1_u64.saturating_add(u64::try_from(selected_references.len()).unwrap_or(u64::MAX)),
@@ -411,7 +401,7 @@ impl ContractPackageV1 {
                 occurrence: occurrence.clone(),
                 holds: guard.holds,
                 expression: expression_node,
-                source: reached_source,
+                source,
                 selected_references: selected_references.clone(),
             });
         }
