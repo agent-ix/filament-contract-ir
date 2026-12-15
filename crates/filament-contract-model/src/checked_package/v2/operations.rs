@@ -434,7 +434,7 @@ pub(super) fn validate_operations(
     // Comparing only defective entries keeps a valid deep chain linear in
     // its shared-key depth. An incomplete read cannot establish a first
     // refusal and is returned as incomplete.
-    let mut first_refusal: Option<(usize, ValidationFailure)> = None;
+    let mut first_refusal = None;
     for &position in order.wire_index.values() {
         let node = &nodes[position];
         meter.at_node(position, super::graph_storage::node_form(&node.node_tag));
@@ -495,17 +495,24 @@ pub(super) fn validate_operations(
             if !matches!(failure, ValidationFailure::Refused(_)) {
                 return Err(failure);
             }
-            if first_refusal.as_ref().is_none_or(|(first, _)| {
+            // Every built diagnostic keeps its charge. Move only the payment
+            // marker with its candidate, so a later defect cannot pay for or
+            // erase payment of the structurally first refusal.
+            let paid = meter.budget_mut().and_then(super::NativeJoinBudget::take_paid);
+            if first_refusal.as_ref().is_none_or(|(first, _, _)| {
                 order
                     .wire_index
                     .resolved_at(position, order.structural_keys)
                     < order.wire_index.resolved_at(*first, order.structural_keys)
             }) {
-                first_refusal = Some((position, failure));
+                first_refusal = Some((position, failure, paid));
             }
         }
     }
-    if let Some((_, failure)) = first_refusal {
+    if let Some((_, failure, paid)) = first_refusal {
+        if let (Some(budget), Some(outcome)) = (meter.budget_mut(), paid) {
+            budget.set_paid(outcome);
+        }
         return Err(failure);
     }
     one_alias_one_type(nodes, terms, meter)?;
