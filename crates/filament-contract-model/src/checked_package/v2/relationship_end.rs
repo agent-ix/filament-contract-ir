@@ -561,6 +561,38 @@ pub(super) mod tests {
 
     #[trace("TC-048", "FR-038-AC-264")]
     #[test]
+    fn tc_048_relationship_end_flags_allocate_nothing_on_first_successful_read() {
+        let (reaches, reaches_ids) = admitted_application(Application::Reaches);
+        let (navigate, navigate_ids) = admitted_application(Application::Navigate);
+        for (package, application, expected) in [
+            (
+                &reaches,
+                &reaches_ids[&'7'],
+                CheckedRelationshipEndFlags {
+                    forward: true,
+                    unique: true,
+                },
+            ),
+            (
+                &navigate,
+                &navigate_ids[&'7'],
+                CheckedRelationshipEndFlags {
+                    forward: false,
+                    unique: false,
+                },
+            ),
+        ] {
+            let mut result = None;
+            let allocations = allocation_counter::measure(|| {
+                result = Some(package.relationship_end_flags(application));
+            });
+            assert_eq!(result, Some(Ok(expected)));
+            assert_eq!(allocations.count_total, 0, "{expected:?}");
+        }
+    }
+
+    #[trace("TC-048", "FR-038-AC-264")]
+    #[test]
     fn tc_048_relationship_end_flags_refuse_raw_operand_slots_without_building_a_view() {
         let (package, ids) = admitted_application(Application::Navigate);
         let mut raw = ids[&'7'].clone();

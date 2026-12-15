@@ -2584,7 +2584,12 @@ returns the unique `peer` end and the inverse application returns the nonunique
 `links` end. Check `relationship_end_flags` against the expected direction
 and destination uniqueness for both applications. Also check forward
 reachability with a nonunique destination so swapping the flags fails.
-Use resolved ids for the flags accessor. Supply an id containing a raw
+Use resolved ids for the flags accessor. Prepare separate admitted packages
+and resolved application ids for forward reachability and inverse navigation
+with named ends. Count allocations only during the first successful flags
+read on each package. Verify the returned flags outside the measurement
+and require zero total allocations, including temporaries freed by the call.
+Supply an id containing a raw
 operand slot and assert `UnknownNode` with the lazy slot view still absent.
 Remove the retained relationship from an admitted package of each kind
 and require `UnresolvedEnd` without a partial result.
