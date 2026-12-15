@@ -63,6 +63,12 @@ including an empty one, and preserve original cancellation and first denial.
 It SHALL NOT require a source graph, copy a second expression graph or grant
 new observation or object-read permissions.
 
+For exact canonical re-encoding, the package SHALL expose its admitted
+`type_invariant_forms` wire slot as an O(1) borrowed optional row slice,
+preserving absence, present emptiness, row order and original row addresses,
+without validation, allocation, budget use or checked semantic meaning;
+`type_invariant_forms_with_budget` remains the sole semantic reader.
+
 This provider step does not implement producer emission or invariant execution
 at runtime value paths; those remain the consumers' separate obligations.
 
@@ -75,6 +81,8 @@ at runtime value paths; those remain the consumers' separate obligations.
 | FR-379-AC-3 | Dangling owner/body/clause, wrong owner/role/receiver, non-Boolean body, missing/extra applicability, duplicate/reversed rows and incomplete coverage refuse in FR-832 order with the prescribed code, cause and pointer. An earlier ordinary defect wins; no partial table is exposed. | Test |
 | FR-379-AC-4 | The original cumulative strict-read budget admits at its measured exact allowances and denies the first unpaid charge one unit below with its paid prefix. Repeated funded accesses advance that same allowance, lend original row/body addresses and preserve cancellation without a new grant. | Test |
 | FR-379-AC-5 | The exact `filament` language admits for a checked invariant and for the clause a state-machine guard id references; an unknown guard clause id refuses `missing_name`, and a guard that is not a string refuses malformed. Old-only and mixed `quire` clause lists, the aliases `fsl`, `Filament`, `QUIRE`, empty/unknown bare languages and malformed namespaced languages refuse `invalid_model_binding`/`malformed-declaration` at the invalid clause's `language` member, including event types and absent or empty invariant tables; a guard-referenced clause using `quire` refuses. `ocl`, `sysml`, `fretish` and valid namespaced languages remain excluded from invariant rows. An earlier ordinary package defect retains precedence. | Test |
+
+| FR-379-AC-6 | The encoding-only accessor borrows the admitted optional wire slot in O(1), without validation, allocation, budget use or checked semantic meaning. It preserves absent, present-empty and populated slots, original row order and addresses; each populated row is the same row lent by the funded semantic reader on that package. Encoding the borrowed slot preserves the complete admitted canonical bytes and ordinary node identities. | Test and Inspection |
 
 ## Change record
 
