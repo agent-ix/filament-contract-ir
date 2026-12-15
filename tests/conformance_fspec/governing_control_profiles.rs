@@ -53,7 +53,7 @@ fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
         );
         let original: Value = serde_json::from_slice(&bytes).unwrap();
         let read = |budget: &mut NativeJoinBudget| {
-            CheckedPackageV2::read_with_budget(
+            crate::fspec_read_proof::read_budget_and_account(
                 &bytes,
                 CheckedPackageReadLimits::bounded(),
                 &evidence,
