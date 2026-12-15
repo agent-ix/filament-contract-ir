@@ -2550,10 +2550,10 @@ construct the expected name or level from the accessor under test. The
 compiled public inventory of the two new types is covered by
 [TC-058](../../model/matrix/TC-058-model-crate-public-interface.md).
 
-## Typed relationship end of a reaches application (FR-038-AC-262 through FR-038-AC-268)
+## Typed relationship end (FR-038-AC-262 through FR-038-AC-268)
 
-Implemented (IR-851); tagged tests. The two new types are listed in
-the FR-019 Public items table by the code change that exported them; [TC-058](../../model/matrix/TC-058-model-crate-public-interface.md)
+The FR-019 Public items table lists the end, flags and error types.
+[TC-058](../../model/matrix/TC-058-model-crate-public-interface.md)
 compares the compiled exports to that table.
 
 Build admitted packages from the IR-824 reaches fixtures: a homogeneous
@@ -2576,8 +2576,19 @@ relationship id, the destination end's `lower`, `upper`, `unique`, `role` and
 `forward`, `ordered` false and `upper` `Some`, and the destination type id
 exactly as supplied in the member (also for the subtype operand and the
 missing-node variant); the forward and
-inverse applications of the unequal relationship return different bounds. Supply
-an unknown id (`UnknownNode`) and a navigate application, an `integer.add`
+inverse applications of the unequal relationship return different bounds.
+Admit navigation over the same self-relationship in both directions. Use a
+set of two to three references for forward navigation and a single reference
+for inverse navigation. Check all nine result fields. The forward application
+returns the unique `peer` end and the inverse application returns the nonunique
+`links` end. Check `relationship_end_flags` against the expected direction
+and destination uniqueness for both applications. Also check forward
+reachability with a nonunique destination so swapping the flags fails.
+Use resolved ids for the flags accessor. Supply an id containing a raw
+operand slot and assert `UnknownNode` with the lazy slot view still absent.
+Remove the retained relationship from an admitted package of each kind
+and require `UnresolvedEnd` without a partial result.
+Supply an unknown id (`UnknownNode`) and an `integer.add`
 application, the relationship node, an object declaration node, a field-read
 node and a literal (`NotReachesApplication`). In crate-internal unit tests
 beside the accessor, where the private wire is available, mutate an admitted

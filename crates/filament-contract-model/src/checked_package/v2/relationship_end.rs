@@ -1,18 +1,19 @@
-//! Typed destination end of an admitted `filament.op.model.reaches` application.
+//! Typed destination end of an admitted relationship navigation or reachability application.
 
 use super::model_members::SelectedEnds;
 use super::{CheckedNodeId, CheckedPackageV2};
+use ix_trace_rs::implements;
 #[cfg(test)]
 use serde_json::Value;
 use thiserror::Error;
 
-/// The relationship end a reaches application names, as the reader resolved it.
+/// The relationship end a navigate or reaches application names, as the reader resolved it.
 ///
 /// `destination_type` is the structural ID supplied by the admitted operation
 /// member; the graph need not hold that node.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckedRelationshipEnd {
-    /// The reaches application node that was read.
+    /// The application node that was read.
     pub application: CheckedNodeId,
     /// The relationship declaration node the application names.
     pub relationship: CheckedNodeId,
@@ -33,40 +34,45 @@ pub struct CheckedRelationshipEnd {
     pub forward: bool,
 }
 
-/// Why a reaches application's relationship end cannot be read.
+/// Direction and destination uniqueness for a consumer that needs no owned identifiers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CheckedRelationshipEndFlags {
+    /// Whether the application names the source role and traverses to the target end.
+    pub forward: bool,
+    /// Whether the destination multiplicity requires unique values.
+    pub unique: bool,
+}
+
+struct ResolvedEnd<'a> {
+    relationship: &'a CheckedNodeId,
+    destination_type: &'a CheckedNodeId,
+    ends: SelectedEnds<'a>,
+}
+
+/// Why an application's relationship end cannot be read.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum CheckedRelationshipEndError {
-    /// The requested node is absent.
+    /// The requested node is absent or outside the accessor's identity domain.
     #[error("unknown checked node")]
     UnknownNode,
-    /// The requested node's body root is not a `filament.op.model.reaches`
-    /// application.
-    #[error("checked node is not a reaches application")]
+    /// The body root is neither a relationship navigation nor a relationship reach.
+    #[error("checked node is not a navigate or reaches application")]
     NotReachesApplication,
     /// The application's member no longer resolves to a retained relationship
     /// end as admission resolved it.
-    #[error("reaches application's relationship end is unresolved")]
+    #[error("application's relationship end is unresolved")]
     UnresolvedEnd,
 }
 
-/// Why a node is not a reaches application.
+/// Why a node did not resolve to the requested application kind.
 pub(super) enum ReachesLookup {
     /// The id is absent from the graph.
     Unknown,
-    /// The node's body root is not a reaches application of the lookup's kind.
+    /// The node's body root is outside the requested operation set.
     NotReaches,
 }
 
 impl CheckedPackageV2 {
-    /// The node `id` when its body root is a `filament.op.model.reaches`
-    /// application: the one rule both reaches accessors share.
-    pub(super) fn reaches_application(
-        &self,
-        id: &CheckedNodeId,
-    ) -> Result<&super::typed_terms::CheckedApplicationOperation, ReachesLookup> {
-        self.application_of_operations(id, &["filament.op.model.reaches"])
-    }
-
     /// The node `id` when its body root is a `filament.op.model.reaches` or
     /// `filament.op.model.reaches_field` application.
     pub(super) fn reaches_or_field_application(
@@ -98,21 +104,72 @@ impl CheckedPackageV2 {
             .ok_or(ReachesLookup::NotReaches)
     }
 
-    /// Reads the destination end of an admitted `filament.op.model.reaches`
-    /// application from the relationship record the reader retained.
+    /// Reads the destination end of an admitted `filament.op.model.reaches` or
+    /// `filament.op.model.navigate` application from the retained relationship.
     ///
     /// `application` is the node whose body root is the application. The
     /// accessor charges no work and recomputes no identity. On failure this
     /// returns one typed error and no partial end.
+    #[implements("FR-038-AC-264", "FR-038-AC-265")]
     pub fn relationship_end(
         &self,
         application: &CheckedNodeId,
     ) -> Result<CheckedRelationshipEnd, CheckedRelationshipEndError> {
+        let ResolvedEnd {
+            relationship,
+            destination_type,
+            ends:
+                SelectedEnds {
+                    destination,
+                    forward,
+                    ..
+                },
+        } = self.resolve_end(application)?;
+        Ok(CheckedRelationshipEnd {
+            application: application.clone(),
+            relationship: relationship.clone(),
+            role: destination.role.clone(),
+            destination_type: destination_type.clone(),
+            lower: destination.multiplicity.lower,
+            upper: destination.multiplicity.upper,
+            ordered: destination.multiplicity.ordered,
+            unique: destination.multiplicity.unique,
+            forward,
+        })
+    }
+
+    /// Reads the same direction and uniqueness as [`Self::relationship_end`]
+    /// without allocating or copying the application, declaration or role.
+    /// Supply an id from [`Self::resolved_graph`]. A raw operand slot yields
+    /// [`CheckedRelationshipEndError::UnknownNode`] without building a slot view.
+    #[implements("FR-038-AC-264", "FR-038-AC-265")]
+    pub fn relationship_end_flags(
+        &self,
+        application: &CheckedNodeId,
+    ) -> Result<CheckedRelationshipEndFlags, CheckedRelationshipEndError> {
+        if super::node_index::holds_slot(application) {
+            return Err(CheckedRelationshipEndError::UnknownNode);
+        }
+        let ends = self.resolve_end(application)?.ends;
+        Ok(CheckedRelationshipEndFlags {
+            forward: ends.forward,
+            unique: ends.destination.multiplicity.unique,
+        })
+    }
+
+    #[implements("FR-038-AC-264", "FR-038-AC-265")]
+    fn resolve_end(
+        &self,
+        application: &CheckedNodeId,
+    ) -> Result<ResolvedEnd<'_>, CheckedRelationshipEndError> {
         use CheckedRelationshipEndError as Error;
 
         let node_at = |id: &CheckedNodeId| self.node(id);
         let operation = self
-            .reaches_application(application)
+            .application_of_operations(
+                application,
+                &["filament.op.model.reaches", "filament.op.model.navigate"],
+            )
             .map_err(|lookup| match lookup {
                 ReachesLookup::Unknown => Error::UnknownNode,
                 ReachesLookup::NotReaches => Error::NotReachesApplication,
@@ -133,24 +190,14 @@ impl CheckedPackageV2 {
                     .and_then(|term| self.models.relationship(declaration, term))
             })
             .ok_or(Error::UnresolvedEnd)?;
-        let SelectedEnds {
-            destination,
-            forward,
-            ..
-        } = retained
+        let ends = retained
             .declaration
             .select_ends(name)
             .map_err(|_| Error::UnresolvedEnd)?;
-        Ok(CheckedRelationshipEnd {
-            application: application.clone(),
-            relationship: relationship.clone(),
-            role: destination.role.clone(),
-            destination_type: destination_type.clone(),
-            lower: destination.multiplicity.lower,
-            upper: destination.multiplicity.upper,
-            ordered: destination.multiplicity.ordered,
-            unique: destination.multiplicity.unique,
-            forward,
+        Ok(ResolvedEnd {
+            relationship,
+            destination_type,
+            ends,
         })
     }
 }
@@ -158,9 +205,9 @@ impl CheckedPackageV2 {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::checked_package::v2::test_support::node_id;
     use crate::checked_package::v2::CheckedTerm;
     use crate::checked_package::v2::RetainedModels;
-    use crate::checked_package::v2::test_support::node_id;
     use crate::{CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2ReadResult};
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -238,8 +285,34 @@ pub(super) mod tests {
     /// application `7` over `LINKS` naming role `links`. Structural node
     /// IDs are assigned in dependency order. Returns the admitted package
     /// and the placeholder-to-ID map.
-    pub(in crate::checked_package::v2) fn admitted()
-    -> (CheckedPackageV2, BTreeMap<char, CheckedNodeId>) {
+    pub(in crate::checked_package::v2) fn admitted(
+    ) -> (CheckedPackageV2, BTreeMap<char, CheckedNodeId>) {
+        admitted_application(Application::Reaches)
+    }
+
+    enum Application {
+        Reaches,
+        Navigate,
+    }
+
+    fn admitted_application(
+        kind: Application,
+    ) -> (CheckedPackageV2, BTreeMap<char, CheckedNodeId>) {
+        let mut arguments = vec![json!({"term":"reference", "target":raw_id('5')})];
+        let (form, operator, identity, name, result) = match kind {
+            Application::Reaches => {
+                arguments.push(json!({"term":"reference", "target":raw_id('8')}));
+                (
+                    "reachability",
+                    "reaches",
+                    "filament.op.model.reaches",
+                    "links",
+                    '1',
+                )
+            }
+            // Inverse navigation to the single-valued source end.
+            Application::Navigate => ("query", "query", "filament.op.model.navigate", "peer", 'b'),
+        };
         let empty = json!({"term": "aggregate", "members": []});
         let owner = |node: &str| json!({"kind": "model", "identity": IDENTITY, "node": node});
         let node = |digit, tag, form, ty, role, body: Value| {
@@ -290,18 +363,17 @@ pub(super) mod tests {
             node(
                 '7',
                 "expression",
-                "reachability",
-                '1',
+                form,
+                result,
                 "expression",
                 json!({
-                    "term": "application", "operator": "reaches",
-                    "operation": {"identity": "filament.op.model.reaches", "laws": [], "mode": null,
+                    "term": "application", "operator": operator,
+                    "operation": {"identity": identity, "laws": [], "mode": null,
                         "leaves": [], "member": {"kind": "relationship_end",
-                            "declaration": raw_id('c'), "name": "links",
+                            "declaration": raw_id('c'), "name": name,
                             "destination_type":raw_id('a')}},
-                    "result_type": raw_id('1'),
-                    "arguments": [{"term": "reference", "target": raw_id('5')},
-                        {"term": "reference", "target": raw_id('8')}],
+                    "result_type": raw_id(result),
+                    "arguments": arguments,
                 }),
             ),
         ];
@@ -359,8 +431,10 @@ pub(super) mod tests {
         }
         let at = position(&nodes, &by_id('b'));
         nodes[at]["dependencies"] = json!([by_id('a')]);
-        let mut application_dependencies =
-            vec![ids[&'5'].clone(), ids[&'8'].clone(), ids[&'c'].clone()];
+        let mut application_dependencies = vec![ids[&'5'].clone(), ids[&'c'].clone()];
+        if matches!(kind, Application::Reaches) {
+            application_dependencies.push(ids[&'8'].clone());
+        }
         application_dependencies.sort();
         let at = position(&nodes, &by_id('7'));
         nodes[at]["dependencies"] = json!(application_dependencies);
@@ -458,6 +532,13 @@ pub(super) mod tests {
         assert_eq!((forward.lower, forward.upper), (2, Some(3)));
         assert_eq!(forward.role.as_deref(), Some("peer"));
         assert!(forward.forward);
+        assert_eq!(
+            package.relationship_end_flags(&ids[&'7']),
+            Ok(CheckedRelationshipEndFlags {
+                forward: true,
+                unique: true
+            })
+        );
 
         let mut inverse = package.clone();
         operation(&mut inverse, &ids)["member"]["name"] = json!("peer");
@@ -474,6 +555,41 @@ pub(super) mod tests {
         assert_eq!(package, without_record);
         assert_eq!(
             without_record.relationship_end(&ids[&'7']),
+            Err(CheckedRelationshipEndError::UnresolvedEnd)
+        );
+    }
+
+    #[trace("TC-048", "FR-038-AC-264")]
+    #[test]
+    fn tc_048_relationship_end_flags_refuse_raw_operand_slots_without_building_a_view() {
+        let (package, ids) = admitted_application(Application::Navigate);
+        let mut raw = ids[&'7'].clone();
+        raw.path
+            .push(super::super::CheckedNodePathSegment::Operand(0));
+        assert_eq!(
+            package.relationship_end_flags(&raw),
+            Err(CheckedRelationshipEndError::UnknownNode)
+        );
+        assert!(package.slot_view.get().is_none());
+    }
+
+    #[trace("TC-048", "FR-038-AC-265")]
+    #[test]
+    fn tc_048_relationship_end_navigation_requires_the_retained_relationship() {
+        let (mut package, ids) = admitted_application(Application::Navigate);
+        let application = &ids[&'7'];
+        let end = package
+            .relationship_end(application)
+            .expect("inverse navigation");
+        assert!(!end.forward);
+        assert_eq!(end.role.as_deref(), Some("links"));
+        package.models = RetainedModels::default().into();
+        assert_eq!(
+            package.relationship_end_flags(application),
+            Err(CheckedRelationshipEndError::UnresolvedEnd)
+        );
+        assert_eq!(
+            package.relationship_end(application),
             Err(CheckedRelationshipEndError::UnresolvedEnd)
         );
     }
@@ -561,9 +677,7 @@ pub(super) mod tests {
         }
     }
 
-    /// Ids that are not in the graph and nodes that are not reaches
-    /// applications refuse by their own variants (the full AC-264 evidence is
-    /// the integration test over admitted navigate, add and field-read nodes).
+    /// Unknown ids and unrelated nodes refuse by their own variants.
     #[test]
     fn tc_048_unknown_and_non_reaches_nodes_refuse_by_variant() {
         let (package, ids) = admitted();

@@ -1588,8 +1588,15 @@ impl RetainedModels {
         check_declaration_node(declared.form, node, empty_declaration_term(term)).ok()?;
         // The map holds relationship identities only, so an indexed
         // declaration of another form finds nothing.
-        self.relationships
-            .get(&(declared.selection, declared.node.clone()))
+        let rows = self.relationships.as_slice();
+        let at = rows
+            .binary_search_by(|((selection, name), _)| {
+                selection
+                    .cmp(&declared.selection)
+                    .then_with(|| name.cmp(&declared.node))
+            })
+            .ok()?;
+        rows.get(at).map(|(_, retained)| retained)
     }
 
     /// The selected own operation whose signature the FR-341 clause join checked.
