@@ -17,6 +17,7 @@ use super::model_members::{
 use super::operation_catalog::{
     CatalogLeafSource, CatalogResult, FamilyClass, OperationCatalog, OperationCatalogEntry,
 };
+use super::stage_storage;
 use super::structural::{
     typed_aggregate, typed_reference, typed_union_type_body, typed_union_value_body, UnionMember,
 };
@@ -718,57 +719,45 @@ fn model_correspondence_literal_defect(
     else {
         return Ok(None);
     };
+    // Keep the member path on the stack. Only a denied work charge or a
+    // malformed literal needs an owned pointer, paid before construction.
+    let members_at = stage_storage::node_path(position).key("body").key("members");
     for (member_index, member) in members.iter().enumerate() {
-        let member_at = node_pointer(position)
-            .key("body")
-            .key("members")
-            .index(member_index);
-        meter.charge(1, || member_at.clone())?;
-        let Ok(type_ref) = usize::try_from(member.type_ref) else {
-            return Ok(Some(ValidationFailure::refused(
+        let member_at = members_at.index(member_index);
+        stage_storage::charge_at(meter, member_at)?;
+        let Some(type_id) = usize::try_from(member.type_ref)
+            .ok()
+            .and_then(|index| literal_types.get(index))
+        else {
+            // The closed-body reader has already range-checked this index.
+            return Ok(Some(stage_storage::refuse_unlocated(
+                meter,
                 CheckedPackageRefusalCode::InvalidSemanticGraph,
                 member_at.key("type_ref"),
             )));
         };
-        let Some(type_id) = literal_types.get(type_ref) else {
-            // The closed-body reader has already range-checked this index.
-            return Ok(Some(ValidationFailure::refused(
-                CheckedPackageRefusalCode::InvalidSemanticGraph,
-                member_at.key("type_ref"),
-            )));
+        let mismatch = |meter: &mut WorkMeter| {
+            stage_storage::refuse_at(
+                meter,
+                CheckedPackageRefusalCode::IllTyped,
+                Some(CheckedPackageRefusalCause::TypeMismatch),
+                member_at.key("value"),
+                &node.node_id,
+            )
         };
         let Some(value_kind) = literal_kind_for_type(type_id, graph, owners) else {
-            return Ok(Some(ValidationFailure::refused_at(
-                CheckedPackageRefusalCode::IllTyped,
-                member_at.key("value"),
-                Some(CheckedPackageRefusalCause::TypeMismatch),
-                node.node_id.clone(),
-            )));
+            return Ok(Some(mismatch(meter)));
         };
         if (value_kind == LiteralKind::Reference
             && !reference_literal_target_is_object(type_id, graph))
             || super::typed_terms::literal_value(value_kind, &member.value).is_none()
         {
-            return Ok(Some(ValidationFailure::refused_at(
-                CheckedPackageRefusalCode::IllTyped,
-                member_at.key("value"),
-                Some(CheckedPackageRefusalCause::TypeMismatch),
-                node.node_id.clone(),
-            )));
+            return Ok(Some(mismatch(meter)));
         }
-        if value_kind == LiteralKind::Text {
-            match text_literal_membership(type_id, &member.value, graph) {
-                Ok(Some(false)) => {
-                    return Ok(Some(ValidationFailure::refused_at(
-                        CheckedPackageRefusalCode::IllTyped,
-                        member_at.key("value"),
-                        Some(CheckedPackageRefusalCause::TypeMismatch),
-                        node.node_id.clone(),
-                    )));
-                }
-                Err(failure) => return Err(failure),
-                Ok(Some(true) | None) => {}
-            }
+        if value_kind == LiteralKind::Text
+            && text_literal_membership(type_id, &member.value, graph)? == Some(false)
+        {
+            return Ok(Some(mismatch(meter)));
         }
     }
     Ok(None)
