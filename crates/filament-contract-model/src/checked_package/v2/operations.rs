@@ -704,6 +704,7 @@ fn literal_kind_for_type(
 }
 
 #[implements("FSpec-FR-322-AC-553")]
+#[implements("FR-038-AC-508", "FR-038-AC-511")]
 fn model_correspondence_literal_defect(
     node: &CheckedSemanticNodeV2,
     position: usize,
