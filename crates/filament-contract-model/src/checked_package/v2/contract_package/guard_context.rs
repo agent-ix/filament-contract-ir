@@ -172,7 +172,7 @@ impl ContractPackageV1 {
         let Some(source_key) = self.source_key_for_wire(expression) else {
             return Ok(ContractGuardContextViewV1::Absent);
         };
-        let _application_reached =
+        let application_reached =
             match self.reached_closure_indexed(&source_key, &index, query_work) {
                 Ok(ContractRootViewV1::Absent) => return Ok(ContractGuardContextViewV1::Absent),
                 Ok(ContractRootViewV1::NonLowered(record)) => {
@@ -181,17 +181,21 @@ impl ContractPackageV1 {
                 Ok(ContractRootViewV1::Lowered(reached)) => reached,
                 Err(error) => return Err(ContractGuardContextErrorV1::ApplicationView(error)),
             };
-        let application_source = index.sources.get(&application.node_id).and_then(|sources| {
-            sources.iter().find(|entry| {
-                entry.node_id == application.node_id
-                    && entry.role == application.role
-                    && entry.ordinal == application.ordinal
-            })
-        });
+        let application_source = index
+            .sources
+            .get(&application_reached.root.node_id)
+            .and_then(|sources| {
+                sources.iter().find(|entry| {
+                    application.matches(entry)
+                        && self
+                            .frames
+                            .source_equals_output(&entry.node_id, &application_reached.root.node_id)
+                })
+            });
         query_work.charge(1).map_err(|error| {
             ContractGuardContextErrorV1::ApplicationView(ContractRootViewError::Incomplete(error))
         })?;
-        if application.node_id != *expression
+        if self.frames.source(&application.node_id) != Some(source_key.structural_key())
             || application.role != CheckedOccurrenceRole::Expression
             || application_source.is_none()
         {
@@ -216,10 +220,16 @@ impl ContractPackageV1 {
                     },
                 )));
             }
-            let source_entries = index.sources.get(&occurrence.node_id).copied();
+            let source_output = index.sources.keys().copied().find(|output| {
+                self.frames
+                    .source_equals_output(&occurrence.node_id, output)
+            });
+            let source_entries =
+                source_output.and_then(|output| index.sources.get(output).copied());
             let source = source_entries.and_then(|sources| {
                 sources.iter().find(|entry| {
-                    entry.node_id == occurrence.node_id
+                    self.frames
+                        .source_equals_source(&entry.node_id, &occurrence.node_id)
                         && entry.role == occurrence.role
                         && entry.ordinal == occurrence.ordinal
                 })
@@ -308,6 +318,15 @@ impl ContractPackageV1 {
                     }
                 };
                 let expression_node = reached.root;
+                let root_output_id = expression_node.node_id.clone();
+                if source_output != Some(&root_output_id) {
+                    return Err(failure(
+                        ContractGuardContextFailureCauseV1::InvalidBody(
+                            ContractRootViewError::Inconsistent,
+                        ),
+                        Some(source),
+                    ));
+                }
                 let kind = CheckedNodeTag::from_wire(&expression_node.node_tag)
                     .and_then(|tag| CheckedNodeKind::decode(tag, &expression_node.semantic_form));
                 if !matches!(kind, Some(CheckedNodeKind::Expression(_))) {
@@ -339,10 +358,10 @@ impl ContractPackageV1 {
                 }
                 validated_roots.insert(
                     occurrence.node_id.clone(),
-                    (expression_node, reached.selected_references),
+                    (expression_node, reached.selected_references, root_output_id),
                 );
             }
-            let Some((expression_node, selected_references)) =
+            let Some((expression_node, selected_references, root_output_id)) =
                 validated_roots.get(&occurrence.node_id)
             else {
                 return Err(failure(
@@ -351,6 +370,32 @@ impl ContractPackageV1 {
                     ),
                     Some(source),
                 ));
+            };
+            let reached_source_entries = index.sources.get(root_output_id).copied();
+            let reached_source = reached_source_entries.and_then(|sources| {
+                sources.iter().find(|entry| {
+                    self.frames
+                        .source_equals_source(&entry.node_id, &occurrence.node_id)
+                        && entry.role == occurrence.role
+                        && entry.ordinal == occurrence.ordinal
+                })
+            });
+            let Some(reached_source_entries) = reached_source_entries else {
+                return Err(failure(
+                    ContractGuardContextFailureCauseV1::MissingSourceMapEntry,
+                    None,
+                ));
+            };
+            let Some(reached_source) = reached_source else {
+                let cause = if reached_source_entries
+                    .iter()
+                    .any(|entry| entry.role == CheckedOccurrenceRole::Expression)
+                {
+                    ContractGuardContextFailureCauseV1::StaleOccurrenceOrdinal
+                } else {
+                    ContractGuardContextFailureCauseV1::WrongOccurrenceRole
+                };
+                return Err(failure(cause, reached_source_entries.first()));
             };
             if let Err(error) = query_work.charge(
                 1_u64.saturating_add(u64::try_from(selected_references.len()).unwrap_or(u64::MAX)),
@@ -366,7 +411,7 @@ impl ContractPackageV1 {
                 occurrence: occurrence.clone(),
                 holds: guard.holds,
                 expression: expression_node,
-                source,
+                source: reached_source,
                 selected_references: selected_references.clone(),
             });
         }
