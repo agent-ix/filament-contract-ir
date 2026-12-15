@@ -397,6 +397,7 @@ pub(super) struct OperationNodeOrder<'a> {
 }
 
 #[implements("FSpec-FR-772-AC-3", "FR-038-AC-508")]
+#[implements("FR-358-AC-12", "FR-038-AC-511")]
 pub(super) fn validate_operations(
     nodes: &[CheckedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
