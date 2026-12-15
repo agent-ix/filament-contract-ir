@@ -2184,7 +2184,7 @@ impl CheckedPackageV2 {
         budget: &mut NativeJoinBudget,
         opaque_law_definitions: bool,
         allow_unselected_law_definitions: bool,
-    ) -> Result<Self, ValidationFailure> {
+    ) -> Result<Box<Self>, ValidationFailure> {
         let admitted = Self::admit_named_document(
             catalog,
             document,
@@ -2198,6 +2198,7 @@ impl CheckedPackageV2 {
         admitted
     }
 
+    #[implements("FR-378-AC-4")]
     fn admit_named_document(
         catalog: operation_catalog::CatalogRef,
         document: filament_canonical::Document,
@@ -2206,7 +2207,7 @@ impl CheckedPackageV2 {
         budget: &mut NativeJoinBudget,
         opaque_law_definitions: bool,
         allow_unselected_law_definitions: bool,
-    ) -> Result<Self, ValidationFailure> {
+    ) -> Result<Box<Self>, ValidationFailure> {
         let document = budgeted_read::share_document(document, budget)?;
         let package = TermNode::from_ref(document.root());
         let version_path = stage_storage::Path::root().key("contract_version");
@@ -2454,13 +2455,10 @@ impl CheckedPackageV2 {
             catalog,
             correlation: protocol_correlation::Retained::default(),
         };
-        let mut package = package.retain_admission(budget)?;
-        if package.wire.protocol_correlation_occurrences.is_some() {
-            // FR-831 states the step's storage limits over a budget that
-            // already holds the result's box (the read's last request for any
-            // other package, made by the caller after this step).
-            Self::charge_result_box(budget)?;
-        }
+        // FR-378 includes the actual result box in the correlation baseline.
+        // A stopped scan drops that private box. With no correlation rows to
+        // admit, this remains the last storage request.
+        let mut package = package.retain_admission(budget)?.box_result(budget)?;
         package.correlation.groups = protocol_correlation::admit(&package, budget)?;
         Ok(package)
     }

@@ -17,6 +17,7 @@ use super::model_members::{
 use super::operation_catalog::{
     CatalogLeafSource, CatalogResult, FamilyClass, OperationCatalog, OperationCatalogEntry,
 };
+use super::stage_storage;
 use super::structural::{
     typed_aggregate, typed_reference, typed_union_type_body, typed_union_value_body, UnionMember,
 };
@@ -396,6 +397,7 @@ pub(super) struct OperationNodeOrder<'a> {
 }
 
 #[implements("FSpec-FR-772-AC-3", "FR-038-AC-508")]
+#[implements("FR-358-AC-12", "FR-038-AC-511")]
 pub(super) fn validate_operations(
     nodes: &[CheckedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
@@ -433,7 +435,7 @@ pub(super) fn validate_operations(
     // Comparing only defective entries keeps a valid deep chain linear in
     // its shared-key depth. An incomplete read cannot establish a first
     // refusal and is returned as incomplete.
-    let mut first_refusal: Option<(usize, ValidationFailure)> = None;
+    let mut first_refusal = None;
     for &position in order.wire_index.values() {
         let node = &nodes[position];
         meter.at_node(position, super::graph_storage::node_form(&node.node_tag));
@@ -494,17 +496,26 @@ pub(super) fn validate_operations(
             if !matches!(failure, ValidationFailure::Refused(_)) {
                 return Err(failure);
             }
-            if first_refusal.as_ref().is_none_or(|(first, _)| {
+            // Every built diagnostic keeps its charge. Move only the payment
+            // marker with its candidate, so a later defect cannot pay for or
+            // erase payment of the structurally first refusal.
+            let paid = meter
+                .budget_mut()
+                .and_then(super::NativeJoinBudget::take_paid);
+            if first_refusal.as_ref().is_none_or(|(first, _, _)| {
                 order
                     .wire_index
                     .resolved_at(position, order.structural_keys)
                     < order.wire_index.resolved_at(*first, order.structural_keys)
             }) {
-                first_refusal = Some((position, failure));
+                first_refusal = Some((position, failure, paid));
             }
         }
     }
-    if let Some((_, failure)) = first_refusal {
+    if let Some((_, failure, paid)) = first_refusal {
+        if let (Some(budget), Some(outcome)) = (meter.budget_mut(), paid) {
+            budget.set_paid(outcome);
+        }
         return Err(failure);
     }
     one_alias_one_type(nodes, terms, meter)?;
@@ -703,6 +714,7 @@ fn literal_kind_for_type(
 }
 
 #[implements("FSpec-FR-322-AC-553")]
+#[implements("FR-038-AC-508", "FR-038-AC-511")]
 fn model_correspondence_literal_defect(
     node: &CheckedSemanticNodeV2,
     position: usize,
@@ -718,57 +730,47 @@ fn model_correspondence_literal_defect(
     else {
         return Ok(None);
     };
+    // Keep the member path on the stack. Only a denied work charge or a
+    // malformed literal needs an owned pointer, paid before construction.
+    let members_at = stage_storage::node_path(position)
+        .key("body")
+        .key("members");
     for (member_index, member) in members.iter().enumerate() {
-        let member_at = node_pointer(position)
-            .key("body")
-            .key("members")
-            .index(member_index);
-        meter.charge(1, || member_at.clone())?;
-        let Ok(type_ref) = usize::try_from(member.type_ref) else {
-            return Ok(Some(ValidationFailure::refused(
+        let member_at = members_at.index(member_index);
+        stage_storage::charge_at(meter, member_at)?;
+        let Some(type_id) = usize::try_from(member.type_ref)
+            .ok()
+            .and_then(|index| literal_types.get(index))
+        else {
+            // The closed-body reader has already range-checked this index.
+            return Ok(Some(stage_storage::refuse_unlocated(
+                meter,
                 CheckedPackageRefusalCode::InvalidSemanticGraph,
                 member_at.key("type_ref"),
             )));
         };
-        let Some(type_id) = literal_types.get(type_ref) else {
-            // The closed-body reader has already range-checked this index.
-            return Ok(Some(ValidationFailure::refused(
-                CheckedPackageRefusalCode::InvalidSemanticGraph,
-                member_at.key("type_ref"),
-            )));
+        let mismatch = |meter: &mut WorkMeter| {
+            stage_storage::refuse_at(
+                meter,
+                CheckedPackageRefusalCode::IllTyped,
+                Some(CheckedPackageRefusalCause::TypeMismatch),
+                member_at.key("value"),
+                &node.node_id,
+            )
         };
         let Some(value_kind) = literal_kind_for_type(type_id, graph, owners) else {
-            return Ok(Some(ValidationFailure::refused_at(
-                CheckedPackageRefusalCode::IllTyped,
-                member_at.key("value"),
-                Some(CheckedPackageRefusalCause::TypeMismatch),
-                node.node_id.clone(),
-            )));
+            return Ok(Some(mismatch(meter)));
         };
         if (value_kind == LiteralKind::Reference
             && !reference_literal_target_is_object(type_id, graph))
             || super::typed_terms::literal_value(value_kind, &member.value).is_none()
         {
-            return Ok(Some(ValidationFailure::refused_at(
-                CheckedPackageRefusalCode::IllTyped,
-                member_at.key("value"),
-                Some(CheckedPackageRefusalCause::TypeMismatch),
-                node.node_id.clone(),
-            )));
+            return Ok(Some(mismatch(meter)));
         }
-        if value_kind == LiteralKind::Text {
-            match text_literal_membership(type_id, &member.value, graph) {
-                Ok(Some(false)) => {
-                    return Ok(Some(ValidationFailure::refused_at(
-                        CheckedPackageRefusalCode::IllTyped,
-                        member_at.key("value"),
-                        Some(CheckedPackageRefusalCause::TypeMismatch),
-                        node.node_id.clone(),
-                    )));
-                }
-                Err(failure) => return Err(failure),
-                Ok(Some(true) | None) => {}
-            }
+        if value_kind == LiteralKind::Text
+            && text_literal_membership(type_id, &member.value, graph)? == Some(false)
+        {
+            return Ok(Some(mismatch(meter)));
         }
     }
     Ok(None)
@@ -8806,6 +8808,70 @@ mod tests {
             (("p", "a"), &3, 9),
         ];
         assert_eq!(super::first_alias_conflict(&mut three), Some((7, 0)));
+    }
+
+    #[trace("TC-472", "FR-038-AC-508", "FR-038-AC-511")]
+    #[test]
+    fn correspondence_member_work_denial_builds_only_a_paid_pointer() {
+        use super::super::{
+            NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadResource,
+            PackageReadStage,
+        };
+
+        let body = json!({
+            "term": "model_correspondence",
+            "literal_types": [node_id('t')],
+            "members": [{"type_ref": 0, "value": 7}, {"type_ref": 0, "value": 8}],
+        });
+        let nodes = [
+            graph_node(
+                'c',
+                "correspondence",
+                "model_correspondence",
+                &node_id('t'),
+                body,
+            ),
+            scalar_type_node('t', "integer"),
+        ];
+        let graph = Graph {
+            nodes: &nodes,
+            kinds: &kinds_of(&nodes),
+            index: &[(&nodes[0].node_id, 0), (&nodes[1].node_id, 1)]
+                .into_iter()
+                .collect(),
+            structural_keys: &[],
+            terms: &decoded_terms(&nodes),
+        };
+        let owners = ModelOwners::default();
+        let path = "/semantic_graph/nodes/0/body/members/1";
+        let bytes = path.len() as u64;
+        for (storage, expected, requested) in [(bytes - 1, None, 0), (bytes, Some(path), bytes)] {
+            let mut budget = NativeJoinBudget::new(1, 0).with_read_storage_limit(storage);
+            let mut result = None;
+            let allocation = allocation_counter::measure(|| {
+                let mut meter = WorkMeter::over(&mut budget);
+                meter.at_node(0, "correspondence");
+                result = Some(super::literal_defect(
+                    &nodes[0], 0, &graph, &owners, &mut meter,
+                ));
+            });
+            let Some(Err(ValidationFailure::Budget(stop))) = result else {
+                panic!("the second member must exhaust work: {result:?}");
+            };
+            assert_eq!(stop.resource, PackageReadResource::Work);
+            assert_eq!(stop.amount, 1);
+            assert_eq!(stop.path.as_ref().map(JsonPointer::as_str), expected);
+            assert_eq!(budget.consumed().work, 1);
+            assert_eq!(
+                budget.first_unpaid_locus(),
+                Some(NativeJoinLocus {
+                    source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0),
+                    form: "correspondence",
+                })
+            );
+            assert_eq!(allocation.bytes_total, requested);
+            assert_eq!(budget.read_storage_consumed(), requested);
+        }
     }
 
     #[trace("TC-472", "FR-038-AC-511")]
