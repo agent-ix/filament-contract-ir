@@ -8798,6 +8798,70 @@ mod tests {
         assert_eq!(super::first_alias_conflict(&mut three), Some((7, 0)));
     }
 
+    #[trace("TC-472", "FR-038-AC-508", "FR-038-AC-511")]
+    #[test]
+    fn correspondence_member_work_denial_builds_only_a_paid_pointer() {
+        use super::super::{
+            NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadResource,
+            PackageReadStage,
+        };
+
+        let body = json!({
+            "term": "model_correspondence",
+            "literal_types": [node_id('t')],
+            "members": [{"type_ref": 0, "value": 7}, {"type_ref": 0, "value": 8}],
+        });
+        let nodes = [
+            graph_node(
+                'c',
+                "correspondence",
+                "model_correspondence",
+                &node_id('t'),
+                body,
+            ),
+            scalar_type_node('t', "integer"),
+        ];
+        let graph = Graph {
+            nodes: &nodes,
+            kinds: &kinds_of(&nodes),
+            index: &[(&nodes[0].node_id, 0), (&nodes[1].node_id, 1)]
+                .into_iter()
+                .collect(),
+            structural_keys: &[],
+            terms: &decoded_terms(&nodes),
+        };
+        let owners = ModelOwners::default();
+        let path = "/semantic_graph/nodes/0/body/members/1";
+        let bytes = path.len() as u64;
+        for (storage, expected, requested) in [(bytes - 1, None, 0), (bytes, Some(path), bytes)] {
+            let mut budget = NativeJoinBudget::new(1, 0).with_read_storage_limit(storage);
+            let mut result = None;
+            let allocation = allocation_counter::measure(|| {
+                let mut meter = WorkMeter::over(&mut budget);
+                meter.at_node(0, "correspondence");
+                result = Some(super::literal_defect(
+                    &nodes[0], 0, &graph, &owners, &mut meter,
+                ));
+            });
+            let Some(Err(ValidationFailure::Budget(stop))) = result else {
+                panic!("the second member must exhaust work: {result:?}");
+            };
+            assert_eq!(stop.resource, PackageReadResource::Work);
+            assert_eq!(stop.amount, 1);
+            assert_eq!(stop.path.as_ref().map(JsonPointer::as_str), expected);
+            assert_eq!(budget.consumed().work, 1);
+            assert_eq!(
+                budget.first_unpaid_locus(),
+                Some(NativeJoinLocus {
+                    source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0),
+                    form: "correspondence",
+                })
+            );
+            assert_eq!(allocation.bytes_total, requested);
+            assert_eq!(budget.read_storage_consumed(), requested);
+        }
+    }
+
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
     fn presence_refusal_prepays_the_pointer_and_owned_node_locus() {
