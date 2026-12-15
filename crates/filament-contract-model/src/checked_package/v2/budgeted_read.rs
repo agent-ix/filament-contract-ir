@@ -296,6 +296,7 @@ impl CheckedPackageV2 {
         })
     }
 
+    #[implements("FR-038-AC-496")]
     fn admit_with_catalog(args: AdmitWithCatalogArgs<'_>) -> CheckedPackageV2BudgetedReadResult {
         let AdmitWithCatalogArgs {
             catalog,
@@ -342,6 +343,7 @@ impl CheckedPackageV2 {
     }
 
     /// Charge and construct the strict reader's result in one step.
+    #[implements("FR-358-AC-12", "FR-378-AC-4")]
     pub(super) fn box_result(
         self,
         budget: &mut NativeJoinBudget,

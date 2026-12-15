@@ -2198,6 +2198,7 @@ impl CheckedPackageV2 {
         admitted
     }
 
+    #[implements("FR-378-AC-4")]
     fn admit_named_document(
         catalog: operation_catalog::CatalogRef,
         document: filament_canonical::Document,
