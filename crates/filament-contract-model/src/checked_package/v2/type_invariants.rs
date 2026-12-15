@@ -21,8 +21,8 @@ use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
 };
-use ix_trace_rs::implements;
 use filament_canonical::{Document, Encode, Error, Node, NodeRef, Sink, Writer};
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -786,6 +786,16 @@ pub(super) fn validate<Body>(
 }
 
 impl CheckedPackageV2 {
+    /// Borrow the admitted wire slot for exact canonical re-encoding only.
+    ///
+    /// This O(1) borrow preserves absence, present emptiness and row order. It
+    /// performs no validation, allocation or budget use and carries no checked
+    /// semantic meaning. Use `type_invariant_forms_with_budget` for semantic
+    /// reading under the original caller's funding and cancellation.
+    pub fn type_invariant_form_rows(&self) -> Option<&[TypeInvariantFormRow]> {
+        self.wire.type_invariant_forms.as_deref()
+    }
+
     /// Borrow the complete admitted table under the caller's original funding
     /// and cancellation. `None` is unavailable; `Some([])` is complete empty.
     /// The returned rows, clauses and bodies all belong to this package.
