@@ -82,6 +82,11 @@ fn fsl_items(fsl: &Path, scratch: &Path) -> Value {
         .args(["run", "--offline", "--quiet", "--manifest-path"])
         .arg(helper_dir.join("Cargo.toml"))
         .args(["--", source_path.to_str().expect("UTF-8 scratch path")])
+        // The v0.3.0 path-linked helper crates predate a stricter
+        // `unreachable_pub` lint in this toolchain. Cap lints only while
+        // building this generated test helper; the shipped FSL binary and
+        // outer Contract IR checks remain unchanged.
+        .env("RUSTFLAGS", "--cap-lints warn")
         .env("CARGO_TARGET_DIR", target)
         .output()
         .expect("run FSL checked-item API helper");
@@ -205,7 +210,6 @@ fn admitted_occurrence(
 
 #[trace("TC-450", "FR-050-AC-1")]
 #[test]
-#[ignore = "QSL-4597: Contract IR guard_context refuses fsl v0.3.0 guards; deferred with the Contract IR phase"]
 fn tc_450_fsl_rr13_items_map_their_checked_path_conditions_into_admitted_ir() {
     let fsl = env::var_os("FILAMENT_SPEC_LANGUAGE_DIR")
         .map(PathBuf::from)
@@ -304,9 +308,12 @@ fn tc_450_fsl_rr13_items_map_their_checked_path_conditions_into_admitted_ir() {
         assert_eq!(view.guards[0].occurrence, guard_occurrence);
         assert_eq!(view.guards[0].holds, holds);
         assert_eq!(
-            view.guards[0].expression.node_id,
+            view.guards[0].source.node_id,
             view.guards[0].occurrence.node_id
         );
+        assert!(package
+            .source_occurrences(&view.guards[0].expression.node_id)
+            .is_some_and(|sources| sources.contains(&view.guards[0].source)));
         assert_eq!(
             view.guards[0].source.role,
             CheckedOccurrenceRole::Expression
