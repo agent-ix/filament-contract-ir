@@ -209,6 +209,118 @@ fn original_inherited_invariant_is_lent_without_source_or_a_second_graph() {
     ));
 }
 
+#[trace("FR-379-AC-1", "FR-379-AC-6")]
+#[test]
+fn encoding_borrows_original_optional_rows_and_preserves_admitted_bytes() {
+    use filament_contract_model::{
+        encode_checked_package_v2_with_type_invariant_forms, CheckedPackageSidecarsRef,
+        CheckedPackageSourceCorrespondenceRef,
+    };
+
+    for slot in ["absent", "empty", "populated"] {
+        let (mut wire, mut evidence) = fixture();
+        match slot {
+            "absent" => {
+                wire.as_object_mut().unwrap().remove("type_invariant_forms");
+            }
+            "empty" => {
+                wire["type_invariant_forms"] = json!([]);
+                let mut model = selected();
+                model["types"][0]["clauses"] = json!([]);
+                evidence = evidence_with_document(&wire, IDENTITY, &model);
+            }
+            "populated" => {}
+            _ => unreachable!(),
+        }
+        let original = canonical(&wire);
+        let mut ledger = NativeJoinBudget::unlimited();
+        let CheckedPackageV2BudgetedReadResult::Admitted(package) =
+            CheckedPackageV2::read_with_budget(
+                &original,
+                CheckedPackageReadLimits::bounded(),
+                &evidence,
+                &mut ledger,
+            )
+        else {
+            panic!("the {slot} invariant slot must genuinely admit");
+        };
+        let paid = ledger.consumed();
+        let rows = package.type_invariant_form_rows();
+        assert_eq!(ledger.consumed(), paid);
+        assert_eq!(rows, package.type_invariant_form_rows());
+        match (slot, rows) {
+            ("absent", None) => {}
+            ("empty", Some(rows)) => assert!(rows.is_empty()),
+            ("populated", Some(rows)) => {
+                assert!(!rows.is_empty());
+                assert_eq!(
+                    serde_json::to_value(rows).unwrap(),
+                    wire["type_invariant_forms"]
+                );
+            }
+            _ => panic!("the {slot} invariant slot changed presence"),
+        }
+
+        let cancel = Cancel::new();
+        let funded = package
+            .type_invariant_forms_with_budget(&mut CheckedNativeTraversalBudget::new(
+                &mut ledger,
+                &cancel,
+            ))
+            .unwrap();
+        match (rows, funded) {
+            (None, None) => {}
+            (Some(rows), Some(funded)) => {
+                assert_eq!(rows.len(), funded.len());
+                for (row, view) in rows.iter().zip(funded) {
+                    assert!(std::ptr::eq(row, view.row));
+                }
+                assert_eq!(
+                    rows.as_ptr(),
+                    package.type_invariant_form_rows().unwrap().as_ptr()
+                );
+            }
+            _ => panic!("encoding and semantic reads disagree on presence"),
+        }
+
+        let graph = package.graph().to_owned_wire();
+        let encoded = encode_checked_package_v2_with_type_invariant_forms(
+            package.name(),
+            package.lock(),
+            &graph,
+            CheckedPackageSourceCorrespondenceRef {
+                source_map: package.source_map(),
+                refinement_step_rows: package.refinement_step_rows(),
+            },
+            CheckedPackageSidecarsRef {
+                checked_term_data: package.checked_term_data(),
+                temporal_bindings: package.temporal_bindings(),
+                temporal_clause_names: package.temporal_clause_names(),
+                claim_names: package.claim_names(),
+                schedulability_claims: package.schedulability_claim_rows(),
+                operation_effects: package.operation_effect_rows(),
+                operation_bodies: package.operation_body_rows(),
+            },
+            wire.get("requirement_items")
+                .map(|_| package.requirement_items()),
+            None,
+            wire.get("path_condition_frames")
+                .map(|_| package.path_condition_frames()),
+            rows,
+            package.capability_report(),
+            package.diagnostics(),
+            filament_canonical::Limits::new(u64::MAX),
+        )
+        .unwrap();
+        assert_eq!(
+            encoded, original,
+            "the {slot} package must re-encode exactly"
+        );
+        let readback = admit(&serde_json::from_slice(&encoded).unwrap(), &evidence);
+        assert_eq!(readback.graph().to_owned_wire(), graph);
+    }
+}
+
 #[trace("FR-379-AC-1", "FR-379-AC-3")]
 #[test]
 fn absence_is_unavailable_and_complete_empty_requires_no_invariants() {
