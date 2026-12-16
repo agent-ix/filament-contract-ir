@@ -7201,11 +7201,10 @@ fn check_model_member(
         Err(ModelFailure::Limit(failure)) => return Err(failure),
     };
     let member_type = match resolved {
-        Resolved::Field(field) => owner.package.field_type_charged(
-            field,
-            &mut super::model_members::Budget::new(meter, owner.package.root, owner.package.bytes),
-            "member_type",
-        )?,
+        Resolved::Field(_) => {
+            let member_type = owner.package.fields.member_type(owner.node, name).flatten();
+            return check_member_result(application, owner.package, member_type, graph, meter);
+        }
         Resolved::Operation(resolved) => {
             if object.interface {
                 return ineligible(member_at("name"));
@@ -7266,7 +7265,13 @@ fn check_model_member(
             }
         }
     };
-    check_member_result(application, owner.package, member_type, graph, meter)
+    check_member_result(
+        application,
+        owner.package,
+        member_type.as_ref(),
+        graph,
+        meter,
+    )
 }
 
 /// FR-322 steps 2 to 4 for an event field projection's `field` member: the
@@ -7310,7 +7315,7 @@ fn check_event_field_projection(
         &mut Budget::new(meter, package.root, package.bytes),
         "member_type",
     )?;
-    check_member_result(application, package, member_type, graph, meter)
+    check_member_result(application, package, member_type.as_ref(), graph, meter)
 }
 
 /// The `name` a member names, empty when it carries none.
@@ -7327,7 +7332,7 @@ fn member_name_text(operation: &OperationWire) -> &str {
 fn check_member_result(
     application: Application<'_>,
     package: &super::model_members::DomainModel,
-    member_type: Option<MemberType>,
+    member_type: Option<&MemberType>,
     graph: &Graph<'_>,
     meter: &mut WorkMeter,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
@@ -8858,10 +8863,11 @@ mod tests {
     use super::super::operation_catalog::operation_catalog;
     use super::super::CheckedSelectionRole;
     use super::{
-        is_type_shaped, operand_family, operation_defect, Application, ApplicationOperator,
-        CheckedNodeId, CheckedNodeKind, CheckedNodeTag, CheckedPackageLockV2,
-        CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedSemanticNodeV2,
-        DependencyReferences, ExpressionForm, Graph, LawRole, ModelOwners, StructuralTypes,
+        admitted_arguments, check_member_result, conforms_to_type, is_type_shaped, operand_family,
+        operand_type_node_typed, operation_defect, Application, ApplicationOperator, CheckedNodeId,
+        CheckedNodeKind, CheckedNodeTag, CheckedPackageLockV2, CheckedPackageRefusalCause,
+        CheckedPackageRefusalCode, CheckedSemanticNodeV2, DependencyReferences, ExpressionForm,
+        Graph, LawRole, MemberKind, ModelOwners, OperationWire, StructuralTypes,
         SuppliedDependencies, TemporalForm, ValidationFailure, WorkMeter,
     };
     use crate::checked_package::shared::{
@@ -10629,6 +10635,238 @@ mod tests {
             result,
             Ok(None),
             "a catalogued identity used correctly must not be refused, got {result:?}"
+        );
+    }
+
+    /// FR-040 field-table admission derives a declared field's alias type
+    /// once. Repeated expression reads then reuse that retained value instead
+    /// of charging the alias walk again in `check_model_member`.
+    #[trace("FR-040-AC-40", "FSpec-FR-154-AC-52")]
+    #[test]
+    fn repeated_model_field_reads_reuse_the_admitted_member_type() {
+        use crate::checked_package::v2::model_members::{declaration_id, DeclarationForm};
+
+        fn run(limit: u64) -> (Result<(), ValidationFailure>, u64, u64) {
+            use crate::checked_package::v2::model_fields::build_field_tables;
+            use crate::checked_package::v2::model_members::{
+                tests as model_tests, Budget, Resolved,
+            };
+            use crate::checked_package::v2::{CheckedNodeKind, CheckedNodeTag};
+
+            const WIDGET: &str = "ix://acme/orders/Widget";
+            let document = model_tests::document(vec![
+                json!({
+                    "identity": "ix://acme/orders/Digit", "displayName": "Digit",
+                    "kind": {"module": "acme/orders", "name": "digit"},
+                    "roles": [], "extensions": [], "unknownPolicy": "reject",
+                    "scalar": "integer",
+                    "constraints": [
+                        {"keyword": "min", "operands": {"value": 0}},
+                        {"keyword": "max", "operands": {"value": "9"}},
+                    ],
+                }),
+                model_tests::object_type(
+                    WIDGET,
+                    &[],
+                    vec![model_tests::field(
+                        WIDGET,
+                        "digit",
+                        "ix://acme/orders/Digit",
+                    )],
+                ),
+            ]);
+            let mut meter = WorkMeter::new(limit);
+            let model = model_tests::read(&document).expect("selected model reads");
+            let mut models = [model];
+            if let Err(failure) = build_field_tables(&mut models, &mut meter) {
+                return (Err(failure), meter.consumed(), u64::MAX);
+            }
+            let admission_work = meter.consumed();
+            let model = &models[0];
+            let declaration = declaration_id("acme/orders", DeclarationForm::ObjectType, WIDGET);
+            let member_type = model
+                .fields
+                .member_type(WIDGET, "digit")
+                .flatten()
+                .expect("field table retains the resolved member type");
+            let result_type = member_type
+                .node_id("checked")
+                .expect("member type has a structural node key");
+
+            let mut owner_node = graph_node(
+                'w',
+                "model",
+                "object_type",
+                &declaration,
+                json!({"term": "aggregate", "members": []}),
+            );
+            owner_node.node_id = declaration.clone();
+            owner_node.semantic_type = declaration.clone();
+            owner_node.owner = Some(
+                serde_json::from_value(json!({
+                    "kind": "model", "identity": "acme/orders", "node": WIDGET,
+                }))
+                .expect("selected object owner"),
+            );
+
+            let mut operation = plain_operation("filament.op.record.project");
+            operation["member"] = json!({
+                "kind": "field", "declaration": declaration, "name": "digit",
+            });
+            let mut dereference = custom_application_node(
+                "query",
+                plain_operation("filament.op.model.deref"),
+                vec![],
+            );
+            dereference.node_id = node_id('d');
+            dereference.semantic_type = declaration.clone();
+            let mut expression = custom_application_node(
+                "query",
+                operation.clone(),
+                vec![json!({"term": "reference", "target": node_ref_of('d')})],
+            );
+            edit_body(&mut expression, |body| {
+                body["result_type"] = json!(result_type);
+            });
+            let mut result_node = graph_node(
+                't',
+                "scalar_type",
+                "integer",
+                &result_type,
+                json!({"term": "aggregate", "members": []}),
+            );
+            result_node.node_id = result_type.clone();
+            result_node.semantic_type = result_type.clone();
+            let mut nodes = vec![expression, owner_node, dereference, result_node];
+            let structural_keys: Vec<_> = nodes
+                .iter()
+                .map(|node| std::sync::Arc::new(node.node_id.clone()))
+                .collect();
+            let mut fixture_ids = std::collections::BTreeMap::new();
+            for node in &mut nodes {
+                let mut value = serde_json::to_value(&*node).expect("raw fixture node");
+                flatten_fixture_ids(&mut value, &mut fixture_ids);
+                *node = serde_json::from_value(value).expect("flat fixture node");
+            }
+            flatten_fixture_ids(&mut operation, &mut fixture_ids);
+            let translated_result_type = translated_fixture_result(&result_type, &fixture_ids);
+            let kinds: Vec<_> = nodes
+                .iter()
+                .map(|node| {
+                    let tag = CheckedNodeTag::from_wire(&node.node_tag).expect("node tag");
+                    CheckedNodeKind::decode(tag, &node.semantic_form).expect("node kind")
+                })
+                .collect();
+            let mut terms = decoded_terms(&nodes);
+            if let Some(super::CheckedTerm::Application {
+                result_type: admitted_result,
+                ..
+            }) = terms.get_mut(0).and_then(Option::as_mut)
+            {
+                *admitted_result = translated_result_type;
+            }
+            let index: super::GraphIndex<'_> = nodes
+                .iter()
+                .enumerate()
+                .map(|(position, node)| (&node.node_id, position))
+                .collect();
+            let graph = Graph {
+                nodes: &nodes,
+                kinds: &kinds,
+                index: &index,
+                structural_keys: &structural_keys,
+                terms: &terms,
+            };
+            let owners = ModelOwners::new(std::slice::from_ref(model), &nodes, |_| Ok(()))
+                .expect("selected model owners");
+            let member =
+                crate::checked_package::v2::CheckedJson::from_serializable(&operation["member"])
+                    .expect("canonical member");
+            let operation = OperationWire {
+                identity: "filament.op.record.project".into(),
+                laws: Vec::new(),
+                mode: None,
+                member: Some(member),
+                leaves: Vec::new(),
+                member_ids: Default::default(),
+            };
+            let application = Application {
+                node: &nodes[0],
+                position: 0,
+            };
+
+            // Compute the exact read-path work from the retained table:
+            // operand conformance, field resolution, and result checking.
+            // This is deliberately independent of `check_model_member`, so
+            // reintroducing a per-read `field_type_charged` walk makes the
+            // assertion below fail by the alias-walk charge.
+            let mut expected_meter = WorkMeter::new(u64::MAX);
+            let arguments = admitted_arguments(application, &graph).expect("application args");
+            let operand_type =
+                operand_type_node_typed(&arguments[0], graph.nodes, graph.kinds, graph.index)
+                    .expect("typed dereference operand");
+            assert!(conforms_to_type(
+                &nodes[1].node_id,
+                Some(operand_type),
+                &graph,
+                &owners,
+                &mut expected_meter,
+            )
+            .expect("operand conformance"));
+            let owner = owners.recover(&nodes[1]).expect("model declaration owner");
+            let mut budget =
+                Budget::new(&mut expected_meter, owner.package.root, owner.package.bytes);
+            assert!(matches!(
+                owner
+                    .package
+                    .resolve(owner.node, MemberKind::Field, "digit", &mut budget),
+                Ok(Resolved::Field(_))
+            ));
+            check_member_result(
+                application,
+                owner.package,
+                Some(member_type),
+                &graph,
+                &mut expected_meter,
+            )
+            .expect("member result check");
+            let expected_total = admission_work + 2 * expected_meter.consumed();
+
+            for _ in 0..2 {
+                let result = super::check_model_member(
+                    application,
+                    &operation,
+                    MemberKind::Field,
+                    &nodes[1],
+                    &graph,
+                    &owners,
+                    &mut meter,
+                );
+                match result {
+                    Ok(None) => {}
+                    Ok(Some(failure)) | Err(failure) => {
+                        return (Err(failure), meter.consumed(), expected_total);
+                    }
+                }
+            }
+            (Ok(()), meter.consumed(), expected_total)
+        }
+
+        let (at_limit, actual, exact) = run(u64::MAX);
+        assert_eq!(at_limit, Ok(()));
+        assert!(exact > 0, "field-table admission and reads are charged");
+        assert_eq!(
+            actual, exact,
+            "the two expression reads use the retained type without another alias walk"
+        );
+        assert_eq!(
+            run(exact).0,
+            Ok(()),
+            "the exact admitted work is sufficient"
+        );
+        assert!(
+            matches!(run(exact - 1).0, Err(ValidationFailure::Incomplete(_))),
+            "one unit less must refuse with typed work"
         );
     }
 

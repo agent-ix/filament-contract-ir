@@ -162,6 +162,23 @@ impl FieldTables {
     pub(super) fn exposed_names(&self, node: &str) -> Option<&[Box<str>]> {
         Some(self.of(node)?.names.as_slice())
     }
+
+    /// The derived member type of one unambiguous field in `node`'s retained
+    /// table. Field-table admission has already paid to resolve every type
+    /// alias, so repeated graph reads borrow this value instead of repeating
+    /// that walk.
+    pub(super) fn member_type(&self, node: &str, name: &str) -> Option<Option<&MemberType>> {
+        let mut matching = self
+            .of(node)?
+            .exposed
+            .iter()
+            .filter(|entry| entry.name() == name);
+        let entry = matching.next()?;
+        if matching.next().is_some() {
+            return None;
+        }
+        Some(entry.member_type.as_ref())
+    }
 }
 
 /// Builds the field tables of every document, in lock order of the rows, each
@@ -1643,16 +1660,16 @@ impl RetainedModels {
         term: &CheckedTerm,
         name: &str,
     ) -> Option<Option<CheckedMemberType>> {
-        let mut matching = self
-            .object_table(node, term)?
-            .exposed
-            .iter()
-            .filter(|entry| entry.name() == name);
-        let entry = matching.next()?;
-        if matching.next().is_some() {
+        let declared = self.index.0.get(&node.node_id)?;
+        check_declaration_node(declared.form, node, empty_declaration_term(term)).ok()?;
+        if declared.form != DeclarationForm::ObjectType {
             return None;
         }
-        Some(entry.member_type.as_ref().map(CheckedMemberType::from))
+        self.models
+            .get(declared.selection)?
+            .fields
+            .member_type(&declared.node, name)
+            .map(|member_type| member_type.map(CheckedMemberType::from))
     }
 }
 
