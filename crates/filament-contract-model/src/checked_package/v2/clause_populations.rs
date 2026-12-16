@@ -134,6 +134,13 @@ enum Clause {
     Temporal,
     Constraint,
     State,
+    OperationCondition,
+}
+
+impl Clause {
+    fn uses_census(self) -> bool {
+        matches!(self, Self::Temporal | Self::Constraint)
+    }
 }
 
 struct Graph<'a, 'g, Body> {
@@ -191,14 +198,59 @@ impl<Body> Graph<'_, '_, Body> {
                 if body.imported_position.is_some() {
                     return None;
                 }
-                Some(if body.clause == StateClauseKind::Constraint {
-                    Clause::Constraint
-                } else {
-                    Clause::State
+                Some(match body.clause {
+                    StateClauseKind::Constraint => Clause::Constraint,
+                    StateClauseKind::Precondition | StateClauseKind::Postcondition => {
+                        Clause::OperationCondition
+                    }
+                    _ => Clause::State,
                 })
             }
             _ => None,
         }
+    }
+
+    /// Use the checked claim-name order and its own-node flags. Comparing the
+    /// exact node and occurrence leaves authored rows on shared nodes eligible.
+    #[implements("FR-038-AC-685")]
+    fn is_contributing(
+        &self,
+        position: usize,
+        occurrence: &CheckedOccurrence,
+        own_claim_rows: &[bool],
+        meter: &mut WorkMeter,
+    ) -> Result<bool, ValidationFailure> {
+        use std::cmp::Ordering;
+
+        let rows = self.wire.claim_names.as_deref().unwrap_or_default();
+        let key = self.index.resolved_at(position, self.structural);
+        let mut lower = 0;
+        let mut upper = rows.len();
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2;
+            let at = Path::root().key("claim_names").index(middle);
+            charge(meter, at)?;
+            let row = &rows[middle];
+            let previous = meter.site();
+            meter.at_row("claim_names", middle);
+            let order = self
+                .index
+                .get_charged(&row.declaration, meter)
+                .and_then(|position| {
+                    let position =
+                        position.ok_or_else(|| invalid(meter, middle, at.key("declaration")))?;
+                    self.index
+                        .resolved_at(position, self.structural)
+                        .order(&key, meter)
+                });
+            meter.restore_site(previous);
+            match order?.then(row.occurrence.cmp(occurrence)) {
+                Ordering::Less => lower = middle + 1,
+                Ordering::Greater => upper = middle,
+                Ordering::Equal => return Ok(own_claim_rows.get(middle) == Some(&false)),
+            }
+        }
+        Ok(false)
     }
 
     fn temporal_context(&self, position: usize) -> Option<&CheckedNodeId> {
@@ -436,7 +488,7 @@ fn census<'a, Body>(
     let context = match clause.kind {
         Clause::Temporal => graph.temporal_context(clause.position),
         Clause::Constraint => graph.state_context(clause.position),
-        Clause::State => None,
+        Clause::State | Clause::OperationCondition => None,
     };
     if let Some((model, original)) = context
         .and_then(|context| graph.declaration(context))
@@ -568,7 +620,8 @@ fn state_authority<'a, Body>(
     Ok(finite)
 }
 
-#[implements("FSpec-FR-322-AC-676", "FSpec-FR-322-AC-677")]
+#[allow(clippy::too_many_arguments)]
+#[implements("FR-038-AC-685", "FSpec-FR-322-AC-676", "FSpec-FR-322-AC-677")]
 pub(super) fn validate<Body>(
     wire: &CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],
@@ -576,6 +629,7 @@ pub(super) fn validate<Body>(
     index: &GraphIndex<'_>,
     structural: &[Arc<CheckedNodeId>],
     models: &RetainedModels,
+    own_claim_rows: &[bool],
     meter: &mut WorkMeter,
 ) -> Result<(), ValidationFailure> {
     let graph = Graph {
@@ -620,7 +674,10 @@ pub(super) fn validate<Body>(
         };
         for occurrence in &node.occurrences {
             charge(meter, root())?;
-            if occurrence.role == CheckedOccurrenceRole::Claim {
+            if occurrence.role == CheckedOccurrenceRole::Claim
+                && !(kind == Clause::OperationCondition
+                    && graph.is_contributing(position, occurrence, own_claim_rows, meter)?)
+            {
                 meter.push(
                     &mut clauses,
                     Occurrence {
@@ -655,7 +712,7 @@ pub(super) fn validate<Body>(
     census_clauses.extend(
         clauses
             .iter()
-            .filter(|clause| clause.kind != Clause::State)
+            .filter(|clause| clause.kind.uses_census())
             .copied(),
     );
     let domains = root().key(DOMAINS);
@@ -715,12 +772,12 @@ pub(super) fn validate<Body>(
         .enumerate()
     {
         let at = bounds.index(i).key("bounds");
-        let authority = if clause.kind == Clause::State {
-            state_authority(&graph, &records, clause, meter)?
-        } else {
+        let authority = if clause.kind.uses_census() {
             authorities
                 .next()
                 .ok_or_else(|| occurrence_refusal(meter, at, clause.clause, clause.occurrence))?
+        } else {
+            state_authority(&graph, &records, clause, meter)?
         };
         let mut seen = meter.filled(authority.len(), false)?;
         for (j, link) in row.bounds.iter().enumerate() {

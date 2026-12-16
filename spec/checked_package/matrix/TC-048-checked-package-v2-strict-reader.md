@@ -3355,6 +3355,6 @@ Strict-read a package in which one precondition node has an authored row of
 its own and also carries a row for a declaration with its own separate node.
 Assert that both authored occurrences have bounds groups and the contributing
 occurrence has none. Strict-read three independent mutations: remove the
-first authored group's bounds, remove the contributor's own group, and add
+first authored bounds group, remove the contributor's own group, and add
 a group for the contributing occurrence. Compare each typed refusal and its
 whereabouts with FR-038-AC-685.
