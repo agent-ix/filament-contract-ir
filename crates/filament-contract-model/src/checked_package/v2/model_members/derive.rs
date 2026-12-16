@@ -212,6 +212,7 @@ impl DomainModel {
     }
 
     /// Derive a field type and retain the native place classification for field-table reads.
+    #[implements("FR-354-AC-17", "FR-354-AC-18")]
     pub(in crate::checked_package::v2) fn derive_field_type_charged(
         &self,
         field: &FieldDecl,

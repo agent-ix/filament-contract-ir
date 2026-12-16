@@ -17,6 +17,7 @@ use super::{
     SelectedSourceUnitRow, SelectedTupleDeclarationRow,
 };
 use filament_exact::{EffectiveId, NodeKey, PathSegmentView, Presence, UnitId, ValueType};
+use ix_trace_rs::implements;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One admitted effective object field in selected declaration order.
@@ -819,6 +820,7 @@ impl CheckedPackageV2 {
         )
     }
 
+    #[implements("FR-354-AC-17", "FR-354-AC-18", "FR-354-AC-19")]
     pub(super) fn project_type_declarations_for_nodes(
         &self,
         identities: &SelectedExactIdentities,
