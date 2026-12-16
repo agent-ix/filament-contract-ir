@@ -1249,6 +1249,7 @@ fn terminal_clock(value: &str) -> bool {
 }
 
 #[ix_trace_rs::string_edge]
+#[implements("FR-038-AC-335", "FSpec-FR-154-AC-52")]
 fn selector_fits(
     parent_type: &str,
     collection: &str,
@@ -1258,9 +1259,14 @@ fn selector_fits(
     match RenderedCollectionType::from_wire(parent_type) {
         RenderedCollectionType::Map(inner) if collection == "map" => {
             inner.split_once(", ").is_some_and(|(key, value)| {
-                key == "Text"
-                    && value == member_type
-                    && selector_kind == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text))
+                value == member_type
+                    && match (key, selector_kind) {
+                        ("Text", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text)))
+                        | ("Bytes", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Bytes))) => {
+                            true
+                        }
+                        _ => false,
+                    }
             })
         }
         RenderedCollectionType::OtherCollection(inner, kind) if collection == kind => {
@@ -5559,6 +5565,37 @@ mod tests {
         assert!(terminal_clock("ix://filament/native/Clock"));
         assert!(!terminal_clock(
             "Option<Option<ix://filament/native/Clock>>"
+        ));
+    }
+
+    /// Trace: FR-038-AC-335, FSpec FR-154-AC-52.
+    #[trace("FR-038-AC-335", "FSpec-FR-154-AC-52")]
+    #[test]
+    fn clock_map_slot_selectors_match_the_emitted_text_and_bytes_keys() {
+        let clock = "ix://filament/native/Clock";
+        assert!(selector_fits(
+            &format!("Map<Text, {clock}>"),
+            "map",
+            clock,
+            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text)),
+        ));
+        assert!(selector_fits(
+            &format!("Map<Bytes, {clock}>"),
+            "map",
+            clock,
+            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Bytes)),
+        ));
+        assert!(!selector_fits(
+            &format!("Map<Bytes, {clock}>"),
+            "map",
+            clock,
+            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text)),
+        ));
+        assert!(!selector_fits(
+            &format!("Map<Text, {clock}>"),
+            "map",
+            clock,
+            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Bytes)),
         ));
     }
 

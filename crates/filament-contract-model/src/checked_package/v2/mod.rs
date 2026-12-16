@@ -3024,7 +3024,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         )?;
     }
     let structural_keys = node_index::check(document, wire, evidence, budget)?;
-    flat_wire::check_interval_bounds(wire, bodies, &flat_kinds, budget)?;
+    flat_wire::check_interval_bounds(wire, &flat_kinds, budget)?;
     let mut meter = WorkMeter::over(budget);
     meter.attach_bodies(bodies, &wire.semantic_graph.operand_rows);
     let LockAdmission {

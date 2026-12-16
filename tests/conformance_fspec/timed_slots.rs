@@ -211,6 +211,209 @@ fn every_published_slot_and_presence_case_uses_the_strict_reader() {
 }
 
 #[test]
+#[trace("TC-048", "FR-038-AC-335", "FSpec-FR-154-AC-52")]
+fn selected_bytes_clock_map_admits_only_its_bytes_selector() {
+    let fixtures = fixtures_dir();
+    let proposal = proposal_dir_of(&fixtures);
+    let vectors = read_json(&proposal.join("timed-slot-selector-vectors.json")).unwrap();
+    let mut wire = read_json(&proposal.join(vectors["selected_package"].as_str().unwrap()))
+        .expect("published timed slot package");
+    let document_path = proposal.join("domain-package-acme-timed-slots.json");
+    let mut document = read_json(&document_path).expect("selected timed slot model");
+    document["types"]
+        .as_array_mut()
+        .expect("selected types")
+        .iter_mut()
+        .find(|ty| ty["identity"] == "ix://acme/orders/ClockMap")
+        .expect("ClockMap")["keys"] = json!("ix://filament/native/Bytes");
+
+    let text_id = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["node_tag"] == "scalar_type" && node["semantic_form"] == "text")
+        .expect("Text scalar node")["node_id"]
+        .clone();
+    let mut bytes_node = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["node_id"] == text_id)
+        .expect("Text scalar node")
+        .clone();
+    let bytes_id = json!({"package":"example", "path":["scalar_type", "bytes"], "ordinal":0});
+    bytes_node["node_id"] = bytes_id.clone();
+    bytes_node["semantic_type"] = bytes_id.clone();
+    bytes_node["semantic_form"] = json!("bytes");
+    wire["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(bytes_node);
+
+    let place = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|node| {
+            node["semantic_form"] == "clock_place"
+                && node
+                    .to_string()
+                    .contains("Map<Text, ix://filament/native/Clock>[slot]")
+        })
+        .expect("published Map<Text, Clock> slot place");
+    let path = &mut wire["semantic_graph"]["nodes"][place]["body"]["members"][1]["value"]["members"]
+        [1]["members"];
+    path[2]["value"]["target"] = bytes_id.clone();
+    wire["semantic_graph"]["nodes"][place]["dependencies"] = json!([
+        wire["semantic_graph"]["nodes"][place]["dependencies"][0].clone(),
+        bytes_id
+    ]);
+    for (row_index, field) in [
+        (0, "member_type"),
+        (1, "declaring_type"),
+        (1, "member_identity"),
+    ] {
+        let row = &mut wire["semantic_graph"]["nodes"][place]["body"]["members"][2]["value"]["members"]
+            [row_index]["members"];
+        let value = row
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|member| member["name"] == field)
+            .expect("resolved map row field");
+        if let Some(text) = value["value"]["value"].as_str() {
+            value["value"]["value"] = json!(text.replace("Map<Text,", "Map<Bytes,"));
+        }
+    }
+    let constraint = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|node| {
+            node["semantic_form"] == "clock_constraint"
+                && node
+                    .to_string()
+                    .contains("Map<Text, ix://filament/native/Clock>[slot]")
+        })
+        .expect("clock constraint using the selected map place");
+    let slot_literal_id = wire["semantic_graph"]["nodes"][constraint]["body"]["members"][3]
+        ["value"]["members"][0]["target"]
+        .clone();
+    let slot_literal = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|node| node["node_id"] == slot_literal_id)
+        .expect("map slot key literal");
+    let mut bytes_literal = wire["semantic_graph"]["nodes"][slot_literal].clone();
+    let bytes_literal_id =
+        json!({"package":"example", "path":["value", "literal", "bytes_clock_key"], "ordinal":0});
+    bytes_literal["node_id"] = bytes_literal_id.clone();
+    bytes_literal["semantic_type"] = bytes_id.clone();
+    bytes_literal["body"]["type"] = bytes_id.clone();
+    bytes_literal["body"]["value_kind"] = json!("bytes");
+    bytes_literal["body"]["value"] = json!("6175646974");
+    wire["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(bytes_literal);
+    for node in wire["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter(|node| {
+            matches!(
+                node["semantic_form"].as_str(),
+                Some("clock_reset" | "clock_constraint")
+            ) && node
+                .to_string()
+                .contains("Map<Text, ix://filament/native/Clock>[slot]")
+        })
+    {
+        for slot in node["body"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .filter(|member| member["name"] == "slots")
+            .flat_map(|member| member["value"]["members"].as_array_mut().unwrap())
+        {
+            if slot["target"] == slot_literal_id {
+                slot["target"] = bytes_literal_id.clone();
+            }
+        }
+        for dependency in node["dependencies"].as_array_mut().unwrap() {
+            if *dependency == slot_literal_id {
+                *dependency = bytes_literal_id.clone();
+            }
+        }
+    }
+    fixture_support::refresh_identity(&mut wire);
+    fixture_support::rebuild_complete_source_map(&mut wire);
+    fixture_support::rebuild_use_locations(&mut wire);
+    fixture_support::refresh_claim_names(&mut wire);
+    let clause = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["node_tag"] == "temporal" && node["semantic_form"] == "temporal_clause")
+        .expect("temporal clause")["node_id"]
+        .clone();
+    let occurrence = json!({"role":"claim", "ordinal":0});
+    wire["checked_term_data"]["clause_population_domains"] =
+        json!([{"clause":clause, "occurrence":occurrence, "domains":[]}]);
+    wire["checked_term_data"]["clause_population_bounds"] =
+        json!([{"clause":clause, "occurrence":{"role":"claim", "ordinal":0}, "bounds":[]}]);
+    let document_bytes = serde_json::to_vec(&document).expect("Bytes ClockMap document");
+    let result = read_package_with_document_override(
+        &wire,
+        "Bytes ClockMap with Bytes selector",
+        &document_path,
+        true,
+        CheckedPackageReadLimits::bounded(),
+        Some(&document_bytes),
+    )
+    .expect("strict reader result");
+    assert!(
+        matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
+        "Bytes ClockMap with Bytes selector must admit: {result:?}"
+    );
+
+    let mut mismatch = wire;
+    mismatch["semantic_graph"]["nodes"][place]["body"]["members"][1]["value"]["members"][1]["members"]
+        [2]["value"]["target"] = text_id.clone();
+    mismatch["semantic_graph"]["nodes"][place]["dependencies"] = json!([
+        mismatch["semantic_graph"]["nodes"][place]["dependencies"][0].clone(),
+        text_id
+    ]);
+    fixture_support::refresh_identity(&mut mismatch);
+    let result = read_package_with_document_override(
+        &mismatch,
+        "Bytes ClockMap with Text selector",
+        &document_path,
+        true,
+        CheckedPackageReadLimits::bounded(),
+        Some(&document_bytes),
+    )
+    .expect("strict mismatch result");
+    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+        panic!("a mismatched map selector must refuse: {result:?}");
+    };
+    assert_eq!(
+        (refusal.code, refusal.cause),
+        (Code::InvalidPackage, Some(Cause::MalformedClockPlace))
+    );
+    assert!(
+        refusal.loci[0]
+            .path
+            .as_ref()
+            .expect("selector refusal pointer")
+            .as_str()
+            .ends_with("/body/members/1/value/members/1"),
+        "unexpected selector refusal locus: {refusal:?}"
+    );
+}
+
+#[test]
 #[trace("TC-048", "FR-038-AC-336", "FR-038-AC-340")]
 fn every_published_guard_case_uses_the_strict_reader() {
     let fixtures = fixtures_dir();
