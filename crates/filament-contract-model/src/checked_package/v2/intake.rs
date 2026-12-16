@@ -102,6 +102,11 @@ struct BorrowedWire {
     claim_names: Option<Vec<super::ClaimNameRow>>,
     #[serde(default, deserialize_with = "super::document_de::exact_optional_vec")]
     protocol_correlation_occurrences: Option<Vec<super::ProtocolCorrelationRow>>,
+    #[serde(
+        default,
+        deserialize_with = "super::document_de::exact_nonnull_optional_vec"
+    )]
+    protocol_requirement_occurrences: Option<Vec<super::ProtocolRequirementOccurrenceRow>>,
     #[serde(default, deserialize_with = "super::document_de::exact_optional_vec")]
     schedulability_claims: Option<Vec<super::CheckedSchedulabilityClaimRow>>,
     #[serde(default, deserialize_with = "super::document_de::exact_optional_vec")]
@@ -352,6 +357,7 @@ pub(super) fn decode_borrowed_wire(
         temporal_clause_names: wire.temporal_clause_names,
         claim_names: wire.claim_names,
         protocol_correlation_occurrences: wire.protocol_correlation_occurrences,
+        protocol_requirement_occurrences: wire.protocol_requirement_occurrences,
         schedulability_claims: wire.schedulability_claims,
         requirement_items: wire.requirement_items,
         path_condition_frames: wire.path_condition_frames,
@@ -430,6 +436,7 @@ fn classify_wire_fault(
                 "temporal_clause_names"
                 | "claim_names"
                 | "protocol_correlation_occurrences"
+                | "protocol_requirement_occurrences"
                 | "schedulability_claims",
             ), Step::Index(_), ..] => {
                 code = MalformedWire;
@@ -858,6 +865,15 @@ pub(super) fn check_lossless_source(
             ));
         }
         None => {}
+    }
+    if let Some(rows) = wire.protocol_requirement_occurrences.as_deref() {
+        compare_row_collection(
+            root,
+            super::protocol_requirement_occurrences::MEMBER,
+            rows,
+            &[],
+            meter,
+        )?;
     }
     compare_optional_rows(
         root,

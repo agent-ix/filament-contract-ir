@@ -1616,7 +1616,7 @@ pub(super) fn binding_value<'a>(
     })
 }
 
-fn listed_targets(term: &CheckedTerm) -> impl Iterator<Item = &CheckedNodeId> {
+pub(super) fn listed_targets(term: &CheckedTerm) -> impl Iterator<Item = &CheckedNodeId> {
     members(term)
         .into_iter()
         .flatten()

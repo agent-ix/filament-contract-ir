@@ -1251,6 +1251,7 @@ fn build_fixture(document: &Value, declared: &[(&str, DeclarationForm)]) -> Fixt
         temporal_clause_names: None,
         claim_names: None,
         protocol_correlation_occurrences: None,
+        protocol_requirement_occurrences: None,
         schedulability_claims: None,
         requirement_items: None,
         path_condition_frames: None,
@@ -1276,6 +1277,7 @@ fn build_fixture(document: &Value, declared: &[(&str, DeclarationForm)]) -> Fixt
         package: CheckedPackageV2 {
             use_location_roots: None,
             correlation: Default::default(),
+            protocol_requirement_joins: Vec::new(),
             schedulability_claim_index: Vec::new(),
             monitor_plan_index: Vec::new(),
             terminal_rows: std::sync::Arc::new(Vec::new()),

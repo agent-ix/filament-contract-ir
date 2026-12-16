@@ -134,6 +134,7 @@ mod parameter_declaration;
 mod protocol_body;
 mod protocol_correlation;
 mod protocol_locations;
+mod protocol_requirement_occurrences;
 mod reaches_population;
 mod refinement;
 mod relationship_end;
@@ -278,6 +279,10 @@ pub use native_join_budget::{
     NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
 };
 pub use protocol_locations::CheckedProtocolLocationReadError;
+pub use protocol_requirement_occurrences::{
+    CheckedProtocolRequirementOccurrence, ProtocolRequirementOccurrenceRow,
+    UnavailableProtocolRequirementProvenance,
+};
 pub use selected_facts::{
     SelectedFactEquality, SelectedFactEqualityId, SelectedFactField, SelectedFactFieldId,
     SelectedFactIds, SelectedFactRows, SelectedFacts, SelectedFactsError, SelectedFactsErrorCode,
@@ -1280,7 +1285,7 @@ macro_rules! checked_package_envelope {
     ($($name:ident: $parameter:ident => $encoding:ident),+ $(,)?) => {
         #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct CheckedPackageEnvelope<C, N, L, G, S, R, T, B, M, K, H, Q, F, E, O, I, A, D, P> {
+        struct CheckedPackageEnvelope<C, N, L, G, S, R, T, B, M, K, H, Q, F, E, O, I, A, D, P, U> {
             $($name: $parameter,)+
             #[serde(default, skip_serializing_if = "Option::is_none")]
             refinement_step_rows: Option<R>,
@@ -1294,6 +1299,8 @@ macro_rules! checked_package_envelope {
             claim_names: Option<K>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             protocol_correlation_occurrences: Option<P>,
+            #[serde(default, deserialize_with = "operation_effects::present_rows", bound(deserialize = "U: Deserialize<'de>"), skip_serializing_if = "Option::is_none")]
+            protocol_requirement_occurrences: Option<U>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             schedulability_claims: Option<H>,
             #[serde(default, deserialize_with = "operation_effects::present_rows", bound(deserialize = "Q: Deserialize<'de>"), skip_serializing_if = "Option::is_none")]
@@ -1328,6 +1335,7 @@ macro_rules! checked_package_envelope {
             &[CheckedCapability],
             &CheckedDiagnosticsV2,
             &[ProtocolCorrelationRow],
+            &[ProtocolRequirementOccurrenceRow],
         > {
             fn encode_into<T: filament_canonical::Sink + ?Sized>(
                 &self,
@@ -1350,6 +1358,9 @@ macro_rules! checked_package_envelope {
                 }
                 if let Some(rows) = self.protocol_correlation_occurrences {
                     encode::elements(writer, "protocol_correlation_occurrences", rows)?;
+                }
+                if let Some(rows) = self.protocol_requirement_occurrences {
+                    encode::elements(writer, protocol_requirement_occurrences::MEMBER, rows)?;
                 }
                 if let Some(rows) = self.schedulability_claims {
                     encode::elements(writer, "schedulability_claims", rows)?;
@@ -1405,6 +1416,7 @@ type CheckedPackageWireV2<Body = CheckedTerm> = CheckedPackageEnvelope<
     Vec<CheckedCapability>,
     CheckedDiagnosticsV2,
     Vec<ProtocolCorrelationRow>,
+    Vec<ProtocolRequirementOccurrenceRow>,
 >;
 
 type RawCheckedPackageWireV2 = CheckedPackageWireV2<CheckedJson>;
@@ -1520,6 +1532,45 @@ pub fn encode_checked_package_v2_with_type_invariant_forms<Body: filament_canoni
     diagnostics: &CheckedDiagnosticsV2,
     limits: filament_canonical::Limits,
 ) -> Result<Vec<u8>, filament_canonical::Error> {
+    encode_checked_package_v2_with_protocol_requirement_occurrences(
+        name,
+        lock,
+        semantic_graph,
+        sources,
+        sidecars,
+        requirement_items,
+        protocol_correlation_occurrences,
+        path_condition_frames,
+        type_invariant_forms,
+        None,
+        capability_report,
+        diagnostics,
+        limits,
+    )
+}
+
+/// Encodes the complete checked-package envelope with authored protocol
+/// requirement occurrences. An omitted carrier differs from a present empty
+/// array. The writer preserves the producer's row order and occurrence keys.
+#[allow(clippy::too_many_arguments)] // Optional carriers remain independent.
+#[implements("FSpec-FR-464-AC-28")]
+pub fn encode_checked_package_v2_with_protocol_requirement_occurrences<
+    Body: filament_canonical::Encode,
+>(
+    name: &str,
+    lock: &CheckedPackageLockV2,
+    semantic_graph: &CheckedSemanticGraphV2<Body>,
+    sources: CheckedPackageSourceCorrespondenceRef<'_>,
+    sidecars: CheckedPackageSidecarsRef<'_>,
+    requirement_items: Option<&[RequirementItemRow]>,
+    protocol_correlation_occurrences: Option<&[ProtocolCorrelationRow]>,
+    path_condition_frames: Option<&[PathConditionFrame]>,
+    type_invariant_forms: Option<&[TypeInvariantFormRow]>,
+    protocol_requirement_occurrences: Option<&[ProtocolRequirementOccurrenceRow]>,
+    capability_report: &[CheckedCapability],
+    diagnostics: &CheckedDiagnosticsV2,
+    limits: filament_canonical::Limits,
+) -> Result<Vec<u8>, filament_canonical::Error> {
     if semantic_graph.nodes.iter().any(|node| {
         [&node.node_id, &node.semantic_type]
             .into_iter()
@@ -1546,6 +1597,7 @@ pub fn encode_checked_package_v2_with_type_invariant_forms<Body: filament_canoni
         temporal_clause_names: sidecars.temporal_clause_names,
         claim_names: sidecars.claim_names,
         protocol_correlation_occurrences,
+        protocol_requirement_occurrences,
         schedulability_claims: sidecars.schedulability_claims,
         requirement_items,
         path_condition_frames,
@@ -1703,6 +1755,7 @@ pub struct CheckedPackageV2 {
     /// Exact identities reachable through the direct edges, shared with children.
     closure_index: ClosureIndex,
     correlation: protocol_correlation::Retained,
+    protocol_requirement_joins: Vec<protocol_requirement_occurrences::RowJoins>,
     /// The operation catalog this package was admitted against.
     catalog: operation_catalog::CatalogRef,
 }
@@ -2309,6 +2362,7 @@ impl CheckedPackageV2 {
             lowering_facts,
             structural_keys,
             use_locations,
+            protocol_requirement_joins,
         } = validated;
         let site = |form| read_charge::Site::new(PackageReadStage::Retained, 0, form);
         let selections = &wire.lock.dependency_selections;
@@ -2340,6 +2394,7 @@ impl CheckedPackageV2 {
             temporal_clause_names,
             claim_names,
             protocol_correlation_occurrences,
+            protocol_requirement_occurrences,
             schedulability_claims,
             requirement_items,
             path_condition_frames,
@@ -2381,6 +2436,7 @@ impl CheckedPackageV2 {
             temporal_clause_names,
             claim_names,
             protocol_correlation_occurrences,
+            protocol_requirement_occurrences,
             schedulability_claims,
             requirement_items,
             path_condition_frames,
@@ -2458,6 +2514,7 @@ impl CheckedPackageV2 {
             closure_index,
             catalog,
             correlation: protocol_correlation::Retained::default(),
+            protocol_requirement_joins,
         };
         // FR-378 includes the actual result box in the correlation baseline.
         // A stopped scan drops that private box. With no correlation rows to
@@ -2905,6 +2962,7 @@ struct ValidatedPackage {
     lowering_facts: Vec<lower::LoweringNodeFacts>,
     structural_keys: Vec<std::sync::Arc<CheckedNodeId>>,
     use_locations: use_locations::Retained,
+    protocol_requirement_joins: Vec<protocol_requirement_occurrences::RowJoins>,
 }
 
 struct ValidatedGraph<'w> {
@@ -3105,7 +3163,6 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &mut meter,
         )?
     };
-    drop(source_map_index);
     type_invariants::validate(
         wire,
         &graph_index,
@@ -3116,6 +3173,16 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         &documents,
         &mut meter,
     )?;
+    let protocol_requirement_joins = protocol_requirement_occurrences::admit(
+        wire,
+        &kinds,
+        &terms,
+        &graph_index,
+        &structural_keys,
+        &source_map_index,
+        &mut meter,
+    )?;
+    drop(source_map_index);
     models.charge_selected_owner_visits(&mut meter)?;
     Ok(ValidatedPackage {
         kinds,
@@ -3127,6 +3194,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         lowering_facts,
         structural_keys,
         use_locations,
+        protocol_requirement_joins,
     })
 }
 
@@ -7131,6 +7199,72 @@ mod tests {
         .expect("private owned wire")
     }
 
+    #[test]
+    #[trace("FSpec-FR-464-AC-28")]
+    fn protocol_requirement_occurrences_writer_preserves_presence_and_canonical_positions() {
+        let wire = tc_451_private_owned_wire();
+        let row = super::ProtocolRequirementOccurrenceRow {
+            protocol: serde_json::from_value(super::test_support::id('p')).unwrap(),
+            protocol_occurrence: super::CheckedOccurrence {
+                role: super::CheckedOccurrenceRole::Declaration,
+                ordinal: 0,
+            },
+            required_temporal: serde_json::from_value(super::test_support::id('t')).unwrap(),
+            temporal_occurrence: super::CheckedOccurrence {
+                role: super::CheckedOccurrenceRole::Claim,
+                ordinal: 1,
+            },
+            requirement_position: 9_007_199_254_740_991,
+            temporal_declaration_position: 9_007_199_254_740_990,
+        };
+        let write = |rows: Option<&[super::ProtocolRequirementOccurrenceRow]>| {
+            super::encode_checked_package_v2_with_protocol_requirement_occurrences(
+                &wire.name,
+                &wire.lock,
+                &wire.semantic_graph,
+                super::CheckedPackageSourceCorrespondenceRef {
+                    source_map: &wire.source_map,
+                    refinement_step_rows: None,
+                },
+                super::CheckedPackageSidecarsRef {
+                    temporal_clause_names: None,
+                    claim_names: None,
+                    operation_effects: None,
+                    operation_bodies: None,
+                    checked_term_data: None,
+                    temporal_bindings: None,
+                    schedulability_claims: None,
+                },
+                None,
+                None,
+                None,
+                None,
+                rows,
+                &wire.capability_report,
+                &wire.diagnostics,
+                filament_canonical::Limits::new(u64::MAX),
+            )
+        };
+        for rows in [None, Some(&[][..]), Some(std::slice::from_ref(&row))] {
+            let bytes = write(rows).expect("canonical envelope");
+            let decoded: super::CheckedPackageWireV2 =
+                serde_json::from_slice(&bytes).expect("closed wire envelope");
+            assert_eq!(decoded.protocol_requirement_occurrences.as_deref(), rows);
+        }
+        // The JSON member holds a u64. The canonical writer still enforces
+        // the enclosing package's exact integer representation.
+        let above_canonical_range: super::ProtocolRequirementOccurrenceRow = serde_json::from_value(
+            json!({"protocol": row.protocol, "protocol_occurrence": row.protocol_occurrence,
+                   "required_temporal": row.required_temporal, "temporal_occurrence": row.temporal_occurrence,
+                   "requirement_position": u64::MAX, "temporal_declaration_position": 0}),
+        )
+        .expect("positions fit the wire row's JSON shape");
+        assert!(matches!(
+            write(Some(&[above_canonical_range])),
+            Err(filament_canonical::Error::IntegerMagnitudeAboveMaximum(_))
+        ));
+    }
+
     /// Trace: FR-378-AC-5.
     #[test]
     fn writer_preserves_correlation_rows_and_their_order() {
@@ -7220,6 +7354,7 @@ mod tests {
                 let wire = tc_451_private_owned_wire();
                 let package = super::CheckedPackageV2 {
                     correlation: Default::default(),
+                    protocol_requirement_joins: Vec::new(),
                     schedulability_claim_index: Vec::new(),
                     monitor_plan_index: Vec::new(),
                     terminal_rows: std::sync::Arc::new(Vec::new()),
