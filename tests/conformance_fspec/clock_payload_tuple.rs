@@ -2439,3 +2439,136 @@ fn package_wire_additions_slot_domain_requires_each_use_to_be_eligible() {
         "/body/arguments/0",
     );
 }
+
+#[trace("FSpec-FR-322-AC-677", "FSpec-FR-370-AC-23")]
+#[test]
+fn package_wire_additions_temporal_census_requires_the_exact_finite_link() {
+    let (mut wire, mut document, proposal) = published();
+    fixture_support::resolve_operands(&mut wire);
+    let model = "acme/orders";
+    let population = "ix://acme/orders/orders";
+    document["constructs"].as_array_mut().unwrap().push(json!({
+        "kind":{"module":model,"name":"population"},
+        "construct":{"meaning":"filament.meaning.model.population/v1"}
+    }));
+    document["populations"] = json!([{
+        "kind":{"module":model,"name":"population"},"identity":population,
+        "displayName":"Orders","extent":"closed","members":[ORDER],
+        "origin":{"generated":{"generatorIdentity":population,"generatorVersion":"1.0.0","inputIdentities":[population]}}
+    }]);
+    let reference = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| {
+            node["node_tag"] == "composite_type"
+                && node["semantic_form"] == "reference"
+                && node["body"]["members"][0]["target"] == order_node()
+        })
+        .expect("reference to Order")["node_id"]
+        .clone();
+    let set = fixture_support::structural_id(
+        "example",
+        vec![json!("composite_type"), json!("set"), reference.clone()],
+        0,
+    );
+    push_node(
+        &mut wire,
+        json!({
+            "body":aggregate(vec![json!({"term":"reference","target":reference})]),
+            "dependencies":[reference], "node_id":set, "node_tag":"composite_type",
+            "occurrences":[{"ordinal":0,"role":"type"}],
+            "schema_version":"filament.checked-semantic-graph/v2",
+            "semantic_form":"set", "semantic_type":set,
+        }),
+        9215,
+    );
+    let mut add_bound = |maximum: u64| {
+        let node_id = fixture_support::structural_id(
+            "example",
+            vec![
+                json!("bounded_domain"),
+                json!("model_population"),
+                set.clone(),
+                json!(maximum.to_string()),
+            ],
+            0,
+        );
+        push_node(
+            &mut wire,
+            json!({
+                "body":aggregate(vec![bind("max",integer(maximum))]),
+                "dependencies":[set], "node_id":node_id, "node_tag":"bounded_domain",
+                "occurrences":[{"ordinal":0,"role":"type"}],
+                "schema_version":"filament.checked-semantic-graph/v2",
+                "semantic_form":"model_population", "semantic_type":set,
+            }),
+            9215 + maximum,
+        );
+        node_id
+    };
+    let bound = add_bound(2);
+    add_bound(3);
+    let clause = wire["temporal_clause_names"][0]["declaration"].clone();
+    let occurrence = json!({"role":"claim","ordinal":0});
+    let link = json!({"model":model,"population":population,"bound":bound});
+    wire["checked_term_data"]["clause_population_bounds"] =
+        json!([{"clause":clause,"occurrence":occurrence,"bounds":[link]}]);
+    wire["checked_term_data"]["clause_population_domains"] = json!([{"clause":clause,"occurrence":occurrence,"domains":[{"model":model,"population":population,"maximum":"2"}]}]);
+    fixture_support::index_fixture_node_ids(&mut wire);
+    let result = read(&wire, &document, &proposal, "finite temporal context bound");
+    let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
+        panic!("a complete finite census and link must admit: {result:?}");
+    };
+    let group = &admitted
+        .checked_term_data()
+        .unwrap()
+        .clause_population_bounds[0];
+    let bounds: Vec<_> = admitted
+        .clause_population_bounds(&group.clause, &group.occurrence)
+        .expect("exact temporal occurrence")
+        .collect();
+    assert_eq!(bounds.len(), 1);
+    assert_eq!(
+        (bounds[0].model, bounds[0].population, bounds[0].maximum),
+        (model, population, 2)
+    );
+    let wrong_maximum = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| {
+            node["semantic_form"] == "model_population"
+                && node["body"]["members"][0]["value"]["value"] == "3"
+        })
+        .expect("valid population bound of three")["node_id"]
+        .clone();
+    let valid = wire["checked_term_data"]["clause_population_bounds"][0]["bounds"][0].clone();
+    let mut wrong_node = valid.clone();
+    wrong_node["bound"] = integer_type();
+    let mut wrong_limit = valid.clone();
+    wrong_limit["bound"] = wrong_maximum;
+    for (links, locus) in [
+        (json!([]), "/bounds"),
+        (json!([valid, valid]), "/bounds/1/population"),
+        (json!([wrong_node]), "/bounds/0/bound"),
+        (json!([wrong_limit]), "/bounds/0/bound"),
+    ] {
+        wire["checked_term_data"]["clause_population_bounds"][0]["bounds"] = links;
+        let result = read(&wire, &document, &proposal, locus);
+        let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+            panic!("{locus}: the bad join must refuse: {result:?}");
+        };
+        assert_eq!(refusal.code, Code::InvalidPackage);
+        assert_eq!(refusal.cause, Some(Cause::InvalidValue));
+        assert!(
+            refusal.loci[0]
+                .path
+                .as_ref()
+                .unwrap()
+                .as_str()
+                .ends_with(locus),
+            "{refusal:?}"
+        );
+    }
+}
