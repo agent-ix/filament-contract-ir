@@ -33,7 +33,7 @@ fn clock_place_projection_cannot_use_a_timed_graph_mark_for_a_data_field() {
         .iter_mut()
         .find(|field| field["identity"] == "ix://acme/orders/Order/clock")
         .expect("published clock field");
-    assert_eq!(clock["typeRef"], "ix://filament/native/Clock");
+    assert_eq!(clock["typeRef"], "ix://acme/orders/ClockMap");
     clock["typeRef"] = json!("ix://filament/native/Integer");
     let data_document = serde_json::to_vec(&document).expect("selected document bytes");
     let read = read_package_with_document_override(
