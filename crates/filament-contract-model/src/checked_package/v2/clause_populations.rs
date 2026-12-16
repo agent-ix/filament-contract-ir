@@ -12,7 +12,7 @@ use super::model_members::{Budget, DeclarationForm, DomainModel};
 use super::requirement_records::{operation_record_populations, CapabilityKind};
 use super::stage_storage::{self, Path, Refusal};
 use super::structural::{
-    reference_type_target_ref, typed_anchor_body, typed_binding, typed_clause_body, typed_reference,
+    reference_type_target_ref, typed_binding, typed_clause_body, typed_reference,
 };
 use super::{
     CheckedNodeKind, CheckedPackageV2, CheckedPackageWireV2, CheckedTerm, ClaimForm,
@@ -211,8 +211,7 @@ impl<Body> Graph<'_, '_, Body> {
     }
 
     fn state_context(&self, position: usize) -> Option<&CheckedNodeId> {
-        let clause = typed_clause_body(&self.terms[position])?;
-        Some(typed_anchor_body(self.term(clause.anchor)?)?.context)
+        Some(typed_clause_body(&self.terms[position])?.anchor)
     }
 
     fn normalize_member<'a>(
@@ -290,51 +289,46 @@ impl<Body> Graph<'_, '_, Body> {
         let mut pending = meter.vec(1)?;
         pending.push(condition);
         while let Some(term) = pending.pop() {
-            match term {
-                CheckedTerm::Application { operation, .. } => {
-                    if let Some((model, original)) = operation
-                        .member_declaration()
-                        .ok()
-                        .flatten()
-                        .and_then(|declaration| self.declaration(declaration))
-                        .and_then(|(model, original, _)| {
-                            Some((self.models.selected_model(model)?, original))
-                        })
-                    {
-                        match operation.identity() {
-                            Some("filament.op.model.reaches_field") => {
+            if let CheckedTerm::Application { operation, .. } = term {
+                if let Some((model, original)) = operation
+                    .member_declaration()
+                    .ok()
+                    .flatten()
+                    .and_then(|declaration| self.declaration(declaration))
+                    .and_then(|(model, original, _)| {
+                        Some((self.models.selected_model(model)?, original))
+                    })
+                {
+                    match operation.identity() {
+                        Some("filament.op.model.reaches_field") => {
+                            self.covered_populations(model, original, false, at, meter, census)?;
+                        }
+                        Some("filament.op.model.reaches") => {
+                            let near = model
+                                .relationships
+                                .get(original)
+                                .zip(
+                                    operation
+                                        .member_node()
+                                        .and_then(|member| member.get("name")?.as_str()),
+                                )
+                                .and_then(|(relationship, name)| {
+                                    relationship.select_ends(name).ok()
+                                });
+                            if let Some(near) = near {
                                 self.covered_populations(
-                                    model, original, false, at, meter, census,
+                                    model,
+                                    &near.receiver.type_ref,
+                                    false,
+                                    at,
+                                    meter,
+                                    census,
                                 )?;
                             }
-                            Some("filament.op.model.reaches") => {
-                                let near = model
-                                    .relationships
-                                    .get(original)
-                                    .zip(
-                                        operation
-                                            .member_node()
-                                            .and_then(|member| member.get("name")?.as_str()),
-                                    )
-                                    .and_then(|(relationship, name)| {
-                                        relationship.select_ends(name).ok()
-                                    });
-                                if let Some(near) = near {
-                                    self.covered_populations(
-                                        model,
-                                        &near.receiver.type_ref,
-                                        false,
-                                        at,
-                                        meter,
-                                        census,
-                                    )?;
-                                }
-                            }
-                            _ => {}
                         }
+                        _ => {}
                     }
                 }
-                _ => {}
             }
             term.visit_reference_targets_in(meter, |target, meter| {
                 charge(meter, at)?;
@@ -746,10 +740,8 @@ pub(super) fn validate<Body>(
                 )?,
                 None => None,
             };
-            if graph.bound(&link.bound)
-                != canonical.map(|member| (link.model.as_ref(), member, maximum))
-                || canonical.is_none()
-            {
+            let expected = canonical.map(|member| (link.model.as_ref(), member, maximum));
+            if expected.is_none() || graph.bound(&link.bound) != expected {
                 return Err(invalid(meter, j, here.key("bound")));
             }
         }
