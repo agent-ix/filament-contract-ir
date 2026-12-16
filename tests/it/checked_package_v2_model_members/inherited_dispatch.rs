@@ -331,6 +331,14 @@ fn package_wire_additions_state_constraint_uses_its_own_complete_census() {
     dependencies.push(context.clone());
     let clause = append_d10_node(&mut package, constraint);
     let occurrence = json!({"role":"claim","ordinal":0});
+    let region = package["source_map"].as_array().unwrap().last().unwrap()["regions"][0].clone();
+    package["claim_names"].as_array_mut().unwrap().insert(
+        0,
+        json!({
+            "declaration":clause, "declaration_region":region, "name":"Constraint",
+            "occurrence":occurrence, "qualified_name":["Constraint"]
+        }),
+    );
     let sidecar = &mut package["checked_term_data"];
     sidecar["clause_population_bounds"]
         .as_array_mut()
@@ -503,7 +511,6 @@ fn package_wire_additions_selected_guard_retains_its_walk_and_independent_name()
 
 fn d10_expression(
     package: &mut Value,
-    owner: &str,
     form: &str,
     identity: &str,
     operands: &[usize],
@@ -517,7 +524,7 @@ fn d10_expression(
         json!({"node":0}),
         json!({"node":0}),
     ]);
-    let id = json!({"package":owner,"ordinal":0,"path":path});
+    let id = json!({"package":package["name"],"ordinal":0,"path":path});
     let arguments: Vec<_> = operands
         .iter()
         .map(|&position| json!({"term":"reference","target":nodes[position]["node_id"]}))
@@ -530,7 +537,7 @@ fn d10_expression(
     dependencies.dedup();
     let boolean = &nodes[0]["node_id"];
     let position = nodes.len();
-    append_d10_node(
+    let id = append_d10_node(
         package,
         json!({
             "node_id":id, "node_tag":"expression", "semantic_form":form,
@@ -545,7 +552,12 @@ fn d10_expression(
     (position, id)
 }
 
-fn redirect_d10_body(package: &mut Value, function: &Value, root: &Value) {
+fn redirect_d10_body(
+    package: &mut Value,
+    function: &Value,
+    root: &Value,
+    dependency: Option<&Value>,
+) {
     let node = package["semantic_graph"]["nodes"]
         .as_array_mut()
         .unwrap()
@@ -567,6 +579,8 @@ fn redirect_d10_body(package: &mut Value, function: &Value, root: &Value) {
             serde_json::from_value(if *id == old { root.clone() } else { id.clone() }).unwrap()
         })
         .collect();
+    dependencies
+        .extend(dependency.map(|id| serde_json::from_value::<CheckedNodeId>(id.clone()).unwrap()));
     dependencies.sort();
     dependencies.dedup();
     node["dependencies"] = json!(dependencies);
@@ -579,30 +593,16 @@ fn package_wire_additions_shared_foreign_body_visits_keep_each_cursor_rank_and_p
 
     let mut package = expanded_d10();
     let document = d10_model_document();
-    let (shared_position, shared) = d10_expression(
-        &mut package,
-        "d10-package",
-        "unary",
-        "filament.op.boolean.not",
-        &[3],
-    );
-    let (excluded_position, excluded) = d10_expression(
-        &mut package,
-        "excluded/model",
-        "unary",
-        "filament.op.boolean.not",
-        &[3],
-    );
+    let (shared_position, shared) =
+        d10_expression(&mut package, "unary", "filament.op.boolean.not", &[3]);
     let (_, base_root) = d10_expression(
         &mut package,
-        "d10-package",
         "binary",
         "filament.op.boolean.and",
-        &[shared_position, excluded_position],
+        &[shared_position, 3],
     );
     let (_, override_root) = d10_expression(
         &mut package,
-        "d10-package",
         "binary",
         "filament.op.boolean.and",
         &[shared_position, shared_position],
@@ -612,8 +612,8 @@ fn package_wire_additions_shared_foreign_body_visits_keep_each_cursor_rank_and_p
     let base_name = names[0]["name"].as_str().unwrap().to_owned();
     let override_guard = names[2]["function"].clone();
     let term_free = names[1]["function"].clone();
-    redirect_d10_body(&mut package, &base, &base_root);
-    redirect_d10_body(&mut package, &override_guard, &override_root);
+    redirect_d10_body(&mut package, &base, &base_root, None);
+    redirect_d10_body(&mut package, &override_guard, &override_root, Some(&shared));
     let location =
         |application: &Value, rank, function: &Value, name: &str, index, up, down: &[u64]| {
             json!({
@@ -648,14 +648,17 @@ fn package_wire_additions_shared_foreign_body_visits_keep_each_cursor_rank_and_p
     package["checked_term_data"]["body_locations"] = json!(locations);
     let result = read_d10(&package, &document);
     let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
-        panic!("shared emitting application and the excluded third-package edge: {result:?}");
+        panic!("shared emitting application and its separate dependency entry: {result:?}");
     };
     let checked = |id: &Value| serde_json::from_value::<CheckedNodeId>(id.clone()).unwrap();
     assert!(admitted
         .resolved_graph()
         .nodes
         .iter()
-        .any(|node| node.node_id == checked(&excluded)));
+        .find(|node| node.node_id == checked(&override_guard))
+        .unwrap()
+        .dependencies
+        .contains(&checked(&shared)));
     let first = CheckedKeyOrdinal::Safe(0);
     let second = CheckedKeyOrdinal::Safe(1);
     for (function, name, index, paths) in [
@@ -712,7 +715,7 @@ fn package_wire_additions_shared_foreign_body_visits_keep_each_cursor_rank_and_p
         .unwrap()
         .retain(|row| row["application"] != shared || row["term_ordinal"] != 2);
     let CheckedPackageV2ReadResult::Refused(refusal) = read_d10(&missing_row, &document) else {
-        panic!("an excluded graph reference cannot supply a missing eligible visit");
+        panic!("the dependency entry cannot supply a missing eligible visit");
     };
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
     assert_eq!(
