@@ -2763,6 +2763,59 @@ fn tc_048_the_timed_form_admits_under_the_timed_profile_on_each_interval_operato
     }
 }
 
+/// Trace: FR-038-AC-119, FR-038-AC-120, FR-038-AC-122; FSpec FR-370 and FR-766.
+#[trace("TC-048", "FR-038-AC-119", "FR-038-AC-120", "FR-038-AC-122")]
+#[test]
+fn tc_048_open_ended_timed_intervals_fit_only_the_timed_profile() {
+    for (short, arity) in INTERVAL_OPERATORS {
+        for lower_end in ["closed", "open"] {
+            let member = timed(whole("0"), Value::Null, lower_end, "open");
+            let (package, _) = with_root(TIMED, short, member, None, arity);
+            admitted(&format!("{short} lower end {lower_end}"), &package);
+        }
+    }
+
+    for profile in FIVE_PROFILES.into_iter().filter(|profile| *profile != TIMED) {
+        for (short, arity) in INTERVAL_OPERATORS {
+            for lower_end in ["closed", "open"] {
+                let (package, root) = with_root(
+                    profile,
+                    short,
+                    timed(whole("0"), Value::Null, lower_end, "open"),
+                    None,
+                    arity,
+                );
+                expect(
+                    &format!("{short} lower end {lower_end} under {profile}"),
+                    &package,
+                    Code::InvalidPackage,
+                    Cause::OperationMemberMismatch,
+                    &at_node(root, "/body"),
+                );
+            }
+        }
+    }
+
+    for (short, arity) in INTERVAL_OPERATORS {
+        for lower_end in ["closed", "open"] {
+            let (package, root) = with_root(
+                TIMED,
+                short,
+                timed(whole("0"), Value::Null, lower_end, "closed"),
+                None,
+                arity,
+            );
+            expect(
+                &format!("{short} lower end {lower_end} with a closed null upper"),
+                &package,
+                Code::InvalidPackage,
+                Cause::InvalidValue,
+                &at_node(root, "/body/operation/member/interval/upper"),
+            );
+        }
+    }
+}
+
 #[trace("TC-048", "FR-038-AC-120")]
 #[test]
 fn tc_048_a_timed_bound_outside_the_rational_pattern_is_invalid_value_at_the_bound() {
@@ -3215,6 +3268,10 @@ fn tc_048_a_timed_form_member_set_defect_is_a_member_mismatch_at_the_member() {
         (
             "upper_end half",
             timed(whole("0"), whole("3"), "closed", "half"),
+        ),
+        (
+            "null upper with malformed upper_end",
+            timed(whole("0"), Value::Null, "closed", "half"),
         ),
         (
             "a missing end with integer-string bounds",

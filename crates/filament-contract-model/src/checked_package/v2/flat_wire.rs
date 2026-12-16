@@ -27,21 +27,19 @@
 //! (FR-038 "The timed interval form" stage 1); the term's own closed shape is
 //! [`crate::checked_package::common::validate_term`]'s, later.
 
+use super::TermNode;
 use super::budgeted_read::denial;
 use super::checked_json::CheckedJson;
 use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
 use super::read_charge::{self, Meter, Site, WalkReservation};
 use super::stage_storage::{self, Refusal};
-use super::temporal::{interval_bound_outside_pattern_node, timed_upper_is_null_node};
-use super::TermNode;
-use super::{
-    body_grammar, BodyGrammar, CheckedNodeId, CheckedNodeKind, CheckedNodeTag, HybridForm,
-    TemporalForm, ValueForm,
+use super::temporal::{
+    interval_bound_outside_pattern_node, timed_null_upper_is_closed_node,
 };
 use super::{ApplicationOperator, BodyTerm, RawCheckedPackageWireV2 as CheckedPackageWireV2};
+use super::{BodyGrammar, CheckedNodeId, CheckedNodeKind, CheckedNodeTag, body_grammar};
 use crate::checked_package::common::TermField;
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
-use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{CheckedPackageRefusalCause, CheckedPackageRefusalCode};
 use crate::checked_package::terms::{At, Cursor, TermSource};
 use filament_walk::{Children, Walk};
@@ -698,13 +696,12 @@ fn check_anchor_flat_wire<'a, V: TermSource<'a>>(
 /// first in member order and in node position order, after the nested-application
 /// refusals above (the spec is silent on the order of the two wire checks, an IR
 /// reading). One flat loop over the nodes: no recursion.
+#[implements("FR-038-AC-120")]
 pub(super) fn check_interval_bounds(
     wire: &CheckedPackageWireV2,
-    bodies: &[CheckedJson],
     kinds: &[CheckedNodeKind],
     budget: &mut NativeJoinBudget,
 ) -> Result<(), ValidationFailure> {
-    let mut hybrid_formulas = None;
     for (position, (node, &kind)) in wire.semantic_graph.nodes.iter().zip(kinds).enumerate() {
         let body = TermNode::of(&node.body);
         if matches!(
@@ -726,16 +723,8 @@ pub(super) fn check_interval_bounds(
             continue;
         };
         let outside_pattern = interval_bound_outside_pattern_node(operation);
-        let mut nonhybrid_open_upper = false;
-        if timed_upper_is_null_node(operation) {
-            if hybrid_formulas.is_none() {
-                hybrid_formulas = Some(hybrid_formula_nodes(wire, bodies, kinds, budget)?);
-            }
-            nonhybrid_open_upper = hybrid_formulas
-                .as_ref()
-                .is_none_or(|formulas| !formulas.contains(&node.node_id));
-        }
-        if let Some(bound) = outside_pattern.or(nonhybrid_open_upper.then_some("upper")) {
+        let invalid_unbounded_timed_upper = timed_null_upper_is_closed_node(operation);
+        if let Some(bound) = outside_pattern.or(invalid_unbounded_timed_upper.then_some("upper")) {
             let interval = stage_storage::node_path(position)
                 .key("body")
                 .key("operation")
@@ -755,161 +744,6 @@ pub(super) fn check_interval_bounds(
     }
     read_charge::end_stage(budget);
     Ok(())
-}
-
-/// A member of an application body that is present and not `null`.
-fn member<'d>(body: TermNode<'d>, name: &str) -> Option<TermNode<'d>> {
-    body.get(name).filter(|value| !value.is_null())
-}
-
-/// Calls `visit` with the target of each argument of the application `body`,
-/// in order, and returns whether `body` has arguments to visit.
-///
-/// A malformed application still exposes its independent arguments to the
-/// early interval exception check, so this reads the `arguments` member and
-/// each argument's `target` directly; later shape checks own the refusal. A
-/// well-formed application's reference arguments name the same targets. Each
-/// target is built by a charged read at `site`, through the operand `row` of
-/// the node holding the body.
-fn application_targets(
-    body: TermNode<'_>,
-    row: &[CheckedOperandEntry],
-    budget: &mut NativeJoinBudget,
-    site: Site,
-    mut visit: impl FnMut(
-        &mut NativeJoinBudget,
-        Option<&CheckedNodeId>,
-    ) -> Result<(), ValidationFailure>,
-) -> Result<bool, ValidationFailure> {
-    let Some(arguments) = member(body, "arguments").and_then(TermNode::items) else {
-        return Ok(false);
-    };
-    for argument in arguments {
-        let target = match member(argument, "target") {
-            Some(target) => target
-                .node_id_in(&mut *budget, site, row)
-                .map_err(|_| super::budgeted_read::denial(budget))?
-                .spelled(),
-            None => None,
-        };
-        visit(budget, target.as_ref())?;
-    }
-    Ok(true)
-}
-
-/// The formula nodes a hybrid claim reaches, as a flag per graph position,
-/// beside the position table that finds a node by its ID.
-struct HybridFormulas<'w> {
-    /// Graph positions by node ID, sorted by ID then position. A duplicate ID
-    /// resolves to its last position, as the raw lookup does until identity
-    /// validation reports it.
-    positions: Vec<(&'w CheckedNodeId, usize)>,
-    formulas: Vec<bool>,
-}
-
-impl HybridFormulas<'_> {
-    fn position(&self, id: &CheckedNodeId) -> Option<usize> {
-        let upper = self.positions.partition_point(|(key, _)| *key <= id);
-        self.positions
-            .get(upper.checked_sub(1)?)
-            .filter(|(key, _)| *key == id)
-            .map(|&(_, position)| position)
-    }
-
-    fn contains(&self, id: &CheckedNodeId) -> bool {
-        self.position(id)
-            .is_some_and(|position| self.formulas.get(position) == Some(&true))
-    }
-}
-
-/// Formula nodes reached by a claim whose over parameter is typed by a
-/// hybrid model. This classification uses the raw graph only to decide the
-/// timed-null wire exception; authenticated identity and joins run later.
-/// Its position table, flags and worklist are charged at `interval_bounds`.
-fn hybrid_formula_nodes<'w>(
-    wire: &'w CheckedPackageWireV2,
-    bodies: &[CheckedJson],
-    kinds: &[CheckedNodeKind],
-    budget: &mut NativeJoinBudget,
-) -> Result<HybridFormulas<'w>, ValidationFailure> {
-    let site = interval_site(0);
-    let nodes = &wire.semantic_graph.nodes;
-    let mut positions: Vec<(&CheckedNodeId, usize)> =
-        read_charge::with_capacity(budget, site, nodes.len())?;
-    positions.extend(
-        nodes
-            .iter()
-            .enumerate()
-            .map(|(position, node)| (&node.node_id, position)),
-    );
-    positions.sort_unstable();
-    let mut found = HybridFormulas {
-        positions,
-        formulas: read_charge::filled(budget, site, nodes.len(), false)?,
-    };
-    let mut pending: Vec<usize> = Vec::new();
-    for (position, body) in bodies.iter().enumerate().take(nodes.len()) {
-        if kinds.get(position) != Some(&CheckedNodeKind::Temporal(TemporalForm::TemporalClause)) {
-            continue;
-        }
-        let (mut over, mut formula) = (None, None);
-        let mut index = 0usize;
-        application_targets(
-            TermNode::of(body),
-            &wire.semantic_graph.operand_rows[position],
-            budget,
-            interval_site(position),
-            |_, target| {
-                match index {
-                    0 => over = target.and_then(|id| found.position(id)),
-                    5 => formula = target.and_then(|id| found.position(id)),
-                    _ => {}
-                }
-                index += 1;
-                Ok(())
-            },
-        )?;
-        let Some(over_position) = over else {
-            continue;
-        };
-        if kinds.get(over_position) != Some(&CheckedNodeKind::Value(ValueForm::Parameter)) {
-            continue;
-        }
-        let Some(over_node) = nodes.get(over_position) else {
-            continue;
-        };
-        let Some(model_position) = found.position(&over_node.semantic_type) else {
-            continue;
-        };
-        if kinds.get(model_position) == Some(&CheckedNodeKind::Hybrid(HybridForm::Model)) {
-            if let Some(formula) = formula {
-                read_charge::push(budget, site, &mut pending, formula)?;
-            }
-        }
-    }
-    let mut seen = read_charge::filled(budget, site, nodes.len(), false)?;
-    while let Some(position) = pending.pop() {
-        if std::mem::replace(&mut seen[position], true) {
-            continue;
-        }
-        if kinds.get(position) != Some(&CheckedNodeKind::Temporal(TemporalForm::Formula)) {
-            continue;
-        }
-        found.formulas[position] = true;
-        application_targets(
-            TermNode::of(&bodies[position]),
-            &wire.semantic_graph.operand_rows[position],
-            budget,
-            interval_site(position),
-            |budget, target| {
-                if let Some(reached) = target.and_then(|id| found.position(id)) {
-                    read_charge::push(budget, site, &mut pending, reached)?;
-                }
-                Ok(())
-            },
-        )?;
-    }
-    Ok(found)
 }
 
 /// Checks the term `root` at `at`, standing in `place`, and every term below
@@ -1273,16 +1107,16 @@ pub(super) fn nested_application_refusal<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{check, check_term, scan_members, Place};
+    use super::{Place, check, check_term, scan_members};
     use crate::checked_package::common::Trail;
     use crate::checked_package::shared::{CheckedPackageRefusalCode, JsonPointer};
-    use crate::checked_package::v2::read_charge::with_unmetered_walk as unmetered;
     use crate::checked_package::v2::NativeJoinBudget;
+    use crate::checked_package::v2::read_charge::with_unmetered_walk as unmetered;
     use crate::checked_package::v2::{
         CheckedNodeTag, ExtensionForm, HybridForm, RawCheckedPackageWireV2, TimedModelForm,
     };
     use ix_trace_rs::trace;
-    use serde_json::{json, Map, Value};
+    use serde_json::{Map, Value, json};
 
     /// `value` nested in `levels` arrays, each moved into the next: `json!`
     /// would copy the value below it, recursively.
