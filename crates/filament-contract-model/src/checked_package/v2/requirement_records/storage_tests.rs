@@ -209,3 +209,202 @@ fn requirement_validation_indexes_are_paid_before_the_first_invalid_record() {
         assert_eq!(stop.amount, std::mem::size_of::<usize>() as u128);
     }
 }
+
+#[trace("FR-358-AC-12", "FR-358-AC-13")]
+#[test]
+fn operation_contract_population_admits_process_and_rejects_other_member_kinds() {
+    fn id(name: &str) -> CheckedNodeId {
+        CheckedNodeId {
+            package: "p".into(),
+            path: vec![CheckedNodePathSegment::Name(name.into())],
+            ordinal: 0,
+        }
+    }
+
+    fn node(
+        node_id: &CheckedNodeId,
+        node_tag: &str,
+        semantic_form: &str,
+        semantic_type: &CheckedNodeId,
+        occurrences: Vec<CheckedOccurrence>,
+    ) -> RawSemanticNodeV2 {
+        serde_json::from_value(serde_json::json!({
+            "node_id":node_id,
+            "schema_version":"filament.checked-semantic-graph/v2",
+            "node_tag":node_tag,
+            "semantic_form":semantic_form,
+            "semantic_type":semantic_type,
+            "dependencies":[],
+            "occurrences":occurrences,
+            "body":{}
+        }))
+        .expect("validator fixture node")
+    }
+
+    fn fixture(
+        member_kind: Option<ModelForm>,
+    ) -> (
+        Vec<RawSemanticNodeV2>,
+        Vec<CheckedNodeKind>,
+        Vec<CheckedTerm>,
+        Vec<Vec<CheckedOperandEntry>>,
+        super::super::CheckedPackageEvidence,
+    ) {
+        let (claim_id, boolean_id, member_id) = (id("claim"), id("boolean"), id("member"));
+        let generated = CheckedOccurrence {
+            role: CheckedOccurrenceRole::Generated,
+            ordinal: 0,
+        };
+        let claim_occurrence = CheckedOccurrence {
+            role: CheckedOccurrenceRole::Claim,
+            ordinal: 0,
+        };
+        let mut record_path = vec![
+            CheckedNodePathSegment::Name("claim".into()),
+            CheckedNodePathSegment::Name("operation_contract".into()),
+            CheckedNodePathSegment::Index(1),
+            CheckedNodePathSegment::Name("claim".into()),
+            CheckedNodePathSegment::Name("0".into()),
+            CheckedNodePathSegment::Name("bound".into()),
+            CheckedNodePathSegment::Index(2),
+            CheckedNodePathSegment::Name("invariant".into()),
+            CheckedNodePathSegment::Name("true".into()),
+            CheckedNodePathSegment::Name("operation".into()),
+            CheckedNodePathSegment::Name("none".into()),
+            CheckedNodePathSegment::Name("objects".into()),
+            CheckedNodePathSegment::Name("0".into()),
+            CheckedNodePathSegment::Name("populations".into()),
+            CheckedNodePathSegment::Name("1".into()),
+            CheckedNodePathSegment::Name("population".into()),
+            CheckedNodePathSegment::Index(3),
+            CheckedNodePathSegment::Name("0".into()),
+            CheckedNodePathSegment::Name("none".into()),
+            CheckedNodePathSegment::Name("extent".into()),
+        ];
+        let record_id = CheckedNodeId {
+            package: "p".into(),
+            path: std::mem::take(&mut record_path),
+            ordinal: 0,
+        };
+        let mut nodes = vec![
+            node(
+                &record_id,
+                "claim",
+                "operation_contract",
+                &boolean_id,
+                vec![generated.clone()],
+            ),
+            node(
+                &claim_id,
+                "state",
+                "state_clause",
+                &boolean_id,
+                vec![claim_occurrence],
+            ),
+            node(&boolean_id, "scalar_type", "boolean", &boolean_id, vec![]),
+        ];
+        let mut kinds = vec![
+            CheckedNodeKind::Claim(ClaimForm::OperationContract),
+            CheckedNodeKind::State(super::super::StateForm::StateClause),
+            CheckedNodeKind::ScalarType(super::super::ScalarTypeForm::Boolean),
+        ];
+        if let Some(form) = member_kind {
+            nodes.push(node(
+                &member_id,
+                "model",
+                "model_member",
+                &member_id,
+                vec![generated],
+            ));
+            kinds.push(CheckedNodeKind::Model(form));
+        }
+
+        let reference =
+            |target: &CheckedNodeId| serde_json::json!({"term":"reference","target":target});
+        let binding =
+            |name: &str, value| serde_json::json!({"term":"binding","name":name,"value":value});
+        let integer = |value| serde_json::json!({"term":"literal","type":boolean_id,"value_kind":"integer","value":value});
+        let occurrence = serde_json::json!({
+            "term":"aggregate","members":[
+                binding("role", serde_json::json!({"term":"literal","type":boolean_id,"value_kind":"string","value":"claim"})),
+                binding("ordinal", integer(0)),
+            ]
+        });
+        let population = serde_json::json!({
+            "term":"aggregate","members":[
+                binding("member_type", reference(&member_id)),
+                binding("ordinal", integer(0)),
+                binding("maximum", serde_json::json!({"term":"aggregate","members":[]})),
+            ]
+        });
+        let operation_record = serde_json::json!({
+            "term":"aggregate","members":[
+                binding("claim", reference(&claim_id)),
+                binding("occurrence", occurrence),
+                binding("result_bound", reference(&boolean_id)),
+                binding("invariant", serde_json::json!({"term":"literal","type":boolean_id,"value_kind":"boolean","value":true})),
+                binding("operation", serde_json::json!({"term":"aggregate","members":[]})),
+                binding("model_objects", serde_json::json!({"term":"aggregate","members":[]})),
+                binding("populations", serde_json::json!({"term":"aggregate","members":[population]})),
+            ]
+        });
+        let term = serde_json::from_value(operation_record).expect("operation-contract term");
+        let row = vec![
+            CheckedOperandEntry::Node(1),
+            CheckedOperandEntry::Node(2),
+            CheckedOperandEntry::Node(3),
+        ];
+        (
+            nodes,
+            kinds,
+            vec![term],
+            vec![row],
+            super::super::CheckedPackageEvidence::new(),
+        )
+    }
+
+    let run = |form| {
+        let (nodes, kinds, terms, operand_rows, evidence) = fixture(form);
+        let mut meter = WorkMeter::new(u64::MAX);
+        let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut meter)
+            .expect("fixture graph index");
+        let result = validate_operation_contract_node(
+            0,
+            &nodes,
+            &kinds,
+            &terms,
+            &index,
+            &operand_rows,
+            &evidence,
+            &mut meter,
+        );
+        (result, nodes[0].node_id.clone())
+    };
+
+    let (result, _) = run(Some(ModelForm::Process));
+    assert!(
+        result.is_ok(),
+        "a Process population member admits: {result:?}"
+    );
+    for form in [ModelForm::StateMachine, ModelForm::RecordValueType] {
+        let (result, _) = run(Some(form));
+        let Err(ValidationFailure::Refused(refusal)) = result else {
+            panic!("{form:?} is not an operation-contract population member type");
+        };
+        assert_eq!(refusal.cause, Some(Cause::InvalidValue));
+        assert_eq!(
+            refusal.loci[0].path.as_ref().unwrap().as_str(),
+            "/semantic_graph/nodes/0/body/members/6/value/members/0"
+        );
+    }
+
+    let (result, _) = run(None);
+    let Err(ValidationFailure::Refused(refusal)) = result else {
+        panic!("a missing population member node refuses");
+    };
+    assert_eq!(refusal.cause, Some(Cause::InvalidSemanticGraph));
+    assert_eq!(
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
+        "/semantic_graph/nodes/0/node_id/path"
+    );
+}
