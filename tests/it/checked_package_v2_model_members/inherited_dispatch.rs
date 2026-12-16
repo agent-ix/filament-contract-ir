@@ -613,13 +613,19 @@ fn package_wire_additions_shared_foreign_body_visits_keep_each_cursor_rank_and_p
         "filament.op.boolean.and",
         &[shared_position, shared_position],
     );
+    let (_, excluded) = d10_expression(&mut package, "binary", "filament.op.boolean.or", &[3, 3]);
     let names = &package["checked_term_data"]["selected_function_names"];
     let base = names[0]["function"].clone();
     let base_name = names[0]["name"].as_str().unwrap().to_owned();
     let override_guard = names[2]["function"].clone();
     let term_free = names[1]["function"].clone();
     redirect_d10_body(&mut package, &base, &base_root, None);
-    redirect_d10_body(&mut package, &override_guard, &override_root, Some(&shared));
+    redirect_d10_body(
+        &mut package,
+        &override_guard,
+        &override_root,
+        Some(&excluded),
+    );
     let location =
         |application: &Value, rank, function: &Value, name: &str, index, up, down: &[u64]| {
             json!({
@@ -664,7 +670,7 @@ fn package_wire_additions_shared_foreign_body_visits_keep_each_cursor_rank_and_p
         .find(|node| node.node_id == checked(&override_guard))
         .unwrap()
         .dependencies
-        .contains(&checked(&shared)));
+        .contains(&checked(&excluded)));
     let first = CheckedKeyOrdinal::Safe(0);
     let second = CheckedKeyOrdinal::Safe(1);
     for (function, name, index, paths) in [
