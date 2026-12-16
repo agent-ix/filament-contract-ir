@@ -202,7 +202,7 @@ fn package_wire_additions_selected_guard_retains_its_walk_and_independent_name()
         panic!("a selected guard with its entire walk missing must refuse");
     };
     assert_eq!(
-        refusal.primary_path().unwrap().as_str(),
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
         "/checked_term_data/body_locations"
     );
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
@@ -222,7 +222,7 @@ fn package_wire_additions_selected_guard_retains_its_walk_and_independent_name()
         panic!("a selected guard location with the wrong checker name must refuse");
     };
     assert_eq!(
-        refusal.primary_path().unwrap().as_str(),
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
         "/checked_term_data/body_locations/0/location/origin/name"
     );
 }
@@ -262,7 +262,7 @@ fn package_wire_additions_state_bounds_require_exact_occurrence_coverage() {
         panic!("absence of a required empty bound group must refuse");
     };
     assert_eq!(
-        refusal.primary_path().unwrap().as_str(),
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
         "/checked_term_data/clause_population_bounds"
     );
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
