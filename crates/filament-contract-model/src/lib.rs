@@ -288,7 +288,7 @@ pub use checked_package::{
     SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow, SelectedSourceUnitRow,
     SelectedTupleDeclarationRow, SelectedTuplePositionRow, SelectedTypeDeclarations,
     SelectedTypeDeclarationsError, SelectedTypeDimension, SelectedTypeModelUnit,
-    SelectedTypeObject, SelectedTypeObjectField, SelectedTypeObjectOperation,
+    SelectedTypeObject, SelectedTypeObjectClockField, SelectedTypeObjectField, SelectedTypeObjectOperation,
     SelectedTypeOperationParameter, SelectedTypeRecord, SelectedTypeTuple, SelectedTypeUnit,
     SelectedUnionClockPayloadRow, SelectedUnionMemberRow, StateForm, StepIdentityField,
     StepIdentityKind, StepReadSet, TemporalBinding, TemporalClauseName, TemporalForm,

@@ -319,7 +319,7 @@ pub use refinement::*;
 pub use relationship_end::{CheckedRelationshipEnd, CheckedRelationshipEndError};
 pub use runtime_type_projection::{
     SelectedTypeDeclarations, SelectedTypeDeclarationsError, SelectedTypeDimension,
-    SelectedTypeModelUnit, SelectedTypeObject, SelectedTypeObjectField,
+    SelectedTypeModelUnit, SelectedTypeObject, SelectedTypeObjectClockField, SelectedTypeObjectField,
     SelectedTypeObjectOperation, SelectedTypeOperationParameter, SelectedTypeRecord,
     SelectedTypeTuple, SelectedTypeUnit,
 };

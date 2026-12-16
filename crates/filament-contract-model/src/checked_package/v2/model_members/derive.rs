@@ -56,6 +56,12 @@ impl MemberType {
     }
 }
 
+/// An admitted member type and whether its resolved leaf is a native clock.
+pub(in crate::checked_package::v2) struct DerivedMemberType {
+    pub(in crate::checked_package::v2) member_type: MemberType,
+    pub(in crate::checked_package::v2) clock_only: bool,
+}
+
 impl DomainModel {
     /// What `type_ref` bottoms out at, the outer layers it passes through
     /// counted; `None` where the tables give it no type. The walk allocates
@@ -200,7 +206,19 @@ impl DomainModel {
         budget: &mut Budget<'_, '_>,
         form: &'static str,
     ) -> Result<Option<MemberType>, ValidationFailure> {
-        self.slot_type_charged(&field.slot, field.optional, budget, form)
+        Ok(self
+            .derive_field_type_charged(field, budget, form)?
+            .map(|derived| derived.member_type))
+    }
+
+    /// Derive a field type and retain the native place classification for field-table reads.
+    pub(in crate::checked_package::v2) fn derive_field_type_charged(
+        &self,
+        field: &FieldDecl,
+        budget: &mut Budget<'_, '_>,
+        form: &'static str,
+    ) -> Result<Option<DerivedMemberType>, ValidationFailure> {
+        self.derive_slot_type_charged(&field.slot, field.optional, budget, form)
     }
 
     /// A slot's type as [`Self::slot_type`] derives it (`optional` false) or,
@@ -213,6 +231,18 @@ impl DomainModel {
         budget: &mut Budget<'_, '_>,
         form: &'static str,
     ) -> Result<Option<MemberType>, ValidationFailure> {
+        Ok(self
+            .derive_slot_type_charged(slot, optional, budget, form)?
+            .map(|derived| derived.member_type))
+    }
+
+    fn derive_slot_type_charged(
+        &self,
+        slot: &TypedSlot,
+        optional: bool,
+        budget: &mut Budget<'_, '_>,
+        form: &'static str,
+    ) -> Result<Option<DerivedMemberType>, ValidationFailure> {
         let Some(type_ref) = slot.type_ref.as_ref() else {
             return Ok(None);
         };
@@ -231,19 +261,21 @@ impl DomainModel {
         type_ref: &SelectedTypeRef,
         budget: &mut Budget<'_, '_>,
     ) -> Result<Option<MemberType>, ValidationFailure> {
-        self.derive_type_charged(
-            type_ref,
-            None,
-            Multiplicity {
-                lower: 1,
-                upper: Some(1),
-                ordered: false,
-                unique: false,
-            },
-            false,
-            budget,
-            "member_type",
-        )
+        Ok(self
+            .derive_type_charged(
+                type_ref,
+                None,
+                Multiplicity {
+                    lower: 1,
+                    upper: Some(1),
+                    ordered: false,
+                    unique: false,
+                },
+                false,
+                budget,
+                "member_type",
+            )?
+            .map(|derived| derived.member_type))
     }
 
     /// `decimal` is the bounds of the decimal policy the slot itself carries
@@ -257,7 +289,7 @@ impl DomainModel {
         optional: bool,
         budget: &mut Budget<'_, '_>,
         form: &'static str,
-    ) -> Result<Option<MemberType>, ValidationFailure> {
+    ) -> Result<Option<DerivedMemberType>, ValidationFailure> {
         let Some((bottom, layers, clock_map)) = self.bottom(type_ref, budget, form)? else {
             return Ok(None);
         };
@@ -268,6 +300,7 @@ impl DomainModel {
                 None => return Ok(None),
             },
         };
+        let clock_only = matches!(leaf, Leaf::Plain(MemberType::Clock));
         let collection = if (multiplicity.lower, multiplicity.upper) == (1, Some(1)) {
             None
         } else {
@@ -282,7 +315,10 @@ impl DomainModel {
             ))
         };
         if clock_map {
-            return Ok(matches!(leaf, Leaf::Plain(MemberType::Clock)).then_some(MemberType::Clock));
+            return Ok(clock_only.then_some(DerivedMemberType {
+                member_type: MemberType::Clock,
+                clock_only,
+            }));
         }
         let clock = matches!(type_ref, SelectedTypeRef::Native(NativeTypeRef::Clock));
         let mut wraps = [None; 2];
@@ -365,6 +401,9 @@ impl DomainModel {
                 }
             }
         };
-        Ok(Some(root))
+        Ok(Some(DerivedMemberType {
+            member_type: root,
+            clock_only,
+        }))
     }
 }

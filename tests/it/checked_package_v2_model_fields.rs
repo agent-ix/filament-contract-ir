@@ -17,10 +17,11 @@ use filament_contract_model::{
     CheckedModelRecordFieldsError, CheckedNodeId, CheckedNodePathSegment, CheckedOccurrence,
     CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
-    CheckedPackageV2ReadResult, ExactTypeProjectionErrorCode, SelectedEqualityApplicationRow,
-    SelectedExactDeclarationForm, SelectedExactDeclarationRow, SelectedExactFieldRow,
-    SelectedExactIdentities, SelectedExactIdentity, SelectedFactEqualityId, SelectedFactFieldId,
-    SelectedFactIds, SelectedFactRows, SelectedFactsErrorCode, SelectedSourceCollectionRow,
+    CheckedPackageV2ReadResult, ExactTypeProjectionErrorCode, NativeJoinBudget,
+    NativeJoinChargeKind, SelectedEqualityApplicationRow, SelectedExactDeclarationForm,
+    SelectedExactDeclarationRow, SelectedExactFieldRow, SelectedExactIdentities,
+    SelectedExactIdentity, SelectedFactEqualityId, SelectedFactFieldId, SelectedFactIds,
+    SelectedFactRows, SelectedFactsErrorCode, SelectedSourceCollectionRow,
     SelectedTupleDeclarationRow,
 };
 use filament_exact::{
@@ -4275,8 +4276,186 @@ fn admitted_selected_records_project_complete_exact_views() {
     );
 }
 
+fn clock_place_object_witnesses(
+    admitted: &CheckedPackageV2,
+    objects: &[&str],
+) -> SelectedExactIdentities {
+    let rows = objects.iter().map(|name| {
+        SelectedExactDeclarationRow::new(
+            serde_json::from_value(node_id(&declaration_key(name, OBJECT)))
+                .expect("structural object node"),
+            IDENTITY,
+            SelectedExactDeclarationForm::ObjectType,
+            orders(name),
+            SelectedExactIdentity::Object(EffectiveId::new(
+                None,
+                OriginalDeclarationKey::new(IDENTITY, orders(name)),
+            )),
+        )
+    });
+    SelectedExactIdentities::from_stage_rows(
+        admitted,
+        rows,
+        [],
+        &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+    )
+    .expect("selected object witnesses")
+}
+
+#[trace("FR-354-AC-17", "FR-354-AC-19", "FR-360-AC-2", "FR-360-AC-3")]
+#[test]
+fn clock_place_projection_preserves_declarations_and_charges_the_shared_budget() {
+    const CLOCK: &str = "ix://filament/native/Clock";
+    let selected = document(vec![
+        object(
+            "Machine",
+            &[],
+            &[
+                field("active", "ix://filament/native/Boolean"),
+                field("elapsed", CLOCK),
+                field("clock", "ix://filament/native/Integer"),
+                field("last", CLOCK).optional(),
+                field("laps", CLOCK).many((0, Some(3), true, false)),
+                field("refs", &orders("ClockRef")),
+                field("timers", &orders("ClockMap")),
+            ],
+        ),
+        object("Child", &["Machine"], &[]),
+        json!({"identity":orders("ClockRef"),"kind":"reference","target":CLOCK}),
+        json!({"identity":orders("ClockMap"),"kind":"map","keys":"ix://filament/native/Text",
+            "values":CLOCK,"bound":{"lower":0}}),
+    ]);
+    let admitted = admit(&selected, &[("Machine", OBJECT), ("Child", OBJECT)], &[]);
+    let witnesses = clock_place_object_witnesses(&admitted, &["Machine", "Child"]);
+    let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
+    let complete = admitted
+        .project_selected_type_declarations(&witnesses, &[], &[], &mut ample)
+        .expect("selected objects with native clock places");
+    let machine = complete
+        .objects()
+        .iter()
+        .find(|object| object.original_identity() == orders("Machine"))
+        .expect("Machine projection");
+    let child = complete
+        .objects()
+        .iter()
+        .find(|object| object.original_identity() == orders("Child"))
+        .expect("Child projection");
+    assert_eq!(
+        machine
+            .declared_fields()
+            .iter()
+            .map(|field| (field.name(), field.value_type()))
+            .collect::<Vec<_>>(),
+        [
+            ("active", &ValueType::Boolean),
+            ("clock", &ValueType::Integer),
+            ("refs", &ValueType::ClockReference),
+        ]
+    );
+    assert_eq!(machine.fields(), machine.declared_fields());
+    assert_eq!(child.fields(), machine.fields());
+    assert_eq!(
+        child.supertypes(),
+        std::slice::from_ref(machine.effective_id())
+    );
+    assert!(child.declared_fields().is_empty());
+    assert!(child.declared_clock_fields().is_empty());
+    let owner: CheckedNodeId =
+        serde_json::from_value(node_id(&declaration_key("Machine", OBJECT))).unwrap();
+    let clocks = machine.declared_clock_fields();
+    assert_eq!(clocks.len(), 4);
+    for (clock, (name, presence, position)) in clocks.iter().zip([
+        ("elapsed", Presence::Required, 1),
+        ("last", Presence::Optional, 3),
+        ("laps", Presence::Required, 4),
+        ("timers", Presence::Required, 6),
+    ]) {
+        let original = format!("{}/{name}", orders("Machine"));
+        assert_eq!(clock.name(), name);
+        assert_eq!(clock.original_identity(), original);
+        assert_eq!(clock.clock_place(), (&owner, original.as_str()));
+        assert_eq!(clock.presence(), presence);
+        assert_eq!(clock.authored_position(), position);
+    }
+    let paid = ample
+        .last_success_delta()
+        .expect("clock-place projection debit");
+    assert_eq!(paid, ample.consumed());
+    let mut exact = NativeJoinBudget::new(paid.work, paid.storage);
+    assert_eq!(
+        admitted
+            .clone()
+            .project_selected_type_declarations(&witnesses, &[], &[], &mut exact),
+        Ok(complete)
+    );
+    assert_eq!(exact.last_success_delta(), Some(paid));
+    for (work, storage, code, kind) in [
+        (
+            paid.work - 1,
+            paid.storage,
+            ExactTypeProjectionErrorCode::ExhaustedWork,
+            NativeJoinChargeKind::Work,
+        ),
+        (
+            paid.work,
+            paid.storage - 1,
+            ExactTypeProjectionErrorCode::ExhaustedStorage,
+            NativeJoinChargeKind::Storage,
+        ),
+    ] {
+        let mut short = NativeJoinBudget::new(work, storage);
+        let error = admitted
+            .project_selected_type_declarations(&witnesses, &[], &[], &mut short)
+            .expect_err("one missing unit refuses the whole object projection");
+        assert_eq!(error.code, code);
+        assert_eq!(error.denied.expect("unpaid charge").kind, kind);
+        assert!(error.denied_locus.is_some());
+        assert_eq!(short.last_success_delta(), None);
+    }
+}
+
+#[trace("FR-354-AC-18")]
+#[test]
+fn clock_place_projection_preserves_an_unsupported_data_field_refusal() {
+    // A bare Decimal has no range policy and therefore has no Exact field type.
+    let project = |first: &Field, second: &Field| {
+        let selected = document(vec![object(
+            "Machine",
+            &[],
+            &[
+                field(first.name, &first.type_ref),
+                field(second.name, &second.type_ref),
+            ],
+        )]);
+        let admitted = admit(&selected, &[("Machine", OBJECT)], &[]);
+        let witnesses = clock_place_object_witnesses(&admitted, &["Machine"]);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let refusal = admitted
+            .project_selected_type_declarations(&witnesses, &[], &[], &mut budget)
+            .expect_err("unsupported data field refuses the whole projection");
+        assert_eq!(
+            refusal.code,
+            ExactTypeProjectionErrorCode::UnsupportedExactType
+        );
+        assert_eq!(refusal.form.as_deref(), Some("object_field_type"));
+        let owner: CheckedNodeId =
+            serde_json::from_value(node_id(&declaration_key("Machine", OBJECT))).unwrap();
+        assert_eq!(refusal.at.as_deref(), Some(&owner));
+        assert_eq!(refusal.work, budget.consumed().work);
+        assert_eq!(budget.last_success_delta(), None);
+        budget.consumed()
+    };
+    let unsupported = field("policyless", "ix://filament/native/Decimal");
+    let clock = field("elapsed", "ix://filament/native/Clock");
+    let data = field("active", "ix://filament/native/Boolean");
+    let _ = project(&clock, &unsupported);
+    assert_eq!(project(&unsupported, &clock), project(&unsupported, &data));
+}
+
 /// An admitted field with no complete Exact representation refuses the whole
 /// record before a selected view is returned.
+#[trace("FR-354-AC-18")]
 #[test]
 fn admitted_record_with_unsupported_field_refuses_without_view() {
     let mut selected = document(vec![typed_object(

@@ -15,6 +15,49 @@ fn published() -> Value {
         .expect("published timed model must be available")
 }
 
+#[trace("FR-354-AC-18")]
+#[test]
+fn clock_place_projection_cannot_use_a_timed_graph_mark_for_a_data_field() {
+    let wire = published();
+    let document_path = proposal_dir_of(&fixtures_dir()).join(DOMAIN_DOCUMENT);
+    let mut document = read_json(&document_path).expect("published selected model");
+    let order = document["types"]
+        .as_array_mut()
+        .expect("selected types")
+        .iter_mut()
+        .find(|ty| ty["identity"] == "ix://acme/orders/Order")
+        .expect("Order declaration");
+    let clock = order["fields"]
+        .as_array_mut()
+        .expect("Order fields")
+        .iter_mut()
+        .find(|field| field["identity"] == "ix://acme/orders/Order/clock")
+        .expect("published clock field");
+    assert_eq!(clock["typeRef"], "ix://filament/native/Clock");
+    clock["typeRef"] = json!("ix://filament/native/Integer");
+    let data_document = serde_json::to_vec(&document).expect("selected document bytes");
+    let read = read_package_with_document_override(
+        &wire,
+        "forged clock mark on an ordinary field",
+        &document_path,
+        true,
+        CheckedPackageReadLimits::bounded(),
+        Some(&data_document),
+    )
+    .expect("read forged place");
+    let CheckedPackageV2ReadResult::Refused(refusal) = read else {
+        panic!("a clock mark cannot override the selected field type: {read:?}");
+    };
+    assert_eq!(
+        (refusal.code, refusal.cause),
+        (Code::InvalidPackage, Some(Cause::MalformedClockPlace))
+    );
+    assert_eq!(
+        refusal.loci[0].path.as_ref().expect("locus").to_string(),
+        "/semantic_graph/nodes/45/body/members/2/value/members/0"
+    );
+}
+
 /// Trace: FR-038-AC-323, TC-367.
 #[trace("TC-367", "FR-038-AC-323")]
 #[test]
