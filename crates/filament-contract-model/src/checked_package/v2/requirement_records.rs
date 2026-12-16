@@ -1526,7 +1526,7 @@ fn is_type_kind(kind: CheckedNodeKind) -> bool {
     )
 }
 
-#[implements("FR-358-AC-12", "FR-358-AC-13")]
+#[implements("FR-358-AC-12", "FR-358-AC-13", "FSpec-FR-208-AC-9")]
 fn validate_operation_contract_node(
     position: usize,
     nodes: &[RawSemanticNodeV2],
@@ -1742,13 +1742,17 @@ fn validate_operation_contract_node(
                 _ => None,
             })
             .is_some_and(|member_term| {
-                reference_is_kind(
-                    member_term,
-                    CheckedNodeKind::Model(ModelForm::ObjectType),
-                    kinds,
-                    index,
-                    evidence,
-                )
+                [ModelForm::ObjectType, ModelForm::Process]
+                    .into_iter()
+                    .any(|form| {
+                        reference_is_kind(
+                            member_term,
+                            CheckedNodeKind::Model(form),
+                            kinds,
+                            index,
+                            evidence,
+                        )
+                    })
             });
         let key = (population.member_type, population.ordinal);
         if !valid || previous_population.is_some_and(|previous| previous >= key) {
