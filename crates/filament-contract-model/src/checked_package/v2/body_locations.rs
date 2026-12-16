@@ -24,7 +24,7 @@ use super::{
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedNodeId;
 use ix_trace_rs::implements;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const ARRAY: &str = "body_locations";
 const NAMES: &str = "selected_function_names";
@@ -46,7 +46,7 @@ fn selected_names<'w, Body>(
         return Ok(BTreeMap::new());
     };
     let at = Path::root().key("checked_term_data").key(NAMES);
-    let mut eligible = BTreeSet::new();
+    let mut eligible = meter.vec(0)?;
     for table in &data.dispatch_tables {
         charge(meter, 0, at)?;
         for candidate in &table.candidates {
@@ -61,12 +61,14 @@ fn selected_names<'w, Body>(
                     matches!(kinds.get(position), Some(CheckedNodeKind::Function(_)))
                         && terms.get(position).and_then(body_binding).is_some()
                 }) {
-                    eligible.insert(position);
+                    meter.push(&mut eligible, position)?;
                 }
             }
         }
     }
-    if eligible.is_empty() && data.selected_function_names.is_some() {
+    eligible.sort_unstable();
+    eligible.dedup();
+    if eligible.is_empty() && data.selected_function_names.as_deref() == Some(&[]) {
         return Err(invalid(meter, 0, at));
     }
     let mut names = BTreeMap::new();
@@ -74,7 +76,8 @@ fn selected_names<'w, Body>(
     for (row_index, row) in data.selected_function_names.iter().flatten().enumerate() {
         let here = at.index(row_index);
         charge(meter, row_index, here)?;
-        let Some(position) = position_of(index, &row.function).filter(|p| eligible.contains(p))
+        let Some(position) =
+            position_of(index, &row.function).filter(|p| eligible.binary_search(p).is_ok())
         else {
             return Err(invalid(meter, row_index, here.key("function")));
         };
@@ -85,6 +88,11 @@ fn selected_names<'w, Body>(
             return Err(invalid(meter, row_index, at));
         }
         previous = Some(&row.function);
+        stage_storage::work(
+            meter,
+            &data_site(row_index, here.key("name")),
+            super::count(row.name.len()),
+        )?;
         if row.name.is_empty() {
             return Err(fail(
                 meter,

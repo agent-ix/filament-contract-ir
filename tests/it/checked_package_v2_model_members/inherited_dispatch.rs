@@ -55,8 +55,9 @@ fn d10_package() -> Value {
             }
         })
     }).collect();
-    locations.sort_by_key(|row| {
-        crate::support::checked_package::structural_fixture_id(&row["application"])
+    locations.sort_by_cached_key(|row| {
+        serde_json::from_value::<CheckedNodeId>(row["application"].clone())
+            .expect("indexed application handle")
     });
     let sidecar = &mut package["checked_term_data"];
     sidecar["clause_population_bounds"] = json!(bounds);

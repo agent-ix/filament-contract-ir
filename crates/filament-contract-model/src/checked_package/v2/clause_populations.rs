@@ -7,7 +7,7 @@ use ix_trace_rs::implements;
 
 use super::dispatch_projection::{data_site, fail, invalid};
 use super::graph_storage::GraphIndex;
-use super::model_fields::RetainedModels;
+use super::model_fields::{RetainedModels, Selected};
 use super::model_members::{Budget, DeclarationForm, DomainModel};
 use super::requirement_records::{operation_record_populations, CapabilityKind};
 use super::stage_storage::{self, Path, Refusal};
@@ -301,7 +301,21 @@ impl<Body> Graph<'_, '_, Body> {
                 {
                     match operation.identity() {
                         Some("filament.op.model.reaches_field") => {
-                            self.covered_populations(model, original, false, at, meter, census)?;
+                            if let Some((table, name)) = model.fields.of(original).zip(
+                                operation
+                                    .member_node()
+                                    .and_then(|member| member.get("name")?.as_str()),
+                            ) {
+                                let mut budget = Budget::new(meter, model.root, model.bytes);
+                                budget.charge(super::count(table.entries()))?;
+                                if let Selected::One(field) = table.select(name) {
+                                    if let Some((owner, _)) = field.identity.rsplit_once('/') {
+                                        self.covered_populations(
+                                            model, owner, false, at, meter, census,
+                                        )?;
+                                    }
+                                }
+                            }
                         }
                         Some("filament.op.model.reaches") => {
                             let near = model

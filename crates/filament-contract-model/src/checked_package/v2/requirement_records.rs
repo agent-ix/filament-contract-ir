@@ -1007,10 +1007,15 @@ pub(super) fn validate(
                 meter,
             ));
         };
-        if !nodes[claim_position]
-            .occurrences
-            .iter()
-            .any(|occurrence| occurrence == &row.claim.occurrence)
+        let constraint = kinds[claim_position]
+            == CheckedNodeKind::State(super::StateForm::StateClause)
+            && super::structural::typed_clause_body(&terms[claim_position])
+                .is_some_and(|body| body.clause == super::StateClauseKind::Constraint);
+        if constraint
+            || !nodes[claim_position]
+                .occurrences
+                .iter()
+                .any(|occurrence| occurrence == &row.claim.occurrence)
         {
             return Err(refuse(
                 row_index,
