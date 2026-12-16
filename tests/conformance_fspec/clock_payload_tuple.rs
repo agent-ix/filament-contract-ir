@@ -2518,10 +2518,17 @@ fn package_wire_additions_temporal_census_requires_the_exact_finite_link() {
         json!([{"clause":clause,"occurrence":occurrence,"bounds":[link]}]);
     wire["checked_term_data"]["clause_population_domains"] = json!([{"clause":clause,"occurrence":occurrence,"domains":[{"model":model,"population":population,"maximum":"2"}]}]);
     fixture_support::index_fixture_node_ids(&mut wire);
+    for node in wire["semantic_graph"]["nodes"].as_array_mut().unwrap() {
+        if node["semantic_form"] == "model_population" {
+            let maximum = &mut node["body"]["members"][0]["value"]["value"];
+            if let Some(number) = maximum.as_u64() {
+                *maximum = json!(number.to_string());
+            }
+        }
+    }
     let result = read(&wire, &document, &proposal, "finite temporal context bound");
     let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
-        let added = &wire["semantic_graph"]["nodes"].as_array().unwrap()[72..75];
-        panic!("a complete finite census and link must admit: {result:?}; constructed nodes {added:?}");
+        panic!("a complete finite census and link must admit: {result:?}");
     };
     let group = &admitted
         .checked_term_data()
