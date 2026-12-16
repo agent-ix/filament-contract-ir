@@ -39,10 +39,14 @@ use std::sync::Arc;
 #[derive(Debug, Eq, PartialEq)]
 pub(super) struct FieldEntry {
     /// The field's IR node identity, `<owner>/<name>`.
-    identity: Arc<str>,
+    pub(super) identity: Arc<str>,
     pub(super) decl: FieldDecl,
     /// Selected declaration owner retained while building the table.
     declaring_owner: Box<str>,
+    /// `DomainModel::field_type` of the declaration.
+    pub(super) member_type: Option<MemberType>,
+    /// The admitted member has a clock place and no data part.
+    pub(super) clock_only: bool,
 }
 
 /// One effective field and the identities whose inherited position it holds.
@@ -88,7 +92,7 @@ impl FieldTable {
         let mut named = self.exposed.iter().filter(|entry| entry.name() == name);
         match (named.next(), named.next()) {
             (None, _) => Selected::Absent,
-            (Some(field), None) => Selected::One(&field.decl),
+            (Some(field), None) => Selected::One(field),
             (Some(_), Some(_)) => Selected::Ambiguous,
         }
     }
@@ -104,7 +108,7 @@ impl FieldTable {
         }
         let mut types = budget.vec(self.ordered_exposed.len(), "binder_types")?;
         for entry in &self.ordered_exposed {
-            let Some(member) = entry.entry.decl.member_type.as_ref() else {
+            let Some(member) = entry.entry.member_type.as_ref() else {
                 return Ok(None);
             };
             let Some(id) = member.node_id_in(package, budget)? else {
@@ -122,6 +126,7 @@ pub(super) struct SelectedRecordField<'a> {
     pub(super) name: &'a str,
     pub(super) member_type: Option<&'a MemberType>,
     pub(super) optional: bool,
+    pub(super) clock_only: bool,
 }
 
 /// A record's checked binder types, or an inherited same-name ambiguity.
@@ -133,7 +138,7 @@ pub(super) enum RecordBinderTypes {
 /// The exposed fields of a table that bear one name.
 pub(super) enum Selected<'t> {
     Absent,
-    One(&'t FieldDecl),
+    One(&'t FieldEntry),
     Ambiguous,
 }
 
@@ -171,7 +176,7 @@ impl FieldTables {
         if matching.next().is_some() {
             return None;
         }
-        Some(entry.decl.member_type.as_ref())
+        Some(entry.member_type.as_ref())
     }
 }
 
@@ -560,7 +565,9 @@ fn build_component(
         })?;
         // The member type charges for itself, so it is derived before the
         // entry's request: a charge is followed at once by its allocations.
-        let member_type = model.field_type_charged(decl, budget, F)?;
+        let derived = model.derive_field_type_charged(decl, budget, F)?;
+        let clock_only = derived.as_ref().is_some_and(|member| member.clock_only);
+        let member_type = derived.map(|member| member.member_type);
         budget.request(
             arc_str_bytes(identity.len())
                 .saturating_add(owner.len())
@@ -568,16 +575,14 @@ fn build_component(
                 .saturating_add(arc_bytes::<FieldEntry>()),
             F,
         )?;
-        // The reservation covers the owned declaration clone and entry before
-        // either allocation is made.
-        let mut retained_decl = decl.clone();
-        retained_decl.member_type = member_type;
         own.push((
             first,
             Arc::new(FieldEntry {
                 identity: Arc::from(identity),
                 declaring_owner: Box::from(owner),
-                decl: retained_decl,
+                member_type,
+                clock_only,
+                decl: decl.clone(),
             }),
         ));
         at += group;
@@ -1237,8 +1242,9 @@ impl RetainedModels {
             .map(|field| SelectedRecordField {
                 identity: &field.entry.identity,
                 name: field.entry.name(),
-                member_type: field.entry.decl.member_type.as_ref(),
+                member_type: field.entry.member_type.as_ref(),
                 optional: field.entry.decl.optional,
+                clock_only: field.entry.clock_only,
             });
         Some((table.ambiguous.as_deref(), fields))
     }
@@ -1266,8 +1272,9 @@ impl RetainedModels {
             .map(|field| SelectedRecordField {
                 identity: &field.entry.identity,
                 name: field.entry.name(),
-                member_type: field.entry.decl.member_type.as_ref(),
+                member_type: field.entry.member_type.as_ref(),
                 optional: field.entry.decl.optional,
+                clock_only: field.entry.clock_only,
             });
         Some((table.ambiguous.as_deref(), fields))
     }
@@ -2194,7 +2201,7 @@ impl CheckedPackageV2 {
                 Ok(CheckedModelField {
                     declaring_node_id,
                     name: entry.name().into(),
-                    member_type: entry.decl.member_type.as_ref().map(CheckedMemberType::from),
+                    member_type: entry.member_type.as_ref().map(CheckedMemberType::from),
                 })
             })
             .collect::<Result<Vec<_>, CheckedModelFieldsError>>()?;
@@ -2780,7 +2787,7 @@ impl CheckedPackageV2 {
                 CheckedBorrowedModelField {
                     declaring_node_id,
                     name: entry.name(),
-                    member_type: entry.decl.member_type.as_ref().map(CheckedMemberTypeReader),
+                    member_type: entry.member_type.as_ref().map(CheckedMemberTypeReader),
                 },
             )?;
         }
@@ -2809,7 +2816,7 @@ impl CheckedPackageV2 {
                     identity: &entry.identity,
                     name: entry.name(),
                     optional: entry.decl.optional,
-                    member_type: entry.decl.member_type.as_ref().map(CheckedMemberTypeReader),
+                    member_type: entry.member_type.as_ref().map(CheckedMemberTypeReader),
                 },
             )?;
         }

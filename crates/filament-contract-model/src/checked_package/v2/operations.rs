@@ -5640,7 +5640,7 @@ fn check_reference_edge(
     };
     let edge = MemberType::Reference(edge_id.clone());
     let is_edge = match owner.package.field_type_charged(
-        field,
+        field.declaration,
         &mut super::model_members::Budget::new(meter, owner.package.root, owner.package.bytes),
         "member_type",
     )? {
@@ -7204,7 +7204,7 @@ fn check_model_member(
         Resolved::Field(field) => {
             let Some(member_type) = field.member_type.as_ref() else {
                 let member_type = owner.package.field_type_charged(
-                    field,
+                    field.declaration,
                     &mut Budget::new(meter, owner.package.root, owner.package.bytes),
                     "member_type",
                 )?;
@@ -7333,7 +7333,7 @@ fn check_event_field_projection(
         check_member_result(application, package, Some(member_type), graph, meter)
     } else {
         let member_type = package.field_type_charged(
-            field,
+            field.declaration,
             &mut Budget::new(meter, package.root, package.bytes),
             "member_type",
         )?;
@@ -10878,7 +10878,7 @@ mod tests {
                 assert!(owner
                     .package
                     .field_type_charged(
-                        field,
+                        field.declaration,
                         &mut Budget::new(
                             &mut expected_meter,
                             owner.package.root,

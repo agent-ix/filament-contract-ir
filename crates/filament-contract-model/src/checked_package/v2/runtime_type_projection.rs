@@ -17,6 +17,7 @@ use super::{
     SelectedSourceUnitRow, SelectedTupleDeclarationRow,
 };
 use filament_exact::{EffectiveId, NodeKey, PathSegmentView, Presence, UnitId, ValueType};
+use ix_trace_rs::implements;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One admitted effective object field in selected declaration order.
@@ -50,13 +51,51 @@ impl SelectedTypeObjectField {
     }
 }
 
-/// One selected object declaration and its complete effective fields.
+/// An admitted clock-place field declared by a selected model object.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SelectedTypeObjectClockField {
+    original_identity: Box<str>,
+    name: Box<str>,
+    presence: Presence,
+    declaring_object: CheckedNodeId,
+    authored_position: usize,
+}
+
+impl SelectedTypeObjectClockField {
+    /// Original member identity in the selected model document.
+    pub fn original_identity(&self) -> &str {
+        &self.original_identity
+    }
+
+    /// Original declared field name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Required or optional presence of the declared field.
+    pub fn presence(&self) -> Presence {
+        self.presence
+    }
+
+    /// The clock-place declaration, identified by its object node and original member identity.
+    pub fn clock_place(&self) -> (&CheckedNodeId, &str) {
+        (&self.declaring_object, &self.original_identity)
+    }
+
+    /// Zero-based position among all authored fields of the declaring object.
+    pub fn authored_position(&self) -> usize {
+        self.authored_position
+    }
+}
+
+/// One selected object declaration, its data fields and its own clock places.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SelectedTypeObject {
     original_identity: Box<str>,
     effective_id: EffectiveId,
     supertypes: Vec<EffectiveId>,
     declared_fields: Vec<SelectedTypeObjectField>,
+    declared_clock_fields: Vec<SelectedTypeObjectClockField>,
     fields: Vec<SelectedTypeObjectField>,
     operations: Vec<SelectedTypeObjectOperation>,
 }
@@ -139,12 +178,19 @@ impl SelectedTypeObject {
         &self.supertypes
     }
 
-    /// This declaration's own fields in authored order.
+    /// This declaration's own data fields in authored order.
     pub fn declared_fields(&self) -> &[SelectedTypeObjectField] {
         &self.declared_fields
     }
 
-    /// Every effective field in selected declaration order.
+    /// This declaration's own clock-place fields in authored order.
+    ///
+    /// The declaring supertypes expose inherited clock places.
+    pub fn declared_clock_fields(&self) -> &[SelectedTypeObjectClockField] {
+        &self.declared_clock_fields
+    }
+
+    /// Every effective data field in selected declaration order.
     pub fn fields(&self) -> &[SelectedTypeObjectField] {
         &self.fields
     }
@@ -774,6 +820,7 @@ impl CheckedPackageV2 {
         )
     }
 
+    #[implements("FR-354-AC-17", "FR-354-AC-18", "FR-354-AC-19")]
     pub(super) fn project_type_declarations_for_nodes(
         &self,
         identities: &SelectedExactIdentities,
@@ -1544,8 +1591,14 @@ impl CheckedPackageV2 {
                         }
                         ctx.charge_storage(1)?;
                         let mut projected_fields = Vec::new();
+                        let mut effective_clocks = Vec::new();
                         for field in fields {
                             ctx.charge(id, "object_field")?;
+                            if field.clock_only {
+                                ctx.charge_storage(1 + u128::from(effective_clocks.is_empty()))?;
+                                effective_clocks.push(field.identity);
+                                continue;
+                            }
                             let value_type = projected_field_type(
                                 self,
                                 identities,
@@ -1571,13 +1624,16 @@ impl CheckedPackageV2 {
                         }
                         ctx.charge_storage(1)?;
                         let mut by_identity = BTreeMap::new();
-                        for field in &projected_fields {
+                        let data_fields = projected_fields
+                            .iter()
+                            .map(|field| (field.original_identity(), Some(field)));
+                        let clock_fields = effective_clocks
+                            .into_iter()
+                            .map(|identity| (identity, None));
+                        for (identity, data) in data_fields.chain(clock_fields) {
                             ctx.charge(id, "object_field_join")?;
                             ctx.charge_storage(1)?;
-                            if by_identity
-                                .insert(field.original_identity(), field)
-                                .is_some()
-                            {
+                            if by_identity.insert(identity, data).is_some() {
                                 return Err(ctx.error(
                                     ExactTypeProjectionErrorCode::ConflictingIdentityWitness,
                                     id,
@@ -1587,7 +1643,8 @@ impl CheckedPackageV2 {
                         }
                         ctx.charge_storage(1)?;
                         let mut declared_fields = Vec::new();
-                        for field in &declared.fields {
+                        let mut declared_clock_fields = Vec::new();
+                        for (authored_position, field) in declared.fields.iter().enumerate() {
                             ctx.charge(id, "declared_object_field")?;
                             let projected =
                                 by_identity.get(field.identity.as_ref()).ok_or_else(|| {
@@ -1597,6 +1654,28 @@ impl CheckedPackageV2 {
                                         "declared_object_field",
                                     )
                                 })?;
+                            let Some(projected) = projected else {
+                                ctx.charge(id, "declared_clock_field")?;
+                                let name = super::model_members::member_name(&field.identity);
+                                ctx.charge_storage(
+                                    1 + u128::from(declared_clock_fields.is_empty()),
+                                )?;
+                                ctx.storage_text(&field.identity)?;
+                                ctx.storage_text(name)?;
+                                ctx.storage_node(id)?;
+                                declared_clock_fields.push(SelectedTypeObjectClockField {
+                                    original_identity: field.identity.clone(),
+                                    name: name.into(),
+                                    presence: if field.optional {
+                                        Presence::Optional
+                                    } else {
+                                        Presence::Required
+                                    },
+                                    declaring_object: id.clone(),
+                                    authored_position,
+                                });
+                                continue;
+                            };
                             ctx.charge_storage(1)?;
                             ctx.storage_text(projected.original_identity())?;
                             ctx.storage_text(projected.name())?;
@@ -1610,6 +1689,7 @@ impl CheckedPackageV2 {
                             effective_id,
                             supertypes: object_parents,
                             declared_fields,
+                            declared_clock_fields,
                             fields: projected_fields,
                             operations: projected_operations,
                         });

@@ -290,12 +290,12 @@ pub use checked_package::{
     SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow, SelectedSourceUnitRow,
     SelectedTupleDeclarationRow, SelectedTuplePositionRow, SelectedTypeDeclarations,
     SelectedTypeDeclarationsError, SelectedTypeDimension, SelectedTypeModelUnit,
-    SelectedTypeObject, SelectedTypeObjectField, SelectedTypeObjectOperation,
-    SelectedTypeOperationParameter, SelectedTypeRecord, SelectedTypeTuple, SelectedTypeUnit,
-    SelectedUnionClockPayloadRow, SelectedUnionMemberRow, StateForm, StepIdentityField,
-    StepIdentityKind, StepReadSet, TemporalBinding, TemporalClauseName, TemporalForm,
-    TerminalDeclaration, TerminalRow, TimedModelForm, TypeInvariantFormRow, ValueForm,
-    CHECKED_PACKAGE_V2, CONTRACT_PACKAGE_VERSION,
+    SelectedTypeObject, SelectedTypeObjectClockField, SelectedTypeObjectField,
+    SelectedTypeObjectOperation, SelectedTypeOperationParameter, SelectedTypeRecord,
+    SelectedTypeTuple, SelectedTypeUnit, SelectedUnionClockPayloadRow, SelectedUnionMemberRow,
+    StateForm, StepIdentityField, StepIdentityKind, StepReadSet, TemporalBinding,
+    TemporalClauseName, TemporalForm, TerminalDeclaration, TerminalRow, TimedModelForm,
+    TypeInvariantFormRow, ValueForm, CHECKED_PACKAGE_V2, CONTRACT_PACKAGE_VERSION,
 };
 pub use checked_package::{
     read_checked_package_structural, read_checked_package_with_catalog,

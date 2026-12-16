@@ -645,7 +645,7 @@ fn tc_048_record_field_table_deduplicates_diamond_and_positions_redefinition() {
         ]
     );
     assert_eq!(
-        table.ordered_exposed[0].entry.decl.member_type,
+        table.ordered_exposed[0].entry.member_type,
         Some(MemberType::Integer),
         "the replacement supplies the binder type at Top's inherited position"
     );
@@ -742,7 +742,7 @@ fn tc_056_record_fields_keep_value_types_and_effective_names() {
         _ => panic!("the record subtype inherits home"),
     };
     assert_eq!(
-        model.field_type(inherited),
+        model.field_type(&inherited.decl),
         Some(MemberType::Option(Box::new(MemberType::Record(
             record_key.clone(),
         ))))
