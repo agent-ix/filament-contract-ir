@@ -111,6 +111,7 @@ mod projection_read_form;
 mod protocol_correlation;
 mod protocol_locations;
 mod protocol_mutation_manifest;
+mod protocol_requirement_occurrences;
 mod protocol_vectors;
 mod reaches_population;
 mod requirement_records;
