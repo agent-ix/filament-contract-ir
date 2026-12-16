@@ -210,7 +210,7 @@ fn requirement_validation_indexes_are_paid_before_the_first_invalid_record() {
     }
 }
 
-#[trace("FR-358-AC-12", "FR-358-AC-13")]
+#[trace("FSpec-FR-208-AC-9")]
 #[test]
 fn operation_contract_population_admits_process_and_rejects_other_member_kinds() {
     fn id(name: &str) -> CheckedNodeId {

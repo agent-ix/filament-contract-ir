@@ -1526,7 +1526,7 @@ fn is_type_kind(kind: CheckedNodeKind) -> bool {
     )
 }
 
-#[implements("FR-358-AC-12", "FR-358-AC-13")]
+#[implements("FR-358-AC-12", "FR-358-AC-13", "FSpec-FR-208-AC-9")]
 fn validate_operation_contract_node(
     position: usize,
     nodes: &[RawSemanticNodeV2],
