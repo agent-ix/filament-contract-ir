@@ -1262,6 +1262,7 @@ fn selector_fits(
                 value == member_type
                     && match (key, selector_kind) {
                         ("Text", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text)))
+                        | ("String", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text)))
                         | ("Integer", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Integer)))
                         | ("Boolean", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean)))
                         | ("UUID", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Uuid)))
@@ -5582,6 +5583,7 @@ mod tests {
         let clock = "ix://filament/native/Clock";
         let pairs = [
             ("Text", ScalarTypeForm::Text),
+            ("String", ScalarTypeForm::Text),
             ("Integer", ScalarTypeForm::Integer),
             ("Boolean", ScalarTypeForm::Boolean),
             ("UUID", ScalarTypeForm::Uuid),
@@ -5631,6 +5633,15 @@ mod tests {
                 "FR-154-allowed but un-emitted {key} key remains unsupported"
             );
         }
+        assert!(
+            !selector_fits(
+                &format!("Map<String, {clock}>"),
+                "map",
+                clock,
+                Some(CheckedNodeKind::ScalarType(ScalarTypeForm::String)),
+            ),
+            "a String scalar selector does not replace FSL's Text selector"
+        );
     }
 
     #[test]

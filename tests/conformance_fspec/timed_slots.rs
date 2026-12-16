@@ -416,6 +416,77 @@ fn selected_bytes_clock_map_admits_only_its_bytes_selector() {
     );
 }
 
+fn replace_map_key_spelling(value: &mut Value, from: &str, to: &str) {
+    match value {
+        Value::String(text) => *text = text.replace(from, to),
+        Value::Array(values) => {
+            for value in values {
+                replace_map_key_spelling(value, from, to);
+            }
+        }
+        Value::Object(values) => {
+            for value in values.values_mut() {
+                replace_map_key_spelling(value, from, to);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+#[trace("TC-048", "FR-038-AC-335")]
+fn selected_string_clock_map_key_uses_the_text_selector() {
+    let fixtures = fixtures_dir();
+    let proposal = proposal_dir_of(&fixtures);
+    let vectors = read_json(&proposal.join("timed-slot-selector-vectors.json")).unwrap();
+    let selected_package = proposal.join(vectors["selected_package"].as_str().unwrap());
+    let document_path = proposal.join("domain-package-acme-timed-slots.json");
+
+    let mut wire = read_json(&selected_package).expect("published timed-slot package");
+    let mut document = read_json(&document_path).expect("selected timed-slot model");
+    let clock_map = document["types"]
+        .as_array_mut()
+        .expect("selected types")
+        .iter_mut()
+        .find(|ty| ty["identity"] == "ix://acme/orders/ClockMap")
+        .expect("ClockMap");
+    clock_map["keys"] = json!("ix://filament/native/String");
+    replace_map_key_spelling(
+        &mut wire,
+        "Map<Text, ix://filament/native/Clock>",
+        "Map<String, ix://filament/native/Clock>",
+    );
+    fixture_support::refresh_identity(&mut wire);
+    fixture_support::rebuild_complete_source_map(&mut wire);
+    fixture_support::rebuild_use_locations(&mut wire);
+    fixture_support::refresh_claim_names(&mut wire);
+    let clause = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["node_tag"] == "temporal" && node["semantic_form"] == "temporal_clause")
+        .expect("temporal clause")["node_id"]
+        .clone();
+    wire["checked_term_data"]["clause_population_domains"] =
+        json!([{"clause": clause, "occurrence": {"role":"claim", "ordinal":0}, "domains":[]}]);
+    wire["checked_term_data"]["clause_population_bounds"] =
+        json!([{"clause": clause, "occurrence": {"role":"claim", "ordinal":0}, "bounds":[]}]);
+    let document_bytes = serde_json::to_vec(&document).expect("String-key model document");
+    let result = read_package_with_document_override(
+        &wire,
+        "String map key",
+        &document_path,
+        true,
+        CheckedPackageReadLimits::bounded(),
+        Some(&document_bytes),
+    )
+    .expect("strict selected-model result");
+    assert!(
+        matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
+        "String map key with its Text selector must admit: {result:?}"
+    );
+}
+
 #[test]
 #[trace("TC-048", "FR-038-AC-336", "FR-038-AC-340")]
 fn every_published_guard_case_uses_the_strict_reader() {
