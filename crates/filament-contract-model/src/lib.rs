@@ -305,6 +305,7 @@ pub use checked_package::{NodeHandle, NodeIdMap};
 
 pub use checked_package::{
     encode_checked_package_v2_with_path_condition_frames,
+    encode_checked_package_v2_with_protocol_requirement_occurrences,
     encode_checked_package_v2_with_requirement_items,
     encode_checked_package_v2_with_type_invariant_forms, CapabilityKind, DomainKey, DomainKind,
     OperationContractRecord, OperationPopulation, PathConditionFrame, PathConditionFrameId,
@@ -315,9 +316,11 @@ pub use checked_package::{
 pub use checked_package::CheckedFieldReadForm;
 pub use checked_package::CheckedImportedOperationClause;
 pub use checked_package::{
-    encode_checked_package_v2_with_protocol_correlation_occurrences, ProtocolCorrelationGroup,
-    ProtocolCorrelationProvenance, ProtocolCorrelationReadError, ProtocolCorrelationRow,
-    ProtocolCorrelationTable, UnavailableCorrelationProvenance,
+    encode_checked_package_v2_with_protocol_correlation_occurrences,
+    CheckedProtocolRequirementOccurrence, ProtocolCorrelationGroup, ProtocolCorrelationProvenance,
+    ProtocolCorrelationReadError, ProtocolCorrelationRow, ProtocolCorrelationTable,
+    ProtocolRequirementOccurrenceRow, UnavailableCorrelationProvenance,
+    UnavailableProtocolRequirementProvenance,
 };
 pub use checked_package::{resolve_held_id, HeldIdRefusal, HeldIn};
 pub use checked_package::{

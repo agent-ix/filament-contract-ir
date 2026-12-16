@@ -480,6 +480,7 @@ mod tests {
         }));
         CheckedPackageV2 {
             correlation: Default::default(),
+            protocol_requirement_joins: Vec::new(),
             schedulability_claim_index: Vec::new(),
             monitor_plan_index: Vec::new(),
             terminal_rows: std::sync::Arc::new(Vec::new()),

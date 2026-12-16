@@ -295,6 +295,10 @@ const FORMS: &[(&[&str], &str)] = &[
         &["protocol_correlation_occurrences"],
         "protocol_correlation_occurrences",
     ),
+    (
+        &["protocol_requirement_occurrences"],
+        "protocol_requirement_occurrences",
+    ),
     (&["schedulability_claims"], "schedulability_claims"),
     (&["operation_effects"], "operation_effects"),
     (&["operation_bodies"], "operation_bodies"),

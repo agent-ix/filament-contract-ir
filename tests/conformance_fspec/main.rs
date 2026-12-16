@@ -85,9 +85,9 @@ mod complete_identity_witness;
 mod checked_package_v2_graph_read_storage;
 #[path = "../it/checked_package_v2_map_type.rs"]
 mod checked_package_v2_map_type;
+mod clock_clause_signature;
 mod clock_payload_tuple;
 mod clock_predicate;
-mod clock_clause_signature;
 mod governing_control_profiles;
 mod guard_families;
 use checked_package_v2_map_type as map_type;

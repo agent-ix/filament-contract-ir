@@ -536,6 +536,15 @@ pub enum CheckedProtocolRefusalDetail {
         /// The first uncovered zero-based canonical position.
         canonical_index: u64,
     },
+    /// A present authored carrier leaves a structural requirement uncovered.
+    RequirementCoverage {
+        /// Protocol declaration node owning the requirement.
+        protocol: CheckedNodeId,
+        /// The owning protocol's exact declaration occurrence.
+        occurrence: CheckedOccurrence,
+        /// The first uncovered structural temporal target.
+        required_temporal: CheckedNodeId,
+    },
     /// An awaited control cannot produce the event shape the profile requires.
     AwaitedEvent {
         /// The offending control operator.
