@@ -586,7 +586,7 @@ fn equality_source_unit_row_joins_before_missing_dimension_key() {
         "units":[{"quantity_type":unit,"unit":unit,"form":{
             "kind":"declared","dimension_node":dimension,"dimension_terms":[],
             "root_unit":unit,"path":[]}}],"enum_members":[]
-    }],"protocol_locations":[],"dispatch_tables":[],"body_locations": [], "probabilistic_claims":[]});
+    }],"protocol_locations":[],"dispatch_tables":[],"clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims":[]});
     let package = match CheckedPackageV2::read(
         &canonical(&wire),
         CheckedPackageReadLimits::bounded(),

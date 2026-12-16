@@ -7290,7 +7290,7 @@ mod tests {
                     }
                 ]
             }],
-            "body_locations": [], "probabilistic_claims": []
+            "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
         });
         let mut next_equality = populated["equality_decisions"][0].clone();
         next_equality["occurrence"]["ordinal"] = json!(1);
@@ -7306,7 +7306,7 @@ mod tests {
             .insert(0, next_location);
 
         let empty = json!({
-            "equality_decisions": [], "protocol_locations": [], "dispatch_tables": [], "body_locations": [], "probabilistic_claims": []
+            "equality_decisions": [], "protocol_locations": [], "dispatch_tables": [], "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
         });
         let mut wire = tc_451_private_owned_wire();
         for sidecar in [None, Some(empty), Some(populated)] {

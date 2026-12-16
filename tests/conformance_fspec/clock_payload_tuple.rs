@@ -2317,19 +2317,59 @@ fn slot_domain_wire(maximum: u64) -> (Value, Value, PathBuf) {
     (wire, document, proposal)
 }
 
+fn add_slot_consumer(wire: &mut Value, operation: &str, predicate: Option<Value>) {
+    let slots = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["body"]["operation"]["identity"] == "filament.op.option.slots")
+        .expect("slot-domain node")["node_id"]
+        .clone();
+    let integer = integer_type();
+    let mut arguments = vec![json!({"term":"reference","target":slots})];
+    arguments.extend(predicate);
+    let mut dependencies = vec![slots, integer.clone()];
+    sort_ids(&mut dependencies);
+    push_node(
+        wire,
+        json!({
+            "body":{
+                "term":"application",
+                "operator":"collection",
+                "operation":{"identity":operation,"laws":[],"leaves":[],"member":{
+                    "kind":"type_argument","declaration":integer
+                },"mode":null},
+                "result_type":integer,
+                "arguments":arguments
+            },
+            "dependencies":dependencies,
+            "node_id":{"ordinal":0,"package":"example","path":["expression","collection",operation]},
+            "node_tag":"expression",
+            "occurrences":[{"ordinal":0,"role":"expression"}],
+            "schema_version":"filament.checked-semantic-graph/v2",
+            "semantic_form":"collection",
+            "semantic_type":integer,
+        }),
+        9214,
+    );
+    fixture_support::refresh_identity(wire);
+}
+
 /// FR-772-AC-1 end to end: a real `field clocks` + `slot` place passes the row
 /// join, and the slot-domain application over it admits with the declared
 /// maximum as its result bound and refuses any other maximum.
 #[trace("FR-038-AC-616", "FR-772-AC-1", "FR-772-AC-2", "TC-048")]
 #[test]
 fn slot_domain_over_a_field_and_slot_place_admits_its_declared_maximum_only() {
-    let (wire, document, proposal) = slot_domain_wire(2);
+    let (mut wire, document, proposal) = slot_domain_wire(2);
+    add_slot_consumer(&mut wire, "filament.op.collection.size", None);
     let result = read(&wire, &document, &proposal, "slot domain [0, 2]");
     assert!(
         matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
         "the declared maximum 2 admits: {result:?}"
     );
-    let (wire, document, proposal) = slot_domain_wire(3);
+    let (mut wire, document, proposal) = slot_domain_wire(3);
+    add_slot_consumer(&mut wire, "filament.op.collection.size", None);
     assert_clock_reference_refusal(
         &wire,
         &document,
@@ -2337,5 +2377,58 @@ fn slot_domain_over_a_field_and_slot_place_admits_its_declared_maximum_only() {
         "slot domain [0, 3]",
         Cause::OperatorIneligible,
         "/body/result_type",
+    );
+}
+
+#[trace("FSpec-FR-772-AC-4", "FSpec-FR-772-AC-5")]
+#[test]
+fn package_wire_additions_slot_domain_requires_each_use_to_be_eligible() {
+    let (mut wire, document, proposal) = slot_domain_wire(2);
+    assert_clock_reference_refusal(
+        &wire,
+        &document,
+        &proposal,
+        "unconsumed slots",
+        Cause::OperatorIneligible,
+        "/body",
+    );
+    add_slot_consumer(&mut wire, "filament.op.collection.size", None);
+    let result = read(&wire, &document, &proposal, "size of slots");
+    let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
+        panic!("a direct size use must admit: {result:?}");
+    };
+    let size = admitted
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| {
+            matches!(&node.body,
+                filament_contract_model::CheckedTerm::Application {operation, ..}
+                if operation.identity() == Some("filament.op.collection.size")
+            )
+        })
+        .expect("admitted size");
+    let filament_contract_model::CheckedTerm::Application {
+        operation,
+        result_type,
+        ..
+    } = &size.body
+    else {
+        panic!("size is an application");
+    };
+    assert_eq!(operation.member_declaration().unwrap(), Some(result_type));
+    assert_eq!(result_type, &size.semantic_type);
+    add_slot_consumer(
+        &mut wire,
+        "filament.op.collection.count",
+        Some(json!({"term":"literal","type":integer_type(),"value_kind":"integer","value":"0"})),
+    );
+    assert_clock_reference_refusal(
+        &wire,
+        &document,
+        &proposal,
+        "size and count share slots",
+        Cause::OperatorIneligible,
+        "/body/arguments/0",
     );
 }

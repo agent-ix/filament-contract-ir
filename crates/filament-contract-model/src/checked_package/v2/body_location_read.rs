@@ -933,7 +933,7 @@ mod tests {
             },
             "checked_term_data":{
                 "equality_decisions":[],"protocol_locations":[],"dispatch_tables":[],
-                "body_locations":[{
+                "clause_population_bounds": [], "clause_population_domains": [], "body_locations":[{
                     "application":app,
                     "occurrence":{"role":"expression","ordinal":0},
                     "term_ordinal":0,

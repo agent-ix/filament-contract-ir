@@ -4,13 +4,13 @@
 //! External writer checks for the optional producer-captured V2 sidecar.
 
 use crate::support::checked_package::{canonical, v2_all_families};
+use filament_canonical::{Error, Limits};
 use filament_contract_model::{
     encode_checked_package_v2, CheckedCapability, CheckedDiagnosticsV2, CheckedPackageLockV2,
     CheckedPackageSourceCorrespondenceRef, CheckedProbabilisticClaim, CheckedSemanticGraphV2,
     CheckedSourceMapEntry, CheckedTermDataV2,
 };
 use ix_trace_rs::trace;
-use filament_canonical::{Error, Limits};
 use serde_json::{json, Value};
 
 fn encode(
@@ -67,7 +67,7 @@ fn empty_term_data() -> CheckedTermDataV2 {
         "equality_decisions": [],
         "protocol_locations": [],
         "dispatch_tables": [],
-        "body_locations": [], "probabilistic_claims": []
+        "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
     }))
     .expect("closed empty sidecar")
 }
@@ -89,7 +89,7 @@ fn absent_and_present_empty_term_data_have_distinct_canonical_bytes() {
         "equality_decisions": [],
         "protocol_locations": [],
         "dispatch_tables": [],
-        "body_locations": [], "probabilistic_claims": []
+        "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
     });
     assert_eq!(present, canonical(&expected));
     assert_ne!(present, absent);
@@ -149,7 +149,7 @@ fn typed_sidecar_preserves_all_arrays_candidate_order_and_byte_ceiling() {
                 }
             ]
         }],
-        "body_locations": [], "probabilistic_claims": []
+        "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
     });
     let mut second_equality = raw["equality_decisions"][0].clone();
     second_equality["occurrence"]["ordinal"] = json!(1);
@@ -225,7 +225,7 @@ fn float_equality_schedule_roundtrips_in_checked_sidecar() {
         }],
         "protocol_locations": [],
         "dispatch_tables": [],
-        "body_locations": [], "probabilistic_claims": []
+        "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
     }))
     .expect("float is a checked equality schedule");
 
@@ -254,7 +254,7 @@ fn present_dispatch_table_with_empty_candidates_is_preserved() {
             "context": node,
             "candidates": []
         }],
-        "body_locations": [], "probabilistic_claims": []
+        "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
     });
     let term_data: CheckedTermDataV2 =
         serde_json::from_value(raw.clone()).expect("closed empty candidate table");
@@ -293,7 +293,7 @@ fn public_probabilistic_claim_row_has_exact_typed_canonical_bytes() {
     let mut expected = package;
     expected["checked_term_data"] = json!({
         "equality_decisions": [], "protocol_locations": [], "dispatch_tables": [],
-        "body_locations": [], "probabilistic_claims": [claim]
+        "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": [claim]
     });
     assert_eq!(bytes, canonical(&expected));
 }
@@ -319,7 +319,7 @@ fn non_empty_typed_body_locations_round_trip_through_the_writer() {
     let rows = json!([row(0, 0, json!([])), row(1, 0, json!([0, 1]))]);
     let sidecar: CheckedTermDataV2 = serde_json::from_value(json!({
         "equality_decisions": [], "protocol_locations": [], "dispatch_tables": [],
-        "body_locations": rows, "probabilistic_claims": []
+        "clause_population_bounds": [], "clause_population_domains": [], "body_locations": rows, "probabilistic_claims": []
     }))
     .expect("closed typed sidecar");
     assert_eq!(sidecar.body_locations.len(), 2);
