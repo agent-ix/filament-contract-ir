@@ -2489,8 +2489,10 @@ fn package_wire_additions_temporal_census_requires_the_exact_finite_link() {
             vec![
                 json!("bounded_domain"),
                 json!("model_population"),
-                set.clone(),
+                json!("max"),
+                integer_type(),
                 json!(maximum.to_string()),
+                set.clone(),
             ],
             0,
         );
