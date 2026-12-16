@@ -16,8 +16,7 @@ use fsl_foundation::SourceIdentity;
 use fsl_replay::spine::SpineLimits;
 use fsl_replay::{MonitorTarget, TimingObligationSettings};
 use fsl_semantics::library::LibraryName;
-use fsl_contract_model as filament_contract_model;
-use current_contract_model as current_ir;
+use filament_contract_model as current_ir;
 use filament_checked::model::temporal::TimeSourceKind;
 use filament_contract_model::{
     read_checked_package, CheckedMonitorClock, CheckedNodeId, CheckedOccurrence,
@@ -125,7 +124,6 @@ fn root_of(fsl: &std::path::Path, time_source: &str) -> PlanRoot {
     .expect("genuine FSL plan root")
 }
 
-#[trace("TC-471", "FR-361-AC-1")]
 #[test]
 fn current_ir_reader_admits_exact_fsl_v031_emission_bytes() {
     let fsl = fsl_dir();
@@ -304,12 +302,17 @@ fn project<'a>(
         emission
             .selected_source_collection_rows()
             .iter()
-            .map(|collection| filament_contract_model::SelectedSourceCollectionRow {
-                structural_node: collection.structural_node.clone(),
-                base_node: collection.base_node.clone(),
-                element_node: collection.element_node.clone(),
-                key_node: collection.key_node.clone(),
-                value_type: collection.value_type.clone(),
+            .enumerate()
+            .map(|(index, collection)| {
+                fsl_package_base::selected_source_collection_row_to_ir(
+                    collection,
+                    &mut prepare,
+                    NativeJoinLocus {
+                        source: NativeJoinLocusSource::AdapterRow(index),
+                        form: "monitor_source_collection_row",
+                    },
+                )
+                .expect("source collection adapter")
             })
             .collect(),
     );
