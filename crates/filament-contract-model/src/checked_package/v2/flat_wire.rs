@@ -34,7 +34,7 @@ use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
 use super::read_charge::{self, Meter, Site, WalkReservation};
 use super::stage_storage::{self, Refusal};
 use super::temporal::{
-    interval_bound_outside_pattern_node, timed_null_upper_is_open_node, timed_upper_is_null_node,
+    interval_bound_outside_pattern_node, timed_null_upper_is_closed_node,
 };
 use super::{ApplicationOperator, BodyTerm, RawCheckedPackageWireV2 as CheckedPackageWireV2};
 use super::{BodyGrammar, CheckedNodeId, CheckedNodeKind, CheckedNodeTag, body_grammar};
@@ -723,8 +723,7 @@ pub(super) fn check_interval_bounds(
             continue;
         };
         let outside_pattern = interval_bound_outside_pattern_node(operation);
-        let invalid_unbounded_timed_upper =
-            timed_upper_is_null_node(operation) && !timed_null_upper_is_open_node(operation);
+        let invalid_unbounded_timed_upper = timed_null_upper_is_closed_node(operation);
         if let Some(bound) = outside_pattern.or(invalid_unbounded_timed_upper.then_some("upper")) {
             let interval = stage_storage::node_path(position)
                 .key("body")

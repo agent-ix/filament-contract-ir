@@ -1249,7 +1249,7 @@ fn terminal_clock(value: &str) -> bool {
 }
 
 #[ix_trace_rs::string_edge]
-#[implements("FR-038-AC-335", "FSpec-FR-154-AC-52")]
+#[implements("FR-038-AC-335")]
 fn selector_fits(
     parent_type: &str,
     collection: &str,
@@ -1262,6 +1262,13 @@ fn selector_fits(
                 value == member_type
                     && match (key, selector_kind) {
                         ("Text", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text)))
+                        | ("Integer", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Integer)))
+                        | ("Boolean", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean)))
+                        | ("UUID", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Uuid)))
+                        | (
+                            "Timestamp",
+                            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Timestamp)),
+                        )
                         | ("Bytes", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Bytes))) => {
                             true
                         }
@@ -5568,35 +5575,62 @@ mod tests {
         ));
     }
 
-    /// Trace: FR-038-AC-335, FSpec FR-154-AC-52.
-    #[trace("FR-038-AC-335", "FSpec-FR-154-AC-52")]
+    /// Trace: FR-038-AC-335.
+    #[trace("FR-038-AC-335")]
     #[test]
-    fn clock_map_slot_selectors_match_the_emitted_text_and_bytes_keys() {
+    fn clock_map_slot_selectors_match_the_emitted_scalar_keys() {
         let clock = "ix://filament/native/Clock";
-        assert!(selector_fits(
-            &format!("Map<Text, {clock}>"),
-            "map",
-            clock,
-            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text)),
-        ));
-        assert!(selector_fits(
-            &format!("Map<Bytes, {clock}>"),
-            "map",
-            clock,
-            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Bytes)),
-        ));
-        assert!(!selector_fits(
-            &format!("Map<Bytes, {clock}>"),
-            "map",
-            clock,
-            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text)),
-        ));
-        assert!(!selector_fits(
-            &format!("Map<Text, {clock}>"),
-            "map",
-            clock,
-            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Bytes)),
-        ));
+        let pairs = [
+            ("Text", ScalarTypeForm::Text),
+            ("Integer", ScalarTypeForm::Integer),
+            ("Boolean", ScalarTypeForm::Boolean),
+            ("UUID", ScalarTypeForm::Uuid),
+            ("Timestamp", ScalarTypeForm::Timestamp),
+            ("Bytes", ScalarTypeForm::Bytes),
+        ];
+        for (key, form) in pairs {
+            assert!(
+                selector_fits(
+                    &format!("Map<{key}, {clock}>"),
+                    "map",
+                    clock,
+                    Some(CheckedNodeKind::ScalarType(form)),
+                ),
+                "{key} selector"
+            );
+            for (other_key, other_form) in pairs {
+                if form != other_form {
+                    assert!(
+                        !selector_fits(
+                            &format!("Map<{key}, {clock}>"),
+                            "map",
+                            clock,
+                            Some(CheckedNodeKind::ScalarType(other_form)),
+                        ),
+                        "{other_key} selector must not fit Map<{key}, _>"
+                    );
+                }
+            }
+        }
+
+        for (key, form) in [
+            ("Float32", ScalarTypeForm::Float32),
+            ("Float64", ScalarTypeForm::Float64),
+            ("JsonObject", ScalarTypeForm::JsonObject),
+            ("Rational", ScalarTypeForm::Rational),
+            ("Enum", ScalarTypeForm::Enum),
+            ("Unit", ScalarTypeForm::Unit),
+        ] {
+            assert!(
+                !selector_fits(
+                    &format!("Map<{key}, {clock}>"),
+                    "map",
+                    clock,
+                    Some(CheckedNodeKind::ScalarType(form)),
+                ),
+                "FR-154-allowed but un-emitted {key} key remains unsupported"
+            );
+        }
     }
 
     #[test]

@@ -675,8 +675,34 @@ fn fspec_hybrid_timed_open_upper_admits_under_timed_profile() {
 
 #[trace("TC-048", "FR-038-AC-315")]
 #[test]
-fn fspec_hybrid_package_keeps_nonhybrid_timed_null_wire_refusal() {
+fn fspec_hybrid_package_keeps_nonhybrid_open_timed_profile_refusal() {
     let mut package = braking_package();
+    let profile = "filament.temporal.event-position.false-extension/v1";
+    let selection = package["lock"]["profile_selections"]
+        .as_array_mut()
+        .expect("profile selections")
+        .iter_mut()
+        .find(|selection| selection["role"] == "temporal_profile")
+        .expect("temporal profile selection");
+    selection["definition"]["identity"] = json!(profile);
+    for node in package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+    {
+        let Some(laws) = node
+            .get_mut("body")
+            .and_then(|body| body.get_mut("operation"))
+            .and_then(|operation| operation.get_mut("laws"))
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        for law in laws {
+            if law["role"] == "temporal_profile" {
+                law["definition"]["identity"] = json!(profile);
+            }
+        }
+    }
     let formula = package["semantic_graph"]["nodes"]
         .as_array()
         .expect("nodes")
@@ -690,16 +716,34 @@ fn fspec_hybrid_package_keeps_nonhybrid_timed_null_wire_refusal() {
         .expect("published nonhybrid formula");
     package["semantic_graph"]["nodes"][formula]["body"]["operation"]["member"]["interval"] = json!({"lower":{"numerator":"0","denominator":"1"}, "upper":null,
                "lower_end":"closed", "upper_end":"open"});
+    fixture_support::settle(&mut package);
+    sort_dependencies(&mut package);
+    fixture_support::settle(&mut package);
+    fixture_support::refresh_identity(&mut package);
+    let formula = package["semantic_graph"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .position(|node| {
+            node["node_tag"] == "temporal"
+                && node["semantic_form"] == "formula"
+                && node["body"]["operation"]["identity"] == "filament.op.temporal.eventually"
+                && node["body"]["operation"]["member"]["interval"]["upper"].is_null()
+        })
+        .expect("settled open-ended formula");
     let read = read_package(&package).expect("FSpec package");
     let CheckedPackageV2ReadResult::Refused(refusal) = read else {
         panic!("nonhybrid timed null admitted: {read:?}")
     };
     assert_eq!(
         (refusal.code, refusal.cause),
-        (Code::InvalidPackage, Some(Cause::InvalidValue)),
+        (
+            Code::InvalidPackage,
+            Some(Cause::OperationMemberMismatch)
+        ),
         "{refusal:?}"
     );
-    assert_locus(&refusal, formula, "/body/operation/member/interval/upper");
+    assert_locus(&refusal, formula, "/body");
 }
 
 #[trace("TC-048", "FR-038-AC-316")]

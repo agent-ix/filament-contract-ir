@@ -211,7 +211,7 @@ fn every_published_slot_and_presence_case_uses_the_strict_reader() {
 }
 
 #[test]
-#[trace("TC-048", "FR-038-AC-335", "FSpec-FR-154-AC-52")]
+#[trace("TC-048", "FR-038-AC-335")]
 fn selected_bytes_clock_map_admits_only_its_bytes_selector() {
     let fixtures = fixtures_dir();
     let proposal = proposal_dir_of(&fixtures);
@@ -402,13 +402,16 @@ fn selected_bytes_clock_map_admits_only_its_bytes_selector() {
         (refusal.code, refusal.cause),
         (Code::InvalidPackage, Some(Cause::MalformedClockPlace))
     );
-    assert!(
+    let selector_path = format!(
+        "/semantic_graph/nodes/{place}/body/members/1/value/members/1"
+    );
+    assert_eq!(
         refusal.loci[0]
             .path
             .as_ref()
             .expect("selector refusal pointer")
-            .as_str()
-            .ends_with("/body/members/1/value/members/1"),
+            .as_str(),
+        selector_path,
         "unexpected selector refusal locus: {refusal:?}"
     );
 }
