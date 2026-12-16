@@ -331,7 +331,9 @@ fn package_wire_additions_state_constraint_uses_its_own_complete_census() {
     dependencies.push(context.clone());
     let clause = append_d10_node(&mut package, constraint);
     let occurrence = json!({"role":"claim","ordinal":0});
-    let region = package["source_map"].as_array().unwrap().last().unwrap()["regions"][0].clone();
+    let mut region =
+        package["source_map"].as_array().unwrap().last().unwrap()["regions"][0].clone();
+    region["start"] = json!(region["start"].as_u64().unwrap() + 1);
     package["claim_names"].as_array_mut().unwrap().insert(
         0,
         json!({
