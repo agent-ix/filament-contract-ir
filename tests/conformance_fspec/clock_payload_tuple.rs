@@ -2425,6 +2425,50 @@ fn package_wire_additions_slot_domain_requires_each_use_to_be_eligible() {
     };
     assert_eq!(operation.member_declaration().unwrap(), Some(result_type));
     assert_eq!(result_type, &size.semantic_type);
+
+    let mut with_alias = wire.clone();
+    let nodes = with_alias["semantic_graph"]["nodes"].as_array().unwrap();
+    let slots = nodes
+        .iter()
+        .position(|node| node["body"]["operation"]["identity"] == "filament.op.option.slots")
+        .expect("the size operand");
+    let target = nodes[slots]["node_id"].clone();
+    let slot_type = nodes[slots]["semantic_type"].clone();
+    let alias = push_node(
+        &mut with_alias,
+        json!({
+            "body":{"term":"reference","target":target},
+            "dependencies":[target],
+            "node_id":fixture_support::structural_id("example", vec![
+                json!("expression"), json!("reference"), target.clone(), slot_type.clone()
+            ], 0),
+            "node_tag":"expression", "occurrences":[{"ordinal":0,"role":"expression"}],
+            "schema_version":"filament.checked-semantic-graph/v2",
+            "semantic_form":"reference", "semantic_type":slot_type,
+        }),
+        9216,
+    );
+    fixture_support::index_fixture_node_ids(&mut with_alias);
+    let alias_result = read(
+        &with_alias,
+        &document,
+        &proposal,
+        "size and alias share slots",
+    );
+    let CheckedPackageV2ReadResult::Refused(alias_refusal) = alias_result else {
+        panic!("the alias must refuse while the valid size edge remains: {alias_result:?}");
+    };
+    assert_eq!(alias_refusal.code, Code::IllTyped);
+    assert_eq!(alias_refusal.cause, Some(Cause::OperatorIneligible));
+    assert_eq!(
+        alias_refusal.loci[0].path.as_ref().unwrap().as_str(),
+        format!("/semantic_graph/nodes/{alias}/body/target")
+    );
+    assert_eq!(
+        serde_json::to_value(alias_refusal.locus).unwrap(),
+        with_alias["semantic_graph"]["nodes"][alias]["node_id"]
+    );
+
     add_slot_consumer(
         &mut wire,
         "filament.op.collection.count",
