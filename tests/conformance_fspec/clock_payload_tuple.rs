@@ -2314,6 +2314,13 @@ fn slot_domain_wire(maximum: u64) -> (Value, Value, PathBuf) {
         9211,
     );
     fixture_support::refresh_identity(&mut wire);
+    let clause = wire["temporal_clause_names"][0]["declaration"].clone();
+    let occurrence =
+        json!({"role":"claim","ordinal":wire["temporal_clause_names"][0]["occurrence"]});
+    wire["checked_term_data"]["clause_population_bounds"] =
+        json!([{"clause":clause,"occurrence":occurrence,"bounds":[]}]);
+    wire["checked_term_data"]["clause_population_domains"] =
+        json!([{"clause":clause,"occurrence":occurrence,"domains":[]}]);
     (wire, document, proposal)
 }
 
