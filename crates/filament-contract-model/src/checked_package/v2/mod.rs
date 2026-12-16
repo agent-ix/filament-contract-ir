@@ -328,9 +328,9 @@ pub use relationship_end::{
 };
 pub use runtime_type_projection::{
     SelectedTypeDeclarations, SelectedTypeDeclarationsError, SelectedTypeDimension,
-    SelectedTypeModelUnit, SelectedTypeObject, SelectedTypeObjectField,
-    SelectedTypeObjectOperation, SelectedTypeOperationParameter, SelectedTypeRecord,
-    SelectedTypeTuple, SelectedTypeUnit,
+    SelectedTypeModelUnit, SelectedTypeObject, SelectedTypeObjectClockField,
+    SelectedTypeObjectField, SelectedTypeObjectOperation, SelectedTypeOperationParameter,
+    SelectedTypeRecord, SelectedTypeTuple, SelectedTypeUnit,
 };
 pub use scalar_claim::{
     CheckedScalarClaimError, CheckedScalarClaimErrorCode, CheckedScalarClaimSelection,

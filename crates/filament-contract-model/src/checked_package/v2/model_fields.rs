@@ -45,6 +45,8 @@ pub(super) struct FieldEntry {
     declaring_owner: Box<str>,
     /// `DomainModel::field_type` of the declaration.
     member_type: Option<MemberType>,
+    /// The admitted member has a clock place and no data part.
+    clock_only: bool,
 }
 
 /// One effective field and the identities whose inherited position it holds.
@@ -128,6 +130,7 @@ pub(super) struct SelectedRecordField<'a> {
     pub(super) name: &'a str,
     pub(super) member_type: Option<&'a MemberType>,
     pub(super) optional: bool,
+    pub(super) clock_only: bool,
 }
 
 /// A record's checked binder types, or an inherited same-name ambiguity.
@@ -549,7 +552,9 @@ fn build_component(
         })?;
         // The member type charges for itself, so it is derived before the
         // entry's request: a charge is followed at once by its allocations.
-        let member_type = model.field_type_charged(decl, budget, F)?;
+        let derived = model.derive_field_type_charged(decl, budget, F)?;
+        let clock_only = derived.as_ref().is_some_and(|member| member.clock_only);
+        let member_type = derived.map(|member| member.member_type);
         budget.request(
             arc_str_bytes(identity.len())
                 .saturating_add(owner.len())
@@ -563,6 +568,7 @@ fn build_component(
                 identity: Arc::from(identity),
                 declaring_owner: Box::from(owner),
                 member_type,
+                clock_only,
                 decl: decl.clone(),
             }),
         ));
@@ -1225,6 +1231,7 @@ impl RetainedModels {
                 name: field.entry.name(),
                 member_type: field.entry.member_type.as_ref(),
                 optional: field.entry.decl.optional,
+                clock_only: field.entry.clock_only,
             });
         Some((table.ambiguous.as_deref(), fields))
     }
@@ -1254,6 +1261,7 @@ impl RetainedModels {
                 name: field.entry.name(),
                 member_type: field.entry.member_type.as_ref(),
                 optional: field.entry.decl.optional,
+                clock_only: field.entry.clock_only,
             });
         Some((table.ambiguous.as_deref(), fields))
     }
