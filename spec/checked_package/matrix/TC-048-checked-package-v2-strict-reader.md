@@ -209,8 +209,9 @@ misplaced applications, the pre-order pointer, the order ahead of identity recom
 the absence of a depth limit and of call-stack recursion, and the five body-grammar
 mutations. FR-038-AC-119 through FR-038-AC-122 (IR-551) are against the timed interval form of
 merged FSpec FR-370 and FR-370-AC-8: the four end variants, rational bounds in lowest
-terms, the refusal of a negative, malformed or non-reduced bound, a null upper bound,
-an open end with equal bounds and a missing or extra member, and the profile fit.
+terms, the refusal of a negative, malformed or non-reduced bound, a null upper bound
+with a closed upper end, an open upper bound under the timed profile, an open end with
+equal bounds, a missing or extra member, and the profile fit.
 FR-038-AC-159 through FR-038-AC-164 verify the typed scalar operand accessor
 over admitted application nodes and explicit post-admission mutation rows.
 FR-038-AC-210 through FR-038-AC-213 have tagged public-reader admission
@@ -2017,13 +2018,14 @@ Admission (AC-119). Under a clause whose `temporal_profile` law names
 self-built package, read the timed form `{lower, upper, lower_end, upper_end}`
 with bounds `{0, 1}` and `{3, 1}` for each of the four end pairs, with `lower`
 `{1, 2}`, as the punctual `[3, 3]` (both bounds `{3, 1}`, both ends `closed`), and
-read the `null` interval.
+read the `null` interval. Also, for every operator and each `lower_end` value
+`closed` and `open`, read `upper: null` with `upper_end: open` under the timed profile.
 
 Pattern refusals (AC-120). Under `timed/v1`, and again under
 `filament.temporal.infinite-trace/v1` and each of the three bounded profiles, read the timed form with
 `lower` numerator `"-1"`, `lower` numerator `"01"`, `upper` denominator `"0"`,
 `upper` denominator `"-2"`, `lower` a JSON integer, `lower` the string `"3"`, and
-`upper` `null`; with `lower` numerator `"-1"` and `upper` denominator `"0"` together;
+`upper: null` with `upper_end: closed`; with `lower` numerator `"-1"` and `upper` denominator `"0"` together;
 a package with a non-reduced bound `{2, 4}` in the first node and a pattern
 failure in a later node, and the two swapped; and a package with an independent duplicate structural id together with a timed or integer bound outside its pattern.
 
@@ -2039,17 +2041,22 @@ that its GCD or cross-multiplication takes past.
 
 Profile fit and member-set defects (AC-122). Read the timed form with bounds `{0, 1}`
 and `{3, 1}` and both ends `closed` under `infinite-trace` and under each of the three
-bounded profiles and under `timed/v1`; the form with valid rational bounds and
-`lower_end` `"half"`, and with `upper_end` `"half"`; `{lower: "0", upper: "3",
+bounded profiles and under `timed/v1`; for each interval operator and both lower-end
+values, read `upper: null` with `upper_end: open` under the timed profile and under
+each non-timed profile; read `upper: null` with `upper_end: closed` under every
+profile; and read a null upper with malformed `upper_end` to exercise the stage-5
+operation-member check. Also read the form with valid rational bounds and `lower_end`
+`"half"`, and with `upper_end` `"half"`; `{lower: "0", upper: "3",
 lower_end: "closed"}` and the same with the four ends and a fifth member `extra`, both
 with integer-string bounds; the same two with the rational-object bounds of the timed
 form; and a clause holding such a member-set defect beside a profile-fit defect in a
 higher-structural-id clause.
 
-Expected: AC-119's inputs all admit. AC-120's inputs refuse
+Expected: AC-119's inputs all admit. AC-120's pattern inputs refuse
 `invalid_package`/`invalid-value` at `.../interval/lower` or `.../interval/upper`
 (the failing bound, first in member order, so `lower` for the two-failure input), in
-strict wire validation and under each profile read, the package with the later pattern
+strict wire validation and under each profile read; null upper with a closed upper
+end refuses at `.../interval/upper` under every profile. The package with the later pattern
 failure refuses at that later node, and the body-edited packages with retained structural ids refuse
 `invalid-value` at the bound before a later profile-fit defect. AC-121: `{2, 4}` refuses
 `invalid_semantic_graph` at its bound, including beside the profile-fit defect; the
@@ -2060,7 +2067,10 @@ lower with a non-reduced upper `invalid-value` at `lower`, the `{2, 4}` upper al
 to `{2, 3}` pair admits and its swap refuses; the beyond-2^64 pair refuses and its swap
 admits; and the work-limited read returns `incomplete` naming the work limit. AC-122:
 the closed `closed` form refuses `operation-member-mismatch` at the application under
-`infinite-trace` and the bounded profiles and admits under `timed/v1`; the two `"half"`
+`infinite-trace` and the bounded profiles and admits under `timed/v1`; open-null upper
+admits under `timed/v1` and refuses `operation-member-mismatch` at the reached
+application body under other profiles; malformed `upper_end` refuses at
+`operation.member` in stage 5; the two `"half"`
 inputs, the missing-end and fifth-member inputs with integer-string bounds refuse
 `operation-member-mismatch` at `operation.member`, reported after the higher-structural-id
 clause's profile-fit defect; and the two inputs with rational-object bounds refuse
