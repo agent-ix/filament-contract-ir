@@ -2520,7 +2520,8 @@ fn package_wire_additions_temporal_census_requires_the_exact_finite_link() {
     fixture_support::index_fixture_node_ids(&mut wire);
     let result = read(&wire, &document, &proposal, "finite temporal context bound");
     let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
-        panic!("a complete finite census and link must admit: {result:?}");
+        let added = &wire["semantic_graph"]["nodes"].as_array().unwrap()[72..75];
+        panic!("a complete finite census and link must admit: {result:?}; constructed nodes {added:?}");
     };
     let group = &admitted
         .checked_term_data()
