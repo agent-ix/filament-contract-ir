@@ -1421,7 +1421,8 @@ fn check_resolved_path(
                 None
             };
             let actual_type =
-                declared_field_type(field, |_| rendered, meter)?.ok_or_else(|| fail(meter, at))?;
+                declared_field_type(field.declaration, |_| rendered, meter)?
+                    .ok_or_else(|| fail(meter, at))?;
             if actual_declaring != declaring
                 || Some(field.identity.as_ref()) != identity
                 || actual_type != member_type.unwrap_or_default()

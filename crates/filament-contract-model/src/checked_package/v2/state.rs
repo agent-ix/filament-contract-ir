@@ -1245,7 +1245,7 @@ fn check_transition(
                     return Err(malformed_subject(meter));
                 }
                 field_owner.package.field_type_charged(
-                    field,
+                    field.declaration,
                     &mut super::model_members::Budget::new(
                         meter,
                         field_owner.package.root,

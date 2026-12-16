@@ -1527,14 +1527,28 @@ enum BoundTail<'a> {
 /// The member step 3 resolves.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Resolved<'m> {
-    Field(&'m FieldDecl),
+    Field(ResolvedField<'m>),
     Operation(&'m OperationDecl),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ResolvedField<'m> {
+    pub(super) declaration: &'m FieldDecl,
+    pub(super) member_type: Option<&'m MemberType>,
+}
+
+impl std::ops::Deref for ResolvedField<'_> {
+    type Target = FieldDecl;
+
+    fn deref(&self) -> &Self::Target {
+        self.declaration
+    }
 }
 
 impl<'m> Resolved<'m> {
     pub(super) fn identity(self) -> &'m str {
         match self {
-            Self::Field(field) => &field.identity,
+            Self::Field(field) => &field.declaration.identity,
             Self::Operation(operation) => &operation.identity,
         }
     }
@@ -2528,7 +2542,10 @@ impl DomainModel {
             };
             budget.charge(units(table.entries()))?;
             return match table.select(name) {
-                Selected::One(field) => Ok(Resolved::Field(field)),
+                Selected::One(field) => Ok(Resolved::Field(ResolvedField {
+                    declaration: &field.decl,
+                    member_type: field.member_type.as_ref(),
+                })),
                 Selected::Ambiguous => Err(ModelRefusal::ambiguous().into()),
                 Selected::Absent => Err(ModelRefusal::ineligible().into()),
             };
@@ -2552,7 +2569,10 @@ impl DomainModel {
             ))?;
             let fields = declared.fields.iter().map(|field| {
                 (
-                    Resolved::Field(field),
+                    Resolved::Field(ResolvedField {
+                        declaration: field,
+                        member_type: None,
+                    }),
                     field.redefines.as_deref(),
                     MemberKind::Field,
                 )

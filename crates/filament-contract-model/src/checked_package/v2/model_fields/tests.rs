@@ -742,7 +742,7 @@ fn tc_056_record_fields_keep_value_types_and_effective_names() {
         _ => panic!("the record subtype inherits home"),
     };
     assert_eq!(
-        model.field_type(inherited),
+        model.field_type(&inherited.decl),
         Some(MemberType::Option(Box::new(MemberType::Record(
             record_key.clone(),
         ))))

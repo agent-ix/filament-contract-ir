@@ -1351,7 +1351,7 @@ fn tc_048_a_semantic_ir_document_reads_inherited_members_and_conformance() {
         panic!("a field");
     };
     assert_eq!(code.identity.as_ref(), "ix://acme/orders/Widget/code");
-    assert_eq!(model.field_type(code), Some(MemberType::Integer));
+    assert_eq!(model.field_type(code.declaration), Some(MemberType::Integer));
     let conforms = |a, b| {
         let mut meter = WorkMeter::new(u64::MAX);
         model
@@ -1409,7 +1409,7 @@ fn tc_048_selected_native_type_refs_are_retained_for_member_typing() {
             Some(SelectedTypeRef::Native(native)),
             "{name}"
         );
-        assert_eq!(model.field_type(field), expected, "{name}");
+        assert_eq!(model.field_type(field.declaration), expected, "{name}");
     }
 }
 
@@ -1441,7 +1441,10 @@ fn tc_048_a_semantic_ir_integer_value_type_is_an_integer_range() {
     else {
         panic!("a field");
     };
-    assert_eq!(model.field_type(digit), Some(MemberType::IntRange(DIGIT)));
+    assert_eq!(
+        model.field_type(digit.declaration),
+        Some(MemberType::IntRange(DIGIT))
+    );
 }
 
 /// FR-154's declaration refusals the reader draws, each for one defect.
@@ -2451,7 +2454,7 @@ fn tc_234_a_reference_to_clock_is_a_data_member() {
         else {
             panic!("expected a field");
         };
-        model.field_type(field)
+        model.field_type(field.declaration)
     };
     let one = Some(MemberType::ClockReference);
     assert_eq!(type_of("x"), Some(MemberType::Clock));
@@ -2479,9 +2482,13 @@ fn tc_234_a_reference_to_clock_is_a_data_member() {
         };
         let mut meter = WorkMeter::new(u64::MAX);
         let charged = model
-            .field_type_charged(field, &mut Budget::new(&mut meter, 0, BYTES), "member_type")
+            .field_type_charged(
+                field.declaration,
+                &mut Budget::new(&mut meter, 0, BYTES),
+                "member_type",
+            )
             .expect("no limit is reached");
-        assert_eq!(charged, model.field_type(field), "{name}");
+        assert_eq!(charged, model.field_type(field.declaration), "{name}");
     }
     let mut meter = WorkMeter::new(u64::MAX);
     let id = MemberType::ClockReference
@@ -2590,7 +2597,7 @@ fn native_target_values_validate_constraint_keywords() {
             } else {
                 expected.clone()
             };
-            assert_eq!(model.field_type(field), Some(expected));
+            assert_eq!(model.field_type(field.declaration), Some(expected));
         }
     }
     for keyword in ["min", "max"] {
@@ -2634,7 +2641,7 @@ fn native_target_object_kind_preserves_reference_and_fields() {
         panic!("field");
     };
     assert!(
-        matches!(model.field_type(g), Some(MemberType::Reference(_))),
+        matches!(model.field_type(g.declaration), Some(MemberType::Reference(_))),
         "object reference retained"
     );
     let Resolved::Field(n) =
@@ -2642,7 +2649,7 @@ fn native_target_object_kind_preserves_reference_and_fields() {
     else {
         panic!("field");
     };
-    assert_eq!(model.field_type(n), Some(MemberType::Integer));
+    assert_eq!(model.field_type(n.declaration), Some(MemberType::Integer));
 }
 
 #[trace("TC-2048", "FR-154-AC-51", "TC-048", "FR-038-AC-600")]
@@ -2730,7 +2737,7 @@ fn tc_234_bound_value_type_refusals_and_option_over_a_reference() {
         panic!("expected a field");
     };
     assert_eq!(
-        model.field_type(field),
+        model.field_type(field.declaration),
         Some(MemberType::Option(Box::new(MemberType::ClockReference)))
     );
 }
@@ -2832,9 +2839,13 @@ fn a_decimal_alias_with_its_own_policy_or_bounds_derives_its_member_type() {
         };
         let mut meter = WorkMeter::new(u64::MAX);
         let charged = model
-            .field_type_charged(field, &mut Budget::new(&mut meter, 0, BYTES), "member_type")
+            .field_type_charged(
+                field.declaration,
+                &mut Budget::new(&mut meter, 0, BYTES),
+                "member_type",
+            )
             .expect("no limit is reached");
-        assert_eq!(charged, model.field_type(field), "{name}");
+        assert_eq!(charged, model.field_type(field.declaration), "{name}");
         charged
     };
     assert_eq!(type_of("soc"), decimal_member(0, 100, 2));
@@ -2892,9 +2903,13 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
         };
         let mut meter = WorkMeter::new(u64::MAX);
         let charged = model
-            .field_type_charged(field, &mut Budget::new(&mut meter, 0, BYTES), "member_type")
+            .field_type_charged(
+                field.declaration,
+                &mut Budget::new(&mut meter, 0, BYTES),
+                "member_type",
+            )
             .expect("no limit is reached");
-        assert_eq!(charged, model.field_type(field), "{name}");
+        assert_eq!(charged, model.field_type(field.declaration), "{name}");
         charged
     };
     assert_eq!(field_type("fee"), decimal_member(-999_999, 999_999, 2));
