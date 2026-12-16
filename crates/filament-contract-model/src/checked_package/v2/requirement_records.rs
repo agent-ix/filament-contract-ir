@@ -22,6 +22,23 @@ use serde::{Deserialize, Serialize};
 
 mod extent_decode;
 
+pub(super) fn operation_record_populations(
+    term: &CheckedTerm,
+) -> Option<impl Iterator<Item = (&CheckedNodeId, u64, Option<u64>)>> {
+    Some(
+        record_views::operation_record(term)?
+            .populations
+            .iter()
+            .map(|population| {
+                (
+                    population.member_type,
+                    population.ordinal,
+                    population.maximum,
+                )
+            }),
+    )
+}
+
 #[cfg(test)]
 mod extent_decode_tests;
 

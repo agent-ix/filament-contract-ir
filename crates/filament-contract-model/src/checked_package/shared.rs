@@ -622,6 +622,12 @@ pub struct CheckedPackageRefusal {
     /// The resolved and named type nodes at a named type argument's
     /// `type-mismatch` refusal.
     pub type_argument_detail: Option<Box<CheckedTypeArgumentRefusalDetail>>,
+    /// Checker name of the selected function with missing body locations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_function_name: Option<Box<str>>,
+    /// Exact claim occurrence of an incomplete clause population contract.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clause_occurrence: Option<CheckedOccurrence>,
 }
 
 impl std::fmt::Display for CheckedPackageRefusal {
@@ -655,6 +661,8 @@ impl CheckedPackageRefusal {
             extension_detail: None,
             protocol_detail: None,
             type_argument_detail: None,
+            selected_function_name: None,
+            clause_occurrence: None,
         }
     }
 
