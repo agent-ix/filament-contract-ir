@@ -28,6 +28,8 @@ pub use model_operations::{
     CheckedOperationReadError, CheckedOperationReadErrorCode,
 };
 mod checked_term_data;
+mod clause_populations;
+pub use clause_populations::CheckedClausePopulation;
 mod claim_terminal;
 pub use claim_terminal::{TerminalDeclaration, TerminalRow};
 mod closure_index;
@@ -2957,6 +2959,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
     // here, before any identity is recomputed (FR-038-AC-116).
     let flat_kinds = flat_wire::check(wire, bodies, budget)?;
     if let Some(data) = wire.checked_term_data.as_ref() {
+        clause_populations::shape(data, &mut WorkMeter::over(budget))?;
         use_locations::shape(
             data.use_locations.as_deref().unwrap_or_default(),
             &mut WorkMeter::over(budget),
@@ -3057,6 +3060,15 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         &wire.semantic_graph.operand_rows,
         &wire.source_map,
         evidence,
+        &mut meter,
+    )?;
+    clause_populations::validate(
+        wire,
+        &kinds,
+        &terms,
+        &graph_index,
+        &structural_keys,
+        &models,
         &mut meter,
     )?;
     let use_indexes = use_locations::AdmissionIndexes {
@@ -7278,7 +7290,7 @@ mod tests {
                     }
                 ]
             }],
-            "body_locations": [], "probabilistic_claims": []
+            "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
         });
         let mut next_equality = populated["equality_decisions"][0].clone();
         next_equality["occurrence"]["ordinal"] = json!(1);
@@ -7294,7 +7306,7 @@ mod tests {
             .insert(0, next_location);
 
         let empty = json!({
-            "equality_decisions": [], "protocol_locations": [], "dispatch_tables": [], "body_locations": [], "probabilistic_claims": []
+            "equality_decisions": [], "protocol_locations": [], "dispatch_tables": [], "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
         });
         let mut wire = tc_451_private_owned_wire();
         for sidecar in [None, Some(empty), Some(populated)] {

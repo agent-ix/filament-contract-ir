@@ -22,6 +22,23 @@ use serde::{Deserialize, Serialize};
 
 mod extent_decode;
 
+pub(super) fn operation_record_populations(
+    term: &CheckedTerm,
+) -> Option<impl Iterator<Item = (&CheckedNodeId, u64, Option<u64>)>> {
+    Some(
+        record_views::operation_record(term)?
+            .populations
+            .iter()
+            .map(|population| {
+                (
+                    population.member_type,
+                    population.ordinal,
+                    population.maximum,
+                )
+            }),
+    )
+}
+
 #[cfg(test)]
 mod extent_decode_tests;
 
@@ -990,10 +1007,15 @@ pub(super) fn validate(
                 meter,
             ));
         };
-        if !nodes[claim_position]
-            .occurrences
-            .iter()
-            .any(|occurrence| occurrence == &row.claim.occurrence)
+        let constraint = kinds[claim_position]
+            == CheckedNodeKind::State(super::StateForm::StateClause)
+            && super::structural::typed_clause_body(&terms[claim_position])
+                .is_some_and(|body| body.clause == super::StateClauseKind::Constraint);
+        if constraint
+            || !nodes[claim_position]
+                .occurrences
+                .iter()
+                .any(|occurrence| occurrence == &row.claim.occurrence)
         {
             return Err(refuse(
                 row_index,

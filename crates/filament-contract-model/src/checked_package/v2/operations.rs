@@ -474,7 +474,7 @@ pub(super) fn validate_operations(
                 owners,
                 references,
                 OperationResolution {
-                    scoped_domain: scoped_domains.get(position).copied().unwrap_or(false),
+                    scoped_domain: scoped_domains.nodes.get(position).copied().unwrap_or(false),
                     catalog,
                     fast_index: Some(&flat_index),
                     binder_reads: Some(&binder_reads),
@@ -518,8 +518,89 @@ pub(super) fn validate_operations(
         }
         return Err(failure);
     }
+    validate_slot_uses(&graph, &scoped_domains.edges, meter)?;
     one_alias_one_type(nodes, terms, meter)?;
     Ok(admitted_views)
+}
+
+const SLOTS: &str = "filament.op.option.slots";
+const COLLECTION_SIZE: &str = "filament.op.collection.size";
+
+fn executable_size(kind: CheckedNodeKind, identity: &str, arity: usize) -> bool {
+    matches!(kind, CheckedNodeKind::Expression(_)) && identity == COLLECTION_SIZE && arity == 1
+}
+
+#[implements("FSpec-FR-772-AC-5")]
+fn validate_slot_uses(
+    graph: &Graph<'_>,
+    scoped_edges: &[*const CheckedNodeId],
+    meter: &mut WorkMeter,
+) -> Result<(), ValidationFailure> {
+    let is_slots = |position: usize| {
+        matches!(
+            graph.terms.get(position).and_then(Option::as_ref),
+            Some(CheckedTerm::Application { operation, .. }) if operation.identity() == Some(SLOTS)
+        )
+    };
+    if !graph.index.values().any(|&position| is_slots(position)) {
+        return Ok(());
+    }
+    let mut used = meter.filled(graph.nodes.len(), false)?;
+    for &position in graph.index.values() {
+        let Some(root) = graph.terms.get(position).and_then(Option::as_ref) else {
+            continue;
+        };
+        let allow_operand = match root {
+            CheckedTerm::Application {
+                operation,
+                arguments,
+                ..
+            } => operation.identity().is_some_and(|identity| {
+                matches!(
+                    identity,
+                    "filament.op.collection.forall" | "filament.op.collection.exists"
+                ) || executable_size(graph.kinds[position], identity, arguments.len())
+            }),
+            _ => false,
+        };
+        super::dependency_references::walk_slot_uses(
+            Referrer {
+                node: &graph.nodes[position],
+                position,
+            },
+            root,
+            allow_operand,
+            |target, legal_argument| {
+                let slot = graph
+                    .index
+                    .get(target)
+                    .copied()
+                    .filter(|&slot| is_slots(slot))?;
+                let legal = legal_argument
+                    || scoped_edges
+                        .binary_search(&std::ptr::from_ref(target))
+                        .is_ok();
+                used[slot] |= legal;
+                Some(legal)
+            },
+            meter,
+        )?;
+    }
+    for &position in graph.index.values() {
+        if is_slots(position) && !used[position] {
+            let application = Application {
+                node: &graph.nodes[position],
+                position,
+            };
+            return Err(application.refuse_read(
+                CheckedPackageRefusalCode::IllTyped,
+                application.read_node().key("body"),
+                CheckedPackageRefusalCause::OperatorIneligible,
+                meter,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// FR-322 "Named type arguments" rule 5 over `(alias, declaration, position)`
@@ -6743,7 +6824,9 @@ pub(super) fn validate_scoped_slot_arguments<'g>(
     else {
         return Ok(());
     };
-    let Some(identity) = operation.identity() else { return Ok(()); };
+    let Some(identity) = operation.identity() else {
+        return Ok(());
+    };
     let graph = Graph {
         nodes,
         kinds,
@@ -6754,7 +6837,10 @@ pub(super) fn validate_scoped_slot_arguments<'g>(
     let previous = meter.site();
     meter.at_node(position, "guard_domain_arguments");
     let checked = check_place_slot_domain(
-        Application { node: &nodes[position], position },
+        Application {
+            node: &nodes[position],
+            position,
+        },
         identity,
         &graph,
         owners,
@@ -6866,6 +6952,7 @@ fn operation_spelling(term: Option<&CheckedTerm>) -> Option<&str> {
     }
 }
 
+#[implements("FSpec-FR-772-AC-4", "FSpec-FR-772-AC-5")]
 fn check_quantifier_domain_only_use(
     application: Application<'_>,
     operation: &OperationWire,
@@ -6878,6 +6965,11 @@ fn check_quantifier_domain_only_use(
     let is_quantifier = matches!(
         operation.identity.as_ref(),
         "filament.op.collection.forall" | "filament.op.collection.exists"
+    );
+    let is_size = executable_size(
+        graph.kinds[application.position],
+        &operation.identity,
+        arguments.len(),
     );
     for (index, argument) in arguments.iter().enumerate() {
         work_at_path(meter, &arguments_at, 1)?;
@@ -6901,7 +6993,7 @@ fn check_quantifier_domain_only_use(
                 .iter()
                 .any(|constraint| constraint.kind == OperationConstraintKind::QuantifierDomainOnly)
         });
-        if slot_domain_only && !(is_quantifier && index == 0) {
+        if slot_domain_only && !(index == 0 && (is_quantifier || (is_size && identity == SLOTS))) {
             return Ok(Some(application.refuse_read(
                 CheckedPackageRefusalCode::IllTyped,
                 arguments_at.index(index),

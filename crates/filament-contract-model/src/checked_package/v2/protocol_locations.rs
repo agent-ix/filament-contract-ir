@@ -31,8 +31,12 @@ fn at(array: &'static str, row: usize) -> Path<'static> {
 /// One captured location row of a retained array: the shared key, join and
 /// path shape of `protocol_locations` and `body_locations`.
 pub(super) trait LocationRow {
-    /// The local application node.
+    /// The application node.
     fn application(&self) -> &CheckedNodeId;
+    /// Whether the row may be checked against a foreign application.
+    fn allows_foreign_application(&self) -> bool {
+        false
+    }
     /// The occurrence of that application.
     fn occurrence(&self) -> &CheckedOccurrence;
     /// The term coordinate within the occurrence.
@@ -79,6 +83,9 @@ impl LocationRow for CheckedProtocolSemanticLocation {
 impl LocationRow for CheckedBodySemanticLocation {
     fn application(&self) -> &CheckedNodeId {
         &self.application
+    }
+    fn allows_foreign_application(&self) -> bool {
+        true
     }
     fn occurrence(&self) -> &CheckedOccurrence {
         &self.occurrence
@@ -232,7 +239,9 @@ pub(super) fn validate_rows<'a, Body, Row: LocationRow>(
     for (index, row) in rows.iter().enumerate() {
         let here = at(array, index);
         work(meter, index, here, 1)?;
-        intake_local_application(row.application(), name, array, index, meter)?;
+        if !row.allows_foreign_application() && row.application().package.as_ref() != name {
+            return Err(invalid(meter, index, here.key("application")));
+        }
         let term_ordinal = intake_term_ordinal(row.term_ordinal(), array, index, meter)?;
         work(meter, index, here, 1)?;
         if repeated_key == Some(index) {
@@ -334,19 +343,6 @@ fn intake_term_ordinal(
 /// Bind the incoming sidecar NodeRef's namespace before any graph join.
 /// This checks untrusted wire selection; it does not classify an admitted node.
 #[ix_trace_rs::string_edge]
-fn intake_local_application<'a>(
-    wire_id: &'a CheckedNodeId,
-    root_package: &str,
-    array: &'static str,
-    index: usize,
-    meter: &mut WorkMeter,
-) -> Result<&'a CheckedNodeId, ValidationFailure> {
-    if wire_id.package.as_ref() != root_package {
-        return Err(invalid(meter, index, at(array, index).key("application")));
-    }
-    Ok(wire_id)
-}
-
 /// Check the captured origin and ordinal wire grammar, without graph decisions.
 #[ix_trace_rs::string_edge]
 fn intake_location_value<Row: LocationRow>(

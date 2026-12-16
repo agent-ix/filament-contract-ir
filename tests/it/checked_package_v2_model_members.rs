@@ -433,7 +433,7 @@ fn checked_dispatch_sidecar_retains_empty_and_bounded_candidate_sets() {
         "candidates":[]
     });
     package["checked_term_data"] = json!({
-        "equality_decisions":[], "protocol_locations":[], "dispatch_tables":[table], "body_locations": [], "probabilistic_claims":[]
+        "equality_decisions":[], "protocol_locations":[], "dispatch_tables":[table], "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims":[]
     });
     let CheckedPackageV2ReadResult::Admitted(admitted) = read(&package, &evidence) else {
         panic!("empty producer candidate set must admit");
@@ -622,7 +622,7 @@ fn checked_dispatch_sidecar_refuses_wrong_witness_and_duplicate_key() {
             "context": declaring,
             "candidates": [candidate]
         }],
-        "body_locations": [], "probabilistic_claims": []
+        "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
     });
     let refusal = refused(&package, &evidence);
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
@@ -789,7 +789,7 @@ fn checked_dispatch_candidate_cannot_borrow_another_rows_selected_operation() {
                 "candidates": [candidate("subtotal")]
             }
         ],
-        "body_locations": [], "probabilistic_claims": []
+        "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
     });
     let CheckedPackageV2ReadResult::Admitted(_) = read(&package, &evidence) else {
         panic!("each dispatch row with its own candidate witness must admit");
@@ -825,7 +825,7 @@ fn checked_term_sidecar_refuses_unowned_equality_and_admits_protocol_rows() {
             "right":{"operand":1, "source_type":integer, "conversion_target":null},
             "schedule":"text", "units":[], "enum_members":[]
         }],
-        "protocol_locations":[], "dispatch_tables":[], "body_locations": [], "probabilistic_claims":[]
+        "protocol_locations":[], "dispatch_tables":[], "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims":[]
     });
     let refusal = refused(&package, &evidence);
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
@@ -1606,7 +1606,7 @@ fn held_model_enum_equality(operation: &str) -> HeldModelEnumEquality {
         "left": {"operand": 0, "source_type": tier, "conversion_target": null},
         "right": {"operand": 1, "source_type": tier, "conversion_target": null},
         "units": [], "enum_members": members,
-    }], "protocol_locations": [], "dispatch_tables": [], "body_locations": [],
+    }], "protocol_locations": [], "dispatch_tables": [], "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [],
         "probabilistic_claims": []});
     refresh_identity(&mut wire);
     let CheckedPackageV2ReadResult::Admitted(package) = read(&wire, &evidence) else {
@@ -2969,7 +2969,8 @@ fn unit_dispatch_call(
     result_unit: bool,
 ) -> (Value, filament_contract_model::CheckedPackageEvidence) {
     let mut document = domain_document(json!({}));
-    document["types"][0]["operations"][0]["params"] = json!([parameter_slot("ix://filament/unit/ms")]);
+    document["types"][0]["operations"][0]["params"] =
+        json!([parameter_slot("ix://filament/unit/ms")]);
     if result_unit {
         document["types"][0]["operations"][0]["returns"] = slot(None, "ix://filament/unit/ms");
     }
@@ -4847,7 +4848,8 @@ fn decimal_subject_document(policy: Option<Value>, constraints: Value) -> Value 
         soc["decimal"] = policy;
     }
     document["types"].as_array_mut().expect("types").push(soc);
-    document["types"][0]["operations"][0]["params"] = json!([parameter_slot("ix://acme/orders/Soc")]);
+    document["types"][0]["operations"][0]["params"] =
+        json!([parameter_slot("ix://acme/orders/Soc")]);
     document["types"][0]["operations"][0]["returns"] = slot(None, "ix://acme/orders/Soc");
     document
 }

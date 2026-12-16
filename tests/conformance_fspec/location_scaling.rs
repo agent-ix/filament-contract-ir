@@ -67,7 +67,7 @@ fn chain(count: usize, body: bool) -> Value {
     package["lock"]["definition_selections"] = json!([]);
     // Index coordinates are in structural node order.
     package["checked_term_data"] = json!({"equality_decisions":[],"dispatch_tables":[],
-        "body_locations":if body {rows.clone()} else {vec![]},
+        "clause_population_bounds": [], "clause_population_domains": [], "body_locations":if body {rows.clone()} else {vec![]},
         "protocol_locations":if body {vec![]} else {rows},"probabilistic_claims":[]});
     package
 }
@@ -662,7 +662,7 @@ fn nested_lets(count: usize) -> (Vec<u8>, CheckedPackageEvidence) {
     base["lock"]["definition_selections"] = json!([]);
     base["checked_term_data"] = json!({
         "equality_decisions":[],"protocol_locations":[],"dispatch_tables":[],
-        "probabilistic_claims":[],"body_locations":[]
+        "probabilistic_claims":[],"clause_population_bounds": [], "clause_population_domains": [], "body_locations":[]
     });
     let evidence = evidence_for(&base);
     let fixture = NestedLets {

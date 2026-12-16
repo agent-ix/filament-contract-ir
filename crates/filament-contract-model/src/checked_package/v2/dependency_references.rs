@@ -44,7 +44,7 @@ use super::{
     RawSemanticNodeV2 as CheckedSemanticNodeV2, ValueForm, WorkMeter,
 };
 use crate::checked_package::common::{
-    Step as PointerStep, Trail, ValidationFailure, count, node_pointer,
+    count, node_pointer, Step as PointerStep, Trail, ValidationFailure,
 };
 use crate::checked_package::evidence::CheckedPackageEvidence;
 use crate::checked_package::shared::{
@@ -520,93 +520,144 @@ impl<'a> DependencyReferences<'a> {
         root: &CheckedTerm,
         meter: &mut WorkMeter,
     ) -> Result<(), ValidationFailure> {
-        let form =
-            CheckedNodeTag::from_wire(&referrer.node.node_tag).map_or("", CheckedNodeTag::as_wire);
-        let mut budget = Budget::node(meter, referrer.position);
-        // A term stands at a step of a chain that leads back to the node's
-        // body; the pointer is built from it only when a refusal needs it.
-        let mut steps: Vec<Step> = budget.vec(1, form)?;
-        steps.push(Step {
-            parent: None,
-            segment: Segment::Body,
-        });
-        let mut pending: Vec<(&CheckedTerm, usize, bool)> = budget.vec(1, form)?;
-        pending.push((root, 0, false));
-        while let Some((term, step, is_callee)) = pending.pop() {
-            let at = Place {
-                steps: &steps,
-                step,
-                position: referrer.position,
-            };
-            match term {
-                CheckedTerm::DependencyReference { package, node } => {
-                    self.check_parts(referrer, package, node, &at, is_callee, &mut budget, form)?;
-                }
-                CheckedTerm::Application {
-                    operation,
-                    arguments,
-                    ..
-                } => {
-                    let calls_function = operation.identity() == Some(FUNCTION_CALL_OPERATION);
-                    for (index, child) in arguments.iter().enumerate().rev() {
-                        let child_step = steps.len();
-                        budget.push(
-                            &mut steps,
-                            Step {
-                                parent: Some(step),
-                                segment: Segment::Arguments(index),
-                            },
-                            form,
-                        )?;
-                        budget.push(
-                            &mut pending,
-                            (child, child_step, index == 0 && calls_function),
-                            form,
-                        )?;
-                    }
-                }
-                CheckedTerm::Aggregate { members, .. } => {
-                    push_members(&mut budget, &mut steps, &mut pending, step, members, form)?;
-                }
-                CheckedTerm::OperationAnchorBody(body) => {
-                    push_members(
-                        &mut budget,
-                        &mut steps,
-                        &mut pending,
-                        step,
-                        &body.members,
-                        form,
-                    )?;
-                }
-                CheckedTerm::Binding { value, .. } => {
+        walk_body(referrer, root, meter, |term, at, callee, budget, form| {
+            if let CheckedTerm::DependencyReference { package, node } = term {
+                self.check_parts(referrer, package, node, at, callee, budget, form)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+fn walk_body(
+    referrer: Referrer<'_>,
+    root: &CheckedTerm,
+    meter: &mut WorkMeter,
+    mut visit: impl FnMut(
+        &CheckedTerm,
+        &Place<'_>,
+        bool,
+        &mut Budget<'_, '_>,
+        &'static str,
+    ) -> Result<(), ValidationFailure>,
+) -> Result<(), ValidationFailure> {
+    let form =
+        CheckedNodeTag::from_wire(&referrer.node.node_tag).map_or("", CheckedNodeTag::as_wire);
+    let mut budget = Budget::node(meter, referrer.position);
+    // A term stands at a step of a chain that leads back to the node's
+    // body; the pointer is built from it only when a refusal needs it.
+    let mut steps: Vec<Step> = budget.vec(1, form)?;
+    steps.push(Step {
+        parent: None,
+        segment: Segment::Body,
+    });
+    let mut pending: Vec<(&CheckedTerm, usize, bool)> = budget.vec(1, form)?;
+    pending.push((root, 0, false));
+    while let Some((term, step, is_callee)) = pending.pop() {
+        let at = Place {
+            steps: &steps,
+            step,
+            position: referrer.position,
+        };
+        visit(term, &at, is_callee, &mut budget, form)?;
+        match term {
+            CheckedTerm::Application {
+                operation,
+                arguments,
+                ..
+            } => {
+                let calls_function = operation.identity() == Some(FUNCTION_CALL_OPERATION);
+                for (index, child) in arguments.iter().enumerate().rev() {
                     let child_step = steps.len();
                     budget.push(
                         &mut steps,
                         Step {
                             parent: Some(step),
-                            segment: Segment::Value,
+                            segment: Segment::Arguments(index),
                         },
                         form,
                     )?;
-                    budget.push(&mut pending, (value, child_step, false), form)?;
+                    budget.push(
+                        &mut pending,
+                        (child, child_step, index == 0 && calls_function),
+                        form,
+                    )?;
                 }
-                CheckedTerm::Literal { .. }
-                | CheckedTerm::Reference { .. }
-                | CheckedTerm::Frame { .. }
-                | CheckedTerm::AbstractionRelation { .. }
-                | CheckedTerm::ModelCorrespondence { .. }
-                | CheckedTerm::ImplementationGuarantee { .. }
-                | CheckedTerm::ComponentComposition { .. }
-                | CheckedTerm::StepRead { .. }
-                | CheckedTerm::StepIdentityType { .. }
-                | CheckedTerm::Refinement { .. }
-                | CheckedTerm::ExtensionForm { .. }
-                | CheckedTerm::NominalBody(_) => {}
             }
+            CheckedTerm::Aggregate { members, .. } => {
+                push_members(&mut budget, &mut steps, &mut pending, step, members, form)?;
+            }
+            CheckedTerm::OperationAnchorBody(body) => {
+                push_members(
+                    &mut budget,
+                    &mut steps,
+                    &mut pending,
+                    step,
+                    &body.members,
+                    form,
+                )?;
+            }
+            CheckedTerm::Binding { value, .. } => {
+                let child_step = steps.len();
+                budget.push(
+                    &mut steps,
+                    Step {
+                        parent: Some(step),
+                        segment: Segment::Value,
+                    },
+                    form,
+                )?;
+                budget.push(&mut pending, (value, child_step, false), form)?;
+            }
+            CheckedTerm::Literal { .. }
+            | CheckedTerm::Reference { .. }
+            | CheckedTerm::DependencyReference { .. }
+            | CheckedTerm::Frame { .. }
+            | CheckedTerm::AbstractionRelation { .. }
+            | CheckedTerm::ModelCorrespondence { .. }
+            | CheckedTerm::ImplementationGuarantee { .. }
+            | CheckedTerm::ComponentComposition { .. }
+            | CheckedTerm::StepRead { .. }
+            | CheckedTerm::StepIdentityType { .. }
+            | CheckedTerm::Refinement { .. }
+            | CheckedTerm::ExtensionForm { .. }
+            | CheckedTerm::NominalBody(_) => {}
         }
-        Ok(())
     }
+    Ok(())
+}
 
+/// Validate every value reference to a slots application in one node body.
+#[implements("FSpec-FR-772-AC-5")]
+pub(super) fn walk_slot_uses(
+    referrer: Referrer<'_>,
+    root: &CheckedTerm,
+    operation_accepts_slots: bool,
+    mut eligible: impl FnMut(&CheckedNodeId, bool) -> Option<bool>,
+    meter: &mut WorkMeter,
+) -> Result<(), ValidationFailure> {
+    walk_body(referrer, root, meter, |term, at, _, budget, form| {
+        let CheckedTerm::Reference { target } = term else {
+            return Ok(());
+        };
+        at.charge(1, budget, form)?;
+        let root_operand = at.root_operand();
+        let legal_argument = root_operand == Some(0) && operation_accepts_slots;
+        if eligible(target, legal_argument) != Some(false) {
+            return Ok(());
+        }
+        Err(referrer.refuse(
+            CheckedPackageRefusalCode::IllTyped,
+            CheckedPackageRefusalCause::OperatorIneligible,
+            at,
+            root_operand.is_none().then_some("target"),
+            budget,
+            form,
+        ))
+    })
+}
+
+impl DependencyReferences<'_> {
     #[allow(clippy::too_many_arguments)]
     fn check_parts(
         self,
@@ -692,6 +743,16 @@ struct Place<'p> {
 }
 
 impl Place<'_> {
+    fn root_operand(&self) -> Option<usize> {
+        match self.steps.get(self.step)? {
+            Step {
+                parent: Some(0),
+                segment: Segment::Arguments(index),
+            } => Some(*index),
+            _ => None,
+        }
+    }
+
     /// Count the flat borrowed steps and pointer bytes without constructing
     /// either diagnostic allocation.
     fn layout(&self, member: Option<&str>) -> (usize, usize) {
@@ -1285,7 +1346,7 @@ mod tests {
 #[cfg(test)]
 mod allocation_tests {
     use super::{
-        CheckedDependencySelection, CheckedPackageEvidence, WorkMeter, admit_dependencies,
+        admit_dependencies, CheckedDependencySelection, CheckedPackageEvidence, WorkMeter,
     };
     use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::{

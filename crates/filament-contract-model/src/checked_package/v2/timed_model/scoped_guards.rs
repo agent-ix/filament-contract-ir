@@ -1245,14 +1245,19 @@ pub(super) fn constraints<'a>(
     Ok(result)
 }
 
-#[implements("FSpec-FR-772-AC-3")]
+pub(in super::super) struct ScopedDomains {
+    pub(in super::super) nodes: Vec<bool>,
+    pub(in super::super) edges: Vec<*const CheckedNodeId>,
+}
+
+#[implements("FSpec-FR-772-AC-3", "FSpec-FR-772-AC-5")]
 #[implements("FR-038-AC-508")]
 pub(in super::super) fn domain_index(
     terms: &[Option<CheckedTerm>],
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
     meter: &mut WorkMeter,
-) -> Result<Vec<bool>, ValidationFailure> {
+) -> Result<ScopedDomains, ValidationFailure> {
     if !terms.iter().zip(kinds).any(|(body, kind)| {
         *kind == CheckedNodeKind::TimedModel(TimedModelForm::Guard)
             && body
@@ -1263,7 +1268,10 @@ pub(in super::super) fn domain_index(
                 .iter()
                 .any(|part| families(part).is_some())
     }) {
-        return Ok(Vec::new());
+        return Ok(ScopedDomains {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+        });
     }
     let nodes_at = Path::root().key("semantic_graph").key("nodes");
     let mut initialize = nodes_at.site();
@@ -1275,6 +1283,7 @@ pub(in super::super) fn domain_index(
     )?;
     let mut domains = stage_storage::vec(meter, &initialize, terms.len())?;
     domains.resize(terms.len(), false);
+    let mut edges = meter.vec(0)?;
     for (position, (body, kind)) in terms.iter().zip(kinds).enumerate() {
         let node_at = node_path(position);
         let mut scan = node_at.site();
@@ -1296,15 +1305,20 @@ pub(in super::super) fn domain_index(
                 at,
             );
             stage_storage::work(meter, &site, 1)?;
-            if let Some(position) = bound(family.body, 0)
+            if let Some((id, position)) = bound(family.body, 0)
                 .and_then(typed_target)
-                .and_then(|id| index.get(id))
+                .and_then(|id| Some((id, index.get(id)?)))
             {
                 domains[*position] = true;
+                meter.push(&mut edges, std::ptr::from_ref(id))?;
             }
         }
     }
-    Ok(domains)
+    edges.sort_unstable();
+    Ok(ScopedDomains {
+        nodes: domains,
+        edges,
+    })
 }
 
 #[implements("FSpec-FR-322-AC-569")]

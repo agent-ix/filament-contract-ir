@@ -7,6 +7,38 @@
   ],
   "checked_term_data": {
     "body_locations": [],
+    "clause_population_bounds": [
+      {
+        "bounds": [],
+        "clause": {
+          "ordinal": 0,
+          "package": "test/families",
+          "path": [
+            "application/temporal/temporal_clause/filament.op.temporal.clause"
+          ]
+        },
+        "occurrence": {
+          "ordinal": 0,
+          "role": "claim"
+        }
+      }
+    ],
+    "clause_population_domains": [
+      {
+        "clause": {
+          "ordinal": 0,
+          "package": "test/families",
+          "path": [
+            "application/temporal/temporal_clause/filament.op.temporal.clause"
+          ]
+        },
+        "domains": [],
+        "occurrence": {
+          "ordinal": 0,
+          "role": "claim"
+        }
+      }
+    ],
     "dispatch_tables": [],
     "equality_decisions": [],
     "probabilistic_claims": [],

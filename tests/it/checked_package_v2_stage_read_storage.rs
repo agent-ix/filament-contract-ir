@@ -761,7 +761,7 @@ fn checked_term_data_tables_are_charged_at_the_checked_term_data() {
     let use_locations = wire["checked_term_data"]["use_locations"].take();
     wire["checked_term_data"] = json!({
         "equality_decisions": [], "protocol_locations": [], "dispatch_tables": [],
-        "body_locations": [], "probabilistic_claims": [], "use_locations": use_locations
+        "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": [], "use_locations": use_locations
     });
     check_stage(
         &wire,
@@ -978,7 +978,7 @@ fn with_equality_decision() -> Value {
         "units":[{"quantity_type":unit,"unit":unit,"form":{
             "kind":"declared","dimension_node":dimension,"dimension_terms":[],
             "root_unit":unit,"path":[]}}],"enum_members":[]
-    }],"protocol_locations":[],"dispatch_tables":[],"body_locations": [], "probabilistic_claims":[]});
+    }],"protocol_locations":[],"dispatch_tables":[],"clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims":[]});
     wire
 }
 
