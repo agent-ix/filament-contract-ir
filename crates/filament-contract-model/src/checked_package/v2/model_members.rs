@@ -469,6 +469,8 @@ pub(super) struct FieldDecl {
     pub(super) optional: bool,
     /// The IR node identity of the member this one redefines.
     pub(super) redefines: Option<Box<str>>,
+    /// Resolved once during field-table admission and retained on the selected row.
+    pub(super) member_type: Option<MemberType>,
 }
 
 /// Original selected-model text coordinates for one Filament contract entry.
@@ -7546,6 +7548,7 @@ fn semantic_ir_object_type<'v>(
             slot,
             optional,
             redefines,
+            member_type: None,
         });
     }
     let mut operations = budget.vec(operation_rows.len(), F)?;

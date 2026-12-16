@@ -5580,6 +5580,7 @@ mod tests {
             },
             optional: true,
             redefines: None,
+            member_type: None,
         };
         assert_eq!(
             declared_field_type(
@@ -5857,6 +5858,7 @@ mod tests {
             },
             optional: true,
             redefines: None,
+            member_type: None,
         };
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);

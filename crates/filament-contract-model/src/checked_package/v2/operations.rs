@@ -7201,8 +7201,8 @@ fn check_model_member(
         Err(ModelFailure::Limit(failure)) => return Err(failure),
     };
     let member_type = match resolved {
-        Resolved::Field(_) => {
-            let member_type = owner.package.fields.member_type(owner.node, name).flatten();
+        Resolved::Field(field) => {
+            let member_type = field.member_type.as_ref();
             return check_member_result(application, owner.package, member_type, graph, meter);
         }
         Resolved::Operation(resolved) => {
@@ -7310,12 +7310,13 @@ fn check_event_field_projection(
         Err(ModelFailure::Refused(refusal)) => return refuse(member_at("name"), refusal),
         Err(ModelFailure::Limit(failure)) => return Err(failure),
     };
-    let member_type = package.field_type_charged(
-        field,
-        &mut Budget::new(meter, package.root, package.bytes),
-        "member_type",
-    )?;
-    check_member_result(application, package, member_type.as_ref(), graph, meter)
+    check_member_result(
+        application,
+        package,
+        field.member_type.as_ref(),
+        graph,
+        meter,
+    )
 }
 
 /// The `name` a member names, empty when it carries none.
@@ -10641,7 +10642,7 @@ mod tests {
     /// FR-040 field-table admission derives a declared field's alias type
     /// once. Repeated expression reads then reuse that retained value instead
     /// of charging the alias walk again in `check_model_member`.
-    #[trace("FR-040-AC-40", "FSpec-FR-154-AC-52")]
+    #[trace("TC-048", "FR-038-AC-30")]
     #[test]
     fn repeated_model_field_reads_reuse_the_admitted_member_type() {
         use crate::checked_package::v2::model_members::{declaration_id, DeclarationForm};

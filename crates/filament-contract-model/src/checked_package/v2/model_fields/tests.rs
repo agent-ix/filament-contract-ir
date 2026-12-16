@@ -645,7 +645,7 @@ fn tc_048_record_field_table_deduplicates_diamond_and_positions_redefinition() {
         ]
     );
     assert_eq!(
-        table.ordered_exposed[0].entry.member_type,
+        table.ordered_exposed[0].entry.decl.member_type,
         Some(MemberType::Integer),
         "the replacement supplies the binder type at Top's inherited position"
     );

@@ -43,8 +43,6 @@ pub(super) struct FieldEntry {
     pub(super) decl: FieldDecl,
     /// Selected declaration owner retained while building the table.
     declaring_owner: Box<str>,
-    /// `DomainModel::field_type` of the declaration.
-    member_type: Option<MemberType>,
 }
 
 /// One effective field and the identities whose inherited position it holds.
@@ -87,14 +85,10 @@ impl FieldTable {
 
     /// The exposed field named `name`.
     pub(super) fn select(&self, name: &str) -> Selected<'_> {
-        let mut named = self
-            .exposed
-            .iter()
-            .filter(|entry| entry.name() == name)
-            .map(|entry| &entry.decl);
+        let mut named = self.exposed.iter().filter(|entry| entry.name() == name);
         match (named.next(), named.next()) {
             (None, _) => Selected::Absent,
-            (Some(field), None) => Selected::One(field),
+            (Some(field), None) => Selected::One(&field.decl),
             (Some(_), Some(_)) => Selected::Ambiguous,
         }
     }
@@ -110,7 +104,7 @@ impl FieldTable {
         }
         let mut types = budget.vec(self.ordered_exposed.len(), "binder_types")?;
         for entry in &self.ordered_exposed {
-            let Some(member) = entry.entry.member_type.as_ref() else {
+            let Some(member) = entry.entry.decl.member_type.as_ref() else {
                 return Ok(None);
             };
             let Some(id) = member.node_id_in(package, budget)? else {
@@ -177,7 +171,7 @@ impl FieldTables {
         if matching.next().is_some() {
             return None;
         }
-        Some(entry.member_type.as_ref())
+        Some(entry.decl.member_type.as_ref())
     }
 }
 
@@ -567,6 +561,8 @@ fn build_component(
         // The member type charges for itself, so it is derived before the
         // entry's request: a charge is followed at once by its allocations.
         let member_type = model.field_type_charged(decl, budget, F)?;
+        let mut retained_decl = decl.clone();
+        retained_decl.member_type = member_type;
         budget.request(
             arc_str_bytes(identity.len())
                 .saturating_add(owner.len())
@@ -579,8 +575,7 @@ fn build_component(
             Arc::new(FieldEntry {
                 identity: Arc::from(identity),
                 declaring_owner: Box::from(owner),
-                member_type,
-                decl: decl.clone(),
+                decl: retained_decl,
             }),
         ));
         at += group;
@@ -1240,7 +1235,7 @@ impl RetainedModels {
             .map(|field| SelectedRecordField {
                 identity: &field.entry.identity,
                 name: field.entry.name(),
-                member_type: field.entry.member_type.as_ref(),
+                member_type: field.entry.decl.member_type.as_ref(),
                 optional: field.entry.decl.optional,
             });
         Some((table.ambiguous.as_deref(), fields))
@@ -1269,7 +1264,7 @@ impl RetainedModels {
             .map(|field| SelectedRecordField {
                 identity: &field.entry.identity,
                 name: field.entry.name(),
-                member_type: field.entry.member_type.as_ref(),
+                member_type: field.entry.decl.member_type.as_ref(),
                 optional: field.entry.decl.optional,
             });
         Some((table.ambiguous.as_deref(), fields))
@@ -2197,7 +2192,7 @@ impl CheckedPackageV2 {
                 Ok(CheckedModelField {
                     declaring_node_id,
                     name: entry.name().into(),
-                    member_type: entry.member_type.as_ref().map(CheckedMemberType::from),
+                    member_type: entry.decl.member_type.as_ref().map(CheckedMemberType::from),
                 })
             })
             .collect::<Result<Vec<_>, CheckedModelFieldsError>>()?;
@@ -2783,7 +2778,7 @@ impl CheckedPackageV2 {
                 CheckedBorrowedModelField {
                     declaring_node_id,
                     name: entry.name(),
-                    member_type: entry.member_type.as_ref().map(CheckedMemberTypeReader),
+                    member_type: entry.decl.member_type.as_ref().map(CheckedMemberTypeReader),
                 },
             )?;
         }
@@ -2812,7 +2807,7 @@ impl CheckedPackageV2 {
                     identity: &entry.identity,
                     name: entry.name(),
                     optional: entry.decl.optional,
-                    member_type: entry.member_type.as_ref().map(CheckedMemberTypeReader),
+                    member_type: entry.decl.member_type.as_ref().map(CheckedMemberTypeReader),
                 },
             )?;
         }
