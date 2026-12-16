@@ -10,24 +10,20 @@ description = "FR-361 explicit lane: a genuine FSL tick-monitor plan and its adm
 [workspace]
 
 [dev-dependencies]
-ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.2" }
-filament-contract-model = { path = "../../crates/filament-contract-model" }
-filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "532da20abfdef4f4e0a2e498ba28d279de87bbb4" }
-filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "d4d9096c732b1e6c374c502eb9f53f9a98b148f6" }
+ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.3" }
+current-contract-model = { package = "filament-contract-model", path = "../../crates/filament-contract-model" }
+fsl-contract-model = { package = "filament-contract-model", git = "https://github.com/agent-ix/filament-contract-ir", rev = "07e740d708d162d68eb51402c1f7d34ea796dfad" }
+filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "212ba64f3a48521347e781b8c9394747525b30f5" }
+filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "126fb3e343d1f54243a14b79f2c0b15b42639d64" }
 filament-canonical = { git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3" }
-filament-observation = { git = "https://github.com/agent-ix/filament-observation", rev = "802cb0601eb36323111d00d49659f2c4a5529c99" }
-serde = "1"
-serde_json = "1"
-fsl-analyze = { git = "https://github.com/agent-ix/filament-spec-language", rev = "0ddec62b33c4d0e7b663d21b8473b07b0576ef4a" }
-fsl-model-intake = { git = "https://github.com/agent-ix/filament-spec-language", rev = "0ddec62b33c4d0e7b663d21b8473b07b0576ef4a" }
-fsl-package = { git = "https://github.com/agent-ix/filament-spec-language", rev = "0ddec62b33c4d0e7b663d21b8473b07b0576ef4a", features = ["test-support"] }
-fsl-foundation = { git = "https://github.com/agent-ix/filament-spec-language", rev = "0ddec62b33c4d0e7b663d21b8473b07b0576ef4a" }
-fsl-replay = { git = "https://github.com/agent-ix/filament-spec-language", rev = "0ddec62b33c4d0e7b663d21b8473b07b0576ef4a" }
-fsl-semantics = { git = "https://github.com/agent-ix/filament-spec-language", rev = "0ddec62b33c4d0e7b663d21b8473b07b0576ef4a" }
-
-# The producer and the consumer must share this checkout's model crate.
-[patch."https://github.com/agent-ix/filament-contract-ir"]
-filament-contract-model = { path = "../../crates/filament-contract-model" }
+filament-observation = { git = "https://github.com/agent-ix/filament-observation", rev = "3c152b728ecb5c0015b1cad8e0308503a8cd54c0" }
+serde_json = "=1.0.151"
+fsl-analyze = { git = "https://github.com/agent-ix/filament-spec-language", tag = "v0.3.1" }
+fsl-foundation = { git = "https://github.com/agent-ix/filament-spec-language", tag = "v0.3.1" }
+fsl-model-intake = { git = "https://github.com/agent-ix/filament-spec-language", tag = "v0.3.1" }
+fsl-package-read = { git = "https://github.com/agent-ix/filament-spec-language", tag = "v0.3.1", features = ["test-support"] }
+fsl-replay = { git = "https://github.com/agent-ix/filament-spec-language", tag = "v0.3.1" }
+fsl-semantics = { git = "https://github.com/agent-ix/filament-spec-language", tag = "v0.3.1" }
 
 [[test]]
 name = "receipt"

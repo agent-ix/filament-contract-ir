@@ -7,6 +7,17 @@
 
 use std::{env, fs, path::PathBuf};
 
+use ix_trace_rs::trace;
+use fsl_analyze::monitor_root::{
+    emit_plan_root, AdmittedPlanAuthority, PlanAuthoritySelection, PlanAuthorityValidationCaps,
+    PlanRoot, PlanRootRequest,
+};
+use fsl_foundation::SourceIdentity;
+use fsl_replay::spine::SpineLimits;
+use fsl_replay::{MonitorTarget, TimingObligationSettings};
+use fsl_semantics::library::LibraryName;
+use fsl_contract_model as filament_contract_model;
+use current_contract_model as current_ir;
 use filament_checked::model::temporal::TimeSourceKind;
 use filament_contract_model::{
     read_checked_package, CheckedMonitorClock, CheckedNodeId, CheckedOccurrence,
@@ -19,15 +30,6 @@ use filament_contract_model::{
 };
 use filament_exact::{Cancel, Integer, Rational};
 use filament_observation::authority::{self, clock, progress, SubjectSelection};
-use fsl_analyze::monitor_root::{
-    emit_plan_root, AdmittedPlanAuthority, PlanAuthoritySelection, PlanAuthorityValidationCaps,
-    PlanRoot, PlanRootRequest,
-};
-use fsl_foundation::SourceIdentity;
-use fsl_replay::spine::SpineLimits;
-use fsl_replay::{MonitorTarget, TimingObligationSettings};
-use fsl_semantics::library::LibraryName;
-use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
 #[path = "support/observation.rs"]
@@ -41,6 +43,16 @@ const LIMITS: CheckedPackageReadLimits = CheckedPackageReadLimits {
     diagnostics: 10_000,
     work: 1_000_000_000,
 };
+
+const CURRENT_LIMITS: current_ir::CheckedPackageReadLimits =
+    current_ir::CheckedPackageReadLimits {
+        bytes: 1 << 26,
+        nodes: 1_000_000,
+        edges: 10_000_000,
+        occurrences: 10_000_000,
+        diagnostics: 10_000,
+        work: 1_000_000_000,
+    };
 
 const FORMULA: &str =
     "always (holds(c.versionNumber = 2) implies eventually[0 ms, 3 ms] holds(c.versionNumber = 3))";
@@ -111,6 +123,37 @@ fn root_of(fsl: &std::path::Path, time_source: &str) -> PlanRoot {
         &Cancel::new(),
     )
     .expect("genuine FSL plan root")
+}
+
+#[trace("TC-471", "FR-361-AC-1")]
+#[test]
+fn current_ir_reader_admits_exact_fsl_v031_emission_bytes() {
+    let fsl = fsl_dir();
+    let document = domain_document(fsl.as_path());
+    let root = root_of(
+        fsl.as_path(),
+        "time M tick M::ConfigVersion::attemptUpdate period 2 ms unit ms;",
+    );
+    let bytes = root.emission().package().bytes();
+
+    let mut evidence = current_ir::CheckedPackageEvidence::new();
+    evidence
+        .insert_domain_package_document("example/config-version", document)
+        .expect("one owner domain document");
+    for feature in [
+        "filament.value.complete/v1",
+        "filament.temporal.timed/v1",
+        "filament.temporal.complete/v1",
+    ] {
+        evidence.support_feature(feature);
+    }
+
+    match current_ir::read_checked_package(bytes, CURRENT_LIMITS, &evidence) {
+        current_ir::CheckedPackageDispatchResult::AdmittedV2(package) => {
+            assert_eq!(package.monitor_plans().count(), 1);
+        }
+        other => panic!("current IR refused FSL v0.3.1 package bytes: {other:?}"),
+    }
 }
 
 fn node(key: filament_exact::NodeKey) -> progress::NodeIdentity {
@@ -236,36 +279,37 @@ fn project<'a>(
     let emission = root.emission();
     let mut prepare = NativeJoinBudget::new(100_000_000, 100_000_000);
     let identities = Box::leak(Box::new(
-        fsl_package::identity_rows(&emission, package, &mut prepare)
+        fsl_package_read::source_read::identity_rows(emission, package, &mut prepare)
             .expect("same-emission identity rows"),
     ));
     let equality = Box::leak(Box::new(
-        fsl_package::equality_witness(&emission, package, &mut prepare)
+        fsl_package_read::source_read::equality_witness(emission, package, &mut prepare)
             .expect("same-emission equality rows"),
     ));
     let enums: &'static _ = Vec::leak(
-        fsl_package::test_support::selected_source_enum_rows(&emission, &mut prepare)
+        fsl_package_read::source_read::selected_rows::selected_source_enum_rows(
+            emission,
+            &mut prepare,
+        )
             .expect("source enum adapter"),
     );
     let shapes: &'static _ = Vec::leak(
-        fsl_package::test_support::selected_ir_model_enum_shape_rows(&emission, &mut prepare)
+        fsl_package_read::source_read::selected_rows::selected_ir_model_enum_shape_rows(
+            emission,
+            &mut prepare,
+        )
             .expect("model enum adapter"),
     );
     let collections: &'static _ = Vec::leak(
         emission
             .selected_source_collection_rows()
             .iter()
-            .enumerate()
-            .map(|(index, collection)| {
-                fsl_package::test_support::selected_source_collection_row_to_ir(
-                    collection,
-                    &mut prepare,
-                    NativeJoinLocus {
-                        source: NativeJoinLocusSource::AdapterRow(index),
-                        form: "monitor_source_collection_row",
-                    },
-                )
-                .expect("collection converts")
+            .map(|collection| filament_contract_model::SelectedSourceCollectionRow {
+                structural_node: collection.structural_node.clone(),
+                base_node: collection.base_node.clone(),
+                element_node: collection.element_node.clone(),
+                key_node: collection.key_node.clone(),
+                value_type: collection.value_type.clone(),
             })
             .collect(),
     );
@@ -281,8 +325,8 @@ fn project<'a>(
                 source_units: emission.selected_source_unit_rows(),
                 model_enum_declarations: emission.selected_model_enum_declaration_rows(),
                 model_enum_members: emission.selected_model_enum_member_rows(),
+                model_unions: emission.selected_model_union_rows(),
                 model_enum_shapes: shapes,
-                model_unions: &[],
                 source_records: identities.source_records(),
                 source_tuples: emission.selected_source_tuple_rows(),
                 source_unions: identities.source_unions(),

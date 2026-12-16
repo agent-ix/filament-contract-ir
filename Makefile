@@ -301,7 +301,7 @@ model-boundary-builds:
 conformance-fsl-ir1384:
 	@test -n "$(FILAMENT_SPEC_LANGUAGE_DIR)" || { echo "conformance-fsl-ir1384 reads the owner's domain package: set FILAMENT_SPEC_LANGUAGE_DIR"; exit 2; }
 	cp Cargo.lock tests/conformance_fsl_ir1384/Cargo.lock
-	FILAMENT_SPEC_LANGUAGE_DIR="$(FILAMENT_SPEC_LANGUAGE_DIR)" $(CARGO) test --workspace --manifest-path tests/conformance_fsl_ir1384/Cargo.toml -- --nocapture
+	FILAMENT_SPEC_LANGUAGE_DIR="$(FILAMENT_SPEC_LANGUAGE_DIR)" $(CARGO) test -j 4 --workspace --manifest-path tests/conformance_fsl_ir1384/Cargo.toml -- --test-threads=4 --nocapture
 
 # =============================================================================
 # Documentation figures
