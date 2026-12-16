@@ -808,6 +808,134 @@ fn package_wire_additions_state_bounds_require_exact_occurrence_coverage() {
     assert_eq!(refusal.clause_occurrence, Some(occurrence));
 }
 
+#[trace("FR-038-AC-685", "TC-048")]
+#[test]
+fn package_wire_additions_contributing_state_occurrence_has_no_population_group() {
+    let mut package = d10_package();
+    let document = d10_model_document();
+    let names = package["claim_names"].as_array_mut().unwrap();
+    let mixed_rank = names.iter().position(|row| row["name"] == "PB1").unwrap();
+    let contributor = names
+        .iter()
+        .find(|row| row["name"] == "PB2")
+        .unwrap()
+        .clone();
+    let mixed_node = names[mixed_rank]["declaration"].clone();
+    let contributor_node = contributor["declaration"].clone();
+    let own = json!({"role":"claim", "ordinal":0});
+    let contributing = json!({"role":"claim", "ordinal":1});
+    let mut repeated = contributor;
+    repeated["declaration"] = mixed_node.clone();
+    repeated["occurrence"] = contributing.clone();
+    names.insert(mixed_rank + 1, repeated);
+
+    // The name rows cite document-held structural keys. This fixture's PB1 is
+    // the precondition whose condition is the original reference equality.
+    let mixed = package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| {
+            node["semantic_form"] == "state_clause"
+                && node["body"]["arguments"][2]["target"]["path"]
+                    .as_array()
+                    .is_some_and(|path| path.contains(&json!("filament.op.reference.eq")))
+        })
+        .unwrap();
+    mixed["occurrences"]
+        .as_array_mut()
+        .unwrap()
+        .push(contributing.clone());
+
+    let sources = package["source_map"].as_array_mut().unwrap();
+    let mut repeated = sources
+        .iter()
+        .find(|row| row["node_id"] == contributor_node && row["role"] == "claim")
+        .unwrap()
+        .clone();
+    repeated["node_id"] = mixed_node.clone();
+    repeated["ordinal"] = json!(1);
+    let location = sources
+        .iter()
+        .position(|row| row["node_id"] == mixed_node && row["role"] == "claim")
+        .unwrap();
+    sources.insert(location + 1, repeated);
+
+    let result = read_d10(&package, &document);
+    let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
+        panic!("only the two authored occurrences require bounds: {result:?}");
+    };
+    let query = |id: &Value, occurrence: &Value| {
+        let id = serde_json::from_value(id.clone()).unwrap();
+        let occurrence = serde_json::from_value(occurrence.clone()).unwrap();
+        admitted
+            .clause_population_bounds(&id, &occurrence)
+            .map(Iterator::count)
+    };
+    assert_eq!(query(&mixed_node, &own), Some(0));
+    assert_eq!(query(&contributor_node, &own), Some(0));
+    assert_eq!(query(&mixed_node, &contributing), None);
+
+    for missing in [&mixed_node, &contributor_node] {
+        let mut mutation = package.clone();
+        let groups = mutation["checked_term_data"]["clause_population_bounds"]
+            .as_array_mut()
+            .unwrap();
+        let at = groups
+            .iter()
+            .position(|row| row["clause"] == *missing)
+            .unwrap();
+        groups.remove(at);
+        let result = read_d10(&mutation, &document);
+        let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+            panic!("missing own group must refuse: {result:?}");
+        };
+        assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+        assert_eq!(
+            refusal.cause,
+            Some(CheckedPackageRefusalCause::InvalidValue)
+        );
+        assert_eq!(
+            refusal.locus,
+            Some(serde_json::from_value(missing.clone()).unwrap())
+        );
+        assert_eq!(
+            refusal.clause_occurrence,
+            Some(serde_json::from_value(own.clone()).unwrap())
+        );
+        assert_eq!(
+            refusal.loci[0].path.as_ref().unwrap().as_str(),
+            "/checked_term_data/clause_population_bounds"
+        );
+    }
+
+    let groups = package["checked_term_data"]["clause_population_bounds"]
+        .as_array_mut()
+        .unwrap();
+    let at = groups
+        .iter()
+        .position(|row| row["clause"] == mixed_node)
+        .unwrap()
+        + 1;
+    groups.insert(
+        at,
+        json!({"clause":mixed_node, "occurrence":contributing, "bounds":[]}),
+    );
+    let result = read_d10(&package, &document);
+    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+        panic!("extra contributing group must refuse: {result:?}");
+    };
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::InvalidValue)
+    );
+    assert_eq!(
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
+        format!("/checked_term_data/clause_population_bounds/{at}/occurrence")
+    );
+}
+
 fn family_document() -> Value {
     let mut document = domain_document(json!({}));
     let mut subtype = document["types"][0].clone();

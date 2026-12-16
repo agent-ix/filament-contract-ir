@@ -3127,6 +3127,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         &graph_index,
         &structural_keys,
         &models,
+        &own_claim_rows,
         &mut meter,
     )?;
     let use_indexes = use_locations::AdmissionIndexes {

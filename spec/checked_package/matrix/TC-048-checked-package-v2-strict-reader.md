@@ -3,6 +3,8 @@ id: TC-048
 title: "CheckedPackage V2 strict reader validates structural identities"
 type: TC
 relationships:
+  - target: ix://agent-ix/filament-contract-ir/FR-038-AC-685
+    type: verifies
   - target: ix://agent-ix/filament-contract-ir/FR-038-AC-591
     type: verifies
   - target: ix://agent-ix/filament-contract-ir/FR-038-AC-600
@@ -3346,3 +3348,13 @@ published no vector file for them.
   acceptance criterion states this numbering yet (FR-322-AC-455 covers the
   catalog entries only), so the test is tagged TC-048 alone; FSpec needs the
   AC text.
+
+### Population bounds of derived state clauses (FR-038-AC-685)
+
+Strict-read a package in which one precondition node has an authored row of
+its own and also carries a row for a declaration with its own separate node.
+Assert that both authored occurrences have bounds groups and the contributing
+occurrence has none. Strict-read three independent mutations: remove the
+first authored bounds group, remove the contributor's own group, and add
+a group for the contributing occurrence. Compare each typed refusal and its
+whereabouts with FR-038-AC-685.
