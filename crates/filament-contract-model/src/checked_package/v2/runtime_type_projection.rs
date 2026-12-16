@@ -1627,8 +1627,9 @@ impl CheckedPackageV2 {
                         let data_fields = projected_fields
                             .iter()
                             .map(|field| (field.original_identity(), Some(field)));
-                        let clock_fields =
-                            effective_clocks.into_iter().map(|identity| (identity, None));
+                        let clock_fields = effective_clocks
+                            .into_iter()
+                            .map(|identity| (identity, None));
                         for (identity, data) in data_fields.chain(clock_fields) {
                             ctx.charge(id, "object_field_join")?;
                             ctx.charge_storage(1)?;
