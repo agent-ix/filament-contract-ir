@@ -7202,8 +7202,27 @@ fn check_model_member(
     };
     let member_type = match resolved {
         Resolved::Field(field) => {
-            let member_type = field.member_type.as_ref();
-            return check_member_result(application, owner.package, member_type, graph, meter);
+            let Some(member_type) = field.member_type.as_ref() else {
+                let member_type = owner.package.field_type_charged(
+                    field,
+                    &mut Budget::new(meter, owner.package.root, owner.package.bytes),
+                    "member_type",
+                )?;
+                return check_member_result(
+                    application,
+                    owner.package,
+                    member_type.as_ref(),
+                    graph,
+                    meter,
+                );
+            };
+            return check_member_result(
+                application,
+                owner.package,
+                Some(member_type),
+                graph,
+                meter,
+            );
         }
         Resolved::Operation(resolved) => {
             if object.interface {
@@ -7310,13 +7329,16 @@ fn check_event_field_projection(
         Err(ModelFailure::Refused(refusal)) => return refuse(member_at("name"), refusal),
         Err(ModelFailure::Limit(failure)) => return Err(failure),
     };
-    check_member_result(
-        application,
-        package,
-        field.member_type.as_ref(),
-        graph,
-        meter,
-    )
+    if let Some(member_type) = field.member_type.as_ref() {
+        check_member_result(application, package, Some(member_type), graph, meter)
+    } else {
+        let member_type = package.field_type_charged(
+            field,
+            &mut Budget::new(meter, package.root, package.bytes),
+            "member_type",
+        )?;
+        check_member_result(application, package, member_type.as_ref(), graph, meter)
+    }
 }
 
 /// The `name` a member names, empty when it carries none.
@@ -10647,7 +10669,10 @@ mod tests {
     fn repeated_model_field_reads_reuse_the_admitted_member_type() {
         use crate::checked_package::v2::model_members::{declaration_id, DeclarationForm};
 
-        fn run(limit: u64) -> (Result<(), ValidationFailure>, u64, u64) {
+        fn run(
+            limit: u64,
+            unsupported_field_type: bool,
+        ) -> (Result<(), ValidationFailure>, u64, u64) {
             use crate::checked_package::v2::model_fields::build_field_tables;
             use crate::checked_package::v2::model_members::{
                 tests as model_tests, Budget, Resolved,
@@ -10655,7 +10680,18 @@ mod tests {
             use crate::checked_package::v2::{CheckedNodeKind, CheckedNodeTag};
 
             const WIDGET: &str = "ix://acme/orders/Widget";
-            let document = model_tests::document(vec![
+            let type_ref = if unsupported_field_type {
+                "ix://acme/orders/NumberMap"
+            } else {
+                "ix://acme/orders/Digit"
+            };
+            let named_type = if unsupported_field_type {
+                json!({
+                    "identity": "ix://acme/orders/NumberMap", "kind": "map",
+                    "keys": "ix://filament/native/String",
+                    "values": "ix://filament/native/Integer", "bound": {"lower": 0}
+                })
+            } else {
                 json!({
                     "identity": "ix://acme/orders/Digit", "displayName": "Digit",
                     "kind": {"module": "acme/orders", "name": "digit"},
@@ -10665,15 +10701,14 @@ mod tests {
                         {"keyword": "min", "operands": {"value": 0}},
                         {"keyword": "max", "operands": {"value": "9"}},
                     ],
-                }),
+                })
+            };
+            let document = model_tests::document(vec![
+                named_type,
                 model_tests::object_type(
                     WIDGET,
                     &[],
-                    vec![model_tests::field(
-                        WIDGET,
-                        "digit",
-                        "ix://acme/orders/Digit",
-                    )],
+                    vec![model_tests::field(WIDGET, "digit", type_ref)],
                 ),
             ]);
             let mut meter = WorkMeter::new(limit);
@@ -10685,14 +10720,18 @@ mod tests {
             let admission_work = meter.consumed();
             let model = &models[0];
             let declaration = declaration_id("acme/orders", DeclarationForm::ObjectType, WIDGET);
-            let member_type = model
-                .fields
-                .member_type(WIDGET, "digit")
-                .flatten()
-                .expect("field table retains the resolved member type");
+            let member_type = model.fields.member_type(WIDGET, "digit").flatten();
+            if !unsupported_field_type {
+                assert!(member_type.is_some(), "supported field type is retained");
+            } else {
+                assert!(
+                    member_type.is_none(),
+                    "map with a data leaf has no member type"
+                );
+            }
             let result_type = member_type
-                .node_id("checked")
-                .expect("member type has a structural node key");
+                .and_then(|member_type| member_type.node_id("checked"))
+                .unwrap_or_else(|| node_id('t'));
 
             let mut owner_node = graph_node(
                 'w',
@@ -10796,8 +10835,9 @@ mod tests {
                 position: 0,
             };
 
-            // Compute the exact read-path work from the retained table:
-            // operand conformance, field resolution, and result checking.
+            // Compute the exact read-path work independently: operand
+            // conformance, field resolution, and either result checking or
+            // the original charged type derivation when no type is retained.
             // This is deliberately independent of `check_model_member`, so
             // reintroducing a per-read `field_type_charged` walk makes the
             // assertion below fail by the alias-walk charge.
@@ -10817,23 +10857,42 @@ mod tests {
             let owner = owners.recover(&nodes[1]).expect("model declaration owner");
             let mut budget =
                 Budget::new(&mut expected_meter, owner.package.root, owner.package.bytes);
-            assert!(matches!(
-                owner
+            let Resolved::Field(field) = owner
+                .package
+                .resolve(owner.node, MemberKind::Field, "digit", &mut budget)
+                .expect("field resolution")
+            else {
+                panic!("the selected member is a field")
+            };
+            drop(budget);
+            if let Some(member_type) = field.member_type.as_ref() {
+                check_member_result(
+                    application,
+                    owner.package,
+                    Some(member_type),
+                    &graph,
+                    &mut expected_meter,
+                )
+                .expect("member result check");
+            } else {
+                assert!(owner
                     .package
-                    .resolve(owner.node, MemberKind::Field, "digit", &mut budget),
-                Ok(Resolved::Field(_))
-            ));
-            check_member_result(
-                application,
-                owner.package,
-                Some(member_type),
-                &graph,
-                &mut expected_meter,
-            )
-            .expect("member result check");
-            let expected_total = admission_work + 2 * expected_meter.consumed();
+                    .field_type_charged(
+                        field,
+                        &mut Budget::new(
+                            &mut expected_meter,
+                            owner.package.root,
+                            owner.package.bytes,
+                        ),
+                        "member_type",
+                    )
+                    .expect("fallback derivation is funded")
+                    .is_none());
+            }
+            let reads = if unsupported_field_type { 1_usize } else { 2 };
+            let expected_total = admission_work + reads as u64 * expected_meter.consumed();
 
-            for _ in 0..2 {
+            for _ in 0..reads {
                 let result = super::check_model_member(
                     application,
                     &operation,
@@ -10844,16 +10903,31 @@ mod tests {
                     &mut meter,
                 );
                 match result {
-                    Ok(None) => {}
+                    Ok(None) if !unsupported_field_type => {}
                     Ok(Some(failure)) | Err(failure) => {
                         return (Err(failure), meter.consumed(), expected_total);
                     }
+                    Ok(None) => return (Ok(()), meter.consumed(), expected_total),
                 }
             }
             (Ok(()), meter.consumed(), expected_total)
         }
 
-        let (at_limit, actual, exact) = run(u64::MAX);
+        fn assert_work_incomplete_at_selected_owner(result: Result<(), ValidationFailure>) {
+            let Err(ValidationFailure::Incomplete(incomplete)) = result else {
+                panic!("expected typed Work incompleteness, got {result:?}")
+            };
+            assert_eq!(
+                incomplete.limit_kind,
+                crate::checked_package::shared::CheckedPackageLimit::Work
+            );
+            assert_eq!(
+                incomplete.path.as_ref().map(ToString::to_string).as_deref(),
+                Some("/semantic_graph/nodes/0/owner")
+            );
+        }
+
+        let (at_limit, actual, exact) = run(u64::MAX, false);
         assert_eq!(at_limit, Ok(()));
         assert!(exact > 0, "field-table admission and reads are charged");
         assert_eq!(
@@ -10861,14 +10935,23 @@ mod tests {
             "the two expression reads use the retained type without another alias walk"
         );
         assert_eq!(
-            run(exact).0,
+            run(exact, false).0,
             Ok(()),
             "the exact admitted work is sufficient"
         );
-        assert!(
-            matches!(run(exact - 1).0, Err(ValidationFailure::Incomplete(_))),
-            "one unit less must refuse with typed work"
+        assert_work_incomplete_at_selected_owner(run(exact - 1, false).0);
+
+        let (unsupported, actual, exact) = run(u64::MAX, true);
+        assert!(matches!(unsupported, Err(ValidationFailure::Refused(_))));
+        assert_eq!(
+            actual, exact,
+            "the missing cached type uses its charged fallback"
         );
+        assert!(matches!(
+            run(exact, true).0,
+            Err(ValidationFailure::Refused(_))
+        ));
+        assert_work_incomplete_at_selected_owner(run(exact - 1, true).0);
     }
 
     /// `filament.op.model.reaches_field` whose member declaration names no node

@@ -561,8 +561,6 @@ fn build_component(
         // The member type charges for itself, so it is derived before the
         // entry's request: a charge is followed at once by its allocations.
         let member_type = model.field_type_charged(decl, budget, F)?;
-        let mut retained_decl = decl.clone();
-        retained_decl.member_type = member_type;
         budget.request(
             arc_str_bytes(identity.len())
                 .saturating_add(owner.len())
@@ -570,6 +568,10 @@ fn build_component(
                 .saturating_add(arc_bytes::<FieldEntry>()),
             F,
         )?;
+        // The reservation covers the owned declaration clone and entry before
+        // either allocation is made.
+        let mut retained_decl = decl.clone();
+        retained_decl.member_type = member_type;
         own.push((
             first,
             Arc::new(FieldEntry {
