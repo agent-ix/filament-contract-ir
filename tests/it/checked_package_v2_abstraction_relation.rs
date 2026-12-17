@@ -1456,6 +1456,7 @@ fn tc_225_unit_and_non_unit_result_views_follow_the_declared_result_type() {
 
     let mut unit = minimal();
     unit["frames"][0]["operation"] = json!("reset");
+    unit["frames"][0]["parameters"] = json!([]);
     unit["frames"][0]["result_view"] = Value::Null;
     let unit_package = relations(std::slice::from_ref(&unit));
     match read_over(&unit_package, &document) {

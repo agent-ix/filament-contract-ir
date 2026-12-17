@@ -277,7 +277,7 @@ impl<'a, 'b> Parse<'a, 'b> {
             );
             let refusal = Refusal::new(CheckedPackageRefusalCode::InvalidSemanticGraph, *trail)
                 .at_node(self.locus);
-            *self.denied.borrow_mut() = Some(stage_storage::refuse(&mut **meter, &site, refusal));
+            *self.denied.borrow_mut() = Some(stage_storage::refuse(&mut meter, &site, refusal));
         }
         Defect
     }
@@ -293,7 +293,7 @@ impl<'a, 'b> Parse<'a, 'b> {
             );
             let refusal =
                 Refusal::new(CheckedPackageRefusalCode::MalformedWire, *trail).at_node(self.locus);
-            *self.denied.borrow_mut() = Some(stage_storage::refuse(&mut **meter, &site, refusal));
+            *self.denied.borrow_mut() = Some(stage_storage::refuse(&mut meter, &site, refusal));
         }
         Defect
     }
