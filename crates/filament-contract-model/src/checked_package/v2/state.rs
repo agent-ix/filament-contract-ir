@@ -90,6 +90,7 @@ pub(super) fn validate_state(
         kinds,
         index,
         owners,
+        structural_keys: &[],
     };
     validate_placement(&graph, meter)?;
     let anchor_count = graph

@@ -5384,7 +5384,14 @@ fn validate_graph<'w>(
         models,
         meter,
     )?;
-    abstraction::validate_abstraction(&graph.nodes, &kinds, &index, &owners, meter)?;
+    abstraction::validate_abstraction(
+        &graph.nodes,
+        &kinds,
+        structural_keys,
+        &index,
+        &owners,
+        meter,
+    )?;
     guarantee_composition::validate(
         &graph.nodes,
         &kinds,

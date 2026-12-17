@@ -517,7 +517,7 @@ fn read_value_view_member(
     ctx: &Parse<'_, '_>,
 ) -> Result<ValueViewMember, Defect> {
     let object = closed_trail(value, &["name", "rust_name", "view"], at, ctx)?;
-    let Some(name) = identifier(object, "name", ctx) else {
+    let Some(name) = text(object, "name", ctx).filter(|name| !name.is_empty()) else {
         return Err(ctx.invalid_trail(at));
     };
     let Some(rust_name) = text(object, "rust_name", ctx) else {
@@ -773,9 +773,11 @@ pub(super) fn defect_failure<Body>(
 /// The abstraction step. See the module documentation for the order.
 ///
 /// Implements: FR-346.
+#[implements("FR-451-AC-1")]
 pub(super) fn validate_abstraction<Body: super::model_members::EmptyAggregateBody>(
     nodes: &[CheckedSemanticNodeV2<Body>],
     kinds: &[CheckedNodeKind],
+    structural_keys: &[std::sync::Arc<CheckedNodeId>],
     index: &GraphIndex<'_>,
     owners: &ModelOwners<'_>,
     meter: &mut WorkMeter,
@@ -785,6 +787,7 @@ pub(super) fn validate_abstraction<Body: super::model_members::EmptyAggregateBod
         kinds,
         index,
         owners,
+        structural_keys,
     };
     meter.at_node(0, "correspondence");
     let mut admitted = meter.vec(
@@ -1097,6 +1100,18 @@ fn member_type_id(
     )
 }
 
+/// Resolves a value view's wire ID against the graph before comparing it with
+/// the structural member type. The view body retains graph operands as
+/// indices, while member types use structural node operands.
+#[implements("FR-451-AC-1")]
+fn resolved_value_view_type_id(
+    view: &ValueView,
+    structural_keys: &[std::sync::Arc<CheckedNodeId>],
+    meter: &mut WorkMeter,
+) -> Result<Option<CheckedNodeId>, ValidationFailure> {
+    super::node_index::resolve_id_charged(&view.type_id, structural_keys, meter)
+}
+
 #[implements("FR-346-AC-10")]
 fn matches_scalar_type(expected: &CheckedNodeId, actual: CheckedNodeKind) -> bool {
     let CheckedNodeKind::ScalarType(actual) = actual else {
@@ -1124,7 +1139,33 @@ fn matches_scalar_type(expected: &CheckedNodeId, actual: CheckedNodeKind) -> boo
     )
 }
 
-#[implements("FR-346-AC-10")]
+#[implements("FR-346-AC-10", "FR-451-AC-1")]
+fn value_view_type_matches<Body: super::model_members::EmptyAggregateBody>(
+    expected: Option<&CheckedNodeId>,
+    view: &ValueView,
+    graph: &StepGraph<'_, '_, Body>,
+    meter: &mut WorkMeter,
+) -> Result<bool, ValidationFailure> {
+    let resolved_view = resolved_value_view_type_id(view, graph.structural_keys, meter)?;
+    let node = graph.node(&view.type_id);
+    let resolved_semantic_type = match node {
+        Some((declaration, _)) => super::node_index::resolve_id_charged(
+            &declaration.semantic_type,
+            graph.structural_keys,
+            meter,
+        )?,
+        None => None,
+    };
+    let scalar_matches =
+        node.is_some_and(|(_, kind)| expected.is_some_and(|id| matches_scalar_type(id, kind)));
+    Ok(expected.is_some_and(|id| {
+        Some(id) == resolved_semantic_type.as_ref()
+            || Some(id) == resolved_view.as_ref()
+            || scalar_matches
+    }))
+}
+
+#[implements("FR-346-AC-10", "FR-451-AC-1")]
 fn require_view_type<Body: super::model_members::EmptyAggregateBody>(
     owner: Owner<'_>,
     member_type: Option<&MemberType>,
@@ -1138,18 +1179,7 @@ fn require_view_type<Body: super::model_members::EmptyAggregateBody>(
         (None, None) => Ok(()),
         (Some(member_type), Some(view)) => {
             let expected = member_type_id(owner, member_type, meter)?;
-            let actual = graph
-                .node(&view.type_id)
-                .map(|(declaration, _)| &declaration.semantic_type);
-            let scalar_matches = graph.node(&view.type_id).is_some_and(|(_, kind)| {
-                expected
-                    .as_ref()
-                    .is_some_and(|id| matches_scalar_type(id, kind))
-            });
-            if expected.as_ref() == actual
-                || expected.as_ref() == Some(&view.type_id)
-                || scalar_matches
-            {
+            if value_view_type_matches(expected.as_ref(), view, graph, meter)? {
                 Ok(())
             } else {
                 Err(model_refusal(ModelRefusal::malformed(), *at, locus, meter))
@@ -1174,18 +1204,7 @@ fn require_view_type_trail<Body: super::model_members::EmptyAggregateBody>(
         (None, None) => Ok(()),
         (Some(member_type), Some(view)) => {
             let expected = member_type_id(owner, member_type, meter)?;
-            let actual = graph
-                .node(&view.type_id)
-                .map(|(declaration, _)| &declaration.semantic_type);
-            let scalar_matches = graph.node(&view.type_id).is_some_and(|(_, kind)| {
-                expected
-                    .as_ref()
-                    .is_some_and(|id| matches_scalar_type(id, kind))
-            });
-            if expected.as_ref() == actual
-                || expected.as_ref() == Some(&view.type_id)
-                || scalar_matches
-            {
+            if value_view_type_matches(expected.as_ref(), view, graph, meter)? {
                 Ok(())
             } else {
                 Err(model_refusal_trail(
@@ -1306,10 +1325,104 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
             meter,
         ));
     }
+    if kind == CheckedNodeKind::Model(ModelForm::VariantType) {
+        let Some(owner) = graph.owners.owner_by_key(&root.type_id) else {
+            return Err(model_refusal_trail(
+                ModelRefusal::malformed(),
+                &at.key("members"),
+                &root.type_id,
+                site,
+                meter,
+            ));
+        };
+        for (member_index, member) in root.members.iter().enumerate() {
+            let members_at = at.key("members");
+            let member_at = members_at.index(member_index);
+            if !is_identifier(&member.name) || !is_rust_identifier(&member.rust_name) {
+                return Err(model_refusal_trail(
+                    ModelRefusal::malformed(),
+                    &member_at,
+                    &root.type_id,
+                    site,
+                    meter,
+                ));
+            }
+            let Some(expected) =
+                selected_variant_member_type(owner, &root.type_id, &member.name, meter)?
+            else {
+                return Err(model_refusal_trail(
+                    ModelRefusal::malformed(),
+                    &member_at,
+                    &root.type_id,
+                    site,
+                    meter,
+                ));
+            };
+            let view_at = member_at.key("view");
+            require_view_type_trail(
+                owner,
+                Some(&expected),
+                Some(&member.view),
+                graph,
+                &view_at,
+                &root.type_id,
+                site,
+                meter,
+            )?;
+            check_value_view_members(&member.view, &view_at, site, graph, meter)?;
+        }
+        return Ok(());
+    }
+    if kind == CheckedNodeKind::Model(ModelForm::TupleValueType) {
+        let Some(owner) = graph.owners.owner_by_key(&root.type_id) else {
+            return Err(model_refusal_trail(
+                ModelRefusal::malformed(),
+                &at.key("members"),
+                &root.type_id,
+                site,
+                meter,
+            ));
+        };
+        for (member_index, member) in root.members.iter().enumerate() {
+            let members_at = at.key("members");
+            let member_at = members_at.index(member_index);
+            if !is_rust_field(&member.rust_name) {
+                return Err(model_refusal_trail(
+                    ModelRefusal::malformed(),
+                    &member_at,
+                    &root.type_id,
+                    site,
+                    meter,
+                ));
+            }
+            let Some(expected) = selected_tuple_member_type(owner, &member.name, meter)? else {
+                return Err(model_refusal_trail(
+                    ModelRefusal::malformed(),
+                    &member_at,
+                    &root.type_id,
+                    site,
+                    meter,
+                ));
+            };
+            let view_at = member_at.key("view");
+            require_view_type_trail(
+                owner,
+                Some(&expected),
+                Some(&member.view),
+                graph,
+                &view_at,
+                &root.type_id,
+                site,
+                meter,
+            )?;
+            check_value_view_members(&member.view, &view_at, site, graph, meter)?;
+        }
+        return Ok(());
+    }
     for (member_index, member) in root.members.iter().enumerate() {
         let members_at = at.key("members");
         let member_at = members_at.index(member_index);
-        if !is_rust_identifier(&member.rust_name) {
+        if !is_identifier(&member.name) || !is_rust_identifier(&member.rust_name) {
             return Err(model_refusal_trail(
                 ModelRefusal::malformed(),
                 &member_at,
@@ -1358,6 +1471,70 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
         check_value_view_members(&member.view, &view_at, site, graph, meter)?;
     }
     Ok(())
+}
+
+#[implements("FR-451-AC-1")]
+fn selected_variant_member_type(
+    owner: Owner<'_>,
+    type_id: &CheckedNodeId,
+    case_name: &str,
+    meter: &mut WorkMeter,
+) -> Result<Option<MemberType>, ValidationFailure> {
+    let case = owner
+        .package
+        .variant_types
+        .get(owner.node)
+        .and_then(|cases| cases.get(case_name));
+    let Some(case) = case else {
+        return Ok(None);
+    };
+    match case.payload.as_ref() {
+        Some(payload) => {
+            let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
+            let member_type = match budget.reader_budget("member_type") {
+                Some(reader_budget) => owner.package.element_type_runtime(payload, reader_budget),
+                None => return Err(budget.reader_denial()),
+            };
+            member_type.map_err(|_| budget.reader_denial())
+        }
+        None => {
+            let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
+            let id = budget.clone_id(type_id, "member_type")?;
+            Ok(Some(MemberType::Variant(id)))
+        }
+    }
+}
+
+#[implements("FR-451-AC-1")]
+fn selected_tuple_member_type(
+    owner: Owner<'_>,
+    position_name: &str,
+    meter: &mut WorkMeter,
+) -> Result<Option<MemberType>, ValidationFailure> {
+    let position_bytes = position_name.as_bytes();
+    if position_bytes.is_empty()
+        || (position_bytes.len() > 1 && position_bytes[0] == b'0')
+        || !position_bytes.iter().all(u8::is_ascii_digit)
+    {
+        return Ok(None);
+    }
+    let Some(position) = position_name.parse::<usize>().ok() else {
+        return Ok(None);
+    };
+    let Some(type_ref) = owner
+        .package
+        .tuple_types
+        .get(owner.node)
+        .and_then(|positions| positions.get(position))
+    else {
+        return Ok(None);
+    };
+    let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
+    let member_type = match budget.reader_budget("member_type") {
+        Some(reader_budget) => owner.package.element_type_runtime(type_ref, reader_budget),
+        None => return Err(budget.reader_denial()),
+    };
+    member_type.map_err(|_| budget.reader_denial())
 }
 
 /// An object entry: a repeated field name, a name the object type does not
@@ -1631,7 +1808,7 @@ fn check_keys(
 
 #[cfg(test)]
 mod document_storage_tests {
-    use super::super::{CheckedJson, CheckedNodeOwner, NativeJoinBudget, test_support::node_id};
+    use super::super::{test_support::node_id, CheckedJson, CheckedNodeOwner, NativeJoinBudget};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -1663,6 +1840,308 @@ mod document_storage_tests {
         )));
     }
 
+    #[trace("FR-346-AC-10", "FR-451-AC-1")]
+    #[test]
+    fn value_view_members_resolve_enum_union_and_tuple_members_by_kind() {
+        use super::super::model_members::tests::{document, read};
+        use super::super::model_members::{declaration_id, DeclarationForm};
+
+        const PAIR: &str = "ix://acme/orders/Pair";
+        const STATUS: &str = "ix://acme/orders/Status";
+        const RESULT: &str = "ix://acme/orders/Result";
+        let tuple = json!({
+            "identity": PAIR,
+            "kind": {"module": "acme/orders", "name": "tuple"},
+            "positions": [
+                {"identity": format!("{PAIR}/p0"), "typeRef": "ix://filament/native/Boolean"},
+                {"identity": format!("{PAIR}/p1"), "typeRef": "ix://filament/native/Integer"},
+            ]
+        });
+        let status = json!({
+            "identity": STATUS,
+            "kind": {"module": "acme/orders", "name": "variant"},
+            "variants": [
+                {"identity": format!("{STATUS}/Ready"), "name": "Ready"},
+                {"identity": format!("{STATUS}/Idle"), "name": "Idle"},
+            ]
+        });
+        let result = json!({
+            "identity": RESULT,
+            "kind": {"module": "acme/orders", "name": "variant"},
+            "variants": [
+                {"identity": format!("{RESULT}/Pair"), "name": "Pair", "payloadType": PAIR},
+                {"identity": format!("{RESULT}/Empty"), "name": "Empty"},
+            ]
+        });
+        let mut selected = document(vec![tuple, status, result]);
+        selected["constructs"]
+            .as_array_mut()
+            .expect("constructs")
+            .extend([
+                json!({"kind":{"module":"acme/orders","name":"tuple"},
+                    "construct":{"meaning":"filament.meaning.model.tuple-value-type/v1"}}),
+                json!({"kind":{"module":"acme/orders","name":"variant"},
+                    "construct":{"meaning":"filament.meaning.model.variant-type/v1"}}),
+            ]);
+        let model = read(&selected).expect("selected tuple and variants");
+        let status_owner = Owner {
+            package: &model,
+            form: DeclarationForm::VariantType,
+            node: STATUS,
+            selection: 0,
+        };
+        let result_owner = Owner {
+            package: &model,
+            form: DeclarationForm::VariantType,
+            node: RESULT,
+            selection: 0,
+        };
+        let tuple_owner = Owner {
+            package: &model,
+            form: DeclarationForm::TupleValueType,
+            node: PAIR,
+            selection: 0,
+        };
+        let status_id = declaration_id("acme/orders", DeclarationForm::VariantType, STATUS);
+        let result_id = declaration_id("acme/orders", DeclarationForm::VariantType, RESULT);
+        let mut budget =
+            NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+        let mut meter = WorkMeter::over(&mut budget);
+
+        assert_eq!(
+            selected_variant_member_type(status_owner, &status_id, "Ready", &mut meter)
+                .expect("enum case type derivation is admitted"),
+            Some(MemberType::Variant(status_id.clone()))
+        );
+        assert_eq!(
+            selected_variant_member_type(result_owner, &result_id, "Pair", &mut meter)
+                .expect("union payload type derivation is admitted"),
+            Some(MemberType::Tuple(declaration_id(
+                "acme/orders",
+                DeclarationForm::TupleValueType,
+                PAIR,
+            )))
+        );
+        assert_eq!(
+            selected_tuple_member_type(tuple_owner, "0", &mut meter)
+                .expect("tuple position type derivation is admitted"),
+            Some(MemberType::Boolean)
+        );
+        assert_eq!(
+            selected_tuple_member_type(tuple_owner, "1", &mut meter)
+                .expect("tuple position type derivation is admitted"),
+            Some(MemberType::Integer)
+        );
+        assert!(
+            selected_variant_member_type(status_owner, &status_id, "Missing", &mut meter)
+                .expect("unknown enum case is a normal refusal")
+                .is_none()
+        );
+        for invalid in ["01", "+1", "", "1a", "٩"] {
+            assert!(
+                selected_tuple_member_type(tuple_owner, invalid, &mut meter)
+                    .expect("noncanonical tuple position is a normal refusal")
+                    .is_none(),
+                "{invalid:?} is not a canonical tuple index"
+            );
+        }
+    }
+
+    #[trace("FR-346-AC-10", "FR-451-AC-1")]
+    #[test]
+    fn value_view_wire_reader_accepts_numeric_tuple_position_names() {
+        let node = node(json!({
+            "term": "abstraction_relation",
+            "objects": [{
+                "type": node_id('a'),
+                "rust_type": ["Tuple"],
+                "fields": [{
+                    "name": "value",
+                    "rust_field": "value",
+                    "view": {
+                        "type": node_id('b'),
+                        "members": [{
+                            "name": "0",
+                            "rust_name": "first",
+                            "view": {"type": node_id('c'), "members": []}
+                        }]
+                    }
+                }]
+            }],
+            "populations": [],
+            "frames": []
+        }));
+        let mut budget =
+            NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+        let mut meter = WorkMeter::over(&mut budget);
+        let context = Parse::new(&mut meter, &[], 0, &node.node_id);
+        let body = match read_body(TermNode::of(&node.body), &Path::root(), &context) {
+            Ok(body) => body,
+            Err(_) => panic!("numeric tuple position passes value-view wire parsing"),
+        };
+        assert_eq!(body.objects[0].fields[0].view.members[0].name.as_ref(), "0");
+    }
+
+    #[trace("FR-346-AC-10", "FR-451-AC-1")]
+    #[test]
+    fn value_view_type_resolves_flat_graph_operand_indices_before_comparison() {
+        let scalar = |form: &str| {
+            let id = CheckedNodeId {
+                package: "pkg".into(),
+                path: vec![
+                    CheckedNodePathSegment::Name("scalar_type".into()),
+                    CheckedNodePathSegment::Name(form.into()),
+                ],
+                ordinal: 0,
+            };
+            let mut node = node(json!({"term":"aggregate","members":[]}));
+            node.node_id = id.clone();
+            node.semantic_type = id;
+            node.node_tag = "scalar_type".into();
+            node.semantic_form = form.into();
+            node
+        };
+        let integer = scalar("integer");
+        let mut sequence = node(json!({"term":"aggregate","members":[]}));
+        sequence.node_id = CheckedNodeId {
+            package: "pkg".into(),
+            path: vec![
+                CheckedNodePathSegment::Name("composite_type".into()),
+                CheckedNodePathSegment::Name("sequence".into()),
+                CheckedNodePathSegment::Index(0),
+            ],
+            ordinal: 0,
+        };
+        sequence.semantic_type = sequence.node_id.clone();
+        let mut wrapper = node(json!({"term":"aggregate","members":[]}));
+        wrapper.node_id = CheckedNodeId {
+            package: "pkg".into(),
+            path: vec![
+                CheckedNodePathSegment::Name("model".into()),
+                CheckedNodePathSegment::Name("value_type".into()),
+                CheckedNodePathSegment::Name("wrapper".into()),
+            ],
+            ordinal: 0,
+        };
+        wrapper.semantic_type = sequence.node_id.clone();
+        let nodes = vec![
+            integer,
+            scalar("text"),
+            scalar("decimal"),
+            sequence,
+            wrapper,
+        ];
+        let mut structural_keys: Vec<std::sync::Arc<CheckedNodeId>> = nodes
+            .iter()
+            .map(|node| std::sync::Arc::new(node.node_id.clone()))
+            .collect();
+        structural_keys[3] = std::sync::Arc::new(CheckedNodeId {
+            package: "pkg".into(),
+            path: vec![
+                CheckedNodePathSegment::Name("composite_type".into()),
+                CheckedNodePathSegment::Name("sequence".into()),
+                CheckedNodePathSegment::Node(std::sync::Arc::new(nodes[0].node_id.clone())),
+            ],
+            ordinal: 0,
+        });
+        let expected = MemberType::DecimalRange(super::super::model_members::DecimalBounds {
+            coefficient_min: -99999,
+            coefficient_max: 99999,
+            scale_min: 2,
+            scale_max: 2,
+        })
+        .node_id("pkg")
+        .expect("decimal range has a structural ID");
+        let path = expected
+            .path
+            .iter()
+            .map(|segment| match segment {
+                CheckedNodePathSegment::Node(operand) => {
+                    let index = nodes
+                        .iter()
+                        .position(|node| node.node_id == **operand)
+                        .expect("decimal operands are graph nodes");
+                    CheckedNodePathSegment::Index(
+                        u64::try_from(index).expect("graph index fits wire segment"),
+                    )
+                }
+                segment => segment.clone(),
+            })
+            .collect();
+        let view = ValueView {
+            type_id: CheckedNodeId {
+                package: expected.package.clone(),
+                path,
+                ordinal: expected.ordinal,
+            },
+            members: Vec::new(),
+        };
+        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut meter = WorkMeter::over(&mut budget);
+        let resolved = resolved_value_view_type_id(&view, &structural_keys, &mut meter)
+            .expect("graph operands resolve")
+            .expect("all graph indices are present");
+        assert_eq!(resolved, expected);
+
+        let expected = MemberType::Collection {
+            kind: super::super::model_members::CollectionKind::Sequence,
+            element: Box::new(MemberType::Integer),
+            bounds: Some((0, 8)),
+        }
+        .node_id("pkg")
+        .expect("bounded sequence has a structural ID");
+        let view = ValueView {
+            type_id: CheckedNodeId {
+                package: "pkg".into(),
+                path: vec![
+                    CheckedNodePathSegment::Name("bounded_domain".into()),
+                    CheckedNodePathSegment::Name("collection_bounds".into()),
+                    CheckedNodePathSegment::Name("min".into()),
+                    CheckedNodePathSegment::Index(0),
+                    CheckedNodePathSegment::Name("0".into()),
+                    CheckedNodePathSegment::Name("max".into()),
+                    CheckedNodePathSegment::Name("8".into()),
+                    CheckedNodePathSegment::Index(3),
+                ],
+                ordinal: 0,
+            },
+            members: Vec::new(),
+        };
+        let resolved = resolved_value_view_type_id(&view, &structural_keys, &mut meter)
+            .expect("nested graph operands resolve")
+            .expect("all nested graph indices are present");
+        assert_eq!(resolved, expected);
+
+        let kinds = [
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Integer),
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Text),
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Decimal),
+            CheckedNodeKind::CompositeType(super::super::CompositeTypeForm::Sequence),
+            CheckedNodeKind::Model(ModelForm::ValueType),
+        ];
+        let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut meter)
+            .expect("graph index");
+        let owners = ModelOwners::default();
+        let graph = StepGraph {
+            nodes: &nodes,
+            kinds: &kinds,
+            index: &index,
+            owners: &owners,
+            structural_keys: &structural_keys,
+        };
+        let wrapper_view = ValueView {
+            type_id: nodes[4].node_id.clone(),
+            members: Vec::new(),
+        };
+        assert!(value_view_type_matches(
+            Some(&structural_keys[3]),
+            &wrapper_view,
+            &graph,
+            &mut meter,
+        )
+        .expect("semantic type operand resolves through structural keys"));
+    }
+
     fn node(body: serde_json::Value) -> CheckedSemanticNodeV2<CheckedJson> {
         serde_json::from_value(json!({"node_id":node_id('a'),"schema_version":"filament.checked-semantic-graph/v2","node_tag":"correspondence","semantic_form":"abstraction_relation","semantic_type":node_id('a'),"dependencies":[],"occurrences":[],"body":body})).unwrap()
     }
@@ -1692,6 +2171,10 @@ mod document_storage_tests {
                 .enumerate()
                 .map(|(p, n)| (&n.node_id, p))
                 .collect::<GraphIndex<'_>>();
+            let structural_keys = nodes
+                .iter()
+                .map(|node| std::sync::Arc::new(node.node_id.clone()))
+                .collect::<Vec<_>>();
             let handles = [nodes[0].body.clone()];
             let rows = [vec![crate::CheckedOperandEntry::Node(42)]];
             let owners = ModelOwners::default();
@@ -1702,7 +2185,12 @@ mod document_storage_tests {
                     let mut meter = WorkMeter::over(&mut budget);
                     meter.attach_bodies(&handles, &rows);
                     result = Some(validate_abstraction(
-                        &nodes, &kinds, &index, &owners, &mut meter,
+                        &nodes,
+                        &kinds,
+                        &structural_keys,
+                        &index,
+                        &owners,
+                        &mut meter,
                     ));
                 });
                 (result.unwrap(), measured.bytes_total, budget)
@@ -1763,6 +2251,7 @@ mod document_storage_tests {
             kinds: &kinds,
             index: &index,
             owners: &owners,
+            structural_keys: &[],
         };
         let entry = ObjectEntry {
             type_id: nodes[0].node_id.clone(),

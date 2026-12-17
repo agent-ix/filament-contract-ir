@@ -485,6 +485,9 @@ pub(super) struct StepGraph<'a, 'm, Body = super::CheckedJson> {
     pub(super) kinds: &'a [CheckedNodeKind],
     pub(super) index: &'a GraphIndex<'a>,
     pub(super) owners: &'a ModelOwners<'m>,
+    /// Structural graph IDs rebuilt by the NodeIndex step for resolving flat
+    /// operand indices retained in value views.
+    pub(super) structural_keys: &'a [std::sync::Arc<CheckedNodeId>],
 }
 
 impl<Body> StepGraph<'_, '_, Body> {
@@ -569,6 +572,7 @@ pub(super) fn validate_frame_semantics(
         kinds,
         index,
         owners,
+        structural_keys: &[],
     };
     frames.sort_unstable_by(|a, b| a.0.cmp(b.0));
     for (node_id, position, body) in &frames {
