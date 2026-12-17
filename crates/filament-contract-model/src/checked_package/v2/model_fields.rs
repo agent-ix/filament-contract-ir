@@ -1844,6 +1844,7 @@ impl From<&MemberType> for CheckedMemberType {
 }
 
 impl CheckedMemberType {
+    #[implements("FR-038-AC-686")]
     fn copy_with_cost<C: MemberTypeTraversalCost>(
         member_type: &MemberType,
         cost: &mut C,
