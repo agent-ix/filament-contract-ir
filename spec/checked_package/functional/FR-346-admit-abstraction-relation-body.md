@@ -52,8 +52,10 @@ members").
 ## Outputs
 
 An admitted package whose abstraction relation nodes expose their object,
-population and frame bindings, each with its key and value; or one typed
-refusal with its code, cause, RFC 6901 path and locus. No partial package.
+population and frame bindings, with each object field and frame value carrying
+its checked FSL type and recursive Rust-member mapping; or one typed refusal
+with its code, cause, RFC 6901 path and locus. The checked view exposes one
+`member_map()` accessor for its admitted member mappings. No partial package.
 
 ## Behavior
 
@@ -77,13 +79,23 @@ A `correspondence`/`abstraction_relation` node's `body` is
 three members required, each an array that may be empty:
 
 - an `objects` entry is `{type, rust_type, fields}`, `type` a node key,
-  `rust_type` a `RustPath`, and `fields` an array of `{name, rust_field}`;
+  `rust_type` a `RustPath`, and `fields` an array of
+  `{name, rust_field, view}`;
 - a `populations` entry is `{population, collection}`, `population` a node
   key and `collection` a `RustPath`;
 - a `frames` entry is `{context, operation, function, receiver, parameters}`,
   `context` a node key, `operation` an identifier, `function` a `RustPath`,
   `receiver` a `RustReceiver`, and `parameters` an array of
-  `{name, rust_parameter}`.
+  `{name, rust_parameter, view}`. A frame also requires `result_view`; it is
+  `null` for a unit result and otherwise has the same value-view shape.
+
+A `view` is `{type, members}`. `type` is a node key naming the value's
+effective FSL type. `members` is an array of `{name, rust_name, view}` where
+`name` is an FSL field name and `rust_name` is its Rust spelling. Nested views
+recursively describe member values. Each nested member's `view.type` must
+resolve to a declared value type and each member name must resolve on its
+parent type. Primitive scalar target IDs are admitted scalar node keys; their
+checked scalar kind must match the effective model member type.
 
 `RustPath`, `RustField`, `RustReceiver` and the Rust spellings are FSpec
 FR-451's and FR-450's ("Rust spellings"). A `RustPath` is an array of one or
@@ -143,13 +155,19 @@ its operation whether or not the package holds the `state`/`frame` or
 
 ### Structural identity and graph checks
 
-The node carries its structural `node_id` under FSpec FR-322 and is self typed. Its `dependencies` are exactly the unique structurally ordered set of every `type`, `population` and `context` target in the body. The reader checks type, dependency membership and body semantics without computing a key from the body. A valid body edit may retain the same structural id.
+The node carries its structural `node_id` under FSpec FR-322 and is self typed.
+Its `dependencies` are exactly the unique structurally ordered set of every
+object `type`, population `population`, frame `context`, and recursive value
+view `type` target in the body. The reader checks target kind, dependency
+membership and body semantics without computing a key from the body. A valid
+body edit may retain the same structural id.
 
 ### Canonical order
 
 `objects` is sorted ascending by structural `type` id, `populations` by structural `population` id, and `frames` by structural `context` id and then `operation` as UTF-8 bytes,
 each structural id compared by FSpec order. `fields` and `parameters` are sorted
-ascending by `name` as UTF-8 bytes. An array out of order refuses as
+ascending by `name` as UTF-8 bytes. Each value view's `members` are sorted
+ascending by FSL `name` as UTF-8 bytes. An array out of order refuses as
 `invalid_semantic_graph` (FR-451), located, as an IR reading, at the array
 (`/semantic_graph/nodes/{n}/body/objects`, `.../objects/{i}/fields`, and so
 on). IR reading: order is non-strict, so two entries with an equal order key
@@ -185,6 +203,11 @@ is its defect:
    FR-451-AC-4 (`missing_declaration`/`missing-name` for a target missing from
    `dependencies`) name the two outcomes for one input, and this
    reader follows the reader order: the graph-shape step refuses it.
+   After those entry targets, the reader joins every value-view `type` target
+   recursively in field, parameter and result order. Each target must be a
+   dependency and an admitted scalar or model value type; model-owned targets
+   also undergo owner recovery. A missing dependency is reported at the view's
+   `/type`; an unrecognized target kind is malformed there.
 4. **Members**, entry by entry in the same order. The entry of a refusal is
    the innermost array element holding the offending member (an `objects`,
    `fields`, `populations`, `frames` or `parameters` element), and its path is
@@ -218,6 +241,12 @@ is its defect:
      equal to the `receiver`, and a Rust string not of the syntax FR-450 gives
      it (a keyword segment such as `crate` included) each refuse as
      `invalid_model_binding`/`malformed-declaration`.
+   - Each field, parameter and result view's type must match its effective
+     model member type. For declared value types, each recursive member name
+     must resolve to an effective field; unknown or repeated FSL names and
+     repeated Rust names refuse at the member. The `member_map()` accessor
+     returns the admitted ordered member list without rebuilding or weakening
+     the reader's checks.
    - Names resolve only when the target is a model declaration node, as FR-040
      scopes field and operation resolution.
 
@@ -236,30 +265,25 @@ field name of a duplicate `fields` entry.
 
 ### Lowering
 
-FR-038-AC-6 and FR-035 require every admitted node family to lower with exact
-source, type and dependency correspondence, so an admitted
-`correspondence`/`abstraction_relation` node reaches lowering. What it lowers
-to, and any refusal record for an unbound model element, are not stated by
-merged FSpec FR-451 and are an open question; this requirement does not decide
-them. The `correspondence` arms in `v2/lower.rs` and `v2/mod.rs` take the new
-form under the exhaustive-match rule as IR-509's code, and IR-509 does not pick
-a lowering outcome without a ruling. FSpec FR-353 (FR-353-AC-3) places the
-unbound-element refusal at emission onto implementation code, which this
-reader does not do.
+This requirement admits and retains the checked abstraction body only. It
+does not define a backend lowering result, claim that this node lowers, or
+change the separate lowering contract. FSpec FR-353's unbound-element refusal
+at emission onto implementation code remains outside this reader.
 
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-346-AC-1 | A package holding one `correspondence`/`abstraction_relation` node over a domain package built here (`ConfigVersion` with the field `version`, the operation `attemptUpdate(next: Integer)` and the operation `rebase(from: Integer, to: Integer)`, and a subtype `ConfigVersionDraft` that only inherits `attemptUpdate`) admits, for the body `{term: "abstraction_relation", objects: [{type: ConfigVersion, rust_type: ["config_store", "ConfigVersion"], fields: [{name: "version", rust_field: "version"}]}], populations: [], frames: [{context: ConfigVersion, operation: "attemptUpdate", function: ["config_store", "attempt_update"], receiver: "self", parameters: [{name: "next", rust_parameter: "next"}]}]}`; the body with all three arrays empty admits; a tuple-field `rust_field` of `"0"` and a raw identifier `r#type` admit. An unrecognized `correspondence` form still refuses `invalid_semantic_graph` at `semantic_form`. | Test (TC-225) |
-| FR-346-AC-2 | PLANNED/UNRUN (IR-1141). Missing or extra body members, malformed entries, a non-node-id structural target, wrong occurrence role and misplaced application bodies refuse at their exact wire, graph or body stages under FR-322 and FR-451. A malformed structural NodeId refuses malformed_wire at that key; a well-formed but unresolved target reaches the exact target join. No digest-domain refusal exists. | Test (TC-225) |
+| FR-346-AC-1 | A package holding one `correspondence`/`abstraction_relation` node over a domain package built here (`ConfigVersion` with the field `version`, the operation `attemptUpdate(next: Integer)` and the operation `rebase(from: Integer, to: Integer)`, and a subtype `ConfigVersionDraft` that only inherits `attemptUpdate`) admits, for a body with the field and parameter value views and the non-unit `result_view` required by FSpec FR-451; the body with all three arrays empty admits; a tuple-field `rust_field` of `"0"` and a raw identifier `r#type` admit. An unrecognized `correspondence` form still refuses `invalid_semantic_graph` at `semantic_form`. | Test (TC-225) |
+| FR-346-AC-2 | Missing or extra body or value-view members, malformed entries, a non-node-id structural target, wrong occurrence role and misplaced application bodies refuse at their exact wire, graph or body stages under FR-322 and FR-451. A malformed structural NodeId refuses malformed_wire at that key; a well-formed but unresolved target reaches the exact target join. No digest-domain refusal exists. | Test (TC-225) |
 | FR-346-AC-3 | A frame entry for (`ConfigVersion`, `attemptUpdate`) admits in a package that holds no `state`/`frame` node for that operation; in a package that holds one, the entry's pair equals that frame's `operation_anchor` pair. | Test (TC-225) |
-| FR-346-AC-4 | PLANNED/UNRUN (IR-1141). A node whose semantic_type is not its own structural id, or whose dependencies omit a body target or include a target absent from the body, refuses invalid_semantic_graph at the node; the dependency defect is checked before abstraction-body joins. Out-of-order objects, frames, fields or parameters refuse invalid_semantic_graph at their exact arrays. A valid body edit under a retained id does not trigger a stale-key refusal. | Test (TC-225) |
+| FR-346-AC-4 | A node whose semantic_type is not its own structural id, or whose dependencies omit a body target (including a nested view type) or include a target absent from the body, refuses invalid_semantic_graph at the node; the dependency defect is checked before abstraction-body joins. Out-of-order objects, frames, fields, parameters or value-view members refuse invalid_semantic_graph at their exact arrays. A valid body edit under a retained id does not trigger a stale-key refusal. | Test (TC-225) |
 | FR-346-AC-5 | A `type` target naming a `relation`/`population` node and a `population` target naming an object type each refuse as `invalid_model_binding`/`malformed-declaration` at the target's node key; a `context` naming a `state`/`frame` node refuses the same way; a `context` keyed under an unselected domain package refuses as `missing_declaration`/`missing-selection`. | Test (TC-225) |
 | FR-346-AC-6 | A `fields` name `ConfigVersion` does not expose, a `rust_field` of `"not a name"`, a `function` segment `"crate"` and a `rust_type` segment `"9lives"` each refuse as `invalid_model_binding`/`malformed-declaration` at the entry; two `fields` entries named `version`, bound to different Rust fields, refuse as `invalid_model_binding`/`conflicting-binding` at the second `fields` entry; a `fields` name two supertypes both expose refuses as `ambiguous_declaration`/`ambiguous-name` (IR reading). | Test (TC-225) |
 | FR-346-AC-7 | A frame entry for (`ConfigVersion`, `noSuchOperation`) and one for (`ConfigVersion`, `version`) refuse as `missing_declaration`/`missing-name`; an operation name two supertypes of the `context` both carry refuses as `ambiguous_declaration`/`ambiguous-name`; (`ConfigVersionDraft`, `attemptUpdate`), an operation the context only inherits, refuses as `invalid_model_binding`/`malformed-declaration`; a `parameters` list missing `next` for `attemptUpdate` refuses as `invalid_model_binding`/`malformed-declaration` at the frame entry. For `rebase(from, to)`, a `parameters` list that is exactly `from` and `to` with `rust_parameter` values `"a"` and `"a"` refuses `invalid_model_binding`/`malformed-declaration` at the second `parameters` entry, and for `attemptUpdate` a `receiver` of `"next"` with `rust_parameter` `"next"` refuses the same way, each case holding the declared parameters exactly. A malformed declared parameter name or repeated parameter identity refuses at domain selection as FR-154-AC-14 requires, before this frame check. | Test (TC-225) |
 | FR-346-AC-8 | Two entries that bind the object key `ConfigVersion`, in one node or in two, refuse as `invalid_model_binding`/`conflicting-binding` at the second entry in structural node-id order and body order, with the key's node key as locus and the first entry not carried (IR reading; FR-451-AC-5 says both entries); the same holds for two entries on one population key and two frame entries on one (`context`, `operation`) pair. | Test (TC-225) |
 | FR-346-AC-9 | PLANNED/UNRUN (IR-1141). State and temporal defects precede abstraction defects; abstraction defects precede operation defects. Within abstraction, graph shape precedes order, order precedes target joins and target joins precede member checks. Two defective nodes report the first by structural node-id order; a duplicate binding across nodes is checked after their own checks. No stale-id stage exists. | Test (TC-225) |
+| FR-346-AC-10 | A field, parameter or non-unit result carries a required value view; a unit result carries `result_view: null`. Recursive members name effective FSL members, use valid Rust identifiers and have matching value types. The reader rejects unknown shape keys and duplicate FSL or Rust member names, preserves canonical member order, recursively includes every view type target in dependency identity, retains the typed tree through read/encode round-trip, and exposes the admitted member list through the single `member_map()` accessor. | Test (TC-225) |
 
 ## Dependencies
 
