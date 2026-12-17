@@ -41,6 +41,81 @@ fn charge(meter: &mut WorkMeter, at: Path<'static>) -> Result<(), ValidationFail
     stage_storage::work(meter, &data_site(0, at), 1)
 }
 
+fn search_work(len: usize) -> u64 {
+    u64::from(len.checked_ilog2().unwrap_or(0)) + 2
+}
+
+fn order_domains(
+    meter: &mut WorkMeter,
+    at: Path<'static>,
+    size: usize,
+) -> Result<(), ValidationFailure> {
+    stage_storage::work(
+        meter,
+        &data_site(0, at),
+        super::count(size).saturating_mul(search_work(size)),
+    )
+}
+
+/// One maximum per original population, including an explicit unbounded observation.
+struct PopulationMaxima {
+    model_offsets: Vec<(usize, usize)>,
+    maxima: Vec<Option<Option<u64>>>,
+}
+
+impl PopulationMaxima {
+    fn new(models: &RetainedModels, meter: &mut WorkMeter) -> Result<Self, ValidationFailure> {
+        let models = models.selected_models();
+        let at = root().key(DOMAINS);
+        let mut model_offsets = meter.vec(models.len())?;
+        let mut population_count = 0_usize;
+        for model in models {
+            charge(meter, at)?;
+            model_offsets.push((model.root, population_count));
+            population_count = population_count.saturating_add(model.populations.len());
+        }
+        order_domains(meter, at, model_offsets.len())?;
+        model_offsets.sort_unstable_by_key(|&(root, _)| root);
+        stage_storage::work(meter, &data_site(0, at), super::count(population_count))?;
+        Ok(Self {
+            model_offsets,
+            maxima: meter.filled(population_count, None)?,
+        })
+    }
+
+    fn observe(
+        &mut self,
+        model: &DomainModel,
+        population: usize,
+        maximum: Option<u64>,
+        row: usize,
+        at: Path<'static>,
+        meter: &mut WorkMeter,
+    ) -> Result<(), ValidationFailure> {
+        stage_storage::work(
+            meter,
+            &data_site(row, at),
+            search_work(self.model_offsets.len()),
+        )?;
+        let offset = self
+            .model_offsets
+            .binary_search_by_key(&model.root, |&(root, _)| root)
+            .ok()
+            .and_then(|position| self.model_offsets[position].1.checked_add(population));
+        let Some(held) = offset.and_then(|offset| self.maxima.get_mut(offset)) else {
+            return Err(invalid(meter, row, at));
+        };
+        match held {
+            Some(first) if *first != maximum => Err(invalid(meter, row, at)),
+            Some(_) => Ok(()),
+            None => {
+                *held = Some(maximum);
+                Ok(())
+            }
+        }
+    }
+}
+
 fn malformed(meter: &mut WorkMeter, at: Path<'static>) -> ValidationFailure {
     fail(
         meter,
@@ -339,7 +414,7 @@ impl<Body> Graph<'_, '_, Body> {
         // most-specific type or any of its supertypes.
         let types = model.object_types.as_slice();
         let type_count = types.len();
-        let search_work = u64::from(type_count.checked_ilog2().unwrap_or(0)) + 2;
+        let search_work = search_work(type_count);
         let member_position = |member: &str, budget: &mut Budget<'_, '_>| {
             budget.charge_form(search_work, DOMAINS)?;
             Ok::<_, ValidationFailure>(
@@ -567,6 +642,7 @@ fn census<'a, Body>(
     clause: Occurrence<'_>,
     row: &super::CheckedClausePopulationDomains,
     at: Path<'static>,
+    maxima: &mut PopulationMaxima,
     meter: &mut WorkMeter,
 ) -> Result<Authority<'a>, ValidationFailure> {
     let mut expected = meter.vec(0)?;
@@ -585,12 +661,22 @@ fn census<'a, Body>(
             graph.covered_populations(model, original, true, at, meter, &mut expected)?;
         }
     }
+    let mut walked = meter.vec(0)?;
     if clause.kind == Clause::Constraint {
-        graph.constraint_domains(clause.position, at, meter, &mut expected)?;
+        graph.constraint_domains(clause.position, at, meter, &mut walked)?;
+        order_domains(meter, at, walked.len())?;
+        walked.sort_unstable();
+        walked.dedup();
+        for key in &walked {
+            charge(meter, at)?;
+            meter.push(&mut expected, *key)?;
+        }
     }
+    order_domains(meter, at, expected.len())?;
     expected.sort_unstable();
     expected.dedup();
     let mut held = meter.vec(row.domains.len())?;
+    let mut prior = None;
     for (index, domain) in row.domains.iter().enumerate() {
         let here = at.index(index);
         charge(meter, here)?;
@@ -608,11 +694,11 @@ fn census<'a, Body>(
             model.identity.as_ref(),
             model.populations.as_slice()[population].as_ref(),
         );
-        if expected.binary_search(&key).is_err()
-            || held.last().is_some_and(|(prior, _)| *prior >= key)
-        {
+        stage_storage::work(meter, &data_site(index, here), search_work(expected.len()))?;
+        if expected.binary_search(&key).is_err() || prior.is_some_and(|prior| prior >= key) {
             return Err(invalid(meter, index, here.key("population")));
         }
+        prior = Some(key);
         let maximum = match domain.maximum.as_deref() {
             None => None,
             Some(value) => Some(
@@ -621,9 +707,27 @@ fn census<'a, Body>(
                     .map_err(|_| invalid(meter, index, here.key("maximum")))?,
             ),
         };
-        held.push((key, maximum));
+        maxima.observe(
+            model,
+            population,
+            maximum,
+            index,
+            here.key("maximum"),
+            meter,
+        )?;
+        // The complete census is proof metadata. Only a constraint's actual
+        // population reads participate in the evaluator's preflight bounds.
+        let link_allowed = if clause.kind == Clause::Constraint {
+            stage_storage::work(meter, &data_site(index, here), search_work(walked.len()))?;
+            walked.binary_search(&key).is_ok()
+        } else {
+            true
+        };
+        if link_allowed {
+            held.push((key, maximum));
+        }
     }
-    if held.len() != expected.len() {
+    if row.domains.len() != expected.len() {
         return Err(occurrence_refusal(
             meter,
             at,
@@ -808,6 +912,7 @@ pub(super) fn validate<Body>(
         meter,
     )?;
     let mut authorities = meter.vec(census_clauses.len())?;
+    let mut maxima = PopulationMaxima::new(models, meter)?;
     for (index, (row, clause)) in data
         .clause_population_domains
         .iter()
@@ -819,6 +924,7 @@ pub(super) fn validate<Body>(
             clause,
             row,
             domains.index(index).key("domains"),
+            &mut maxima,
             meter,
         )?);
     }
@@ -881,6 +987,18 @@ pub(super) fn validate<Body>(
             if std::mem::replace(&mut seen[selected], true) {
                 return Err(invalid(meter, j, here.key("population")));
             }
+            stage_storage::work(
+                meter,
+                &data_site(j, here),
+                search_work(model.populations.len()),
+            )?;
+            let Ok(population) = model
+                .populations
+                .as_slice()
+                .binary_search_by(|candidate| candidate.as_ref().cmp(&link.population))
+            else {
+                return Err(invalid(meter, j, here.key("population")));
+            };
             let canonical = model
                 .population_members
                 .get(link.population.as_ref())
@@ -897,6 +1015,14 @@ pub(super) fn validate<Body>(
             if expected.is_none() || graph.bound(&link.bound) != expected {
                 return Err(invalid(meter, j, here.key("bound")));
             }
+            maxima.observe(
+                model,
+                population,
+                Some(maximum),
+                j,
+                here.key("bound"),
+                meter,
+            )?;
         }
         if authority
             .iter()
