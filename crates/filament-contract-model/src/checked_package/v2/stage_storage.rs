@@ -21,7 +21,7 @@ use super::native_join_budget::{
     PackageReadStage,
 };
 use super::{WorkMeter, WorkSource};
-use crate::checked_package::common::{JSON_NESTING_LIMIT, Step, Trail, ValidationFailure};
+use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedNodePathSegment, CheckedPackageIncomplete, CheckedPackageLimit,
     CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
@@ -40,9 +40,8 @@ pub(super) struct Path<'a> {
 }
 
 impl<'a> Path<'a> {
-    /// The document reader's nesting limit bounds every accepted diagnostic
-    /// path, including recursively nested abstraction value views.
-    const CAPACITY: usize = JSON_NESTING_LIMIT;
+    /// A bounded path for closed shapes; recursively nested inputs use Trail.
+    const CAPACITY: usize = 20;
 
     /// The document root.
     pub(super) const fn root() -> Self {

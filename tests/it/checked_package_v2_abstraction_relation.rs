@@ -1352,6 +1352,63 @@ fn tc_225_recursive_value_views_check_child_types_order_dependencies_and_depth()
         &at_node(deep_node, &deep_suffix),
         None,
     );
+
+    let mut unordered_leaf = value_view(
+        INTEGER,
+        vec![
+            json!({"name":"zeta", "rust_name":"zeta", "view":value_view(INTEGER, vec![])}),
+            json!({"name":"alpha", "rust_name":"alpha", "view":value_view(INTEGER, vec![])}),
+        ],
+    );
+    let mut order_suffix = String::from("/body/objects/0/fields/0/view");
+    for _ in 0..8 {
+        unordered_leaf = value_view(
+            INTEGER,
+            vec![json!({
+                "name":"nested", "rust_name":"nested", "view":unordered_leaf
+            })],
+        );
+        order_suffix.push_str("/members/0/view");
+    }
+    order_suffix.push_str("/members");
+    let mut deep_order = minimal();
+    deep_order["objects"][0]["fields"][0]["view"] = unordered_leaf;
+    let deep_order_package = relations(std::slice::from_ref(&deep_order));
+    let deep_order_node = at(&deep_order_package, &deep_order);
+    expect(
+        "deep nested member order",
+        &deep_order_package,
+        Code::InvalidSemanticGraph,
+        None,
+        &at_node(deep_order_node, &order_suffix),
+        Some(&relation_key(0)),
+    );
+
+    let mut malformed_type = value_view(INTEGER, vec![]);
+    malformed_type["type"] = json!({"unexpected":"node-id member"});
+    let mut type_suffix = String::from("/body/objects/0/fields/0/view");
+    for _ in 0..8 {
+        malformed_type = value_view(
+            INTEGER,
+            vec![json!({
+                "name":"nested", "rust_name":"nested", "view":malformed_type
+            })],
+        );
+        type_suffix.push_str("/members/0/view");
+    }
+    type_suffix.push_str("/type");
+    let mut deep_type = minimal();
+    deep_type["objects"][0]["fields"][0]["view"] = malformed_type;
+    let deep_type_package = relations(std::slice::from_ref(&deep_type));
+    let deep_type_node = at(&deep_type_package, &deep_type);
+    expect(
+        "deep malformed value-view type key",
+        &deep_type_package,
+        Code::MalformedWire,
+        None,
+        &at_node(deep_type_node, &type_suffix),
+        Some(&relation_key(0)),
+    );
 }
 
 /// Trace: FR-451-AC-1
