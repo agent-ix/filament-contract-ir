@@ -205,9 +205,12 @@ is its defect:
    reader follows the reader order: the graph-shape step refuses it.
    After those entry targets, the reader joins every value-view `type` target
    recursively in field, parameter and result order. Each target must be a
-   dependency and an admitted scalar or model value type; model-owned targets
-   also undergo owner recovery. A missing dependency is reported at the view's
-   `/type`; an unrecognized target kind is malformed there.
+   dependency and an admitted checked value type, including scalar, composite,
+   bounded-domain and model value types; model-owned targets also undergo
+   owner recovery. A nested view target omitted from `dependencies` is refused
+   at the relation node by graph-shape validation before any target join. A
+   present dependency that names no admitted target, or names a target of a
+   non-value kind, is refused at that view's `/type`.
 4. **Members**, entry by entry in the same order. The entry of a refusal is
    the innermost array element holding the offending member (an `objects`,
    `fields`, `populations`, `frames` or `parameters` element), and its path is
@@ -283,7 +286,7 @@ at emission onto implementation code remains outside this reader.
 | FR-346-AC-7 | A frame entry for (`ConfigVersion`, `noSuchOperation`) and one for (`ConfigVersion`, `version`) refuse as `missing_declaration`/`missing-name`; an operation name two supertypes of the `context` both carry refuses as `ambiguous_declaration`/`ambiguous-name`; (`ConfigVersionDraft`, `attemptUpdate`), an operation the context only inherits, refuses as `invalid_model_binding`/`malformed-declaration`; a `parameters` list missing `next` for `attemptUpdate` refuses as `invalid_model_binding`/`malformed-declaration` at the frame entry. For `rebase(from, to)`, a `parameters` list that is exactly `from` and `to` with `rust_parameter` values `"a"` and `"a"` refuses `invalid_model_binding`/`malformed-declaration` at the second `parameters` entry, and for `attemptUpdate` a `receiver` of `"next"` with `rust_parameter` `"next"` refuses the same way, each case holding the declared parameters exactly. A malformed declared parameter name or repeated parameter identity refuses at domain selection as FR-154-AC-14 requires, before this frame check. | Test (TC-225) |
 | FR-346-AC-8 | Two entries that bind the object key `ConfigVersion`, in one node or in two, refuse as `invalid_model_binding`/`conflicting-binding` at the second entry in structural node-id order and body order, with the key's node key as locus and the first entry not carried (IR reading; FR-451-AC-5 says both entries); the same holds for two entries on one population key and two frame entries on one (`context`, `operation`) pair. | Test (TC-225) |
 | FR-346-AC-9 | PLANNED/UNRUN (IR-1141). State and temporal defects precede abstraction defects; abstraction defects precede operation defects. Within abstraction, graph shape precedes order, order precedes target joins and target joins precede member checks. Two defective nodes report the first by structural node-id order; a duplicate binding across nodes is checked after their own checks. No stale-id stage exists. | Test (TC-225) |
-| FR-346-AC-10 | A field, parameter or non-unit result carries a required value view; a unit result carries `result_view: null`. Recursive members name effective FSL members, use valid Rust identifiers and have matching value types. The reader rejects unknown shape keys and duplicate FSL or Rust member names, preserves canonical member order, recursively includes every view type target in dependency identity, retains the typed tree through read/encode round-trip, and exposes the admitted member list through the single `member_map()` accessor. | Test (TC-225) |
+| FR-346-AC-10 | A field, parameter or non-unit result carries a required value view; a unit result carries `result_view: null`. Recursive members name effective FSL members, use valid Rust identifiers and have matching value types. The reader rejects unknown shape keys and duplicate FSL or Rust member names, preserves canonical member order with refusal paths at the exact nested `members` array, recursively includes every view type target in dependency identity, retains the typed tree and nested target IDs when production encoding is strict-read, and exposes the admitted member list through the single `member_map()` accessor. | Test (TC-225) |
 
 ## Dependencies
 
@@ -296,4 +299,4 @@ the relation's meaning and FR-450 the source form and Rust spellings; FR-322
 owns the graph and structural node ids. A generator reads the
 relation from this node alone, and no part of this reader depends on FSL.
 
-Open FSpec questions outside the structural-identity change: FR-451-AC-3 and AC-4 name different refusals for an omitted dependency; the remaining exact schema loci, two-entry refusal representation, ambiguous field name and unbound-element lowering outcomes require their own reconciliation. FSpec #517 resolves the former stale-key question: a valid body edit under an unchanged structural id is admitted when every independent graph and body rule holds.
+Open FSpec questions outside the structural-identity change: the remaining exact schema loci, two-entry refusal representation, ambiguous field name and unbound-element lowering outcomes require their own reconciliation. FSpec #517 resolves the former stale-key question: a valid body edit under an unchanged structural id is admitted when every independent graph and body rule holds.
