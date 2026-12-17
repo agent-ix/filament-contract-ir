@@ -3586,7 +3586,7 @@ fn tc_056_state_clauses_admit_their_body_and_join_anchor_and_parameters() {
     );
 }
 
-#[trace("TC-048", "FR-038-AC-251")]
+#[trace("TC-048")]
 #[test]
 fn tc_048_collection_seq_uses_state_clause_parameter_scope() {
     let admitted = state_clause_sequence("1");
