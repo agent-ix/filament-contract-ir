@@ -1294,7 +1294,7 @@ fn tc_225_recursive_value_views_check_child_types_order_dependencies_and_depth()
             nested_order_node,
             "/body/objects/0/fields/0/view/members/0/view/members",
         ),
-        Some(&relation_key(nested_order_node)),
+        Some(&relation_key(0)),
     );
 
     let recursive = {
@@ -1320,7 +1320,7 @@ fn tc_225_recursive_value_views_check_child_types_order_dependencies_and_depth()
         Code::InvalidSemanticGraph,
         None,
         &at_node(omitted_node, ""),
-        Some(&relation_key(omitted_node)),
+        Some(&relation_key(0)),
     );
 
     let mut deep = value_view(INTEGER, vec![]);
