@@ -1371,7 +1371,6 @@ fn tc_225_recursive_value_views_check_child_types_order_dependencies_and_depth()
         );
         deep_suffix.push_str("/members/0/view");
     }
-    deep_suffix.push_str("/unexpected");
     let mut deep_relation = minimal();
     deep_relation["objects"][0]["fields"][0]["view"] = deep;
     let deep_package = relations(std::slice::from_ref(&deep_relation));
@@ -1449,7 +1448,7 @@ fn tc_225_recursive_value_views_check_child_types_order_dependencies_and_depth()
 fn tc_225_unit_and_non_unit_result_views_follow_the_declared_result_type() {
     let mut document = domain_document();
     let mut reset = domain_operation(CONFIG_VERSION, "reset", &[]);
-    reset["returns"] = Value::Null;
+    reset["returns"] = slot("ix://filament/unit/s");
     document["types"][0]["operations"]
         .as_array_mut()
         .expect("operations")
@@ -1459,10 +1458,10 @@ fn tc_225_unit_and_non_unit_result_views_follow_the_declared_result_type() {
     unit["frames"][0]["operation"] = json!("reset");
     unit["frames"][0]["result_view"] = Value::Null;
     let unit_package = relations(std::slice::from_ref(&unit));
-    assert!(matches!(
-        read_over(&unit_package, &document),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
+    match read_over(&unit_package, &document) {
+        CheckedPackageV2ReadResult::Admitted(_) => {}
+        other => panic!("unit result with a null view must admit, read {other:?}"),
+    }
 
     let mut unexpected = unit.clone();
     unexpected["frames"][0]["result_view"] = value_view(INTEGER, vec![]);
