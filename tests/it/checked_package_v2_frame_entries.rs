@@ -1194,6 +1194,155 @@ fn pointed_constraint(point: Value) -> StatePackage {
     package
 }
 
+fn state_clause_sequence(index_level: &str) -> Value {
+    let mut package = StatePackage::new().value;
+    package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .retain(|node| {
+            !(node["semantic_form"] == "state_clause"
+                && node["body"]["operation"]["member"]["clause"] == "precondition")
+        });
+    settle(&mut package);
+    let sequence = crate::checked_package_v2_catalogue_differential::admitted_fixture(
+        "filament.op.collection.seq",
+    )
+    .expect("sequence control");
+    let sequence_nodes = sequence["semantic_graph"]["nodes"]
+        .as_array()
+        .expect("sequence nodes");
+    let existing = nodes(&package)
+        .iter()
+        .map(|node| node["node_id"].clone())
+        .collect::<Vec<_>>();
+    let additions = sequence_nodes
+        .iter()
+        .filter(|node| {
+            let relevant = match node["node_tag"].as_str() {
+                Some("scalar_type" | "bounded_domain" | "composite_type" | "expression") => true,
+                Some("value") if node["semantic_form"] == "literal" => true,
+                Some("value") if node["semantic_form"] == "parameter" => {
+                    node["body"]["members"][0]["value"]["value"] == "sequence_index"
+                }
+                _ => false,
+            };
+            relevant && !existing.contains(&node["node_id"])
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let sequence_application = sequence_nodes
+        .iter()
+        .find(|node| node["body"]["operation"]["identity"] == "filament.op.collection.seq")
+        .expect("sequence application")["node_id"]
+        .clone();
+    let sequence_index = additions
+        .iter()
+        .position(|node| {
+            node["semantic_form"] == "parameter"
+                && node["body"]["members"][0]["value"]["value"] == "sequence_index"
+        })
+        .expect("sequence index parameter");
+    let mut additions = additions;
+    let old_sequence_index = additions[sequence_index]["node_id"].clone();
+    additions[sequence_index]["body"]["members"][1]["value"]["value"] = json!(index_level);
+    package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .extend(additions);
+    let sequence_index_key = if index_level == "0" {
+        "value/parameter/sequence_index".to_owned()
+    } else {
+        format!(
+            "value/parameter/sequence_index/{index_level}/bounded/integer_range/sequence-control"
+        )
+    };
+    reassign_node_id(
+        &mut package,
+        &old_sequence_index,
+        &node_id(&sequence_index_key),
+    );
+
+    let size = crate::checked_package_v2_catalogue_differential::admitted_fixture(
+        "filament.op.collection.size",
+    )
+    .expect("collection size control");
+    let size_source = nodes(&size)
+        .iter()
+        .find(|node| node["body"]["operation"]["identity"] == "filament.op.collection.size")
+        .expect("size application");
+    let size_id = node_id("expression/application/state-clause-sequence-size");
+    let mut size_node = size_source.clone();
+    size_node["node_id"] = size_id.clone();
+    size_node["dependencies"] = json!([sequence_application.clone()]);
+    size_node["body"]["arguments"][0]["target"] = sequence_nodes
+        .iter()
+        .find(|node| node["body"]["operation"]["identity"] == "filament.op.collection.seq")
+        .expect("sequence application")["node_id"]
+        .clone();
+    package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .push(size_node);
+
+    let lt = crate::checked_package_v2_catalogue_differential::simple_fixture(
+        &serde_json::from_str::<Value>(
+            filament_verification_contracts::operation_catalog::CHECKED_OPERATION_CATALOG_V1,
+        )
+        .expect("catalogue JSON")["operations"]
+            .as_array()
+            .expect("operations")
+            .iter()
+            .find(|entry| entry["identity"] == "filament.op.integer.lt")
+            .expect("integer comparison entry"),
+    )
+    .expect("integer comparison control");
+    let lt_source = nodes(&lt)
+        .iter()
+        .find(|node| node["body"]["operation"]["identity"] == "filament.op.integer.lt")
+        .expect("integer comparison application");
+    let lt_id = node_id("expression/application/state-clause-sequence-condition");
+    let mut lt_node = lt_source.clone();
+    lt_node["node_id"] = lt_id.clone();
+    lt_node["dependencies"] = json!([size_id.clone()]);
+    lt_node["body"]["arguments"][0] =
+        reference("expression/application/state-clause-sequence-size");
+    package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .push(lt_node);
+
+    let clause_position = nodes(&package)
+        .iter()
+        .enumerate()
+        .find(|(_, node)| {
+            node["semantic_form"] == "state_clause"
+                && node["body"]["operation"]["member"]["clause"] == "invariant"
+        })
+        .map(|(position, _)| position)
+        .expect("invariant clause");
+    let clause = &mut package["semantic_graph"]["nodes"][clause_position];
+    clause["body"]["arguments"][2] =
+        reference("expression/application/state-clause-sequence-condition");
+    clause["dependencies"] = json!([
+        node_id(self_key()),
+        clause["body"]["arguments"][1]["target"].clone(),
+        lt_id.clone()
+    ]);
+    settle(&mut package);
+    let clause_position = nodes(&package)
+        .iter()
+        .position(|node| {
+            node["semantic_form"] == "state_clause"
+                && node["body"]["operation"]["member"]["clause"] == "invariant"
+        })
+        .expect("invariant clause");
+    crate::checked_package_v2_protocol_body::add_state_clause_operation_contract_record(
+        package,
+        clause_position,
+    )
+    .0
+}
+
 fn assert_pointed_writer_round_trip(package: &StatePackage, positions: &[usize]) {
     let admitted = match read(&package.value) {
         CheckedPackageV2ReadResult::Admitted(package) => package,
@@ -1238,6 +1387,29 @@ fn assert_pointed_writer_round_trip(package: &StatePackage, positions: &[usize])
     };
     assert_eq!(read_back.name(), admitted.name());
     assert_eq!(read_back.graph(), admitted.graph());
+}
+
+fn dependency_reaches(package: &Value, source: &Value, target: &Value) -> bool {
+    let graph = nodes(package);
+    let mut pending = vec![source.clone()];
+    let mut visited = Vec::new();
+    while let Some(current) = pending.pop() {
+        if current == *target {
+            return true;
+        }
+        if visited.contains(&current) {
+            continue;
+        }
+        visited.push(current.clone());
+        if let Some(dependencies) = graph
+            .iter()
+            .find(|node| node["node_id"] == current)
+            .and_then(|node| node["dependencies"].as_array())
+        {
+            pending.extend(dependencies.iter().cloned());
+        }
+    }
+    false
 }
 
 #[trace("TC-056", "FR-040-AC-33", "FR-040-AC-34", "FR-066-AC-1", "FR-066-AC-4")]
@@ -3411,6 +3583,69 @@ fn tc_056_state_clauses_admit_their_body_and_join_anchor_and_parameters() {
         Some(Cause::OperatorIneligible),
         &format!("{}/0", arguments(clause)),
         None,
+    );
+}
+
+#[trace("TC-048", "FR-038-AC-251")]
+#[test]
+fn tc_048_collection_seq_uses_state_clause_parameter_scope() {
+    let admitted = state_clause_sequence("1");
+    let sequence_id = nodes(&admitted)
+        .iter()
+        .find(|node| node["body"]["operation"]["identity"] == "filament.op.collection.seq")
+        .expect("sequence application")["node_id"]
+        .clone();
+    let invariant = nodes(&admitted)
+        .iter()
+        .find(|node| {
+            node["semantic_form"] == "state_clause"
+                && node["body"]["operation"]["member"]["clause"] == "invariant"
+        })
+        .expect("invariant clause");
+    let condition = invariant["body"]["arguments"][2]["target"].clone();
+    assert!(dependency_reaches(&admitted, &condition, &sequence_id));
+    assert!(!nodes(&admitted)
+        .iter()
+        .filter(|node| node["node_tag"] == "function")
+        .any(|function| {
+            function["dependencies"]
+                .as_array()
+                .is_some_and(|dependencies| {
+                    dependencies
+                        .iter()
+                        .any(|dependency| dependency_reaches(&admitted, dependency, &sequence_id))
+                })
+        }));
+    let result = read(&admitted);
+    assert!(
+        matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
+        "bounds={:?}, clauses={:?}, result={result:?}",
+        admitted["checked_term_data"]["clause_population_bounds"],
+        nodes(&admitted)
+            .iter()
+            .filter(|node| node["semantic_form"] == "state_clause")
+            .map(|node| (
+                node["node_id"].clone(),
+                node["body"]["operation"]["member"]["clause"].clone()
+            ))
+            .collect::<Vec<_>>()
+    );
+
+    let refused_package = state_clause_sequence("0");
+    let refusal = refused(&refused_package);
+    assert_eq!(refusal.code, Code::IllTyped);
+    assert_eq!(
+        refusal.cause,
+        Some(Cause::OperatorIneligible),
+        "the sequence index level must include the state clause parameter scope"
+    );
+    let sequence_position = nodes(&refused_package)
+        .iter()
+        .position(|node| node["body"]["operation"]["identity"] == "filament.op.collection.seq")
+        .expect("sequence application");
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(ToString::to_string),
+        Some(format!("/semantic_graph/nodes/{sequence_position}"))
     );
 }
 
