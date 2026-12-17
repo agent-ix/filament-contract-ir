@@ -15,8 +15,9 @@
 mod checked_package;
 
 use checked_package::{
-    canonical, evidence_for, family_key, node_id, positive_operation_identities, refresh_identity,
-    settle, v2_all_families, v2_nominal,
+    canonical, domain_package_document, evidence_for, family_key, node_id,
+    positive_operation_identities, refresh_identity, selected_model_identities, settle,
+    v2_all_families, v2_nominal,
 };
 use filament_contract_model::{
     initialize_operation_catalog, CheckedPackageEvidence, CheckedPackageV2,
@@ -240,23 +241,13 @@ fn retained_json_payload_requests_are_charged_before_allocation() {
 
 #[trace("TC-472", "FR-358-AC-12", "FR-038-AC-511")]
 #[test]
-fn qsl4536_temporary_retained_prefix_probe() {
+fn body_location_walk_allocator_requests_are_charged_before_request() {
     initialize_operation_catalog().expect("catalogue gate");
-    let path = std::env::var("QSL4536_POSITIVE_PACKAGE_PATH").expect("probe package path");
-    let archived = std::fs::read(path).expect("probe package bytes");
-    let mut package: serde_json::Value = serde_json::from_slice(&archived).expect("package JSON");
-    if !package["checked_term_data"]["clause_population_bounds"].is_array() {
-        package["checked_term_data"]["clause_population_bounds"] = serde_json::json!([]);
-    }
-    if !package["checked_term_data"]["clause_population_domains"].is_array() {
-        package["checked_term_data"]["clause_population_domains"] = serde_json::json!([]);
-    }
-    let bytes = canonical(&package);
-    let evidence = evidence_for(&package);
+    let input = read_storage_inputs::body_location_walks(128);
     let limits = generous_limits();
     let (reference, events) = fspec_read_proof::observe_native::<ThreadCounter>(
-        &bytes,
-        &evidence,
+        &input.bytes,
+        &input.evidence,
         limits,
         u64::MAX,
         u64::MAX,
@@ -266,57 +257,119 @@ fn qsl4536_temporary_retained_prefix_probe() {
             &reference.result,
             CheckedPackageV2BudgetedReadResult::Admitted(_)
         ),
-        "archived positive package admits: {:?}",
+        "the many-function body-location package admits: {:?}",
         reference.result
     );
-    let retained: Vec<_> = events
-        .iter()
-        .copied()
-        .filter(|event| {
-            event.resource == filament_contract_model::NativeBudgetResource::ReadStorage
-                && event.locus.is_some_and(|locus| {
-                    matches!(
+    accounted("many-function body locations", &reference);
+    let is_body_storage_request = |event: &&filament_contract_model::NativeBudgetEvent| {
+        event.resource == filament_contract_model::NativeBudgetResource::ReadStorage
+            && event.locus.is_some_and(|locus| {
+                locus.form == "checked_term_data"
+                    && matches!(
                         locus.source,
                         filament_contract_model::NativeJoinLocusSource::PackageRead(
-                            filament_contract_model::PackageReadStage::Retained,
+                            filament_contract_model::PackageReadStage::CheckedTermData,
                             _
                         )
                     )
-                })
-        })
-        .collect();
-    assert!(
-        !retained.is_empty(),
-        "retained stage makes storage requests"
+            })
+    };
+    let request = events
+        .iter()
+        .filter(is_body_storage_request)
+        .min_by_key(|event| (std::cmp::Reverse(event.amount), event.consumed_before))
+        .copied()
+        .expect("body-location validation makes a read-storage reservation");
+    assert!(request.admitted);
+    let amount = u64::try_from(request.amount).expect("bounded body-location request");
+    let short_limit = request
+        .consumed_before
+        .checked_add(amount - 1)
+        .expect("short request boundary fits");
+    let short = measure_read::<ThreadCounter>(&input.bytes, &input.evidence, limits, short_limit);
+    assert_eq!(
+        short.budget.first_unpaid_read_storage(),
+        Some(request.amount),
+        "one byte short refuses before the body-location allocation"
     );
-    let samples = [
-        0,
-        retained.len() / 4,
-        retained.len() / 2,
-        retained.len() * 3 / 4,
-        retained.len() - 1,
-    ];
-    for index in samples {
-        let event = retained[index];
-        if event.amount == 0 {
-            continue;
-        }
-        let amount = u64::try_from(event.amount).expect("bounded storage request");
-        let storage = event
-            .consumed_before
-            .checked_add(amount - 1)
-            .expect("one-byte-short prefix fits");
-        let observation = measure_read::<ThreadCounter>(&bytes, &evidence, limits, storage);
-        let charged = observation.budget.read_storage_consumed();
-        let undercount = observation.requested.saturating_sub(charged);
-        eprintln!(
-            "TEMP-RETAINED-PREFIX index={index}/{} locus={:?} amount={amount} charged={charged} requested={} undercount={undercount}",
-            retained.len(),
-            event.locus,
-            observation.requested
-        );
-        drop_without_request::<ThreadCounter>(observation);
+    assert_eq!(short.budget.first_unpaid_locus(), request.locus);
+    accounted("many-function body locations, one byte short", &short);
+    assert!(
+        unpaid(&short) < amount,
+        "the denied {amount}-byte body-location request is not allocated"
+    );
+    drop_without_request::<ThreadCounter>(short);
+    drop_without_request::<ThreadCounter>(reference);
+}
+
+#[trace("TC-472", "FR-358-AC-12", "FR-038-AC-511")]
+#[test]
+fn exact_fsl_positive_read_allocator_requests_are_charged() {
+    initialize_operation_catalog().expect("catalogue gate");
+    let bytes = include_bytes!(
+        "../crates/filament-contract-model/tests/fixtures/qsl4536-positive-original/package.json"
+    );
+    let package: serde_json::Value = serde_json::from_slice(bytes).expect("exact package fixture");
+    let model: serde_json::Value = serde_json::from_str(include_str!(
+        "../crates/filament-contract-model/tests/fixtures/qsl4536-positive-original/model.semantic-ir.json"
+    ))
+    .expect("exact selected model fixture");
+    let mut evidence = CheckedPackageEvidence::new();
+    for identity in selected_model_identities(&package) {
+        let document = if model["package"]["identity"] == identity {
+            model.clone()
+        } else {
+            domain_package_document(&identity, "1", Vec::new())
+        };
+        evidence
+            .insert_domain_package_document(identity, canonical(&document))
+            .expect("fixture model document is unambiguous");
     }
+    evidence.support_feature("filament.value.complete/v1");
+    let limits = generous_limits();
+    let reference = measure_read::<ThreadCounter>(bytes, &evidence, limits, u64::MAX);
+    assert!(
+        matches!(
+            &reference.result,
+            CheckedPackageV2BudgetedReadResult::Admitted(_)
+        ),
+        "the exact FSL positive package admits: {:?}",
+        reference.result
+    );
+    accounted("exact FSL positive package", &reference);
+    let required = reference.budget.read_storage_consumed();
+    let short_limit = required
+        .checked_sub(1)
+        .expect("positive read storage total");
+    let short = measure_read::<ThreadCounter>(bytes, &evidence, limits, short_limit);
+    assert!(
+        matches!(
+            &short.result,
+            CheckedPackageV2BudgetedReadResult::BudgetIncomplete(_)
+                | CheckedPackageV2BudgetedReadResult::Exhausted(_)
+        ),
+        "the one-byte-short exact read refuses"
+    );
+    let denied = short
+        .budget
+        .first_unpaid_read_storage()
+        .expect("the one-byte-short read denies its final storage request");
+    let amount = u64::try_from(denied).expect("bounded denied request");
+    assert_eq!(
+        short.budget.read_storage_consumed().checked_add(amount),
+        Some(required),
+        "one byte short refuses before the exact positive body's final allocation"
+    );
+    accounted("exact FSL positive package, one byte short", &short);
+    assert!(
+        unpaid(&short) <= UNPAID_BOUND,
+        "the one-byte-short exact read stays within the whole-read bound"
+    );
+    assert!(
+        short.requested < reference.requested,
+        "the denied {amount}-byte final allocation is not made"
+    );
+    drop_without_request::<ThreadCounter>(short);
     drop_without_request::<ThreadCounter>(reference);
 }
 
