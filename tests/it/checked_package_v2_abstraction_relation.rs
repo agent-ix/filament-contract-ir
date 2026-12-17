@@ -1448,7 +1448,7 @@ fn tc_225_recursive_value_views_check_child_types_order_dependencies_and_depth()
 fn tc_225_unit_and_non_unit_result_views_follow_the_declared_result_type() {
     let mut document = domain_document();
     let mut reset = domain_operation(CONFIG_VERSION, "reset", &[]);
-    reset["returns"] = slot("ix://filament/unit/s");
+    reset["returns"] = Value::Null;
     document["types"][0]["operations"]
         .as_array_mut()
         .expect("operations")
