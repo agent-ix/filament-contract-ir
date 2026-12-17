@@ -10,7 +10,7 @@ relationships:
 
 ## Description
 
-Verify FR-038-AC-136 through FR-038-AC-144 and AC-370 through AC-373: the reader computes, at
+Verify FR-038-AC-136 through FR-038-AC-144, AC-370 through AC-373, and AC-616: the reader computes, at
 admission and under the `work` limit, each selected object type's effective field
 table and retains it; the admitted `CheckedPackageV2` exports
 `model_object_fields`, which returns a model declaration object type's fields in
@@ -60,6 +60,14 @@ items 4 to 9.
 
 ## Expected Results
 
+For AC-616, build selected model tuple declarations with zero, one, and three positions. In the
+three-position tuple, use a mapped Boolean, an unmapped native Text type, and a mapped Integer in
+that order. Admit a tuple whose selected model declaration has no `source_tuple_view` and call
+`model_tuple_positions_with_budget` using the authentic tuple declaration node; the result must
+still contain all selected model positions. Also call it with an unknown graph node and with an
+admitted non-tuple node. Record a successful read's funded charges, then deny the first required
+charge and require the original typed budget error with no result.
+
 The fields, declaration order, declaring node ids, types and `None` entries equal
 the selected declarations and admitted graph; `zeta` precedes `alpha`, and
 Base/Mid/Leaf identities remain distinct. The absent Base and ambiguous owner
@@ -89,5 +97,10 @@ relationship-edge charges are also measured end to end in
 and `checked_package_v2_model_members.rs`: each paired admitted package has a
 one-entry table difference and refuses under one less than its admitting work
 limit. The initial implementation did not run the mutation rows as mutations.
+The funded tuple read returns zero, one, and three positions exactly; the unmapped middle position
+remains present and later Integer position stays in slot 2. Source tuple rows do not create or
+remove positions. Unknown node and non-tuple calls return distinct errors, and denied budget
+returns the original typed stop without a partial list.
+
 The branch-dominance, former name-order, ambiguity, f64-bound, equality, and stack
 regressions were added in the review fix.
