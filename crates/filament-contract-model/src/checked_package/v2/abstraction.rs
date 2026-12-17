@@ -1044,6 +1044,7 @@ fn is_value_type(kind: CheckedNodeKind) -> bool {
                     | BoundedDomainForm::RationalRange
                     | BoundedDomainForm::DecimalRange
                     | BoundedDomainForm::TextBounds
+                    | BoundedDomainForm::CollectionBounds
             )
             | CheckedNodeKind::Model(
                 ModelForm::ObjectType
@@ -1647,6 +1648,9 @@ mod document_storage_tests {
         )));
         assert!(is_value_type(CheckedNodeKind::BoundedDomain(
             BoundedDomainForm::IntegerRange
+        )));
+        assert!(is_value_type(CheckedNodeKind::BoundedDomain(
+            BoundedDomainForm::CollectionBounds
         )));
         assert!(!is_value_type(CheckedNodeKind::BoundedDomain(
             BoundedDomainForm::FloatRounding

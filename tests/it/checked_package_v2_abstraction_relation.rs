@@ -1286,6 +1286,12 @@ fn tc_225_recursive_value_views_are_retained_in_the_admitted_member_map() {
 fn tc_225_recursive_value_views_check_child_types_order_dependencies_and_depth() {
     let mut document = domain_document();
     document["types"][0]["fields"][0]["typeRef"] = json!(ADDRESS);
+    let mut reset = domain_operation(CONFIG_VERSION, "reset", &[]);
+    reset.as_object_mut().expect("operation").remove("returns");
+    document["types"][0]["operations"]
+        .as_array_mut()
+        .expect("operations")
+        .push(reset);
 
     let mut wrong_child = minimal();
     wrong_child["objects"][0]["fields"][0]["view"] = value_view(
@@ -1344,6 +1350,9 @@ fn tc_225_recursive_value_views_check_child_types_order_dependencies_and_depth()
                 "view":value_view(INTEGER, vec![])
             })],
         );
+        relation["frames"][0]["operation"] = json!("reset");
+        relation["frames"][0]["parameters"] = json!([]);
+        relation["frames"][0]["result_view"] = Value::Null;
         relation
     };
     let mut omitted_dependency = relations(std::slice::from_ref(&recursive));
@@ -1352,9 +1361,10 @@ fn tc_225_recursive_value_views_check_child_types_order_dependencies_and_depth()
     dependencies.retain(|target| target != &node_id(INTEGER));
     omitted_dependency["semantic_graph"]["nodes"][omitted_node]["dependencies"] =
         Value::Array(dependencies);
-    expect(
+    expect_over(
         "nested-only omitted dependency",
         &omitted_dependency,
+        &document,
         Code::InvalidSemanticGraph,
         None,
         &at_node(omitted_node, ""),
