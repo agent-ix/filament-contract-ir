@@ -929,12 +929,10 @@ fn model_correspondence_orders_types_by_canonical_encoded_node_ref_bytes() {
     let mut value = relations(std::slice::from_ref(&body));
     let position = at(&value, &body);
     value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
-    value["semantic_graph"]["nodes"][position]["dependencies"] = json!(
-        entries
-            .iter()
-            .map(|(type_id, _)| type_id.clone())
-            .collect::<Vec<_>>()
-    );
+    value["semantic_graph"]["nodes"][position]["dependencies"] = json!(entries
+        .iter()
+        .map(|(type_id, _)| type_id.clone())
+        .collect::<Vec<_>>());
     admitted("canonical encoded-NodeRef order", &value);
 
     let mut reversed = entries;
@@ -949,12 +947,10 @@ fn model_correspondence_orders_types_by_canonical_encoded_node_ref_bytes() {
     let mut bad = relations(std::slice::from_ref(&bad_body));
     let position = at(&bad, &bad_body);
     bad["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
-    bad["semantic_graph"]["nodes"][position]["dependencies"] = json!(
-        reversed
-            .iter()
-            .map(|(type_id, _)| type_id.clone())
-            .collect::<Vec<_>>()
-    );
+    bad["semantic_graph"]["nodes"][position]["dependencies"] = json!(reversed
+        .iter()
+        .map(|(type_id, _)| type_id.clone())
+        .collect::<Vec<_>>());
     expect(
         "descending canonical type references",
         &bad,
@@ -1075,10 +1071,9 @@ fn model_correspondence_large_member_table_obeys_read_work_budget() {
         filament_contract_model::PackageReadResource::Work
     );
     assert_eq!(budget.consumed().work, 128);
-    assert!(incomplete.path.as_ref().is_some_and(|path| {
-        path.as_str()
-            .starts_with(&at_node(position, "/body/members/"))
-    }));
+    assert!(incomplete.path.as_ref().is_some_and(|path| path
+        .as_str()
+        .starts_with(&at_node(position, "/body/members/"))));
 }
 
 /// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
@@ -1128,10 +1123,9 @@ fn model_correspondence_large_type_table_obeys_read_work_budget() {
         filament_contract_model::PackageReadResource::Work
     );
     assert_eq!(budget.consumed().work, 128);
-    assert!(incomplete.path.as_ref().is_some_and(|path| {
-        path.as_str()
-            .starts_with(&at_node(position, "/body/literal_types/"))
-    }));
+    assert!(incomplete.path.as_ref().is_some_and(|path| path
+        .as_str()
+        .starts_with(&at_node(position, "/body/literal_types/"))));
 }
 
 // AC-1.
