@@ -1139,6 +1139,26 @@ fn matches_scalar_type(expected: &CheckedNodeId, actual: CheckedNodeKind) -> boo
     )
 }
 
+// The selected model names the four bounds. A lowered range also
+// carries its scalar semantic type as a final structural operand.
+#[implements("FR-451-AC-10", "FR-322-AC-380")]
+fn rational_range_matches(
+    expected: &CheckedNodeId,
+    actual: &CheckedNodeId,
+    base: &CheckedNodeId,
+) -> bool {
+    let Some((CheckedNodePathSegment::Node(last), bounds)) = actual.path.split_last() else {
+        return false;
+    };
+    matches!(expected.path.as_slice(), [CheckedNodePathSegment::Name(tag), CheckedNodePathSegment::Name(form), ..]
+        if tag.as_ref() == "bounded_domain" && form.as_ref() == "rational_range")
+        && actual.package == expected.package
+        && actual.ordinal == expected.ordinal
+        && bounds == expected.path.as_slice()
+        && last.as_ref() == base
+        && matches_scalar_type(base, CheckedNodeKind::ScalarType(ScalarTypeForm::Rational))
+}
+
 #[implements("FR-346-AC-10", "FR-451-AC-1")]
 fn value_view_type_matches<Body: super::model_members::EmptyAggregateBody>(
     expected: Option<&CheckedNodeId>,
@@ -1162,6 +1182,10 @@ fn value_view_type_matches<Body: super::model_members::EmptyAggregateBody>(
         Some(id) == resolved_semantic_type.as_ref()
             || Some(id) == resolved_view.as_ref()
             || scalar_matches
+            || matches!((node, resolved_view.as_ref(), resolved_semantic_type.as_ref()),
+                (Some((decl, CheckedNodeKind::BoundedDomain(BoundedDomainForm::RationalRange))), Some(actual), Some(base))
+                if matches!(graph.node(&decl.semantic_type), Some((_, CheckedNodeKind::ScalarType(ScalarTypeForm::Rational))))
+                    && rational_range_matches(id, actual, base))
     }))
 }
 
@@ -1269,7 +1293,29 @@ fn check_members<Body: super::model_members::EmptyAggregateBody>(
     Ok(())
 }
 
-#[implements("FR-346-AC-10", "FR-451-AC-1")]
+// Target existence and declared dependencies were checked by check_view_targets.
+// The two raw parts share one builtin Integer node even for a bounded quotient.
+#[implements("FR-451-AC-10")]
+fn rational_parts<Body: super::model_members::EmptyAggregateBody>(
+    members: &[ValueViewMember],
+    graph: &StepGraph<'_, '_, Body>,
+) -> bool {
+    let [d, n] = members else { return false };
+    d.name.as_ref() == "denominator"
+        && n.name.as_ref() == "numerator"
+        && is_rust_field(&d.rust_name)
+        && is_rust_field(&n.rust_name)
+        && d.rust_name != n.rust_name
+        && d.view.members.is_empty()
+        && n.view.members.is_empty()
+        && d.view.type_id == n.view.type_id
+        && matches!(
+            graph.node(&d.view.type_id),
+            Some((_, CheckedNodeKind::ScalarType(ScalarTypeForm::Integer)))
+        )
+}
+
+#[implements("FR-346-AC-10", "FR-451-AC-1", "FR-451-AC-10")]
 fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
     root: &ValueView,
     at: &Trail<'_>,
@@ -1286,6 +1332,22 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
             meter,
         ));
     };
+    if matches!(
+        kind,
+        CheckedNodeKind::ScalarType(ScalarTypeForm::Rational)
+            | CheckedNodeKind::BoundedDomain(BoundedDomainForm::RationalRange)
+    ) {
+        if root.members.is_empty() || rational_parts(&root.members, graph) {
+            return Ok(());
+        }
+        return Err(model_refusal_trail(
+            ModelRefusal::malformed(),
+            at,
+            &root.type_id,
+            site,
+            meter,
+        ));
+    }
     if !graph
         .owners
         .is_model_declaration_node(declaring, kind.tag())
@@ -2140,6 +2202,142 @@ mod document_storage_tests {
             &mut meter,
         )
         .expect("semantic type operand resolves through structural keys"));
+    }
+
+    #[trace("FR-451-AC-10", "FR-322-AC-380")]
+    #[test]
+    fn rational_range_tail_must_name_the_matching_base_and_keep_every_bound() {
+        use CheckedNodePathSegment::{Name, Node};
+        let key = |parts: &[&str]| CheckedNodeId {
+            package: "pkg".into(),
+            path: parts.iter().map(|part| Name((*part).into())).collect(),
+            ordinal: 0,
+        };
+        let mut expected = key(&[
+            "bounded_domain",
+            "rational_range",
+            "numerator_min",
+            "-3",
+            "numerator_max",
+            "7",
+            "denominator_min",
+            "1",
+            "denominator_max",
+            "12",
+        ]);
+        let rational = key(&["scalar_type", "rational"]);
+        let integer = key(&["scalar_type", "integer"]);
+        expected
+            .path
+            .insert(3, Node(std::sync::Arc::new(integer.clone())));
+        let mut actual = expected.clone();
+        actual
+            .path
+            .push(Node(std::sync::Arc::new(rational.clone())));
+        assert!(rational_range_matches(&expected, &actual, &rational));
+        assert!(!rational_range_matches(&expected, &actual, &integer));
+        let mut wrong_bounds = expected.clone();
+        *wrong_bounds.path.last_mut().unwrap() = Name("13".into());
+        assert!(!rational_range_matches(&wrong_bounds, &actual, &rational));
+        actual.path.pop();
+        actual.path.push(Node(std::sync::Arc::new(integer.clone())));
+        assert!(!rational_range_matches(&expected, &actual, &integer));
+        assert!(!rational_range_matches(&expected, &actual, &rational));
+    }
+
+    #[trace("FR-451-AC-10")]
+    #[test]
+    fn rational_views_require_two_distinct_fields_and_one_integer_target() {
+        let nodes = ['a', 'b', 'c', 'd'].map(|digit| {
+            let mut n = node(json!({}));
+            n.node_id = node_id(digit);
+            n
+        });
+        let kinds = [
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Integer),
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Rational),
+            CheckedNodeKind::BoundedDomain(BoundedDomainForm::RationalRange),
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Integer),
+        ];
+        let index = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (&n.node_id, i))
+            .collect::<GraphIndex<'_>>();
+        let owners = ModelOwners::default();
+        let graph = StepGraph {
+            nodes: &nodes,
+            kinds: &kinds,
+            index: &index,
+            owners: &owners,
+            structural_keys: &[],
+        };
+        let relation = node(json!({}));
+        let site = Site {
+            node: &relation,
+            position: 4,
+        };
+        let part = |name: &str, rust: &str| ValueViewMember {
+            name: name.into(),
+            rust_name: rust.into(),
+            view: ValueView {
+                type_id: nodes[0].node_id.clone(),
+                members: vec![],
+            },
+        };
+        let run = |view: &ValueView| {
+            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            let mut meter = WorkMeter::over(&mut budget);
+            meter.at_node(4, "correspondence");
+            let path = Path::root().key("view");
+            let at = Trail::Base(path.steps());
+            view_ordered(view, &at, &site, &mut meter)?;
+            check_value_view_members(view, &at, &site, &graph, &mut meter)
+        };
+        for parent in [1, 2] {
+            let mut view = ValueView {
+                type_id: nodes[parent].node_id.clone(),
+                members: vec![],
+            };
+            run(&view).unwrap();
+            let d = part("denominator", "d");
+            let n = part("numerator", "n");
+            view.members = vec![d.clone(), n.clone()];
+            run(&view).unwrap();
+            view.members.reverse();
+            let Err(ValidationFailure::Refused(order)) = run(&view) else {
+                panic!("noncanonical order")
+            };
+            assert_eq!(order.code, CheckedPackageRefusalCode::InvalidSemanticGraph);
+            let mut wrong = n.clone();
+            wrong.view.type_id = view.type_id.clone();
+            let mut other = n.clone();
+            other.view.type_id = nodes[3].node_id.clone();
+            let mut nested = n.clone();
+            nested.view.members.push(d.clone());
+            for members in [
+                vec![n.clone()],
+                vec![d.clone(), part("denominator", "n")],
+                vec![d.clone(), part("other", "n")],
+                vec![d.clone(), part("numerator", "d")],
+                vec![d.clone(), part("numerator", "bad field")],
+                vec![d.clone(), wrong],
+                vec![d.clone(), other],
+                vec![d.clone(), nested],
+                vec![d.clone(), n.clone(), part("other", "x")],
+            ] {
+                view.members = members;
+                let Err(ValidationFailure::Refused(refusal)) = run(&view) else {
+                    panic!("malformed Rational view")
+                };
+                assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidModelBinding);
+                assert_eq!(
+                    refusal.cause,
+                    Some(CheckedPackageRefusalCause::MalformedDeclaration)
+                );
+                assert_eq!(refusal.loci[0].path.as_ref().unwrap().as_str(), "/view");
+            }
+        }
     }
 
     fn node(body: serde_json::Value) -> CheckedSemanticNodeV2<CheckedJson> {
