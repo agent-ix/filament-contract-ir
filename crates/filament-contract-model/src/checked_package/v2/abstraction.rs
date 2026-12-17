@@ -1139,6 +1139,26 @@ fn matches_scalar_type(expected: &CheckedNodeId, actual: CheckedNodeKind) -> boo
     )
 }
 
+// The selected model names the four bounds. A lowered range also
+// carries its scalar semantic type as a final structural operand.
+#[implements("FR-451-AC-10", "FR-322-AC-380")]
+fn rational_range_matches(
+    expected: &CheckedNodeId,
+    actual: &CheckedNodeId,
+    base: &CheckedNodeId,
+) -> bool {
+    let Some((CheckedNodePathSegment::Node(last), bounds)) = actual.path.split_last() else {
+        return false;
+    };
+    matches!(expected.path.as_slice(), [CheckedNodePathSegment::Name(tag), CheckedNodePathSegment::Name(form), ..]
+        if tag.as_ref() == "bounded_domain" && form.as_ref() == "rational_range")
+        && actual.package == expected.package
+        && actual.ordinal == expected.ordinal
+        && bounds == expected.path.as_slice()
+        && last.as_ref() == base
+        && matches_scalar_type(base, CheckedNodeKind::ScalarType(ScalarTypeForm::Rational))
+}
+
 #[implements("FR-346-AC-10", "FR-451-AC-1")]
 fn value_view_type_matches<Body: super::model_members::EmptyAggregateBody>(
     expected: Option<&CheckedNodeId>,
@@ -1162,6 +1182,10 @@ fn value_view_type_matches<Body: super::model_members::EmptyAggregateBody>(
         Some(id) == resolved_semantic_type.as_ref()
             || Some(id) == resolved_view.as_ref()
             || scalar_matches
+            || matches!((node, resolved_view.as_ref(), resolved_semantic_type.as_ref()),
+                (Some((decl, CheckedNodeKind::BoundedDomain(BoundedDomainForm::RationalRange))), Some(actual), Some(base))
+                if matches!(graph.node(&decl.semantic_type), Some((_, CheckedNodeKind::ScalarType(ScalarTypeForm::Rational))))
+                    && rational_range_matches(id, actual, base))
     }))
 }
 
@@ -2178,6 +2202,35 @@ mod document_storage_tests {
             &mut meter,
         )
         .expect("semantic type operand resolves through structural keys"));
+    }
+
+    #[trace("FR-451-AC-10", "FR-322-AC-380")]
+    #[test]
+    fn rational_range_tail_must_name_the_matching_base_and_keep_every_bound() {
+        use CheckedNodePathSegment::{Name, Node};
+        let key = |parts: &[&str]| CheckedNodeId {
+            package: "pkg".into(),
+            path: parts.iter().map(|part| Name((*part).into())).collect(),
+            ordinal: 0,
+        };
+        let mut expected = key(&[
+            "bounded_domain", "rational_range", "numerator_min", "-3", "numerator_max", "7",
+            "denominator_min", "1", "denominator_max", "12",
+        ]);
+        let rational = key(&["scalar_type", "rational"]);
+        let integer = key(&["scalar_type", "integer"]);
+        expected.path.insert(3, Node(std::sync::Arc::new(integer.clone())));
+        let mut actual = expected.clone();
+        actual.path.push(Node(std::sync::Arc::new(rational.clone())));
+        assert!(rational_range_matches(&expected, &actual, &rational));
+        assert!(!rational_range_matches(&expected, &actual, &integer));
+        let mut wrong_bounds = expected.clone();
+        *wrong_bounds.path.last_mut().unwrap() = Name("13".into());
+        assert!(!rational_range_matches(&wrong_bounds, &actual, &rational));
+        actual.path.pop();
+        actual.path.push(Node(std::sync::Arc::new(integer.clone())));
+        assert!(!rational_range_matches(&expected, &actual, &integer));
+        assert!(!rational_range_matches(&expected, &actual, &rational));
     }
 
     #[trace("FR-451-AC-10")]
