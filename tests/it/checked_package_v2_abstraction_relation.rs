@@ -712,6 +712,37 @@ fn expect(
     }
 }
 
+fn expect_over(
+    case: &str,
+    value: &Value,
+    document: &Value,
+    code: Code,
+    cause: Option<Cause>,
+    path: &str,
+    locus: Option<&str>,
+) {
+    let CheckedPackageV2ReadResult::Refused(refusal) = read_over(value, document) else {
+        panic!("{case}: expected a refusal with the supplied domain document");
+    };
+    assert_eq!(refusal.code, code, "{case}: {refusal:?}");
+    assert_eq!(refusal.cause, cause, "{case}: {refusal:?}");
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some(path),
+        "{case}: {refusal:?}"
+    );
+    if let Some(locus) = locus {
+        assert_eq!(
+            refusal
+                .locus
+                .as_ref()
+                .map(|id| serde_json::to_value(id).expect("locus id")),
+            Some(node_id(locus)),
+            "{case}: {refusal:?}"
+        );
+    }
+}
+
 /// `/semantic_graph/nodes/{n}` followed by `suffix`.
 fn at_node(position: usize, suffix: &str) -> String {
     format!("/semantic_graph/nodes/{position}{suffix}")
@@ -1266,9 +1297,10 @@ fn tc_225_recursive_value_views_check_child_types_order_dependencies_and_depth()
     );
     let wrong_child_package = relations(std::slice::from_ref(&wrong_child));
     let wrong_child_node = at(&wrong_child_package, &wrong_child);
-    expect(
+    expect_over(
         "nested view has wrong effective member type",
         &wrong_child_package,
+        &document,
         Code::InvalidModelBinding,
         Some(Cause::MalformedDeclaration),
         &at_node(
@@ -1436,9 +1468,10 @@ fn tc_225_unit_and_non_unit_result_views_follow_the_declared_result_type() {
     unexpected["frames"][0]["result_view"] = value_view(INTEGER, vec![]);
     let unexpected_package = relations(std::slice::from_ref(&unexpected));
     let unexpected_node = at(&unexpected_package, &unexpected);
-    expect(
+    expect_over(
         "unit result has a value view",
         &unexpected_package,
+        &document,
         Code::InvalidModelBinding,
         Some(Cause::MalformedDeclaration),
         &at_node(unexpected_node, "/body/frames/0/result_view"),
