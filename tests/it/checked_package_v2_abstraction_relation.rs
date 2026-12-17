@@ -13,16 +13,18 @@
 //! use fixture-authored structural paths independent of body content.
 
 use crate::support::checked_package::{
-    canonical, evidence_with_document, node_id as fixture_node_id, nominal_package,
-    rebuild_source_map, refresh_identity, select_model, settle, structural_id, INTEGER_KEY,
+    INTEGER_KEY, canonical, evidence_with_document, node_id as fixture_node_id, nominal_package,
+    rebuild_source_map, refresh_identity, select_model, settle, structural_id,
 };
+use filament_canonical::Limits;
 use filament_contract_model::{
-    CheckedNodeId, CheckedNodeKind, CheckedPackageReadLimits,
-    CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
-    CheckedPackageV2ReadResult, CheckedTerm, CorrespondenceForm,
+    CheckedNodeId, CheckedNodeKind, CheckedPackageReadLimits, CheckedPackageRefusal,
+    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageSidecarsRef,
+    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
+    CheckedTerm, CorrespondenceForm, encode_checked_package_v2,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 use CheckedPackageRefusalCause as Cause;
@@ -642,6 +644,31 @@ fn read_over(value: &Value, document: &Value) -> CheckedPackageV2ReadResult {
     )
 }
 
+fn encode_admitted(package: &CheckedPackageV2) -> Vec<u8> {
+    encode_checked_package_v2(
+        package.name(),
+        package.lock(),
+        &package.graph().to_owned_wire(),
+        CheckedPackageSourceCorrespondenceRef {
+            source_map: package.source_map(),
+            refinement_step_rows: package.refinement_step_rows(),
+        },
+        CheckedPackageSidecarsRef {
+            temporal_clause_names: package.temporal_clause_names(),
+            claim_names: package.claim_names(),
+            operation_effects: None,
+            operation_bodies: None,
+            checked_term_data: package.checked_term_data(),
+            temporal_bindings: package.temporal_bindings(),
+            schedulability_claims: None,
+        },
+        package.capability_report(),
+        package.diagnostics(),
+        Limits::new(u64::MAX),
+    )
+    .expect("production checked-package encoder bytes")
+}
+
 fn admitted(case: &str, value: &Value) -> CheckedPackageV2 {
     match read(value) {
         CheckedPackageV2ReadResult::Admitted(package) => *package,
@@ -902,10 +929,12 @@ fn model_correspondence_orders_types_by_canonical_encoded_node_ref_bytes() {
     let mut value = relations(std::slice::from_ref(&body));
     let position = at(&value, &body);
     value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
-    value["semantic_graph"]["nodes"][position]["dependencies"] = json!(entries
-        .iter()
-        .map(|(type_id, _)| type_id.clone())
-        .collect::<Vec<_>>());
+    value["semantic_graph"]["nodes"][position]["dependencies"] = json!(
+        entries
+            .iter()
+            .map(|(type_id, _)| type_id.clone())
+            .collect::<Vec<_>>()
+    );
     admitted("canonical encoded-NodeRef order", &value);
 
     let mut reversed = entries;
@@ -920,10 +949,12 @@ fn model_correspondence_orders_types_by_canonical_encoded_node_ref_bytes() {
     let mut bad = relations(std::slice::from_ref(&bad_body));
     let position = at(&bad, &bad_body);
     bad["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
-    bad["semantic_graph"]["nodes"][position]["dependencies"] = json!(reversed
-        .iter()
-        .map(|(type_id, _)| type_id.clone())
-        .collect::<Vec<_>>());
+    bad["semantic_graph"]["nodes"][position]["dependencies"] = json!(
+        reversed
+            .iter()
+            .map(|(type_id, _)| type_id.clone())
+            .collect::<Vec<_>>()
+    );
     expect(
         "descending canonical type references",
         &bad,
@@ -1044,9 +1075,10 @@ fn model_correspondence_large_member_table_obeys_read_work_budget() {
         filament_contract_model::PackageReadResource::Work
     );
     assert_eq!(budget.consumed().work, 128);
-    assert!(incomplete.path.as_ref().is_some_and(|path| path
-        .as_str()
-        .starts_with(&at_node(position, "/body/members/"))));
+    assert!(incomplete.path.as_ref().is_some_and(|path| {
+        path.as_str()
+            .starts_with(&at_node(position, "/body/members/"))
+    }));
 }
 
 /// Trace: FSpec-FR-322-AC-553, FR-038-AC-495.
@@ -1096,9 +1128,10 @@ fn model_correspondence_large_type_table_obeys_read_work_budget() {
         filament_contract_model::PackageReadResource::Work
     );
     assert_eq!(budget.consumed().work, 128);
-    assert!(incomplete.path.as_ref().is_some_and(|path| path
-        .as_str()
-        .starts_with(&at_node(position, "/body/literal_types/"))));
+    assert!(incomplete.path.as_ref().is_some_and(|path| {
+        path.as_str()
+            .starts_with(&at_node(position, "/body/literal_types/"))
+    }));
 }
 
 // AC-1.
@@ -1194,16 +1227,173 @@ fn tc_225_recursive_value_views_are_retained_in_the_admitted_member_map() {
         serde_json::to_value(&objects[0]).expect("checked view encodes"),
         relation["objects"][0]
     );
-    let round_trip = match read_over(&value, &document) {
-        CheckedPackageV2ReadResult::Admitted(package) => *package,
-        other => panic!("encoded recursive view round trips, read {other:?}"),
-    };
+    let encoded = encode_admitted(&package);
+    let evidence = evidence_with_document(&value, IDENTITY, &document);
+    let round_trip =
+        match CheckedPackageV2::read(&encoded, CheckedPackageReadLimits::bounded(), &evidence) {
+            CheckedPackageV2ReadResult::Admitted(package) => *package,
+            other => panic!("encoded recursive view round trips, read {other:?}"),
+        };
     assert_eq!(
-        serde_json::to_value(round_trip.term(&typed_id(&node["node_id"])))
-            .expect("typed view round trips"),
-        serde_json::to_value(package.term(&typed_id(&node["node_id"])))
-            .expect("typed view serializes")
+        round_trip.term(&typed_id(&node["node_id"])),
+        package.term(&typed_id(&node["node_id"]))
     );
+    let Some(CheckedTerm::AbstractionRelation { objects, .. }) =
+        round_trip.term(&typed_id(&node["node_id"]))
+    else {
+        panic!("production-encoded relation retains its typed body");
+    };
+    let member_map = objects[0].fields[0].view.member_map();
+    assert_eq!(member_map.len(), 2);
+    assert_eq!(member_map[0].view.type_id, typed_id(&node_id(INTEGER)));
+    assert_eq!(member_map[1].view.type_id, typed_id(&node_id(INTEGER)));
+}
+
+/// Trace: FR-451-AC-1
+#[trace("TC-225", "FR-346-AC-4", "FR-346-AC-10", "FR-451-AC-1")]
+#[test]
+fn tc_225_recursive_value_views_check_child_types_order_dependencies_and_depth() {
+    let mut document = domain_document();
+    document["types"][0]["fields"][0]["typeRef"] = json!(ADDRESS);
+
+    let mut wrong_child = minimal();
+    wrong_child["objects"][0]["fields"][0]["view"] = value_view(
+        &record_key(),
+        vec![json!({
+            "name":"generation", "rust_name":"generation",
+            "view":value_view(&text_key(), vec![])
+        })],
+    );
+    let wrong_child_package = relations(std::slice::from_ref(&wrong_child));
+    let wrong_child_node = at(&wrong_child_package, &wrong_child);
+    expect(
+        "nested view has wrong effective member type",
+        &wrong_child_package,
+        Code::InvalidModelBinding,
+        Some(Cause::MalformedDeclaration),
+        &at_node(
+            wrong_child_node,
+            "/body/objects/0/fields/0/view/members/0/view",
+        ),
+        Some(&record_key()),
+    );
+
+    let mut nested_order = minimal();
+    nested_order["objects"][0]["fields"][0]["view"] = value_view(
+        INTEGER,
+        vec![json!({
+            "name":"holder", "rust_name":"holder",
+            "view":value_view(INTEGER, vec![
+                json!({"name":"zeta", "rust_name":"zeta", "view":value_view(INTEGER, vec![])}),
+                json!({"name":"alpha", "rust_name":"alpha", "view":value_view(INTEGER, vec![])}),
+            ])
+        })],
+    );
+    let nested_order_package = relations(std::slice::from_ref(&nested_order));
+    let nested_order_node = at(&nested_order_package, &nested_order);
+    expect(
+        "nested value-view member order",
+        &nested_order_package,
+        Code::InvalidSemanticGraph,
+        None,
+        &at_node(
+            nested_order_node,
+            "/body/objects/0/fields/0/view/members/0/view/members",
+        ),
+        Some(&relation_key(nested_order_node)),
+    );
+
+    let recursive = {
+        let mut relation = minimal();
+        relation["objects"][0]["fields"][0]["view"] = value_view(
+            &record_key(),
+            vec![json!({
+                "name":"generation", "rust_name":"generation",
+                "view":value_view(INTEGER, vec![])
+            })],
+        );
+        relation
+    };
+    let mut omitted_dependency = relations(std::slice::from_ref(&recursive));
+    let omitted_node = at(&omitted_dependency, &recursive);
+    let mut dependencies = targets(&recursive);
+    dependencies.retain(|target| target != &node_id(INTEGER));
+    omitted_dependency["semantic_graph"]["nodes"][omitted_node]["dependencies"] =
+        Value::Array(dependencies);
+    expect(
+        "nested-only omitted dependency",
+        &omitted_dependency,
+        Code::InvalidSemanticGraph,
+        None,
+        &at_node(omitted_node, ""),
+        Some(&relation_key(omitted_node)),
+    );
+
+    let mut deep = value_view(INTEGER, vec![]);
+    deep["unexpected"] = json!(true);
+    let mut deep_suffix = String::from("/body/objects/0/fields/0/view");
+    for _ in 0..8 {
+        deep = value_view(
+            INTEGER,
+            vec![json!({"name":"nested", "rust_name":"nested", "view":deep})],
+        );
+        deep_suffix.push_str("/members/0/view");
+    }
+    deep_suffix.push_str("/unexpected");
+    let mut deep_relation = minimal();
+    deep_relation["objects"][0]["fields"][0]["view"] = deep;
+    let deep_package = relations(std::slice::from_ref(&deep_relation));
+    let deep_node = at(&deep_package, &deep_relation);
+    expect(
+        "deep nested malformed value view",
+        &deep_package,
+        Code::InvalidSemanticGraph,
+        None,
+        &at_node(deep_node, &deep_suffix),
+        None,
+    );
+}
+
+/// Trace: FR-451-AC-1
+#[trace("TC-225", "FR-346-AC-10", "FR-451-AC-1")]
+#[test]
+fn tc_225_unit_and_non_unit_result_views_follow_the_declared_result_type() {
+    let mut document = domain_document();
+    let mut reset = domain_operation(CONFIG_VERSION, "reset", &[]);
+    reset["returns"] = Value::Null;
+    document["types"][0]["operations"]
+        .as_array_mut()
+        .expect("operations")
+        .push(reset);
+
+    let mut unit = minimal();
+    unit["frames"][0]["operation"] = json!("reset");
+    unit["frames"][0]["result_view"] = Value::Null;
+    let unit_package = relations(std::slice::from_ref(&unit));
+    assert!(matches!(
+        read_over(&unit_package, &document),
+        CheckedPackageV2ReadResult::Admitted(_)
+    ));
+
+    let mut unexpected = unit.clone();
+    unexpected["frames"][0]["result_view"] = value_view(INTEGER, vec![]);
+    let unexpected_package = relations(std::slice::from_ref(&unexpected));
+    let unexpected_node = at(&unexpected_package, &unexpected);
+    expect(
+        "unit result has a value view",
+        &unexpected_package,
+        Code::InvalidModelBinding,
+        Some(Cause::MalformedDeclaration),
+        &at_node(unexpected_node, "/body/frames/0/result_view"),
+        Some(&config_version()),
+    );
+
+    // The ordinary attemptUpdate frame remains the non-unit control: its
+    // required Integer result is represented by the fixture's value view.
+    assert!(matches!(
+        read_over(&relations(std::slice::from_ref(&minimal())), &document),
+        CheckedPackageV2ReadResult::Admitted(_)
+    ));
 }
 
 /// Trace: FR-451-AC-1

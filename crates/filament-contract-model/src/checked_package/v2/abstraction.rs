@@ -57,8 +57,8 @@ use super::stage_storage::{self, Path, Refusal, Site as ChargeSite};
 use super::state::resolve_operation;
 use super::term_view::TermNode;
 use super::{
-    BodyTerm, CheckedNodeKind, CheckedSemanticNodeV2, CorrespondenceForm, ModelForm, RelationForm,
-    ScalarTypeForm, WorkMeter,
+    BodyTerm, BoundedDomainForm, CheckedNodeKind, CheckedSemanticNodeV2, CompositeTypeForm,
+    CorrespondenceForm, ModelForm, RelationForm, ScalarTypeForm, WorkMeter,
 };
 use crate::checked_package::common::{
     validate_term, Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure,
@@ -714,6 +714,7 @@ pub(super) fn ascending<K: Ord>(keys: impl Iterator<Item = K>) -> bool {
 
 /// Step 2: every array in its canonical order. A non-strict order: equal keys
 /// are in order, and the member and uniqueness checks refuse them.
+#[implements("FR-346-AC-10", "FR-451-AC-1")]
 fn check_order<Body>(
     site: &Site<'_, Body>,
     body: &AbstractionBody,
@@ -731,15 +732,15 @@ fn check_order<Body>(
             return out_of_order(objects_at.index(index).key("fields"), meter);
         }
         for (field_index, field) in entry.fields.iter().enumerate() {
-            if !view_ordered(&field.view) {
-                return out_of_order(
-                    objects_at
-                        .index(index)
-                        .key("fields")
-                        .index(field_index)
-                        .key("view"),
-                    meter,
-                );
+            if let Err(array_at) = view_ordered(
+                &field.view,
+                objects_at
+                    .index(index)
+                    .key("fields")
+                    .index(field_index)
+                    .key("view"),
+            ) {
+                return out_of_order(array_at, meter);
             }
         }
     }
@@ -763,37 +764,35 @@ fn check_order<Body>(
             return out_of_order(frames_at.index(index).key("parameters"), meter);
         }
         for (parameter_index, parameter) in entry.parameters.iter().enumerate() {
-            if !view_ordered(&parameter.view) {
-                return out_of_order(
-                    frames_at
-                        .index(index)
-                        .key("parameters")
-                        .index(parameter_index)
-                        .key("view"),
-                    meter,
-                );
+            if let Err(array_at) = view_ordered(
+                &parameter.view,
+                frames_at
+                    .index(index)
+                    .key("parameters")
+                    .index(parameter_index)
+                    .key("view"),
+            ) {
+                return out_of_order(array_at, meter);
             }
         }
-        if entry
-            .result_view
-            .as_ref()
-            .is_some_and(|view| !view_ordered(view))
+        if let Some(view) = entry.result_view.as_ref()
+            && let Err(array_at) = view_ordered(view, frames_at.index(index).key("result_view"))
         {
-            return out_of_order(frames_at.index(index).key("result_view"), meter);
+            return out_of_order(array_at, meter);
         }
     }
     Ok(())
 }
 
-fn view_ordered(root: &ValueView) -> bool {
-    let mut pending = vec![root];
-    while let Some(view) = pending.pop() {
-        if !ascending(view.members.iter().map(|member| member.name.as_ref())) {
-            return false;
-        }
-        pending.extend(view.members.iter().map(|member| &member.view));
+#[implements("FR-346-AC-10", "FR-451-AC-1")]
+fn view_ordered(root: &ValueView, at: Path<'static>) -> Result<(), Path<'static>> {
+    if !ascending(root.members.iter().map(|member| member.name.as_ref())) {
+        return Err(at.key("members"));
     }
-    true
+    for (index, member) in root.members.iter().enumerate() {
+        view_ordered(&member.view, at.key("members").index(index).key("view"))?;
+    }
+    Ok(())
 }
 
 /// A `type` or `context` target: a `model`/`object_type` node.
@@ -889,25 +888,28 @@ fn check_targets<Body: super::model_members::EmptyAggregateBody>(
     Ok(())
 }
 
+#[implements("FR-346-AC-10", "FR-451-AC-1")]
 fn is_value_type(kind: CheckedNodeKind) -> bool {
     matches!(
         kind,
-        CheckedNodeKind::ScalarType(
-            ScalarTypeForm::Boolean
-                | ScalarTypeForm::Integer
-                | ScalarTypeForm::Rational
-                | ScalarTypeForm::Decimal
-                | ScalarTypeForm::Float32
-                | ScalarTypeForm::Float64
-                | ScalarTypeForm::Text
-        ) | CheckedNodeKind::Model(
-            ModelForm::ObjectType
-                | ModelForm::ValueType
-                | ModelForm::VariantType
-                | ModelForm::TupleValueType
-                | ModelForm::RecordValueType
-                | ModelForm::EventType
-        )
+        CheckedNodeKind::ScalarType(_)
+            | CheckedNodeKind::CompositeType(_)
+            | CheckedNodeKind::BoundedDomain(
+                BoundedDomainForm::IntegerRange
+                    | BoundedDomainForm::RationalRange
+                    | BoundedDomainForm::DecimalRange
+                    | BoundedDomainForm::TextBounds
+                    | BoundedDomainForm::CollectionBounds
+                    | BoundedDomainForm::FloatRounding
+            )
+            | CheckedNodeKind::Model(
+                ModelForm::ObjectType
+                    | ModelForm::ValueType
+                    | ModelForm::VariantType
+                    | ModelForm::TupleValueType
+                    | ModelForm::RecordValueType
+                    | ModelForm::EventType
+            )
     )
 }
 
@@ -1121,16 +1123,34 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
                 meter,
             ));
         }
-        match graph
-            .owners
-            .resolve_member(declaring, MemberKind::Field, &member.name, meter)
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(refusal)) => {
-                return Err(model_refusal(refusal, member_at, &root.type_id, meter));
-            }
-            Err(stop) => return Err(stop),
-        }
+        let (field_owner, resolved) =
+            match graph
+                .owners
+                .resolve_member(declaring, MemberKind::Field, &member.name, meter)
+            {
+                Ok(Ok((owner, resolved))) => (owner, resolved),
+                Ok(Err(refusal)) => {
+                    return Err(model_refusal(refusal, member_at, &root.type_id, meter));
+                }
+                Err(stop) => return Err(stop),
+            };
+        let Resolved::Field(field) = resolved else {
+            return Err(model_refusal(
+                ModelRefusal::malformed(),
+                member_at,
+                &root.type_id,
+                meter,
+            ));
+        };
+        require_view_type(
+            field_owner,
+            field.member_type,
+            Some(&member.view),
+            graph,
+            &member_at.key("view"),
+            &root.type_id,
+            meter,
+        )?;
         check_value_view_members(&member.view, &member_at.key("view"), graph, meter)?;
     }
     Ok(())
