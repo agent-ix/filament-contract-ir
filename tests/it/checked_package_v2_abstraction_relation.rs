@@ -1658,9 +1658,9 @@ fn tc_225_value_view_member_kinds_are_checked_through_the_strict_package_reader(
     expect(
         "scalar value type has no members",
         &package,
-        Code::IllTyped,
-        Some(Cause::OperatorIneligible),
-        &at_node(position, "/body/objects/0/fields/0/view/members/0"),
+        Code::InvalidModelBinding,
+        Some(Cause::MalformedDeclaration),
+        &at_node(position, "/body/objects/0/fields/0/view/members"),
         Some(INTEGER),
     );
 }
