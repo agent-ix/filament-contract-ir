@@ -230,7 +230,9 @@ pub use model_fields::{
     CheckedMemberTypeReader, CheckedMemberTypeView, CheckedModelField, CheckedModelFieldReadError,
     CheckedModelFieldReadErrorCode, CheckedModelFieldsError, CheckedModelObjectFields,
     CheckedModelRecordField, CheckedModelRecordFields, CheckedModelRecordFieldsError,
-    CheckedModelVariantBody, CheckedModelVariantCase, CheckedVariantPayloadType,
+    CheckedModelTuplePosition, CheckedModelTuplePositions, CheckedModelTupleReadError,
+    CheckedModelTupleReadErrorCode, CheckedModelVariantBody, CheckedModelVariantCase,
+    CheckedVariantPayloadType,
 };
 pub use model_population_catalog::{
     CheckedModelPopulation, CheckedModelPopulationCatalog, CheckedModelPopulationCatalogError,
