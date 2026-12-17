@@ -461,6 +461,7 @@ pub(super) fn validate<Body: super::model_members::EmptyAggregateBody>(
         kinds,
         index,
         owners,
+        structural_node_ids: &[],
     };
     for (position, node) in graph.each(CheckedNodeKind::Correspondence(
         CorrespondenceForm::ImplementationGuarantee,

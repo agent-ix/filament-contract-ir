@@ -659,6 +659,7 @@ pub(super) fn validate_temporal(
         kinds,
         index,
         owners,
+        structural_node_ids: &[],
     };
     for &position in index.values() {
         if let Some(failure) = placement_defect(position, &graph, terms, meter)? {
@@ -2762,6 +2763,7 @@ pub(super) fn validate_hyperproperties(
         kinds,
         index,
         owners,
+        structural_node_ids: &[],
     };
     let mut stamps = Stamps::new(nodes.len(), meter)?;
     for &position in index.values() {
@@ -3884,6 +3886,7 @@ mod tests {
             kinds: &kinds,
             index: &index,
             owners: &owners,
+            structural_node_ids: &[],
         };
         let run = |limit| {
             let mut budget =
@@ -3980,6 +3983,7 @@ mod tests {
                 kinds: &kinds,
                 index: &index,
                 owners: &owners,
+                structural_node_ids: &[],
             };
             let run = |limit| {
                 let mut budget =

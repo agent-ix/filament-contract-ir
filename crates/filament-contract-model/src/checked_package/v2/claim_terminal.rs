@@ -249,6 +249,7 @@ fn graph_nodes<'a, 'm>(
         kinds,
         index,
         owners,
+        structural_node_ids: &[],
     }
 }
 
