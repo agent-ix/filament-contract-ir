@@ -2214,14 +2214,26 @@ mod document_storage_tests {
             ordinal: 0,
         };
         let mut expected = key(&[
-            "bounded_domain", "rational_range", "numerator_min", "-3", "numerator_max", "7",
-            "denominator_min", "1", "denominator_max", "12",
+            "bounded_domain",
+            "rational_range",
+            "numerator_min",
+            "-3",
+            "numerator_max",
+            "7",
+            "denominator_min",
+            "1",
+            "denominator_max",
+            "12",
         ]);
         let rational = key(&["scalar_type", "rational"]);
         let integer = key(&["scalar_type", "integer"]);
-        expected.path.insert(3, Node(std::sync::Arc::new(integer.clone())));
+        expected
+            .path
+            .insert(3, Node(std::sync::Arc::new(integer.clone())));
         let mut actual = expected.clone();
-        actual.path.push(Node(std::sync::Arc::new(rational.clone())));
+        actual
+            .path
+            .push(Node(std::sync::Arc::new(rational.clone())));
         assert!(rational_range_matches(&expected, &actual, &rational));
         assert!(!rational_range_matches(&expected, &actual, &integer));
         let mut wrong_bounds = expected.clone();
