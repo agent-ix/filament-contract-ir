@@ -508,6 +508,8 @@ pub(super) struct SourceOperationFrame {
 pub(super) struct FieldBearingTypeDecl {
     /// Whether it carries `interfaceFeatures` (a systems interface).
     pub(super) interface: bool,
+    /// Whether this declaration can occur only as a supertype of an object.
+    pub(super) is_abstract: bool,
     pub(super) supertypes: Vec<Box<str>>,
     pub(super) fields: Vec<FieldDecl>,
     pub(super) operations: Vec<OperationDecl>,
@@ -7824,6 +7826,20 @@ fn semantic_ir_object_type<'v>(
     }
     drop(local_relationships);
     defects.context(value);
+    let is_abstract = match value.get("abstract") {
+        None => false,
+        Some(value) => match value.as_bool() {
+            Some(is_abstract) => is_abstract,
+            None => {
+                defects.push(
+                    Row::Meaning,
+                    &[Segment::Name("abstract")],
+                    ModelRefusal::malformed(),
+                );
+                false
+            }
+        },
+    };
     let supertype_rows = items(value, "supertypes", defects);
     let mut supertypes = budget.vec(supertype_rows.len(), F)?;
     for (index, supertype) in supertype_rows.iter().enumerate() {
@@ -7840,6 +7856,7 @@ fn semantic_ir_object_type<'v>(
     Ok((
         FieldBearingTypeDecl {
             interface,
+            is_abstract,
             supertypes,
             fields,
             operations,

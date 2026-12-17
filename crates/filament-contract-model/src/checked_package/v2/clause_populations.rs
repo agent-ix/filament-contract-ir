@@ -324,6 +324,91 @@ impl<Body> Graph<'_, '_, Body> {
         Ok(())
     }
 
+    #[implements("FSpec-FR-322-AC-682")]
+    fn overlapping_context_populations<'a>(
+        model: &'a DomainModel,
+        anchor: &str,
+        meter: &mut WorkMeter,
+        census: &mut Vec<Population<'a>>,
+    ) -> Result<(), ValidationFailure> {
+        if model.populations.as_slice().is_empty() {
+            return Ok(());
+        }
+        let mut budget = Budget::new(meter, model.root, model.bytes);
+        // A population member covers an anchor object if the member is the object's
+        // most-specific type or any of its supertypes.
+        let types = model.object_types.as_slice();
+        let type_count = types.len();
+        let search_work = u64::from(type_count.checked_ilog2().unwrap_or(0)) + 2;
+        let member_position = |member: &str, budget: &mut Budget<'_, '_>| {
+            budget.charge_form(search_work, DOMAINS)?;
+            Ok::<_, ValidationFailure>(
+                types
+                    .binary_search_by(|(candidate, _)| candidate.as_ref().cmp(member))
+                    .ok(),
+            )
+        };
+        let Some(anchor_position) = member_position(anchor, &mut budget)? else {
+            return Ok(());
+        };
+        let mut eligible_members = budget.vec(type_count, DOMAINS)?;
+        let mut visited = budget.vec(type_count, DOMAINS)?;
+        let mut reached = budget.vec(type_count, DOMAINS)?;
+        budget.charge_form(super::count(type_count).saturating_mul(2), DOMAINS)?;
+        eligible_members.resize(type_count, false);
+        visited.resize(type_count, false);
+        for (position, (_, declaration)) in types.iter().enumerate() {
+            budget.charge_form(1, DOMAINS)?;
+            if declaration.is_abstract {
+                continue;
+            }
+            // Each walk queues a type at most once, so the paid capacity suffices.
+            visited[position] = true;
+            reached.push(position);
+            let mut next = 0;
+            while let Some(&at) = reached.get(next) {
+                budget.charge_form(1, DOMAINS)?;
+                for supertype in &types[at].1.supertypes {
+                    let Some(parent) = member_position(supertype, &mut budget)? else {
+                        continue;
+                    };
+                    if !std::mem::replace(&mut visited[parent], true) {
+                        reached.push(parent);
+                    }
+                }
+                next += 1;
+            }
+            let overlaps_anchor = visited[anchor_position];
+            budget.charge_form(super::count(reached.len()), DOMAINS)?;
+            for at in reached.drain(..) {
+                visited[at] = false;
+                eligible_members[at] |= overlaps_anchor;
+            }
+        }
+        for population in &model.populations {
+            budget.charge(1)?;
+            let Some(members) = model.population_members.get(population.as_ref()) else {
+                continue;
+            };
+            for member in members {
+                let Some(member) = Self::normalize_member(model, member, &mut budget)? else {
+                    continue;
+                };
+                if member_position(member, &mut budget)?
+                    .is_some_and(|position| eligible_members[position])
+                {
+                    budget.push(
+                        census,
+                        (model.identity.as_ref(), population.as_ref()),
+                        DOMAINS,
+                    )?;
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn constraint_domains<'a>(
         &'a self,
         position: usize,
@@ -494,14 +579,11 @@ fn census<'a, Body>(
         .and_then(|context| graph.declaration(context))
         .and_then(|(model, original, _)| Some((graph.models.selected_model(model)?, original)))
     {
-        graph.covered_populations(
-            model,
-            original,
-            clause.kind == Clause::Temporal,
-            at,
-            meter,
-            &mut expected,
-        )?;
+        if clause.kind == Clause::Constraint {
+            Graph::<Body>::overlapping_context_populations(model, original, meter, &mut expected)?;
+        } else {
+            graph.covered_populations(model, original, true, at, meter, &mut expected)?;
+        }
     }
     if clause.kind == Clause::Constraint {
         graph.constraint_domains(clause.position, at, meter, &mut expected)?;
