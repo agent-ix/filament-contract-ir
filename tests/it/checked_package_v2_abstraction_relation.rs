@@ -32,6 +32,7 @@ use CheckedPackageRefusalCode as Code;
 pub(crate) const IDENTITY: &str = "acme/config";
 const OTHER_IDENTITY: &str = "acme/other";
 const CONFIG_VERSION: &str = "ix://acme/config/ConfigVersion";
+const ADDRESS: &str = "ix://acme/config/Address";
 const DRAFT: &str = "ix://acme/config/ConfigVersionDraft";
 const LEFT: &str = "ix://acme/config/Left";
 const RIGHT: &str = "ix://acme/config/Right";
@@ -44,7 +45,18 @@ const POPULATION_B: &str = "ix://acme/config/PopulationB";
 /// selected package and the declared model form. Other fixture keys remain
 /// local to the synthetic checked package.
 fn node_id(label: &str) -> Value {
+    if label == INTEGER {
+        return structural_id(IDENTITY, vec![json!("scalar_type"), json!("integer")], 0);
+    }
     for identity in [IDENTITY, OTHER_IDENTITY] {
+        if let Some(declared) = label.strip_prefix(&format!("model/{identity}/record_value_type/"))
+        {
+            return structural_id(
+                identity,
+                vec![json!("model"), json!("record_value_type"), json!(declared)],
+                0,
+            );
+        }
         if let Some(declared) = label.strip_prefix(&format!("model/{identity}/")) {
             return structural_id(
                 identity,
@@ -61,6 +73,10 @@ fn node_id(label: &str) -> Value {
         );
     }
     fixture_node_id(label)
+}
+
+fn record_key() -> String {
+    format!("model/{IDENTITY}/record_value_type/{ADDRESS}")
 }
 
 fn typed_node_id(label: &str) -> CheckedNodeId {
@@ -154,7 +170,7 @@ fn domain_population(identity: &str) -> Value {
 }
 
 pub(crate) fn domain_document() -> Value {
-    json!({
+    let mut document = json!({
         "contractVersion": "2.0.0",
         "package": {"identity": IDENTITY, "version": "1.0.0"},
         "constructs": [{
@@ -193,7 +209,28 @@ pub(crate) fn domain_document() -> Value {
             domain_type(BOTH, &[LEFT, RIGHT], vec![], vec![]),
         ],
         "populations": [domain_population(POPULATION_A), domain_population(POPULATION_B)],
-    })
+    });
+    document["constructs"]
+        .as_array_mut()
+        .expect("constructs")
+        .push(json!({
+            "kind": {"module": IDENTITY, "name": "record"},
+            "construct": {"meaning": "filament.meaning.model.record-value-type/v1"}
+        }));
+    document["types"].as_array_mut().expect("types").push({
+        let mut record = domain_type(
+            ADDRESS,
+            &[],
+            vec![
+                domain_field(ADDRESS, "generation"),
+                domain_field(ADDRESS, "version"),
+            ],
+            vec![],
+        );
+        record["kind"]["name"] = json!("record");
+        record
+    });
+    document
 }
 
 // The package.
@@ -301,6 +338,17 @@ fn base() -> Value {
         node["owner"] = json!({"kind": "model", "identity": IDENTITY, "node": declared});
         nodes.push(node);
     }
+    let mut record = plain(
+        &record_key(),
+        "model",
+        "record_value_type",
+        &record_key(),
+        &[],
+        "type",
+        empty(),
+    );
+    record["owner"] = json!({"kind": "model", "identity": IDENTITY, "node": ADDRESS});
+    nodes.push(record);
     package["semantic_graph"]["nodes"] = Value::Array(nodes);
     select_model(&mut package, IDENTITY);
     settled(package)
@@ -377,7 +425,7 @@ fn mutated(mut package: Value, position: usize, edit: impl FnOnce(&mut Value)) -
 fn object(ty: &str, rust_type: &[&str], fields: &[(&str, &str)]) -> Value {
     json!({
         "type": node_id(ty), "rust_type": rust_type,
-        "fields": fields.iter().map(|(name, rust)| json!({"name": name, "rust_field": rust})).collect::<Vec<_>>(),
+        "fields": fields.iter().map(|(name, rust)| json!({"name": name, "rust_field": rust, "view": value_view(INTEGER, vec![])})).collect::<Vec<_>>(),
     })
 }
 
@@ -395,8 +443,13 @@ fn frame(
     json!({
         "context": node_id(context), "operation": operation, "function": function,
         "receiver": receiver,
-        "parameters": parameters.iter().map(|(name, rust)| json!({"name": name, "rust_parameter": rust})).collect::<Vec<_>>(),
+        "parameters": parameters.iter().map(|(name, rust)| json!({"name": name, "rust_parameter": rust, "view": value_view(INTEGER, vec![])})).collect::<Vec<_>>(),
+        "result_view": value_view(INTEGER, vec![]),
     })
+}
+
+fn value_view(type_id: &str, members: Vec<Value>) -> Value {
+    json!({"type": node_id(type_id), "members": members})
 }
 
 fn body(objects: Vec<Value>, populations: Vec<Value>, frames: Vec<Value>) -> Value {
@@ -497,6 +550,27 @@ fn targets(body: &Value) -> Vec<Value> {
             if let Ok(id) = serde_json::from_value::<CheckedNodeId>(entry[member].clone()) {
                 keys.insert(id);
             }
+        }
+    }
+    fn visit_view(view: &Value, keys: &mut BTreeSet<CheckedNodeId>) {
+        if let Ok(id) = serde_json::from_value::<CheckedNodeId>(view["type"].clone()) {
+            keys.insert(id);
+        }
+        for member in view["members"].as_array().into_iter().flatten() {
+            visit_view(&member["view"], keys);
+        }
+    }
+    for object in body["objects"].as_array().into_iter().flatten() {
+        for field in object["fields"].as_array().into_iter().flatten() {
+            visit_view(&field["view"], &mut keys);
+        }
+    }
+    for frame in body["frames"].as_array().into_iter().flatten() {
+        for parameter in frame["parameters"].as_array().into_iter().flatten() {
+            visit_view(&parameter["view"], &mut keys);
+        }
+        if let Some(view) = frame.get("result_view").filter(|value| !value.is_null()) {
+            visit_view(view, &mut keys);
         }
     }
     keys.into_iter()
@@ -1065,6 +1139,11 @@ fn tc_225_the_minimal_abstraction_relation_body_admits_with_its_structural_id() 
         panic!("admitted relation must have a typed relation body");
     };
     assert_eq!(objects.len(), 1);
+    assert_eq!(
+        objects[0].fields[0].view.type_id,
+        typed_id(&node_id(INTEGER))
+    );
+    assert!(objects[0].fields[0].view.member_map().is_empty());
     assert!(populations.is_empty());
     assert_eq!(frames.len(), 1);
     assert_eq!(
@@ -1073,8 +1152,109 @@ fn tc_225_the_minimal_abstraction_relation_body_admits_with_its_structural_id() 
     );
     assert_eq!(
         node.dependencies,
-        vec![typed_node_id(&config_version())],
-        "one object and one frame name one type"
+        vec![
+            typed_id(&node_id(INTEGER)),
+            typed_node_id(&config_version())
+        ],
+        "body and value-view targets are unique and node-ID ordered"
+    );
+}
+
+/// Trace: FR-451-AC-1
+#[trace("TC-225", "FR-451-AC-1")]
+#[test]
+fn tc_225_recursive_value_views_are_retained_in_the_admitted_member_map() {
+    let mut document = domain_document();
+    document["types"][0]["fields"][0]["typeRef"] = json!(ADDRESS);
+    let mut relation = minimal();
+    relation["objects"][0]["fields"][0]["view"] = value_view(
+        &record_key(),
+        vec![
+            json!({"name":"generation", "rust_name":"generation", "view":value_view(INTEGER, vec![])}),
+            json!({"name":"version", "rust_name":"version", "view":value_view(INTEGER, vec![])}),
+        ],
+    );
+    let value = relations(std::slice::from_ref(&relation));
+    let package = match read_over(&value, &document) {
+        CheckedPackageV2ReadResult::Admitted(package) => *package,
+        other => panic!("a recursive value view must admit, read {other:?}"),
+    };
+    let node = &nodes(&value)[at(&value, &relation)];
+    let Some(CheckedTerm::AbstractionRelation { objects, .. }) =
+        package.term(&typed_id(&node["node_id"]))
+    else {
+        panic!("admitted relation has a typed body");
+    };
+    let field = &objects[0].fields[0];
+    assert_eq!(field.view.type_id, typed_id(&node_id(&record_key())));
+    assert_eq!(field.view.member_map().len(), 2);
+    assert_eq!(field.view.member_map()[0].name.as_ref(), "generation");
+    assert_eq!(field.view.member_map()[0].rust_name.as_ref(), "generation");
+    assert_eq!(
+        field.view.member_map()[0].view.type_id,
+        typed_id(&node_id(INTEGER))
+    );
+    assert_eq!(
+        serde_json::to_value(&objects[0]).expect("checked view encodes"),
+        relation["objects"][0]
+    );
+    let round_trip = match read_over(&value, &document) {
+        CheckedPackageV2ReadResult::Admitted(package) => *package,
+        other => panic!("encoded recursive view round trips, read {other:?}"),
+    };
+    assert_eq!(
+        serde_json::to_value(round_trip.term(&typed_id(&node["node_id"])))
+            .expect("typed view round trips"),
+        serde_json::to_value(package.term(&typed_id(&node["node_id"])))
+            .expect("typed view serializes")
+    );
+}
+
+/// Trace: FR-451-AC-1
+#[trace("TC-225", "FR-451-AC-1")]
+#[test]
+fn tc_225_value_views_reject_unknown_fields_and_duplicate_members() {
+    let mut unknown = minimal();
+    unknown["objects"][0]["fields"][0]["view"]["unexpected"] = json!(true);
+    let unknown_value = relations(std::slice::from_ref(&unknown));
+    expect(
+        "unknown value-view member",
+        &unknown_value,
+        Code::InvalidSemanticGraph,
+        None,
+        &at_node(
+            at(&unknown_value, &unknown),
+            "/body/objects/0/fields/0/view",
+        ),
+        None,
+    );
+
+    let mut document = domain_document();
+    document["types"][0]["fields"][0]["typeRef"] = json!(ADDRESS);
+    let mut duplicate = minimal();
+    duplicate["objects"][0]["fields"][0]["view"] = value_view(
+        &record_key(),
+        vec![
+            json!({"name":"generation", "rust_name":"generation", "view":value_view(INTEGER, vec![])}),
+            json!({"name":"generation", "rust_name":"other_generation", "view":value_view(INTEGER, vec![])}),
+        ],
+    );
+    let duplicate_value = relations(std::slice::from_ref(&duplicate));
+    let CheckedPackageV2ReadResult::Refused(refusal) = read_over(&duplicate_value, &document)
+    else {
+        panic!("duplicate FSL member mapping must refuse");
+    };
+    assert_eq!(refusal.code, Code::InvalidModelBinding);
+    assert_eq!(refusal.cause, Some(Cause::ConflictingBinding));
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some(
+            at_node(
+                at(&duplicate_value, &duplicate),
+                "/body/objects/0/fields/0/view/members/1",
+            )
+            .as_str()
+        )
     );
 }
 

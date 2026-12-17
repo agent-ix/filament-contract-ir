@@ -729,6 +729,7 @@ fn remaining_closed_forms_map_every_typed_identity_slot() {
                     function: vec!["original".into()],
                     receiver: "original".into(),
                     parameters: Vec::new(),
+                    result_view: None,
                 }],
             },
             3,
