@@ -1808,7 +1808,7 @@ fn check_keys(
 
 #[cfg(test)]
 mod document_storage_tests {
-    use super::super::{CheckedJson, CheckedNodeOwner, NativeJoinBudget, test_support::node_id};
+    use super::super::{test_support::node_id, CheckedJson, CheckedNodeOwner, NativeJoinBudget};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -1844,7 +1844,7 @@ mod document_storage_tests {
     #[test]
     fn value_view_members_resolve_enum_union_and_tuple_members_by_kind() {
         use super::super::model_members::tests::{document, read};
-        use super::super::model_members::{DeclarationForm, declaration_id};
+        use super::super::model_members::{declaration_id, DeclarationForm};
 
         const PAIR: &str = "ix://acme/orders/Pair";
         const STATUS: &str = "ix://acme/orders/Status";
@@ -2133,10 +2133,13 @@ mod document_storage_tests {
             type_id: nodes[4].node_id.clone(),
             members: Vec::new(),
         };
-        assert!(
-            value_view_type_matches(Some(&structural_keys[3]), &wrapper_view, &graph, &mut meter,)
-                .expect("semantic type operand resolves through structural keys")
-        );
+        assert!(value_view_type_matches(
+            Some(&structural_keys[3]),
+            &wrapper_view,
+            &graph,
+            &mut meter,
+        )
+        .expect("semantic type operand resolves through structural keys"));
     }
 
     fn node(body: serde_json::Value) -> CheckedSemanticNodeV2<CheckedJson> {

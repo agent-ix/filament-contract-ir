@@ -13,18 +13,18 @@
 //! use fixture-authored structural paths independent of body content.
 
 use crate::support::checked_package::{
-    INTEGER_KEY, canonical, evidence_with_document, node_id as fixture_node_id, nominal_package,
-    rebuild_source_map, refresh_identity, select_model, settle, structural_id,
+    canonical, evidence_with_document, node_id as fixture_node_id, nominal_package,
+    rebuild_source_map, refresh_identity, select_model, settle, structural_id, INTEGER_KEY,
 };
 use filament_canonical::Limits;
 use filament_contract_model::{
-    CheckedNodeId, CheckedNodeKind, CheckedPackageReadLimits, CheckedPackageRefusal,
-    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageSidecarsRef,
-    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
-    CheckedTerm, CorrespondenceForm, encode_checked_package_v2,
+    encode_checked_package_v2, CheckedNodeId, CheckedNodeKind, CheckedPackageReadLimits,
+    CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
+    CheckedPackageSidecarsRef, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
+    CheckedPackageV2ReadResult, CheckedTerm, CorrespondenceForm,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 use CheckedPackageRefusalCause as Cause;
@@ -1029,12 +1029,10 @@ fn model_correspondence_orders_types_by_canonical_encoded_node_ref_bytes() {
     let mut value = relations(std::slice::from_ref(&body));
     let position = at(&value, &body);
     value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
-    value["semantic_graph"]["nodes"][position]["dependencies"] = json!(
-        entries
-            .iter()
-            .map(|(type_id, _)| type_id.clone())
-            .collect::<Vec<_>>()
-    );
+    value["semantic_graph"]["nodes"][position]["dependencies"] = json!(entries
+        .iter()
+        .map(|(type_id, _)| type_id.clone())
+        .collect::<Vec<_>>());
     admitted("canonical encoded-NodeRef order", &value);
 
     let mut reversed = entries;
@@ -1049,12 +1047,10 @@ fn model_correspondence_orders_types_by_canonical_encoded_node_ref_bytes() {
     let mut bad = relations(std::slice::from_ref(&bad_body));
     let position = at(&bad, &bad_body);
     bad["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
-    bad["semantic_graph"]["nodes"][position]["dependencies"] = json!(
-        reversed
-            .iter()
-            .map(|(type_id, _)| type_id.clone())
-            .collect::<Vec<_>>()
-    );
+    bad["semantic_graph"]["nodes"][position]["dependencies"] = json!(reversed
+        .iter()
+        .map(|(type_id, _)| type_id.clone())
+        .collect::<Vec<_>>());
     expect(
         "descending canonical type references",
         &bad,
