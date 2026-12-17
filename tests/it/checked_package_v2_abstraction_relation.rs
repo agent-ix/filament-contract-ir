@@ -1292,8 +1292,7 @@ fn tc_225_value_views_reject_unknown_fields_and_duplicate_members() {
         ],
     );
     let duplicate_rust_value = relations(std::slice::from_ref(&duplicate_rust));
-    let CheckedPackageV2ReadResult::Refused(refusal) =
-        read_over(&duplicate_rust_value, &document)
+    let CheckedPackageV2ReadResult::Refused(refusal) = read_over(&duplicate_rust_value, &document)
     else {
         panic!("duplicate Rust member mapping must refuse");
     };
@@ -2993,6 +2992,9 @@ fn tc_225_an_admitted_relation_node_retains_its_value_views() {
     );
     assert_eq!(
         node.dependencies,
-        vec![typed_node_id(&config_version()), typed_id(&node_id(INTEGER))]
+        vec![
+            typed_node_id(&config_version()),
+            typed_id(&node_id(INTEGER))
+        ]
     );
 }
