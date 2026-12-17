@@ -580,7 +580,7 @@ pub(super) fn validate_step_relations(
         kinds,
         index,
         owners,
-        structural_node_ids: &[],
+        structural_keys: &[],
     };
     for (position, node) in graph.each(CheckedNodeKind::Claim(ClaimForm::StepRelation)) {
         meter.at_node(position, "claim");

@@ -34,6 +34,9 @@ pub(crate) const IDENTITY: &str = "acme/config";
 const OTHER_IDENTITY: &str = "acme/other";
 const CONFIG_VERSION: &str = "ix://acme/config/ConfigVersion";
 const ADDRESS: &str = "ix://acme/config/Address";
+const PAIR: &str = "ix://acme/config/Pair";
+const STATUS: &str = "ix://acme/config/Status";
+const RESULT: &str = "ix://acme/config/Result";
 const DRAFT: &str = "ix://acme/config/ConfigVersionDraft";
 const LEFT: &str = "ix://acme/config/Left";
 const RIGHT: &str = "ix://acme/config/Right";
@@ -55,6 +58,15 @@ fn node_id(label: &str) -> Value {
                 0,
             );
         }
+        for form in ["tuple_value_type", "variant_type"] {
+            if let Some(declared) = label.strip_prefix(&format!("model/{identity}/{form}/")) {
+                return structural_id(
+                    identity,
+                    vec![json!("model"), json!(form), json!(declared)],
+                    0,
+                );
+            }
+        }
         if let Some(declared) = label.strip_prefix(&format!("model/{identity}/")) {
             return structural_id(
                 identity,
@@ -75,6 +87,14 @@ fn node_id(label: &str) -> Value {
 
 fn record_key() -> String {
     format!("model/{IDENTITY}/record_value_type/{ADDRESS}")
+}
+
+fn tuple_key() -> String {
+    format!("model/{IDENTITY}/tuple_value_type/{PAIR}")
+}
+
+fn variant_key(identity: &str) -> String {
+    format!("model/{IDENTITY}/variant_type/{identity}")
 }
 
 fn typed_node_id(label: &str) -> CheckedNodeId {
@@ -215,6 +235,19 @@ pub(crate) fn domain_document() -> Value {
             "kind": {"module": IDENTITY, "name": "record"},
             "construct": {"meaning": "filament.meaning.model.record-value-type/v1"}
         }));
+    document["constructs"]
+        .as_array_mut()
+        .expect("constructs")
+        .extend([
+            json!({
+                "kind": {"module": IDENTITY, "name": "tuple"},
+                "construct": {"meaning": "filament.meaning.model.tuple-value-type/v1"}
+            }),
+            json!({
+                "kind": {"module": IDENTITY, "name": "variant"},
+                "construct": {"meaning": "filament.meaning.model.variant-type/v1"}
+            }),
+        ]);
     document["types"].as_array_mut().expect("types").push({
         let mut record = domain_type(
             ADDRESS,
@@ -228,6 +261,32 @@ pub(crate) fn domain_document() -> Value {
         record["kind"]["name"] = json!("record");
         record
     });
+    document["types"].as_array_mut().expect("types").extend([
+        json!({
+            "identity": PAIR,
+            "kind": {"module": IDENTITY, "name": "tuple"},
+            "positions": [
+                {"identity": format!("{PAIR}/p0"), "typeRef": NATIVE_INTEGER},
+                {"identity": format!("{PAIR}/p1"), "typeRef": NATIVE_INTEGER},
+            ]
+        }),
+        json!({
+            "identity": STATUS,
+            "kind": {"module": IDENTITY, "name": "variant"},
+            "variants": [
+                {"identity": format!("{STATUS}/Ready"), "name": "Ready"},
+                {"identity": format!("{STATUS}/Idle"), "name": "Idle"},
+            ]
+        }),
+        json!({
+            "identity": RESULT,
+            "kind": {"module": IDENTITY, "name": "variant"},
+            "variants": [
+                {"identity": format!("{RESULT}/Pair"), "name": "Pair", "payloadType": PAIR},
+                {"identity": format!("{RESULT}/Other"), "name": "Other", "payloadType": PAIR},
+            ]
+        }),
+    ]);
     document
 }
 
@@ -347,6 +406,16 @@ fn base() -> Value {
     );
     record["owner"] = json!({"kind": "model", "identity": IDENTITY, "node": ADDRESS});
     nodes.push(record);
+    for (form, declared) in [
+        ("tuple_value_type", PAIR),
+        ("variant_type", STATUS),
+        ("variant_type", RESULT),
+    ] {
+        let key = format!("model/{IDENTITY}/{form}/{declared}");
+        let mut node = plain(&key, "model", form, &key, &[], "type", empty());
+        node["owner"] = json!({"kind": "model", "identity": IDENTITY, "node": declared});
+        nodes.push(node);
+    }
     package["semantic_graph"]["nodes"] = Value::Array(nodes);
     select_model(&mut package, IDENTITY);
     settled(package)
@@ -1449,6 +1518,130 @@ fn tc_225_recursive_value_views_check_child_types_order_dependencies_and_depth()
         None,
         &at_node(deep_type_node, &type_suffix),
         Some(&relation_key(0)),
+    );
+}
+
+/// Trace: FR-451-AC-1
+#[trace("TC-225", "FR-346-AC-10", "FR-451-AC-1")]
+#[test]
+fn tc_225_value_view_member_kinds_are_checked_through_the_strict_package_reader() {
+    let cases = [
+        (
+            "record field",
+            record_key(),
+            ADDRESS,
+            "generation",
+            "version",
+            "missingField",
+            INTEGER.to_owned(),
+            text_key(),
+        ),
+        (
+            "enum case",
+            variant_key(STATUS),
+            STATUS,
+            "Ready",
+            "Idle",
+            "MissingCase",
+            variant_key(STATUS),
+            INTEGER.to_owned(),
+        ),
+        (
+            "union variant",
+            variant_key(RESULT),
+            RESULT,
+            "Pair",
+            "Other",
+            "MissingVariant",
+            tuple_key(),
+            variant_key(STATUS),
+        ),
+        (
+            "tuple position",
+            tuple_key(),
+            PAIR,
+            "0",
+            "1",
+            "2",
+            INTEGER.to_owned(),
+            text_key(),
+        ),
+    ];
+
+    for (kind, root_type, fsl_type, name, renamed, unknown, child_type, wrong_type) in cases {
+        let mut document = domain_document();
+        document["types"][0]["fields"][0]["typeRef"] = json!(fsl_type);
+        let relation = |member_name: &str, nested_type: &str| {
+            let rust_name = if kind == "tuple position" {
+                member_name
+            } else {
+                "mapped_member"
+            };
+            let mut body = minimal();
+            body["objects"][0]["fields"][0]["view"] = value_view(
+                &root_type,
+                vec![json!({
+                    "name":member_name,
+                    "rust_name":rust_name,
+                    "view":value_view(nested_type, vec![])
+                })],
+            );
+            body
+        };
+        for member_name in [name, renamed] {
+            let body = relation(member_name, &child_type);
+            let package = relations(std::slice::from_ref(&body));
+            match read_over(&package, &document) {
+                CheckedPackageV2ReadResult::Admitted(_) => {}
+                other => panic!("{kind} member {member_name} must admit, read {other:?}"),
+            }
+        }
+
+        let body = relation(unknown, &child_type);
+        let package = relations(std::slice::from_ref(&body));
+        let position = at(&package, &body);
+        expect_over(
+            &format!("unknown {kind} member"),
+            &package,
+            &document,
+            Code::InvalidModelBinding,
+            Some(Cause::MalformedDeclaration),
+            &at_node(position, "/body/objects/0/fields/0/view/members/0"),
+            Some(&root_type),
+        );
+
+        let body = relation(name, &wrong_type);
+        let package = relations(std::slice::from_ref(&body));
+        let position = at(&package, &body);
+        expect_over(
+            &format!("wrong {kind} nested type"),
+            &package,
+            &document,
+            Code::InvalidModelBinding,
+            Some(Cause::MalformedDeclaration),
+            &at_node(position, "/body/objects/0/fields/0/view/members/0/view"),
+            Some(&root_type),
+        );
+    }
+
+    let mut scalar = minimal();
+    scalar["objects"][0]["fields"][0]["view"] = value_view(
+        INTEGER,
+        vec![json!({
+            "name":"notAMember",
+            "rust_name":"not_a_member",
+            "view":value_view(INTEGER, vec![])
+        })],
+    );
+    let package = relations(std::slice::from_ref(&scalar));
+    let position = at(&package, &scalar);
+    expect(
+        "scalar value type has no members",
+        &package,
+        Code::InvalidModelBinding,
+        Some(Cause::MalformedDeclaration),
+        &at_node(position, "/body/objects/0/fields/0/view/members/0"),
+        Some(INTEGER),
     );
 }
 

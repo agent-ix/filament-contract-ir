@@ -777,119 +777,17 @@ pub(super) fn defect_failure<Body>(
 pub(super) fn validate_abstraction<Body: super::model_members::EmptyAggregateBody>(
     nodes: &[CheckedSemanticNodeV2<Body>],
     kinds: &[CheckedNodeKind],
+    structural_keys: &[std::sync::Arc<CheckedNodeId>],
     index: &GraphIndex<'_>,
     owners: &ModelOwners<'_>,
     meter: &mut WorkMeter,
 ) -> Result<(), ValidationFailure> {
-    let mut structural_node_ids = meter.vec(nodes.len())?;
-    for (position, node) in nodes.iter().enumerate() {
-        meter.at_node(position, "value_view_type");
-        let id = meter.clone_id(&node.node_id)?;
-        meter.reserve(super::read_charge::arc_block_bytes::<CheckedNodeId>())?;
-        meter.push(&mut structural_node_ids, std::sync::Arc::new(id))?;
-    }
-    let mut states = meter.filled(nodes.len(), 0_u8)?;
-    let mut pending = meter.vec::<(usize, usize)>(0)?;
-    for root in 0..nodes.len() {
-        meter.at_node(root, "value_view_type");
-        let node_at = Path::root()
-            .key("semantic_graph")
-            .key("nodes")
-            .index(root)
-            .key("node_id");
-        stage_storage::work(
-            meter,
-            &ChargeSite::new(PackageReadStage::Graph, root, "value_view_type", node_at),
-            1,
-        )?;
-        if states[root] == 2 {
-            continue;
-        }
-        if !nodes[root]
-            .node_id
-            .path
-            .iter()
-            .any(|segment| matches!(segment, CheckedNodePathSegment::Index(_)))
-        {
-            states[root] = 2;
-            continue;
-        }
-        states[root] = 1;
-        meter.push(&mut pending, (root, 0))?;
-        let mut cyclic = false;
-        while let Some((position, mut cursor)) = pending.last().copied() {
-            let node = &nodes[position];
-            let mut child = None;
-            while cursor < node.node_id.path.len() {
-                let path_at = Path::root()
-                    .key("semantic_graph")
-                    .key("nodes")
-                    .index(position)
-                    .key("node_id")
-                    .key("path")
-                    .index(cursor);
-                stage_storage::work(
-                    meter,
-                    &ChargeSite::new(
-                        PackageReadStage::Graph,
-                        position,
-                        "value_view_type",
-                        path_at,
-                    ),
-                    1,
-                )?;
-                if let CheckedNodePathSegment::Index(index) = &node.node_id.path[cursor] {
-                    cursor += 1;
-                    let Ok(child_position) = usize::try_from(*index) else {
-                        continue;
-                    };
-                    if child_position >= nodes.len() {
-                        continue;
-                    }
-                    match states[child_position] {
-                        0 => {
-                            pending.last_mut().expect("current node is stacked").1 = cursor;
-                            states[child_position] = 1;
-                            meter.push(&mut pending, (child_position, 0))?;
-                            child = Some(());
-                            break;
-                        }
-                        1 => {
-                            cyclic = true;
-                            break;
-                        }
-                        _ => {}
-                    }
-                } else {
-                    cursor += 1;
-                }
-            }
-            if cyclic {
-                for (active, _) in pending.drain(..) {
-                    states[active] = 2;
-                }
-                break;
-            }
-            if child.is_some() {
-                continue;
-            }
-            meter.at_node(position, "value_view_type");
-            if let Some(resolved) =
-                super::node_index::resolve_id_charged(&node.node_id, &structural_node_ids, meter)?
-            {
-                meter.reserve(super::read_charge::arc_block_bytes::<CheckedNodeId>())?;
-                structural_node_ids[position] = std::sync::Arc::new(resolved);
-            }
-            states[position] = 2;
-            pending.pop();
-        }
-    }
     let graph = StepGraph {
         nodes,
         kinds,
         index,
         owners,
-        structural_node_ids: &structural_node_ids,
+        structural_keys,
     };
     meter.at_node(0, "correspondence");
     let mut admitted = meter.vec(
@@ -1208,10 +1106,10 @@ fn member_type_id(
 #[implements("FR-451-AC-1")]
 fn resolved_value_view_type_id(
     view: &ValueView,
-    structural_node_ids: &[std::sync::Arc<CheckedNodeId>],
+    structural_keys: &[std::sync::Arc<CheckedNodeId>],
     meter: &mut WorkMeter,
 ) -> Result<Option<CheckedNodeId>, ValidationFailure> {
-    super::node_index::resolve_id_charged(&view.type_id, structural_node_ids, meter)
+    super::node_index::resolve_id_charged(&view.type_id, structural_keys, meter)
 }
 
 #[implements("FR-346-AC-10")]
@@ -1255,8 +1153,7 @@ fn require_view_type<Body: super::model_members::EmptyAggregateBody>(
         (None, None) => Ok(()),
         (Some(member_type), Some(view)) => {
             let expected = member_type_id(owner, member_type, meter)?;
-            let resolved_view =
-                resolved_value_view_type_id(view, graph.structural_node_ids, meter)?;
+            let resolved_view = resolved_value_view_type_id(view, graph.structural_keys, meter)?;
             let actual = graph
                 .node(&view.type_id)
                 .map(|(declaration, _)| &declaration.semantic_type);
@@ -1293,8 +1190,7 @@ fn require_view_type_trail<Body: super::model_members::EmptyAggregateBody>(
         (None, None) => Ok(()),
         (Some(member_type), Some(view)) => {
             let expected = member_type_id(owner, member_type, meter)?;
-            let resolved_view =
-                resolved_value_view_type_id(view, graph.structural_node_ids, meter)?;
+            let resolved_view = resolved_value_view_type_id(view, graph.structural_keys, meter)?;
             let actual = graph
                 .node(&view.type_id)
                 .map(|(declaration, _)| &declaration.semantic_type);
@@ -1488,7 +1384,7 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
         for (member_index, member) in root.members.iter().enumerate() {
             let members_at = at.key("members");
             let member_at = members_at.index(member_index);
-            if !is_rust_identifier(&member.rust_name) {
+            if !is_rust_field(&member.rust_name) {
                 return Err(model_refusal_trail(
                     ModelRefusal::malformed(),
                     &member_at,
@@ -1613,12 +1509,16 @@ fn selected_tuple_member_type(
     position_name: &str,
     meter: &mut WorkMeter,
 ) -> Result<Option<MemberType>, ValidationFailure> {
+    let position_bytes = position_name.as_bytes();
+    if position_bytes.is_empty()
+        || (position_bytes.len() > 1 && position_bytes[0] == b'0')
+        || !position_bytes.iter().all(u8::is_ascii_digit)
+    {
+        return Ok(None);
+    }
     let Some(position) = position_name.parse::<usize>().ok() else {
         return Ok(None);
     };
-    if position.to_string() != position_name {
-        return Ok(None);
-    }
     let Some(type_ref) = owner
         .package
         .tuple_types
@@ -1906,7 +1806,7 @@ fn check_keys(
 
 #[cfg(test)]
 mod document_storage_tests {
-    use super::super::{test_support::node_id, CheckedJson, CheckedNodeOwner, NativeJoinBudget};
+    use super::super::{CheckedJson, CheckedNodeOwner, NativeJoinBudget, test_support::node_id};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -2035,11 +1935,14 @@ mod document_storage_tests {
                 .expect("unknown enum case is a normal refusal")
                 .is_none()
         );
-        assert!(
-            selected_tuple_member_type(tuple_owner, "01", &mut meter)
-                .expect("noncanonical tuple position is a normal refusal")
-                .is_none()
-        );
+        for invalid in ["01", "+1", "", "1a", "٩"] {
+            assert!(
+                selected_tuple_member_type(tuple_owner, invalid, &mut meter)
+                    .expect("noncanonical tuple position is a normal refusal")
+                    .is_none(),
+                "{invalid:?} is not a canonical tuple index"
+            );
+        }
     }
 
     #[trace("FR-346-AC-10", "FR-451-AC-1")]
@@ -2219,6 +2122,10 @@ mod document_storage_tests {
                 .enumerate()
                 .map(|(p, n)| (&n.node_id, p))
                 .collect::<GraphIndex<'_>>();
+            let structural_keys = nodes
+                .iter()
+                .map(|node| std::sync::Arc::new(node.node_id.clone()))
+                .collect::<Vec<_>>();
             let handles = [nodes[0].body.clone()];
             let rows = [vec![crate::CheckedOperandEntry::Node(42)]];
             let owners = ModelOwners::default();
@@ -2229,7 +2136,12 @@ mod document_storage_tests {
                     let mut meter = WorkMeter::over(&mut budget);
                     meter.attach_bodies(&handles, &rows);
                     result = Some(validate_abstraction(
-                        &nodes, &kinds, &index, &owners, &mut meter,
+                        &nodes,
+                        &kinds,
+                        &structural_keys,
+                        &index,
+                        &owners,
+                        &mut meter,
                     ));
                 });
                 (result.unwrap(), measured.bytes_total, budget)
@@ -2290,7 +2202,7 @@ mod document_storage_tests {
             kinds: &kinds,
             index: &index,
             owners: &owners,
-            structural_node_ids: &[],
+            structural_keys: &[],
         };
         let entry = ObjectEntry {
             type_id: nodes[0].node_id.clone(),
