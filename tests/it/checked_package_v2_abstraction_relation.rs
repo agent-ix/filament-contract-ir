@@ -533,7 +533,7 @@ fn relation_key(position: usize) -> String {
     format!("relation/{position}")
 }
 
-/// Every `type`, `population` and `context` target of `body`, unique and
+/// Every entry and recursive value-view type target of `body`, unique and
 /// structural ID order.
 fn targets(body: &Value) -> Vec<Value> {
     let mut keys = BTreeSet::new();
@@ -1104,7 +1104,7 @@ fn model_correspondence_large_type_table_obeys_read_work_budget() {
 // AC-1.
 
 /// ACs: FR-346-AC-1
-#[trace("TC-225", "FR-346-AC-1", "FR-349-AC-2")]
+#[trace("TC-225", "FR-346-AC-1", "FR-346-AC-10", "FR-349-AC-2")]
 #[test]
 fn tc_225_the_minimal_abstraction_relation_body_admits_with_its_structural_id() {
     let minimal = minimal();
@@ -1157,7 +1157,7 @@ fn tc_225_the_minimal_abstraction_relation_body_admits_with_its_structural_id() 
 }
 
 /// Trace: FR-451-AC-1
-#[trace("TC-225", "FR-451-AC-1")]
+#[trace("TC-225", "FR-346-AC-10", "FR-451-AC-1")]
 #[test]
 fn tc_225_recursive_value_views_are_retained_in_the_admitted_member_map() {
     let mut document = domain_document();
@@ -1207,7 +1207,7 @@ fn tc_225_recursive_value_views_are_retained_in_the_admitted_member_map() {
 }
 
 /// Trace: FR-451-AC-1
-#[trace("TC-225", "FR-451-AC-1")]
+#[trace("TC-225", "FR-346-AC-10", "FR-451-AC-1")]
 #[test]
 fn tc_225_value_views_reject_unknown_fields_and_duplicate_members() {
     let mut unknown = minimal();
@@ -1222,6 +1222,36 @@ fn tc_225_value_views_reject_unknown_fields_and_duplicate_members() {
             at(&unknown_value, &unknown),
             "/body/objects/0/fields/0/view",
         ),
+        None,
+    );
+
+    let mut missing = minimal();
+    missing["objects"][0]["fields"][0]
+        .as_object_mut()
+        .expect("field entry")
+        .remove("view");
+    let missing_value = relations(std::slice::from_ref(&missing));
+    expect(
+        "missing field value view",
+        &missing_value,
+        Code::InvalidSemanticGraph,
+        None,
+        &at_node(at(&missing_value, &missing), "/body/objects/0/fields/0"),
+        None,
+    );
+
+    let mut missing_result = minimal();
+    missing_result["frames"][0]
+        .as_object_mut()
+        .expect("frame entry")
+        .remove("result_view");
+    let missing_result_value = relations(std::slice::from_ref(&missing_result));
+    expect(
+        "missing result view",
+        &missing_result_value,
+        Code::InvalidSemanticGraph,
+        None,
+        &at_node(at(&missing_result_value, &missing_result), "/body/frames/0"),
         None,
     );
 
@@ -1247,6 +1277,33 @@ fn tc_225_value_views_reject_unknown_fields_and_duplicate_members() {
         Some(
             at_node(
                 at(&duplicate_value, &duplicate),
+                "/body/objects/0/fields/0/view/members/1",
+            )
+            .as_str()
+        )
+    );
+
+    let mut duplicate_rust = minimal();
+    duplicate_rust["objects"][0]["fields"][0]["view"] = value_view(
+        &record_key(),
+        vec![
+            json!({"name":"generation", "rust_name":"same", "view":value_view(INTEGER, vec![])}),
+            json!({"name":"version", "rust_name":"same", "view":value_view(INTEGER, vec![])}),
+        ],
+    );
+    let duplicate_rust_value = relations(std::slice::from_ref(&duplicate_rust));
+    let CheckedPackageV2ReadResult::Refused(refusal) =
+        read_over(&duplicate_rust_value, &document)
+    else {
+        panic!("duplicate Rust member mapping must refuse");
+    };
+    assert_eq!(refusal.code, Code::InvalidModelBinding);
+    assert_eq!(refusal.cause, Some(Cause::ConflictingBinding));
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some(
+            at_node(
+                at(&duplicate_rust_value, &duplicate_rust),
                 "/body/objects/0/fields/0/view/members/1",
             )
             .as_str()
@@ -1303,7 +1360,7 @@ fn tc_227_an_abstraction_field_entry_charges_its_effective_table_end_to_end() {
 }
 
 /// ACs: FR-346-AC-1
-#[trace("TC-225", "FR-346-AC-1")]
+#[trace("TC-225", "FR-346-AC-1", "FR-346-AC-10")]
 #[test]
 fn tc_225_empty_tuple_field_and_raw_identifier_bodies_admit() {
     for (case, body) in [
@@ -2922,7 +2979,7 @@ fn tc_225_nodes_report_in_node_id_order_and_collisions_only_after_every_node() {
 
 /// Abstraction admission retains the value view and includes its type target
 /// in the relation's dependency set; backend lowering is outside this step.
-#[trace("TC-225")]
+#[trace("TC-225", "FR-346-AC-10")]
 #[test]
 fn tc_225_an_admitted_relation_node_retains_its_value_views() {
     let minimal = minimal();

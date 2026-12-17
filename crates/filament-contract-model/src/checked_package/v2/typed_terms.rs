@@ -3646,6 +3646,7 @@ impl CheckedTerm {
     }
 }
 
+#[implements("FR-346-AC-10")]
 fn map_value_view_ids(
     root: &mut CheckedValueView,
     map: &mut impl FnMut(&CheckedNodeId) -> Option<CheckedNodeId>,
@@ -4230,6 +4231,7 @@ pub struct CheckedAbstractionObject {
 }
 
 /// One abstraction field mapping.
+#[implements("FR-346-AC-10")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedAbstractionField {
@@ -4243,7 +4245,7 @@ pub struct CheckedAbstractionField {
 }
 
 /// The admitted FSL type view of one Rust value, with recursive member mappings.
-#[implements("FR-451-AC-1")]
+#[implements("FR-346-AC-10", "FR-451-AC-1")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedValueView {
@@ -4257,12 +4259,14 @@ pub struct CheckedValueView {
 
 impl CheckedValueView {
     /// The checked mapping from Rust member names to FSL member names.
+    #[implements("FR-346-AC-10")]
     pub fn member_map(&self) -> &[CheckedValueViewMember] {
         &self.members
     }
 }
 
 /// One recursive mapping inside a [`CheckedValueView`].
+#[implements("FR-346-AC-10")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedValueViewMember {
@@ -4286,6 +4290,7 @@ pub struct CheckedAbstractionPopulation {
 }
 
 /// One abstraction frame mapping.
+#[implements("FR-346-AC-10")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedAbstractionFrame {
@@ -4307,6 +4312,7 @@ pub struct CheckedAbstractionFrame {
 }
 
 /// One abstraction parameter mapping.
+#[implements("FR-346-AC-10")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedAbstractionParameter {
@@ -4379,6 +4385,7 @@ impl Encode for CheckedAbstractionField {
 }
 
 impl Encode for CheckedValueView {
+    #[implements("FR-346-AC-10")]
     fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
         writer.begin_object()?;
         writer.name("members")?;
@@ -4394,6 +4401,7 @@ impl Encode for CheckedValueView {
 }
 
 impl Encode for CheckedValueViewMember {
+    #[implements("FR-346-AC-10")]
     fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
         writer.begin_object()?;
         writer.name("name")?;

@@ -25,9 +25,10 @@
 //!    `invalid_semantic_graph` at the array.
 //! 3. **Targets,** in body order: the join to a declared dependency of the
 //!    admitted kind, then, for a `type` or `context`, the owner recovery of
-//!    FR-322 "Model-owned members" step 2.
-//! 4. **Members,** in body order: field names, frame operations and their
-//!    parameters, and the Rust spellings.
+//!    FR-322 "Model-owned members" step 2. Recursive view type targets follow
+//!    the entry targets in field, parameter and result order.
+//! 4. **Members,** in body order: field names, recursive value-view members,
+//!    frame operations and their parameters, and the Rust spellings.
 //!
 //! Once every node's own checks hold, key uniqueness is checked over all
 //! nodes, in ascending structural node-id order and body order.
@@ -374,7 +375,7 @@ pub(super) fn entries<'d, T>(
 }
 
 /// One `{name, <rust>}` entry of `fields` or `parameters`.
-#[implements("FR-451-AC-1")]
+#[implements("FR-346-AC-10", "FR-451-AC-1")]
 fn read_binding(
     value: TermNode<'_>,
     rust: &str,
@@ -396,7 +397,7 @@ fn read_binding(
     }
 }
 
-#[implements("FR-451-AC-1")]
+#[implements("FR-346-AC-10", "FR-451-AC-1")]
 fn read_value_view(
     value: TermNode<'_>,
     at: &Path<'static>,
@@ -409,7 +410,7 @@ fn read_value_view(
     })
 }
 
-#[implements("FR-451-AC-1")]
+#[implements("FR-346-AC-10", "FR-451-AC-1")]
 fn read_value_view_member(
     value: TermNode<'_>,
     at: &Path<'static>,
@@ -434,6 +435,7 @@ fn read_value_view_member(
     })
 }
 
+#[implements("FR-346-AC-10")]
 fn read_object(
     value: TermNode<'_>,
     at: &Path<'static>,
@@ -467,6 +469,7 @@ fn read_population(
     })
 }
 
+#[implements("FR-346-AC-10")]
 fn read_frame(
     value: TermNode<'_>,
     at: &Path<'static>,
@@ -908,7 +911,7 @@ fn is_value_type(kind: CheckedNodeKind) -> bool {
     )
 }
 
-#[implements("FR-451-AC-1")]
+#[implements("FR-346-AC-10", "FR-451-AC-1")]
 fn check_view_targets<Body: super::model_members::EmptyAggregateBody>(
     root: &ValueView,
     at: &Path<'static>,
@@ -950,6 +953,7 @@ fn member_type_id(
     )
 }
 
+#[implements("FR-346-AC-10")]
 fn matches_scalar_type(expected: &CheckedNodeId, actual: CheckedNodeKind) -> bool {
     let CheckedNodeKind::ScalarType(actual) = actual else {
         return false;
@@ -976,6 +980,7 @@ fn matches_scalar_type(expected: &CheckedNodeId, actual: CheckedNodeKind) -> boo
     )
 }
 
+#[implements("FR-346-AC-10")]
 fn require_view_type<Body: super::model_members::EmptyAggregateBody>(
     owner: Owner<'_>,
     member_type: Option<&MemberType>,
@@ -1057,7 +1062,7 @@ fn check_members<Body: super::model_members::EmptyAggregateBody>(
     Ok(())
 }
 
-#[implements("FR-451-AC-1")]
+#[implements("FR-346-AC-10", "FR-451-AC-1")]
 fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
     root: &ValueView,
     at: &Path<'static>,
