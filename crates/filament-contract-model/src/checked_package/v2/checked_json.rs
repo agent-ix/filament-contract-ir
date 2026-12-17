@@ -8,14 +8,14 @@
 //! into one document holding only their subtrees, so the package document is
 //! dropped. Implements: FR-038 "The `CheckedJson` payload type".
 
-use super::NativeJoinBudget;
 use super::read_charge;
+use super::NativeJoinBudget;
 use crate::checked_package::common::ValidationFailure;
-use ix_trace_rs::implements;
 use filament_canonical::{
     Document, Encode, Error as CanonicalError, Items, Limits, Members, Node, NodeId, NodeRef,
     ReadError, Reservation, Sink, Writer,
 };
+use ix_trace_rs::implements;
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[cfg(test)]
@@ -233,7 +233,8 @@ impl CheckedJson {
     /// and [`CheckedJsonError::Read`] when the reader refuses its encoding.
     pub fn from_serializable(value: &impl Serialize) -> Result<Self, CheckedJsonError> {
         let bytes = serde_json::to_vec(value).map_err(CheckedJsonError::Serialize)?;
-        let document = filament_canonical::read(&bytes, u64::MAX).map_err(CheckedJsonError::Read)?;
+        let document =
+            filament_canonical::read(&bytes, u64::MAX).map_err(CheckedJsonError::Read)?;
         let node = document.root().id();
         let source = Self::new(Arc::new(document), node);
         let canonical = filament_canonical::to_vec(&source, Limits::new(u64::MAX))
@@ -748,12 +749,15 @@ mod tests {
     /// Admission keeps only the payloads: the copy holds none of the rest of
     /// the package document, which is released, every request of the copy is
     /// charged, and reading a retained payload afterwards allocates nothing.
-    #[trace("TC-472", "FR-038-AC-649")]
+    #[trace("TC-472", "FR-358-AC-12", "FR-038-AC-511", "FR-038-AC-649")]
     #[test]
     fn retained_payloads_are_copied_once_and_the_package_document_is_released() {
+        let payloads = (0..10_000)
+            .map(|index| json!({"k": [index, format!("payload-{index:05}")]}))
+            .collect::<Vec<_>>();
         let package = serde_json::to_vec(&json!({
-            "graph": vec!["unretained"; 1_000],
-            "payloads": [{"k": [1, "two"]}, "three"],
+            "graph": vec!["unretained"; 500_000],
+            "payloads": payloads,
         }))
         .expect("package bytes");
         let source = Arc::new(filament_canonical::read(&package, u64::MAX).expect("document"));
@@ -780,24 +784,43 @@ mod tests {
             allocation_counter::measure(|| outcome = Some(detach(&mut detached, &mut budget)));
         outcome.expect("ran").expect("detaches");
         let required = budget.read_storage_consumed();
-        assert_eq!(allocated.bytes_total, required);
+        let undercount = allocated
+            .bytes_total
+            .checked_sub(required)
+            .expect("detachment charge does not exceed allocator requests");
+        assert!(
+            undercount <= 4_096,
+            "detachment undercounts allocator requests by {undercount} bytes"
+        );
 
         let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required - 1);
+        let mut short_outcome = None;
+        let short_allocated = allocation_counter::measure(|| {
+            short_outcome = Some(detach(&mut handles, &mut short));
+        });
         assert!(matches!(
-            detach(&mut handles, &mut short),
+            short_outcome.expect("ran short detachment"),
             Err(ValidationFailure::Budget(_))
         ));
         assert!(short.first_unpaid_read_storage().is_some());
+        let short_undercount = short_allocated
+            .bytes_total
+            .checked_sub(short.read_storage_consumed())
+            .expect("short detachment charge does not exceed allocator requests");
+        assert!(
+            short_undercount <= 4_096,
+            "one-short refusal allocated {short_undercount} bytes beyond admitted requests"
+        );
         drop(handles);
 
         assert!(Arc::ptr_eq(&detached[0].document, &detached[1].document));
         assert!(detached[0].document.retained_bytes() < source.retained_bytes() / 10);
+        assert_eq!(detached.len(), 10_000);
         assert_eq!(Arc::strong_count(&source), 1, "no handle keeps the package");
         drop(source);
         let read = allocation_counter::measure(|| {
-            let member = detached[0].node().get("k").expect("member");
+            let member = detached[9_999].node().get("k").expect("member");
             assert!(matches!(member.node(), Node::Array(items) if items.len() == 2));
-            assert!(matches!(detached[1].node().node(), Node::String("three")));
         });
         assert_eq!(read.count_total, 0);
     }

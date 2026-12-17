@@ -24,6 +24,7 @@ use super::{
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedNodeId;
 use ix_trace_rs::implements;
+#[cfg(test)]
 use std::collections::BTreeMap;
 
 const ARRAY: &str = "body_locations";
@@ -35,18 +36,19 @@ pub(super) fn in_body_scope(target: &CheckedNodeId, emitting: &str, owner: &str)
 }
 
 #[implements("FSpec-FR-322-AC-678")]
+#[implements("FR-038-AC-511", "FR-358-AC-12")]
 fn selected_names<'w, Body>(
     wire: &'w CheckedPackageWireV2<Body>,
     index: &[(&CheckedNodeId, usize)],
     kinds: &[CheckedNodeKind],
     terms: &[CheckedTerm],
     meter: &mut WorkMeter,
-) -> Result<BTreeMap<usize, &'w str>, ValidationFailure> {
+) -> Result<Vec<Option<&'w str>>, ValidationFailure> {
     let Some(data) = &wire.checked_term_data else {
-        return Ok(BTreeMap::new());
+        return Ok(Vec::new());
     };
     let at = Path::root().key("checked_term_data").key(NAMES);
-    let mut eligible = meter.vec(0)?;
+    let mut eligible = storage_vec(meter, 0, at, 0)?;
     for table in &data.dispatch_tables {
         charge(meter, 0, at)?;
         for candidate in &table.candidates {
@@ -61,7 +63,7 @@ fn selected_names<'w, Body>(
                     matches!(kinds.get(position), Some(CheckedNodeKind::Function(_)))
                         && terms.get(position).and_then(body_binding).is_some()
                 }) {
-                    meter.push(&mut eligible, position)?;
+                    storage_push(meter, 0, at, &mut eligible, position)?;
                 }
             }
         }
@@ -71,7 +73,8 @@ fn selected_names<'w, Body>(
     if eligible.is_empty() && data.selected_function_names.as_deref() == Some(&[]) {
         return Err(invalid(meter, 0, at));
     }
-    let mut names = BTreeMap::new();
+    let mut names = storage_vec(meter, 0, at, terms.len())?;
+    names.resize(terms.len(), None);
     let mut previous = None;
     for (row_index, row) in data.selected_function_names.iter().flatten().enumerate() {
         let here = at.index(row_index);
@@ -81,7 +84,10 @@ fn selected_names<'w, Body>(
         else {
             return Err(invalid(meter, row_index, here.key("function")));
         };
-        if names.insert(position, row.name.as_ref()).is_some() {
+        let Some(slot) = names.get_mut(position) else {
+            return Err(invalid(meter, row_index, here.key("function")));
+        };
+        if slot.replace(row.name.as_ref()).is_some() {
             return Err(conflicting(meter, row_index, here));
         }
         if previous.is_some_and(|function| function > &row.function) {
@@ -103,7 +109,7 @@ fn selected_names<'w, Body>(
             ));
         }
     }
-    if names.len() != eligible.len() {
+    if names.iter().filter(|name| name.is_some()).count() != eligible.len() {
         return Err(invalid(meter, 0, at));
     }
     Ok(names)
@@ -124,12 +130,43 @@ fn charge(meter: &mut WorkMeter, row: usize, at: Path<'static>) -> Result<(), Va
     stage_storage::work(meter, &data_site(row, at), 1)
 }
 
+#[implements("FR-038-AC-511", "FR-358-AC-12")]
+fn storage_vec<T>(
+    meter: &mut WorkMeter,
+    row: usize,
+    at: Path<'static>,
+    capacity: usize,
+) -> Result<Vec<T>, ValidationFailure> {
+    stage_storage::vec(meter, &data_site(row, at), capacity)
+}
+
+#[implements("FR-038-AC-511", "FR-358-AC-12")]
+fn storage_push<T>(
+    meter: &mut WorkMeter,
+    row: usize,
+    at: Path<'static>,
+    items: &mut Vec<T>,
+    item: T,
+) -> Result<(), ValidationFailure> {
+    if items.len() == items.capacity() {
+        let capacity = items
+            .len()
+            .saturating_add(1)
+            .max(items.capacity().saturating_mul(2))
+            .max(4);
+        stage_storage::reserve_items::<T>(meter, &data_site(row, at), capacity)?;
+        items.reserve_exact(capacity - items.len());
+    }
+    items.push(item);
+    Ok(())
+}
+
 /// One function's body walk: the node position of each term in visit order,
 /// and how many terms the walk has at each application position.
 #[derive(Default)]
 struct Walk {
     order: Vec<usize>,
-    counts: BTreeMap<usize, u64>,
+    counts: Vec<(usize, u64)>,
 }
 
 /// The `body` binding of a function node: `Some(target)` when the aggregate
@@ -174,9 +211,17 @@ impl<Body> Graph<'_, '_, Body> {
     /// The positions of local expression and composite-value nodes `term`
     /// references, in the order a pre-order traversal meets them. Record and
     /// tuple aggregates expose their children without contributing a term.
-    fn expression_references(&self, term: &CheckedTerm, owner: &str) -> Vec<usize> {
-        let mut found = Vec::new();
-        let mut stack = vec![term];
+    #[implements("FR-038-AC-511", "FR-358-AC-12")]
+    fn expression_references(
+        &self,
+        term: &CheckedTerm,
+        owner: &str,
+        row: usize,
+        meter: &mut WorkMeter,
+    ) -> Result<Vec<usize>, ValidationFailure> {
+        let mut found = storage_vec(meter, row, array_path(), 0)?;
+        let mut stack = storage_vec(meter, row, array_path(), 1)?;
+        storage_push(meter, row, array_path(), &mut stack, term)?;
         while let Some(next) = stack.pop() {
             match next {
                 CheckedTerm::Reference { target } => {
@@ -188,24 +233,35 @@ impl<Body> Graph<'_, '_, Body> {
                                 .copied()
                                 .is_some_and(CheckedNodeKind::is_body_walk_node)
                             {
-                                found.push(position);
+                                storage_push(meter, row, array_path(), &mut found, position)?;
                             }
                         }
                     }
                 }
-                CheckedTerm::Application { arguments, .. } => stack.extend(arguments.iter().rev()),
-                CheckedTerm::Aggregate { members, .. } => stack.extend(members.iter().rev()),
-                CheckedTerm::Binding { value, .. } => stack.push(value),
+                CheckedTerm::Application { arguments, .. } => {
+                    for child in arguments.iter().rev() {
+                        storage_push(meter, row, array_path(), &mut stack, child)?;
+                    }
+                }
+                CheckedTerm::Aggregate { members, .. } => {
+                    for child in members.iter().rev() {
+                        storage_push(meter, row, array_path(), &mut stack, child)?;
+                    }
+                }
+                CheckedTerm::Binding { value, .. } => {
+                    storage_push(meter, row, array_path(), &mut stack, value)?
+                }
                 _ => {}
             }
         }
-        found
+        Ok(found)
     }
 
     /// Walk the body of the function at `function`. A node reached along two
     /// references is visited, and counted, twice.
     #[implements("FR-322-AC-539")]
     #[implements("FSpec-FR-322-AC-678")]
+    #[implements("FR-038-AC-511", "FR-358-AC-12")]
     fn walk(
         &self,
         function: usize,
@@ -238,7 +294,8 @@ impl<Body> Graph<'_, '_, Body> {
         {
             return Ok(walk);
         }
-        let mut pending = vec![start];
+        let mut pending = storage_vec(meter, row, array_path(), 1)?;
+        storage_push(meter, row, array_path(), &mut pending, start)?;
         while let Some(position) = pending.pop() {
             charge(meter, row, array_path())?;
             let (Some(kind), Some(term)) = (self.kinds.get(position), self.terms.get(position))
@@ -246,13 +303,30 @@ impl<Body> Graph<'_, '_, Body> {
                 continue;
             };
             if is_term(*kind, term) {
-                *walk.counts.entry(position).or_default() += 1;
-                walk.order.push(position);
+                storage_push(meter, row, array_path(), &mut walk.order, position)?;
             }
-            let mut next = self.expression_references(term, owner);
+            let mut next = self.expression_references(term, owner, row, meter)?;
             charge_many(meter, row, next.len())?;
             next.reverse();
-            pending.extend(next);
+            for child in next {
+                storage_push(meter, row, array_path(), &mut pending, child)?;
+            }
+        }
+        let mut sorted = storage_vec(meter, row, array_path(), walk.order.len())?;
+        for position in &walk.order {
+            storage_push(meter, row, array_path(), &mut sorted, *position)?;
+        }
+        sorted.sort_unstable();
+        for position in sorted {
+            if walk
+                .counts
+                .last()
+                .is_some_and(|(last, _)| *last == position)
+            {
+                walk.counts.last_mut().expect("last count exists").1 += 1;
+            } else {
+                storage_push(meter, row, array_path(), &mut walk.counts, (position, 1))?;
+            }
         }
         Ok(walk)
     }
@@ -272,6 +346,7 @@ fn charge_many(meter: &mut WorkMeter, row: usize, count: usize) -> Result<(), Va
 #[implements("FR-322-AC-541")]
 #[implements("FR-322-AC-542")]
 #[implements("FSpec-FR-322-AC-678")]
+#[implements("FR-038-AC-511", "FR-358-AC-12")]
 pub(super) fn validate<Body>(
     wire: &CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],
@@ -308,15 +383,16 @@ pub(super) fn validate<Body>(
         terms,
         index: &index,
     };
-    let mut names: BTreeMap<usize, (&str, u64)> = BTreeMap::new();
-    let mut owners: BTreeMap<u64, usize> = BTreeMap::new();
-    let mut counts: BTreeMap<(usize, usize), u64> = BTreeMap::new();
-    let mut walks: BTreeMap<usize, Walk> = BTreeMap::new();
+    let mut names: Vec<(usize, &str, u64, usize)> = storage_vec(meter, 0, array_path(), 0)?;
+    let mut owners: Vec<(u64, usize, usize)> = storage_vec(meter, 0, array_path(), 0)?;
+    let mut count_keys: Vec<(usize, usize)> = storage_vec(meter, 0, array_path(), 0)?;
+    let mut walks: Vec<Option<Walk>> = storage_vec(meter, 0, array_path(), terms.len())?;
+    walks.resize_with(terms.len(), || None);
     // The rows of each function and application, in array order, which is rank
     // order: rows are stored in (`application`, `occurrence`, `term_ordinal`)
     // order. Ordinals themselves are shared across functions for each
     // (`application`, `occurrence`) key.
-    let mut slots: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    let mut slots: Vec<((usize, usize), usize)> = storage_vec(meter, 0, array_path(), 0)?;
     for (row_index, row) in rows.iter().enumerate() {
         let here = array_path().index(row_index);
         let origin = here.key("location").key("origin");
@@ -330,70 +406,134 @@ pub(super) fn validate<Body>(
             matches!(kinds.get(*position), Some(CheckedNodeKind::Function(_)))
                 && terms.get(*position).and_then(body_binding).is_some()
                 && (function.package.as_ref() == wire.name.as_ref()
-                    || selected.contains_key(position))
+                    || selected.get(*position).is_some_and(Option::is_some))
         });
         let Some(function_position) = function_position else {
             return Err(invalid(meter, row_index, origin.key("function")));
         };
         if selected
-            .get(&function_position)
+            .get(function_position)
+            .and_then(Option::as_ref)
             .is_some_and(|held| *held != name.as_ref())
         {
             return Err(invalid(meter, row_index, origin.key("name")));
         }
-        match names.get(&function_position) {
-            Some((held_name, held_index)) => {
-                stage_storage::work(
-                    meter,
-                    &data_site(row_index, origin.key("name")),
-                    u64::try_from(name.len()).unwrap_or(u64::MAX),
-                )?;
-                if *held_name != name.as_ref() {
-                    return Err(invalid(meter, row_index, origin.key("name")));
-                }
-                if held_index != function_index {
-                    return Err(invalid(meter, row_index, origin.key("index")));
-                }
-            }
-            None => {
-                names.insert(function_position, (name, *function_index));
-            }
-        }
-        match owners.get(function_index) {
-            Some(owner) if *owner != function_position => {
-                return Err(invalid(meter, row_index, origin.key("index")));
-            }
-            Some(_) => {}
-            None => {
-                owners.insert(*function_index, function_position);
-            }
-        }
+        storage_push(
+            meter,
+            row_index,
+            array_path(),
+            &mut names,
+            (function_position, name.as_ref(), *function_index, row_index),
+        )?;
+        storage_push(
+            meter,
+            row_index,
+            array_path(),
+            &mut owners,
+            (*function_index, function_position, row_index),
+        )?;
         let application = position_of(&index, &row.application)
             .ok_or_else(|| invalid(meter, row_index, here.key("application")))?;
-        let held = counts.entry((function_position, application)).or_default();
-        *held += 1;
-        let held = *held;
-        slots
-            .entry((function_position, application))
-            .or_default()
-            .push(row_index);
-        if let std::collections::btree_map::Entry::Vacant(slot) = walks.entry(function_position) {
-            slot.insert(graph.walk(function_position, row_index, meter)?);
-        }
-        let terms_at = walks
-            .get(&function_position)
-            .and_then(|walk| walk.counts.get(&application))
-            .copied()
-            .unwrap_or(0);
-        if held > terms_at {
-            return Err(invalid(meter, row_index, here.key("application")));
-        }
+        let key = (function_position, application);
+        storage_push(meter, row_index, array_path(), &mut count_keys, key)?;
+        storage_push(meter, row_index, array_path(), &mut slots, (key, row_index))?;
     }
     refuse_missing_predecessor(ARRAY, gap, meter)?;
-    let mut functions = Vec::new();
+    names.sort_unstable_by_key(|(position, _, _, _)| *position);
+    for group in names.chunk_by(|left, right| left.0 == right.0) {
+        let (position, name, function_index, _) = group[0];
+        for (_, held_name, held_index, row_index) in &group[1..] {
+            stage_storage::work(
+                meter,
+                &data_site(
+                    *row_index,
+                    array_path()
+                        .index(*row_index)
+                        .key("location")
+                        .key("origin")
+                        .key("name"),
+                ),
+                u64::try_from(held_name.len()).unwrap_or(u64::MAX),
+            )?;
+            if *held_name != name {
+                return Err(invalid(
+                    meter,
+                    *row_index,
+                    array_path()
+                        .index(*row_index)
+                        .key("location")
+                        .key("origin")
+                        .key("name"),
+                ));
+            }
+            if *held_index != function_index {
+                return Err(invalid(
+                    meter,
+                    *row_index,
+                    array_path()
+                        .index(*row_index)
+                        .key("location")
+                        .key("origin")
+                        .key("index"),
+                ));
+            }
+        }
+        let _ = position;
+    }
+    owners.sort_unstable_by_key(|(index, _, _)| *index);
+    for group in owners.chunk_by(|left, right| left.0 == right.0) {
+        let owner = group[0].1;
+        if let Some((_, other, row_index)) =
+            group.iter().find(|(_, candidate, _)| *candidate != owner)
+        {
+            let _ = other;
+            return Err(invalid(
+                meter,
+                *row_index,
+                array_path()
+                    .index(*row_index)
+                    .key("location")
+                    .key("origin")
+                    .key("index"),
+            ));
+        }
+    }
+    slots.sort_unstable_by_key(|(key, row_index)| (*key, *row_index));
+    count_keys.sort_unstable();
+    let mut counts = storage_vec(meter, 0, array_path(), 0)?;
+    for group in count_keys.chunk_by(|left, right| left == right) {
+        let key = group[0];
+        let held = u64::try_from(group.len()).unwrap_or(u64::MAX);
+        storage_push(meter, 0, array_path(), &mut counts, (key, held))?;
+        let row_index = slots
+            .get(slots.partition_point(|(slot, _)| *slot < key))
+            .filter(|(slot, _)| *slot == key)
+            .map(|(_, row)| *row)
+            .unwrap_or(0);
+        if walks[key.0].is_none() {
+            walks[key.0] = Some(graph.walk(key.0, row_index, meter)?);
+        }
+        let terms_at = walks[key.0]
+            .as_ref()
+            .and_then(|walk| {
+                walk.counts
+                    .binary_search_by_key(&key.1, |(position, _)| *position)
+                    .ok()
+                    .map(|index| walk.counts[index].1)
+            })
+            .unwrap_or(0);
+        if held > terms_at {
+            return Err(invalid(
+                meter,
+                row_index,
+                array_path().index(row_index).key("application"),
+            ));
+        }
+    }
+    let mut functions = storage_vec(meter, 0, array_path(), 0)?;
     for (position, term) in terms.iter().enumerate() {
         let is_function = matches!(kinds.get(position), Some(CheckedNodeKind::Function(_)))
-            && (selected.contains_key(&position)
+            && (selected.get(position).is_some_and(Option::is_some)
                 || wire
                     .semantic_graph
                     .nodes
@@ -402,16 +542,20 @@ pub(super) fn validate<Body>(
         if !is_function || body_binding(term).is_none() {
             continue;
         }
-        if let std::collections::btree_map::Entry::Vacant(slot) = walks.entry(position) {
-            slot.insert(graph.walk(position, 0, meter)?);
+        if walks[position].is_none() {
+            walks[position] = Some(graph.walk(position, 0, meter)?);
         }
-        let Some(walk) = walks.get(&position) else {
+        let Some(walk) = walks.get(position).and_then(Option::as_ref) else {
             continue;
         };
         for (application, terms_at) in &walk.counts {
-            let held = counts.get(&(position, *application)).copied().unwrap_or(0);
+            let held = counts
+                .binary_search_by_key(&(position, *application), |(key, _)| *key)
+                .ok()
+                .map(|index| counts[index].1)
+                .unwrap_or(0);
             if held < *terms_at {
-                if let Some(name) = selected.get(&position) {
+                if let Some(name) = selected.get(position).and_then(Option::as_ref) {
                     let site = data_site(0, array_path());
                     let mut failure = stage_storage::refuse(
                         meter,
@@ -432,31 +576,68 @@ pub(super) fn validate<Body>(
                 return Err(invalid(meter, 0, array_path()));
             }
         }
-        functions.push(position);
+        storage_push(meter, 0, array_path(), &mut functions, position)?;
     }
     // Every row-level and missing-row check has passed: rebuild the paths in
     // walk order. Each row pairs with exactly one visit, so the work is linear
     // in the walk and the entries the rows hold.
     for position in functions {
-        let Some(walk) = walks.get(&position) else {
+        let Some(walk) = walks.get(position).and_then(Option::as_ref) else {
             continue;
         };
-        let mut previous: Vec<CheckedKeyOrdinal> = Vec::new();
-        let mut visited: BTreeMap<usize, usize> = BTreeMap::new();
-        for application in &walk.order {
-            let rank = visited.entry(*application).or_default();
+        let mut previous: Vec<CheckedKeyOrdinal> = storage_vec(meter, 0, array_path(), 0)?;
+        let mut ranked = storage_vec(meter, 0, array_path(), walk.order.len())?;
+        for (walk_index, application) in walk.order.iter().enumerate() {
+            storage_push(
+                meter,
+                0,
+                array_path(),
+                &mut ranked,
+                (*application, walk_index),
+            )?;
+        }
+        ranked.sort_unstable();
+        let mut ranks = storage_vec(meter, 0, array_path(), walk.order.len())?;
+        ranks.resize(walk.order.len(), 0);
+        let mut previous_application = None;
+        let mut rank = 0;
+        for (application, walk_index) in ranked {
+            if previous_application == Some(application) {
+                rank += 1;
+            } else {
+                previous_application = Some(application);
+                rank = 0;
+            }
+            ranks[walk_index] = rank;
+        }
+        for (walk_index, application) in walk.order.iter().enumerate() {
+            let first = slots.partition_point(|(key, _)| *key < (position, *application));
             let row_index = slots
-                .get(&(position, *application))
-                .and_then(|rows| rows.get(*rank))
+                .get(first + ranks[walk_index])
+                .filter(|(key, _)| *key == (position, *application))
+                .map(|(_, row)| row)
                 .copied()
                 .ok_or_else(|| invalid(meter, 0, array_path()))?;
-            *rank += 1;
             let location = &rows[row_index].location;
             let up_at = array_path().index(row_index).key("location").key("up");
             charge(meter, row_index, up_at)?;
-            if !step(&mut previous, location.up, &location.down, |amount| {
-                stage_storage::work(meter, &data_site(row_index, up_at), amount)
-            })? {
+            if !step(
+                &mut previous,
+                location.up,
+                &location.down,
+                |charge| match charge {
+                    PathCharge::Work(amount) => {
+                        stage_storage::work(meter, &data_site(row_index, up_at), amount)
+                    }
+                    PathCharge::Reserve(count) => {
+                        stage_storage::reserve_items::<CheckedKeyOrdinal>(
+                            meter,
+                            &data_site(row_index, array_path()),
+                            count,
+                        )
+                    }
+                },
+            )? {
                 return Err(invalid(meter, row_index, up_at));
             }
         }
@@ -467,11 +648,16 @@ pub(super) fn validate<Body>(
 /// Replace `previous` with the path `{up, down}` writes after it. `Ok(false)`
 /// is a row the reader refuses: its `up` exceeds `previous`, or is not the
 /// least one because `down` begins with the entry `up` removed last.
+enum PathCharge {
+    Work(u64),
+    Reserve(usize),
+}
+
 fn step(
     previous: &mut Vec<CheckedKeyOrdinal>,
     up: u64,
     down: &[CheckedKeyOrdinal],
-    mut charge_up: impl FnMut(u64) -> Result<(), ValidationFailure>,
+    mut charge: impl FnMut(PathCharge) -> Result<(), ValidationFailure>,
 ) -> Result<bool, ValidationFailure> {
     let Some(keep) = usize::try_from(up)
         .ok()
@@ -479,13 +665,19 @@ fn step(
     else {
         return Ok(false);
     };
-    charge_up(up)?;
+    charge(PathCharge::Work(up))?;
     if let (Some(first), Some(removed)) = (down.first(), previous.get(keep)) {
         if first == removed {
             return Ok(false);
         }
     }
     previous.truncate(keep);
+    let needed = keep.saturating_add(down.len());
+    if previous.capacity() < needed {
+        let target = needed.max(previous.capacity().saturating_mul(2)).max(4);
+        charge(PathCharge::Reserve(target))?;
+        previous.reserve_exact(target - previous.len());
+    }
     previous.extend(down.iter().cloned());
     Ok(true)
 }
@@ -761,6 +953,8 @@ mod tests {
         .walk(function, 0, &mut WorkMeter::new(u64::MAX))
         .unwrap()
         .counts
+        .into_iter()
+        .collect()
     }
 
     #[test]
@@ -970,10 +1164,12 @@ mod tests {
             } else {
                 (0, vec![key(0)])
             };
-            assert!(step(&mut path, up, &down, |amount| {
-                charged += amount;
+            assert!(step(&mut path, up, &down, |charge| {
+                if let PathCharge::Work(amount) = charge {
+                    charged += amount;
+                }
                 Ok(())
-            })
+            },)
             .expect("no meter"));
             assert_eq!(path.len(), k);
         }
@@ -985,10 +1181,12 @@ mod tests {
             } else {
                 (1, vec![key(1), key(0)])
             };
-            assert!(step(&mut path, up, &down, |amount| {
-                charged += amount;
+            assert!(step(&mut path, up, &down, |charge| {
+                if let PathCharge::Work(amount) = charge {
+                    charged += amount;
+                }
                 Ok(())
-            })
+            },)
             .expect("no meter"));
             // `k` ones then a zero.
             assert_eq!(path.len(), k + 1);
