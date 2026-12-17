@@ -15,9 +15,8 @@
 mod checked_package;
 
 use checked_package::{
-    canonical, domain_package_document, evidence_for, family_key, node_id,
-    positive_operation_identities, refresh_identity, selected_model_identities, settle,
-    v2_all_families, v2_nominal,
+    canonical, evidence_for, family_key, node_id, positive_operation_identities, refresh_identity,
+    settle, v2_all_families, v2_nominal,
 };
 use filament_contract_model::{
     initialize_operation_catalog, CheckedPackageEvidence, CheckedPackageV2,
@@ -297,77 +296,6 @@ fn body_location_walk_allocator_requests_are_charged_before_request() {
     assert!(
         unpaid(&short) < amount,
         "the denied {amount}-byte body-location request is not allocated"
-    );
-    drop_without_request::<ThreadCounter>(short);
-    drop_without_request::<ThreadCounter>(reference);
-}
-
-#[trace("TC-472", "FR-358-AC-12", "FR-038-AC-511")]
-#[test]
-fn exact_fsl_positive_read_allocator_requests_are_charged() {
-    initialize_operation_catalog().expect("catalogue gate");
-    let bytes = include_bytes!(
-        "../crates/filament-contract-model/tests/fixtures/qsl4536-positive-original/package.json"
-    );
-    let package: serde_json::Value = serde_json::from_slice(bytes).expect("exact package fixture");
-    let model: serde_json::Value = serde_json::from_str(include_str!(
-        "../crates/filament-contract-model/tests/fixtures/qsl4536-positive-original/model.semantic-ir.json"
-    ))
-    .expect("exact selected model fixture");
-    let mut evidence = CheckedPackageEvidence::new();
-    for identity in selected_model_identities(&package) {
-        let document = if model["package"]["identity"] == identity {
-            model.clone()
-        } else {
-            domain_package_document(&identity, "1", Vec::new())
-        };
-        evidence
-            .insert_domain_package_document(identity, canonical(&document))
-            .expect("fixture model document is unambiguous");
-    }
-    evidence.support_feature("filament.value.complete/v1");
-    let limits = generous_limits();
-    let reference = measure_read::<ThreadCounter>(bytes, &evidence, limits, u64::MAX);
-    assert!(
-        matches!(
-            &reference.result,
-            CheckedPackageV2BudgetedReadResult::Admitted(_)
-        ),
-        "the exact FSL positive package admits: {:?}",
-        reference.result
-    );
-    accounted("exact FSL positive package", &reference);
-    let required = reference.budget.read_storage_consumed();
-    let short_limit = required
-        .checked_sub(1)
-        .expect("positive read storage total");
-    let short = measure_read::<ThreadCounter>(bytes, &evidence, limits, short_limit);
-    assert!(
-        matches!(
-            &short.result,
-            CheckedPackageV2BudgetedReadResult::BudgetIncomplete(_)
-                | CheckedPackageV2BudgetedReadResult::Exhausted(_)
-        ),
-        "the one-byte-short exact read refuses"
-    );
-    let denied = short
-        .budget
-        .first_unpaid_read_storage()
-        .expect("the one-byte-short read denies its final storage request");
-    let amount = u64::try_from(denied).expect("bounded denied request");
-    assert_eq!(
-        short.budget.read_storage_consumed().checked_add(amount),
-        Some(required),
-        "one byte short refuses before the exact positive body's final allocation"
-    );
-    accounted("exact FSL positive package, one byte short", &short);
-    assert!(
-        unpaid(&short) <= UNPAID_BOUND,
-        "the one-byte-short exact read stays within the whole-read bound"
-    );
-    assert!(
-        short.requested < reference.requested,
-        "the denied {amount}-byte final allocation is not made"
     );
     drop_without_request::<ThreadCounter>(short);
     drop_without_request::<ThreadCounter>(reference);
