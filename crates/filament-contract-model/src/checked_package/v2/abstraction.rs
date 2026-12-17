@@ -57,8 +57,8 @@ use super::stage_storage::{self, Path, Refusal, Site as ChargeSite};
 use super::state::resolve_operation;
 use super::term_view::TermNode;
 use super::{
-    BodyTerm, BoundedDomainForm, CheckedNodeKind, CheckedSemanticNodeV2, CompositeTypeForm,
-    CorrespondenceForm, ModelForm, RelationForm, ScalarTypeForm, WorkMeter,
+    BodyTerm, BoundedDomainForm, CheckedNodeKind, CheckedSemanticNodeV2, CorrespondenceForm,
+    ModelForm, RelationForm, ScalarTypeForm, WorkMeter,
 };
 use crate::checked_package::common::{
     Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure, validate_term,
@@ -775,10 +775,10 @@ fn check_order<Body>(
                 return out_of_order(array_at, meter);
             }
         }
-        if let Some(view) = entry.result_view.as_ref()
-            && let Err(array_at) = view_ordered(view, frames_at.index(index).key("result_view"))
-        {
-            return out_of_order(array_at, meter);
+        if let Some(view) = entry.result_view.as_ref() {
+            if let Err(array_at) = view_ordered(view, frames_at.index(index).key("result_view")) {
+                return out_of_order(array_at, meter);
+            }
         }
     }
     Ok(())
