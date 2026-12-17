@@ -38,11 +38,11 @@
 //! Implements: FR-038 "Implementation guarantee and component composition bodies".
 
 use super::abstraction::{
-    ascending, closed, conflict, defect_failure, entries, failure, identifier, is_object_type,
-    model_refusal, node_key, path, text, Defect, Parse, Site,
+    Defect, Parse, Site, ascending, closed, conflict, defect_failure, entries, failure, identifier,
+    is_object_type, model_refusal, node_key, path, text,
 };
 use super::dependency_references::SuppliedDependencies;
-use super::frame::{join, StepGraph};
+use super::frame::{StepGraph, join};
 use super::guarantee_terms::{granularity_spelling, kind_spelling};
 use super::model_members::{Budget, MemberKind, ModelOwners, ModelRefusal, Resolved};
 use super::native_join_budget::PackageReadStage;
@@ -544,7 +544,7 @@ fn check_guarantee<Body: super::model_members::EmptyAggregateBody>(
         .body(site.position)
         .ok_or_else(|| site.invalid(site.body_at(), meter))?;
     let result = {
-        let ctx = Parse::new(meter, row, site.position);
+        let ctx = Parse::new(meter, row, site.position, &site.node.node_id);
         read_guarantee(document, &site.body_at(), &ctx).map_err(|defect| ctx.finish(defect))
     };
     let body = result.map_err(|defect| defect_failure(defect, site, meter))?;
@@ -767,7 +767,7 @@ fn check_composition<'e, Body: super::model_members::EmptyAggregateBody>(
         .body(site.position)
         .ok_or_else(|| site.invalid(site.body_at(), meter))?;
     let result = {
-        let ctx = Parse::new(meter, row, site.position);
+        let ctx = Parse::new(meter, row, site.position, &site.node.node_id);
         read_composition(document, &site.body_at(), &ctx).map_err(|defect| ctx.finish(defect))
     };
     let (_, body) = result.map_err(|defect| defect_failure(defect, site, meter))?;
@@ -1449,7 +1449,7 @@ fn check_composition_members<Body: super::model_members::EmptyAggregateBody>(
 
 #[cfg(test)]
 mod document_storage_tests {
-    use super::super::{test_support::node_id, CheckedJson, NativeJoinBudget};
+    use super::super::{CheckedJson, NativeJoinBudget, test_support::node_id};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;

@@ -3145,12 +3145,25 @@ impl CheckedTerm {
                 frames,
             } => {
                 for object in objects {
+                    for field in &mut object.fields {
+                        map_value_view_ids(&mut field.view, &mut |id| {
+                            (id == old).then(|| new.clone())
+                        });
+                    }
                     replace(&mut object.type_id, old, new);
                 }
                 for population in populations {
                     replace(&mut population.population, old, new);
                 }
                 for frame in frames {
+                    for parameter in &mut frame.parameters {
+                        map_value_view_ids(&mut parameter.view, &mut |id| {
+                            (id == old).then(|| new.clone())
+                        });
+                    }
+                    if let Some(view) = &mut frame.result_view {
+                        map_value_view_ids(view, &mut |id| (id == old).then(|| new.clone()));
+                    }
                     replace(&mut frame.context, old, new);
                 }
             }
@@ -3244,12 +3257,21 @@ impl CheckedTerm {
                         frames,
                     } => {
                         for frame in frames.iter_mut().rev() {
+                            if let Some(view) = &mut frame.result_view {
+                                map_value_view_ids(view, &mut map);
+                            }
+                            for parameter in frame.parameters.iter_mut().rev() {
+                                map_value_view_ids(&mut parameter.view, &mut map);
+                            }
                             work.push(NodeMapWork::Id(&mut frame.context));
                         }
                         for population in populations.iter_mut().rev() {
                             work.push(NodeMapWork::Id(&mut population.population));
                         }
                         for object in objects.iter_mut().rev() {
+                            for field in object.fields.iter_mut().rev() {
+                                map_value_view_ids(&mut field.view, &mut map);
+                            }
                             work.push(NodeMapWork::Id(&mut object.type_id));
                         }
                     }
@@ -3621,6 +3643,25 @@ impl CheckedTerm {
             }),
             TermTag::Unknown => Err(TermConversionCause::UnknownTerm),
         }
+    }
+}
+
+#[implements("FR-346-AC-10")]
+fn map_value_view_ids(
+    root: &mut CheckedValueView,
+    map: &mut impl FnMut(&CheckedNodeId) -> Option<CheckedNodeId>,
+) {
+    let mut pending = vec![root];
+    while let Some(view) = pending.pop() {
+        if let Some(replacement) = map(&view.type_id) {
+            view.type_id = replacement;
+        }
+        pending.extend(
+            view.members
+                .iter_mut()
+                .rev()
+                .map(|member| member.view.as_mut()),
+        );
     }
 }
 
@@ -4190,7 +4231,8 @@ pub struct CheckedAbstractionObject {
 }
 
 /// One abstraction field mapping.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, FixedShape)]
+#[implements("FR-346-AC-10")]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedAbstractionField {
     /// Model field.
@@ -4198,6 +4240,42 @@ pub struct CheckedAbstractionField {
     /// Rust field.
     #[serde(rename = "rust_field")]
     pub field_ident: Box<str>,
+    /// The FSL type and recursive Rust-member mapping for this value.
+    pub view: CheckedValueView,
+}
+
+/// The admitted FSL type view of one Rust value, with recursive member mappings.
+#[implements("FR-346-AC-10", "FR-451-AC-1")]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedValueView {
+    /// Rust members mapped to members of this FSL type.
+    #[serde(deserialize_with = "super::document_de::exact_vec")]
+    pub members: Vec<CheckedValueViewMember>,
+    /// The effective FSL value type or declaration.
+    #[serde(rename = "type")]
+    pub type_id: CheckedNodeId,
+}
+
+impl CheckedValueView {
+    /// The checked mapping from Rust member names to FSL member names.
+    #[implements("FR-346-AC-10")]
+    pub fn member_map(&self) -> &[CheckedValueViewMember] {
+        &self.members
+    }
+}
+
+/// One recursive mapping inside a [`CheckedValueView`].
+#[implements("FR-346-AC-10")]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedValueViewMember {
+    /// The FSL member name.
+    pub name: Box<str>,
+    /// The Rust member name.
+    pub rust_name: Box<str>,
+    /// The nested member's value view.
+    pub view: Box<CheckedValueView>,
 }
 
 /// One abstraction population mapping.
@@ -4212,6 +4290,7 @@ pub struct CheckedAbstractionPopulation {
 }
 
 /// One abstraction frame mapping.
+#[implements("FR-346-AC-10")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedAbstractionFrame {
@@ -4227,10 +4306,14 @@ pub struct CheckedAbstractionFrame {
     /// Parameter mappings.
     #[serde(deserialize_with = "super::document_de::exact_vec")]
     pub parameters: Vec<CheckedAbstractionParameter>,
+    /// The result value view, or `None` for a unit result.
+    #[serde(deserialize_with = "super::required_nullable")]
+    pub result_view: Option<CheckedValueView>,
 }
 
 /// One abstraction parameter mapping.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, FixedShape)]
+#[implements("FR-346-AC-10")]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckedAbstractionParameter {
     /// Model parameter.
@@ -4238,6 +4321,8 @@ pub struct CheckedAbstractionParameter {
     /// Rust parameter.
     #[serde(rename = "rust_parameter")]
     pub parameter_ident: Box<str>,
+    /// The FSL type and recursive Rust-member mapping for this value.
+    pub view: CheckedValueView,
 }
 
 impl Encode for CheckedFrameModification {
@@ -4272,12 +4357,59 @@ impl Encode for CheckedFrameModification {
 impl Encode for CheckedAbstractionObject {
     fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
         writer.begin_object()?;
-        writer.name("type")?;
-        self.type_id.encode_into(writer)?;
+        writer.name("fields")?;
+        writer.begin_array()?;
+        for field in &self.fields {
+            field.encode_into(writer)?;
+        }
+        writer.end_array()?;
         writer.name("rust_type")?;
         writer.serialize(&self.type_path)?;
-        writer.name("fields")?;
-        writer.serialize(&self.fields)?;
+        writer.name("type")?;
+        self.type_id.encode_into(writer)?;
+        writer.end_object()
+    }
+}
+
+impl Encode for CheckedAbstractionField {
+    fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
+        writer.begin_object()?;
+        writer.name("name")?;
+        writer.serialize(&self.name)?;
+        writer.name("rust_field")?;
+        writer.serialize(&self.field_ident)?;
+        writer.name("view")?;
+        self.view.encode_into(writer)?;
+        writer.end_object()
+    }
+}
+
+impl Encode for CheckedValueView {
+    #[implements("FR-346-AC-10")]
+    fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
+        writer.begin_object()?;
+        writer.name("members")?;
+        writer.begin_array()?;
+        for member in &self.members {
+            member.encode_into(writer)?;
+        }
+        writer.end_array()?;
+        writer.name("type")?;
+        self.type_id.encode_into(writer)?;
+        writer.end_object()
+    }
+}
+
+impl Encode for CheckedValueViewMember {
+    #[implements("FR-346-AC-10")]
+    fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
+        writer.begin_object()?;
+        writer.name("name")?;
+        writer.serialize(&self.name)?;
+        writer.name("rust_name")?;
+        writer.serialize(&self.rust_name)?;
+        writer.name("view")?;
+        self.view.encode_into(writer)?;
         writer.end_object()
     }
 }
@@ -4285,10 +4417,10 @@ impl Encode for CheckedAbstractionObject {
 impl Encode for CheckedAbstractionPopulation {
     fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
         writer.begin_object()?;
-        writer.name("population")?;
-        self.population.encode_into(writer)?;
         writer.name("collection")?;
         writer.serialize(&self.collection)?;
+        writer.name("population")?;
+        self.population.encode_into(writer)?;
         writer.end_object()
     }
 }
@@ -4298,14 +4430,37 @@ impl Encode for CheckedAbstractionFrame {
         writer.begin_object()?;
         writer.name("context")?;
         self.context.encode_into(writer)?;
-        writer.name("operation")?;
-        writer.serialize(&self.operation)?;
         writer.name("function")?;
         writer.serialize(&self.function)?;
+        writer.name("operation")?;
+        writer.serialize(&self.operation)?;
+        writer.name("parameters")?;
+        writer.begin_array()?;
+        for parameter in &self.parameters {
+            parameter.encode_into(writer)?;
+        }
+        writer.end_array()?;
         writer.name("receiver")?;
         writer.serialize(&self.receiver)?;
-        writer.name("parameters")?;
-        writer.serialize(&self.parameters)?;
+        writer.name("result_view")?;
+        if let Some(result_view) = &self.result_view {
+            result_view.encode_into(writer)?;
+        } else {
+            writer.null()?;
+        }
+        writer.end_object()
+    }
+}
+
+impl Encode for CheckedAbstractionParameter {
+    fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
+        writer.begin_object()?;
+        writer.name("name")?;
+        writer.serialize(&self.name)?;
+        writer.name("rust_parameter")?;
+        writer.serialize(&self.parameter_ident)?;
+        writer.name("view")?;
+        self.view.encode_into(writer)?;
         writer.end_object()
     }
 }

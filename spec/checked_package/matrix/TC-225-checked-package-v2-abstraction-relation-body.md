@@ -40,6 +40,15 @@ and operation steps, across the checks of one node and across two nodes.
 Compute each expected `node_id` from the body in the test through
 `filament-canonical`, not through the reader.
 
+For FR-346-AC-10, independently verify recursive child-type mismatch, nested
+member-order refusal at that nested `members` array, nested-only omitted
+dependency refusal at the relation node before joins, and a deep malformed
+view that remains bounded by the package nesting limit. Strict-read bytes from
+the production package encoder and compare the admitted typed tree and every
+nested view target ID. Admit both a non-unit operation result with a view and a
+unit operation result with `result_view: null`; refuse an unexpected result
+view on a unit operation.
+
 For FR-346-AC-7 and FR-154-AC-14, first admit an unchanged selected domain
 document declaring `rebase(from, to)` with a frame entry that binds both
 parameters. Separately admit `rebase(from, From)` with distinct parameter
