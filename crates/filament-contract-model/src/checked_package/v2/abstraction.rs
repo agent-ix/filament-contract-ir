@@ -424,8 +424,9 @@ fn read_binding(
             rust,
             view: {
                 let view = object.get("view").ok_or_else(|| ctx.invalid(at))?;
-                let at = Trail::Base(at.steps()).key("view");
-                read_value_view(view, &at, ctx)?
+                let base = Trail::Base(at.steps());
+                let view_at = base.key("view");
+                read_value_view(view, &view_at, ctx)?
             },
         }),
         _ => Err(ctx.invalid(at)),
@@ -489,7 +490,8 @@ fn entries_trail<'d, T>(
     };
     let mut result = ctx.vec(items.clone().count())?;
     for (index, item) in items.enumerate() {
-        let entry_at = at.key(key).index(index);
+        let array_at = at.key(key);
+        let entry_at = array_at.index(index);
         result.push(read(item, &entry_at, ctx)?);
     }
     Ok(result)
@@ -606,8 +608,9 @@ fn read_frame(
             if value.is_null() {
                 None
             } else {
-                let at = Trail::Base(at.steps()).key("result_view");
-                Some(read_value_view(value, &at, ctx)?)
+                let base = Trail::Base(at.steps());
+                let result_at = base.key("result_view");
+                Some(read_value_view(value, &result_at, ctx)?)
             }
         },
     })
