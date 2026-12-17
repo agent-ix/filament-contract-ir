@@ -1535,6 +1535,8 @@ fn tc_225_value_view_member_kinds_are_checked_through_the_strict_package_reader(
             "missingField",
             INTEGER.to_owned(),
             text_key(),
+            Code::IllTyped,
+            Cause::OperatorIneligible,
         ),
         (
             "enum case",
@@ -1545,6 +1547,8 @@ fn tc_225_value_view_member_kinds_are_checked_through_the_strict_package_reader(
             "MissingCase",
             variant_key(STATUS),
             INTEGER.to_owned(),
+            Code::InvalidModelBinding,
+            Cause::MalformedDeclaration,
         ),
         (
             "union variant",
@@ -1555,6 +1559,8 @@ fn tc_225_value_view_member_kinds_are_checked_through_the_strict_package_reader(
             "MissingVariant",
             tuple_key(),
             variant_key(STATUS),
+            Code::InvalidModelBinding,
+            Cause::MalformedDeclaration,
         ),
         (
             "tuple position",
@@ -1565,10 +1571,24 @@ fn tc_225_value_view_member_kinds_are_checked_through_the_strict_package_reader(
             "2",
             INTEGER.to_owned(),
             text_key(),
+            Code::InvalidModelBinding,
+            Cause::MalformedDeclaration,
         ),
     ];
 
-    for (kind, root_type, fsl_type, name, renamed, unknown, child_type, wrong_type) in cases {
+    for (
+        kind,
+        root_type,
+        fsl_type,
+        name,
+        renamed,
+        unknown,
+        child_type,
+        wrong_type,
+        unknown_code,
+        unknown_cause,
+    ) in cases
+    {
         let mut document = domain_document();
         document["types"][0]["fields"][0]["typeRef"] = json!(fsl_type);
         let relation = |member_name: &str, nested_type: &str| {
@@ -1604,8 +1624,8 @@ fn tc_225_value_view_member_kinds_are_checked_through_the_strict_package_reader(
             &format!("unknown {kind} member"),
             &package,
             &document,
-            Code::InvalidModelBinding,
-            Some(Cause::MalformedDeclaration),
+            unknown_code,
+            Some(unknown_cause),
             &at_node(position, "/body/objects/0/fields/0/view/members/0"),
             Some(&root_type),
         );
@@ -1638,8 +1658,8 @@ fn tc_225_value_view_member_kinds_are_checked_through_the_strict_package_reader(
     expect(
         "scalar value type has no members",
         &package,
-        Code::InvalidModelBinding,
-        Some(Cause::MalformedDeclaration),
+        Code::IllTyped,
+        Some(Cause::OperatorIneligible),
         &at_node(position, "/body/objects/0/fields/0/view/members/0"),
         Some(INTEGER),
     );
