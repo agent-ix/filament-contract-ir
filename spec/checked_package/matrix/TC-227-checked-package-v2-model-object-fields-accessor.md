@@ -10,7 +10,7 @@ relationships:
 
 ## Description
 
-Verify FR-038-AC-136 through FR-038-AC-144, AC-370 through AC-373, and AC-616: the reader computes, at
+Verify FR-038-AC-136 through FR-038-AC-144 and AC-370 through AC-373. The reader computes, at
 admission and under the `work` limit, each selected object type's effective field
 table and retains it; the admitted `CheckedPackageV2` exports
 `model_object_fields`, which returns a model declaration object type's fields in
@@ -19,6 +19,9 @@ and the member type FR-322 step 4 derives (`Boolean`,
 `Integer`, `IntRange` with `i128` bounds, `Reference`, `Option`, `Collection`) or
 `None` where the tables give none, by the functions admission uses, independent
 of every node body.
+
+Verify AC-686 by reading the ordered positions of a selected model tuple under
+the caller's traversal budget.
 
 ## Test Procedure
 
@@ -60,13 +63,18 @@ items 4 to 9.
 
 ## Expected Results
 
-For AC-616, build selected model tuple declarations with zero, one, and three positions. In the
-three-position tuple, use a mapped Boolean, an unmapped native Text type, and a mapped Integer in
-that order. Admit a tuple whose selected model declaration has no `source_tuple_view` and call
-`model_tuple_positions_with_budget` using the authentic tuple declaration node; the result must
-still contain all selected model positions. Also call it with an unknown graph node and with an
-admitted non-tuple node. Record a successful read's funded charges, then deny the first required
-charge and require the original typed budget error with no result.
+For AC-686, exercise selected model tuples with one and three positions using authentic admitted
+declaration nodes and no `source_tuple_view`. The one-position tuple contains a selected
+`Option<Boolean>`. Admit the three-position tuple with Boolean, Integer, and Integer in that
+order, then change only the middle type in the retained table to native Text in a crate-internal
+test. Public admission rejects unmapped native Text positions. Call
+`model_tuple_positions_with_budget` and verify the mutated tuple's positions are Boolean,
+`None`, and Integer in that order. Public admission rejects authored empty tuples. To cover
+the defensive reader branch, clear an already-admitted tuple's retained position vector in a
+crate-internal test and verify that the reader returns an empty result. Also call the reader with
+an unknown graph node and with an admitted non-tuple node. Deny the first charge, a reservation
+during position type resolution, and the reservation for the final public wrapper in separate
+reads. Each denial returns the original typed budget error with no result or subsequent charge.
 
 The fields, declaration order, declaring node ids, types and `None` entries equal
 the selected declarations and admitted graph; `zeta` precedes `alpha`, and

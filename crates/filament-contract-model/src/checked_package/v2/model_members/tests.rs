@@ -2042,7 +2042,7 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
     ]), &unit_refs).unwrap();
     let mut no_key_storage = NativeJoinBudget::new(u64::MAX, 0);
     model
-        .duration_unit_node(&mut Some(&mut no_key_storage))
+        .duration_unit_node(&mut NativeMemberTypeCost(Some(&mut no_key_storage)))
         .expect_err("the canonical duration lookup key needs paid temporary text storage");
     assert_eq!(no_key_storage.consumed().storage, 0);
     assert_eq!(

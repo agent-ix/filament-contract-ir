@@ -102,17 +102,6 @@ pub(super) use charged::{
 use intake_origin::{retained_origin, IntakeDeclarationOrigin, OriginView};
 use view::{List, View};
 
-/// Puts `name` into the sorted `seen`; `false` when it was already there.
-fn first_visit<'a>(seen: &mut Vec<&'a str>, name: &'a str) -> bool {
-    match seen.binary_search(&name) {
-        Ok(_) => false,
-        Err(at) => {
-            seen.insert(at, name);
-            true
-        }
-    }
-}
-
 const NATIVE_PREFIX: &str = "ix://filament/native/";
 
 /// FR-208 meaning ids, as the constructs table of a Semantic IR document
@@ -1643,6 +1632,142 @@ impl Place {
 #[derive(Debug)]
 pub(super) struct RuntimeTypeBudgetDenied;
 
+/// Caller-owned charges for the bounded member-type resolver used by funded reads.
+pub(super) trait MemberTypeTraversalCost {
+    /// The original caller error.
+    type Error;
+
+    /// Admit inspection work before it is performed.
+    fn work(&mut self, units: u128) -> Result<(), Self::Error>;
+    /// Work inside a legacy resolver step, measured separately by funded reads.
+    fn detail_work(&mut self, units: u128) -> Result<(), Self::Error> {
+        self.work(units)
+    }
+    /// Admit owned logical storage and byte lengths before retaining or copying values.
+    fn storage(&mut self, logical_units: u128, owned_bytes: u128) -> Result<(), Self::Error>;
+    /// Admit the original pre-growth reservation request.
+    fn reserve(&mut self, bytes: usize) -> Result<(), Self::Error>;
+
+    fn grow<T>(&mut self, list: &mut Vec<T>, capacity: usize) -> Result<(), Self::Error>;
+
+    fn compare_text(&mut self, left: &str, right: &str) -> Result<std::cmp::Ordering, Self::Error> {
+        let mut left = left.bytes();
+        let mut right = right.bytes();
+        loop {
+            self.detail_work(1)?;
+            match (left.next(), right.next()) {
+                (Some(left), Some(right)) if left == right => {}
+                (left, right) => return Ok(left.cmp(&right)),
+            }
+        }
+    }
+
+    fn lookup<'a, T>(
+        &mut self,
+        table: &'a SortedMap<Box<str>, T>,
+        name: &str,
+    ) -> Result<Option<&'a T>, Self::Error> {
+        self.detail_work(1)?;
+        table.get_using(|key| self.compare_text(key, name))
+    }
+
+    fn clone_node(
+        &mut self,
+        node: &CheckedNodeId,
+        extra_logical: u128,
+        fixed_bytes: usize,
+    ) -> Result<CheckedNodeId, Self::Error> {
+        let components = node.path.len() as u128 + 1;
+        self.detail_work(components)?;
+        let logical = super::native_join_storage::node(node).saturating_add(extra_logical);
+        let path_bytes = node_id_bytes(node);
+        self.detail_work(components)?;
+        self.storage(logical, fixed_bytes as u128 + path_bytes as u128)?;
+        if path_bytes != 0 {
+            self.reserve(path_bytes)?;
+        }
+        Ok(node.clone())
+    }
+}
+
+/// Retain the original work and logical storage charges used by native joins.
+pub(super) struct NativeMemberTypeCost<'a>(pub(super) Option<&'a mut NativeJoinBudget>);
+
+impl MemberTypeTraversalCost for NativeMemberTypeCost<'_> {
+    type Error = RuntimeTypeBudgetDenied;
+
+    fn work(&mut self, units: u128) -> Result<(), Self::Error> {
+        runtime_charge(&mut self.0, NativeJoinChargeKind::Work, units)
+    }
+
+    fn detail_work(&mut self, _units: u128) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn storage(&mut self, logical: u128, _bytes: u128) -> Result<(), Self::Error> {
+        if logical == 0 {
+            Ok(())
+        } else {
+            runtime_storage(&mut self.0, logical)
+        }
+    }
+
+    fn reserve(&mut self, _bytes: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn grow<T>(&mut self, list: &mut Vec<T>, capacity: usize) -> Result<(), Self::Error> {
+        list.reserve_exact(capacity - list.len());
+        Ok(())
+    }
+
+    fn compare_text(&mut self, left: &str, right: &str) -> Result<std::cmp::Ordering, Self::Error> {
+        Ok(left.cmp(right))
+    }
+}
+
+/// Find a name in a sorted slice, allowing the caller to stop each comparison.
+fn search_type_names<T: AsRef<str>, C: MemberTypeTraversalCost>(
+    names: &[T],
+    name: &str,
+    cost: &mut C,
+) -> Result<Result<usize, usize>, C::Error> {
+    use std::cmp::Ordering;
+
+    cost.detail_work(1)?;
+    let (mut low, mut high) = (0, names.len());
+    while low < high {
+        let mid = low + (high - low) / 2;
+        match cost.compare_text(names[mid].as_ref(), name)? {
+            Ordering::Less => low = mid + 1,
+            Ordering::Greater => high = mid,
+            Ordering::Equal => return Ok(Ok(mid)),
+        }
+    }
+    Ok(Err(low))
+}
+
+fn grow_type_list<T, C: MemberTypeTraversalCost>(
+    list: &mut Vec<T>,
+    cost: &mut C,
+) -> Result<(), C::Error> {
+    if list.len() == list.capacity() {
+        cost.detail_work(list.len() as u128 + 1)?;
+        cost.grow(list, list.capacity().saturating_mul(2).max(4))?;
+    }
+    Ok(())
+}
+
+fn copy_declaration_text<C: MemberTypeTraversalCost>(
+    value: &str,
+    cost: &mut C,
+) -> Result<Arc<str>, C::Error> {
+    cost.detail_work(value.len() as u128 + 1)?;
+    cost.storage(0, value.len() as u128)?;
+    cost.reserve(arc_str_bytes(value.len()))?;
+    Ok(value.into())
+}
+
 fn runtime_charge(
     budget: &mut Option<&mut NativeJoinBudget>,
     kind: NativeJoinChargeKind,
@@ -1655,13 +1780,6 @@ fn runtime_charge(
         return Err(RuntimeTypeBudgetDenied);
     }
     Ok(())
-}
-
-fn runtime_work(
-    budget: &mut Option<&mut NativeJoinBudget>,
-    amount: u128,
-) -> Result<(), RuntimeTypeBudgetDenied> {
-    runtime_charge(budget, NativeJoinChargeKind::Work, amount)
 }
 
 fn runtime_storage(
@@ -2640,7 +2758,7 @@ impl DomainModel {
 
     /// FR-322 step 4's element type of a declared `typeRef`.
     pub(super) fn element_type(&self, type_ref: &SelectedTypeRef) -> Option<MemberType> {
-        self.element_type_runtime_inner(type_ref, None)
+        self.element_type_with_cost(type_ref, &mut NativeMemberTypeCost(None))
             .ok()
             .flatten()
     }
@@ -2650,39 +2768,49 @@ impl DomainModel {
         type_ref: &SelectedTypeRef,
         budget: &mut NativeJoinBudget,
     ) -> Result<Option<MemberType>, RuntimeTypeBudgetDenied> {
-        self.element_type_runtime_inner(type_ref, Some(budget))
+        self.element_type_with_cost(type_ref, &mut NativeMemberTypeCost(Some(budget)))
     }
 
     #[implements("FR-040-AC-40", "FSpec-FR-341-AC-28")]
-    fn element_type_runtime_inner(
+    pub(super) fn element_type_with_cost<C: MemberTypeTraversalCost>(
         &self,
         type_ref: &SelectedTypeRef,
-        mut budget: Option<&mut NativeJoinBudget>,
-    ) -> Result<Option<MemberType>, RuntimeTypeBudgetDenied> {
-        runtime_storage(&mut budget, 2)?;
+        cost: &mut C,
+    ) -> Result<Option<MemberType>, C::Error> {
+        cost.storage(
+            2,
+            (size_of::<Vec<&str>>() + size_of::<Vec<SelectedValueLayer>>()) as u128,
+        )?;
         let mut current = type_ref;
         let mut seen: Vec<&str> = Vec::new();
         let mut layers = Vec::new();
         let mut clock_reference = false;
         let mut clock_map = false;
         while let SelectedTypeRef::Declared(name) = current {
-            runtime_work(&mut budget, 1)?;
-            let Some(definition) = self.collection_types.get(name) else {
+            cost.work(1)?;
+            let Some(definition) = cost.lookup(&self.collection_types, name)? else {
                 break;
             };
-            runtime_storage(&mut budget, runtime_text_storage(name).saturating_add(1))?;
-            if !first_visit(&mut seen, name) {
+            // Native joins charged the name and entry together, including on a
+            // repeat. Only the new entry's borrowed reference occupies bytes.
+            cost.storage(runtime_text_storage(name).saturating_add(1), 0)?;
+            let Err(at) = search_type_names(&seen, name, cost)? else {
                 return Ok(None);
-            }
+            };
+            cost.detail_work((seen.len() - at) as u128 + 1)?;
+            cost.storage(0, size_of::<&str>() as u128)?;
+            grow_type_list(&mut seen, cost)?;
+            seen.insert(at, name);
             match definition {
-                SelectedTypeDefinition::Sequence(items) => {
-                    runtime_storage(&mut budget, 1)?;
-                    layers.push(SelectedValueLayer::Sequence);
-                    current = items;
-                }
-                SelectedTypeDefinition::Option(inner) => {
-                    runtime_storage(&mut budget, 1)?;
-                    layers.push(SelectedValueLayer::Option);
+                SelectedTypeDefinition::Sequence(inner) | SelectedTypeDefinition::Option(inner) => {
+                    let layer = match definition {
+                        SelectedTypeDefinition::Sequence(_) => SelectedValueLayer::Sequence,
+                        _ => SelectedValueLayer::Option,
+                    };
+                    cost.detail_work(1)?;
+                    cost.storage(1, size_of::<SelectedValueLayer>() as u128)?;
+                    grow_type_list(&mut layers, cost)?;
+                    layers.push(layer);
                     current = inner;
                 }
                 // A reference type over `Clock` is a data member of type
@@ -2703,10 +2831,10 @@ impl DomainModel {
             }
         }
         let leaf = if clock_reference {
-            runtime_storage(&mut budget, 1)?;
+            cost.storage(1, size_of::<MemberType>() as u128)?;
             Some(MemberType::ClockReference)
         } else {
-            self.element_type_leaf_runtime(current, &mut budget)?
+            self.element_type_leaf(current, cost)?
         };
         let Some(mut element) = leaf else {
             return Ok(None);
@@ -2717,15 +2845,19 @@ impl DomainModel {
             // leaf retain their existing unresolved value-type outcome.
             return Ok(matches!(element, MemberType::Clock).then_some(element));
         }
-        for layer in layers.into_iter().rev() {
+        while !layers.is_empty() {
+            cost.detail_work(1)?;
+            let Some(layer) = layers.pop() else { break };
+            let wrapper_bytes = size_of::<MemberType>();
             element = match layer {
                 SelectedValueLayer::Option => {
-                    runtime_storage(&mut budget, 2)?;
+                    cost.storage(2, wrapper_bytes as u128)?;
+                    cost.reserve(wrapper_bytes)?;
                     MemberType::Option(Box::new(element))
                 }
                 SelectedValueLayer::Sequence => {
-                    // Charge the wrapper and its owned child before construction.
-                    runtime_storage(&mut budget, 2)?;
+                    cost.storage(2, wrapper_bytes as u128)?;
+                    cost.reserve(wrapper_bytes)?;
                     MemberType::Collection {
                         kind: CollectionKind::Sequence,
                         element: Box::new(element),
@@ -2773,10 +2905,10 @@ impl DomainModel {
         Ok(!self.unit_refs.contains_key(unit_name.as_str()))
     }
 
-    fn duration_unit_node(
+    fn duration_unit_node<C: MemberTypeTraversalCost>(
         &self,
-        budget: &mut Option<&mut NativeJoinBudget>,
-    ) -> Result<Option<&CheckedNodeId>, RuntimeTypeBudgetDenied> {
+        cost: &mut C,
+    ) -> Result<Option<&CheckedNodeId>, C::Error> {
         const UNIT_PREFIX: &str = "ix://filament/unit/";
         let parts = if self.own_seconds_declared {
             [
@@ -2791,162 +2923,153 @@ impl DomainModel {
         // Compute the single buffer's footprint from borrowed parts. Both its
         // inspection and ownership are payable before construction or lookup.
         let key_storage = super::native_join_storage::text_parts(&parts);
-        runtime_work(budget, key_storage)?;
-        runtime_storage(budget, key_storage)?;
+        let bytes = parts.iter().map(|part| part.len()).sum::<usize>();
+        cost.work(key_storage)?;
+        cost.storage(key_storage, (size_of::<String>() + bytes) as u128)?;
+        cost.reserve(bytes)?;
         let key = parts.concat();
-        Ok(self.unit_refs.get(key.as_str()))
+        cost.lookup(&self.unit_refs, &key)
     }
 
-    fn element_type_leaf_runtime(
+    fn element_type_leaf<C: MemberTypeTraversalCost>(
         &self,
         type_ref: &SelectedTypeRef,
-        budget: &mut Option<&mut NativeJoinBudget>,
-    ) -> Result<Option<MemberType>, RuntimeTypeBudgetDenied> {
-        runtime_work(budget, 1)?;
+        cost: &mut C,
+    ) -> Result<Option<MemberType>, C::Error> {
+        cost.work(1)?;
+        let member_bytes = size_of::<MemberType>();
         let type_ref = match type_ref {
             SelectedTypeRef::Map(_, _) => return Ok(None),
             SelectedTypeRef::Unit(name) => {
-                let Some(node) = self.unit_refs.get(name) else {
+                let Some(node) = cost.lookup(&self.unit_refs, name)? else {
                     return Ok(None);
                 };
-                runtime_storage(
-                    budget,
-                    super::native_join_storage::node(node).saturating_add(1),
-                )?;
-                return Ok(Some(MemberType::Quantity(node.clone())));
+                return Ok(Some(MemberType::Quantity(cost.clone_node(
+                    node,
+                    1,
+                    member_bytes,
+                )?)));
             }
             SelectedTypeRef::Native(native) => {
-                let value = match native {
-                    NativeTypeRef::Boolean => Some(MemberType::Boolean),
-                    NativeTypeRef::Integer => Some(MemberType::Integer),
-                    NativeTypeRef::Float32 => Some(MemberType::Float32),
-                    NativeTypeRef::Float64 => Some(MemberType::Float64),
-                    NativeTypeRef::String => Some(MemberType::String),
-                    NativeTypeRef::Uuid => Some(MemberType::Uuid),
-                    NativeTypeRef::Timestamp => Some(MemberType::Timestamp),
-                    NativeTypeRef::Bytes => Some(MemberType::Bytes),
-                    NativeTypeRef::JsonObject => Some(MemberType::JsonObject),
-                    NativeTypeRef::Clock => Some(MemberType::Clock),
+                let scalar: fn() -> MemberType = match native {
+                    NativeTypeRef::Boolean => || MemberType::Boolean,
+                    NativeTypeRef::Integer => || MemberType::Integer,
+                    NativeTypeRef::Float32 => || MemberType::Float32,
+                    NativeTypeRef::Float64 => || MemberType::Float64,
+                    NativeTypeRef::String => || MemberType::String,
+                    NativeTypeRef::Uuid => || MemberType::Uuid,
+                    NativeTypeRef::Timestamp => || MemberType::Timestamp,
+                    NativeTypeRef::Bytes => || MemberType::Bytes,
+                    NativeTypeRef::JsonObject => || MemberType::JsonObject,
+                    NativeTypeRef::Clock => || MemberType::Clock,
                     NativeTypeRef::Duration => {
-                        let Some(node) = self.duration_unit_node(budget)? else {
+                        let Some(node) = self.duration_unit_node(cost)? else {
                             return Ok(None);
                         };
-                        runtime_storage(
-                            budget,
-                            super::native_join_storage::node(node).saturating_add(1),
-                        )?;
-                        Some(MemberType::Quantity(node.clone()))
+                        return Ok(Some(MemberType::Quantity(cost.clone_node(
+                            node,
+                            1,
+                            member_bytes,
+                        )?)));
                     }
-                    NativeTypeRef::Rational | NativeTypeRef::Decimal | NativeTypeRef::Text => None,
+                    NativeTypeRef::Rational | NativeTypeRef::Decimal | NativeTypeRef::Text => {
+                        return Ok(None)
+                    }
                 };
-                if value.is_some() && !matches!(native, NativeTypeRef::Duration) {
-                    runtime_storage(budget, 1)?;
-                }
-                return Ok(value);
+                cost.storage(1, member_bytes as u128)?;
+                return Ok(Some(scalar()));
             }
             SelectedTypeRef::Declared(name) => name.as_ref(),
         };
-        if let Some(bounds) = self.value_types.get(type_ref) {
+        if let Some(bounds) = cost.lookup(&self.value_types, type_ref)? {
             let Some(bounds) = bounds.as_ref() else {
                 return Ok(None);
             };
             return Ok(Some(match bounds {
                 ValueBounds::Integer(range) => {
-                    runtime_storage(budget, 1)?;
+                    cost.storage(1, member_bytes as u128)?;
                     MemberType::IntRange(*range)
                 }
                 ValueBounds::Decimal(bounds) => {
-                    runtime_storage(budget, 1)?;
+                    cost.storage(1, member_bytes as u128)?;
                     MemberType::DecimalRange(*bounds)
                 }
                 ValueBounds::Rational(bounds, None) => {
-                    runtime_storage(budget, 1)?;
+                    cost.storage(1, member_bytes as u128)?;
                     MemberType::RationalRange(*bounds)
                 }
                 ValueBounds::Rational(bounds, Some(unit)) => {
-                    runtime_storage(
-                        budget,
-                        super::native_join_storage::node(unit).saturating_add(1),
-                    )?;
-                    MemberType::CarriedRational(*bounds, unit.clone())
+                    MemberType::CarriedRational(*bounds, cost.clone_node(unit, 1, member_bytes)?)
                 }
                 ValueBounds::Text(bounds) => {
-                    runtime_storage(
-                        budget,
+                    let bytes = bounds.profile.len();
+                    cost.detail_work(bytes as u128 + 1)?;
+                    cost.storage(
                         runtime_text_storage(&bounds.profile).saturating_add(1),
+                        member_bytes as u128 + bytes as u128,
                     )?;
+                    if bytes != 0 {
+                        cost.reserve(bytes)?;
+                    }
                     MemberType::TextBounds(bounds.clone())
                 }
             }));
         }
-        if self.record_types.contains_key(type_ref) {
-            runtime_storage(
-                budget,
-                runtime_declaration_storage(
-                    &self.identity,
-                    DeclarationForm::RecordValueType,
-                    type_ref,
-                ),
-            )?;
-            return Ok(Some(MemberType::Record(declaration_id(
-                &self.identity,
-                DeclarationForm::RecordValueType,
-                type_ref,
-            ))));
-        }
-        if self.tuple_types.contains_key(type_ref) {
-            runtime_storage(
-                budget,
-                runtime_declaration_storage(
-                    &self.identity,
-                    DeclarationForm::TupleValueType,
-                    type_ref,
-                ),
-            )?;
-            return Ok(Some(MemberType::Tuple(declaration_id(
-                &self.identity,
-                DeclarationForm::TupleValueType,
-                type_ref,
-            ))));
-        }
-        if self.variant_types.contains_key(type_ref) {
-            runtime_storage(
-                budget,
-                runtime_declaration_storage(&self.identity, DeclarationForm::VariantType, type_ref),
-            )?;
-            return Ok(Some(MemberType::Variant(declaration_id(
-                &self.identity,
-                DeclarationForm::VariantType,
-                type_ref,
-            ))));
-        }
-        let Some(object) = self.object_types.get(type_ref) else {
-            return Ok(None);
-        };
-        if object.interface {
-            return Ok(None);
-        }
-        // The field tables of the lock stage reach this before
-        // `ModelOwners::new` does, so an encoder refusal here is `None`, not a
-        // refusal. The same key (or a longer one for an interface) is derived
-        // there under the same limit, and the graph stage refuses the read at
-        // the selection row when the encoder refuses it.
-        let form = if self.state_machines.contains(type_ref) {
-            DeclarationForm::StateMachine
-        } else if self.processes.contains(type_ref) {
-            DeclarationForm::Process
-        } else {
-            DeclarationForm::ObjectType
-        };
-        runtime_storage(
-            budget,
-            runtime_declaration_storage(&self.identity, form, type_ref),
+        let (form, member): (_, fn(CheckedNodeId) -> MemberType) =
+            if cost.lookup(&self.record_types, type_ref)?.is_some() {
+                (DeclarationForm::RecordValueType, MemberType::Record)
+            } else if cost.lookup(&self.tuple_types, type_ref)?.is_some() {
+                (DeclarationForm::TupleValueType, MemberType::Tuple)
+            } else if cost.lookup(&self.variant_types, type_ref)?.is_some() {
+                (DeclarationForm::VariantType, MemberType::Variant)
+            } else if let Some(object) = cost.lookup(&self.object_types, type_ref)? {
+                if object.interface {
+                    return Ok(None);
+                }
+                let form = if search_type_names(self.state_machines.as_slice(), type_ref, cost)?
+                    .is_ok()
+                {
+                    DeclarationForm::StateMachine
+                } else if search_type_names(self.processes.as_slice(), type_ref, cost)?.is_ok() {
+                    DeclarationForm::Process
+                } else {
+                    DeclarationForm::ObjectType
+                };
+                (form, MemberType::Reference)
+            } else {
+                return Ok(None);
+            };
+        Ok(Some(member(
+            self.member_type_declaration(form, type_ref, cost)?,
+        )))
+    }
+
+    fn member_type_declaration<C: MemberTypeTraversalCost>(
+        &self,
+        form: DeclarationForm,
+        node: &str,
+        cost: &mut C,
+    ) -> Result<CheckedNodeId, C::Error> {
+        // The native logical charge has always covered the complete declaration.
+        // Owned bytes and reservations follow the distinct path and text allocations.
+        let texts = [form.tag(), form.form(), node];
+        cost.storage(
+            runtime_declaration_storage(&self.identity, form, node),
+            (size_of::<MemberType>() + texts.len() * size_of::<CheckedNodePathSegment>()) as u128,
         )?;
-        Ok(Some(MemberType::Reference(declaration_id(
-            &self.identity,
-            form,
-            type_ref,
-        ))))
+        let mut path = Vec::new();
+        cost.grow(&mut path, texts.len())?;
+        for text in texts {
+            path.push(CheckedNodePathSegment::Name(copy_declaration_text(
+                text, cost,
+            )?));
+        }
+        let package = copy_declaration_text(&self.identity, cost)?;
+        Ok(CheckedNodeId {
+            package,
+            path,
+            ordinal: 0,
+        })
     }
 
     /// The bound of the package map type `type_ref` names, when it names one.
@@ -3179,7 +3302,10 @@ impl DomainModel {
                 runtime_storage(&mut budget, 3)?;
                 Some(MemberType::DecimalRange(bounds))
             }
-            None => self.element_type_runtime_inner(type_ref, budget.as_deref_mut())?,
+            None => self.element_type_with_cost(
+                type_ref,
+                &mut NativeMemberTypeCost(budget.as_deref_mut()),
+            )?,
         };
         let Some(element) = element else {
             return Ok(None);

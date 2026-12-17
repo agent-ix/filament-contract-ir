@@ -21,8 +21,9 @@
 use super::model_members::{
     arc_bytes, arc_str_bytes, check_declaration_node, checked_member_type_bytes, field_decl_bytes,
     member_name, relationship_decl_bytes, units, Budget, CollectionKind, DeclarationForm,
-    DomainModel, FieldBearingTypeDecl, FieldDecl, MemberType, ModelOperationClass, NativeTypeRef,
-    Owner, RelationshipDecl, SelectedTypeRef, SelectedVariantCase, SortedMap, SortedSet,
+    DomainModel, FieldBearingTypeDecl, FieldDecl, MemberType, MemberTypeTraversalCost,
+    ModelOperationClass, NativeMemberTypeCost, NativeTypeRef, Owner, RelationshipDecl,
+    SelectedTypeRef, SelectedVariantCase, SortedMap, SortedSet,
 };
 use super::traversal_budget::{self, CheckedTraversalBudget};
 use super::NativeJoinLocus;
@@ -33,6 +34,42 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::mem::size_of;
 use std::sync::Arc;
+
+struct TuplePositionCost<'a, B: CheckedTraversalBudget + ?Sized> {
+    budget: &'a mut B,
+    locus: NativeJoinLocus,
+}
+
+impl<B: CheckedTraversalBudget + ?Sized> MemberTypeTraversalCost for TuplePositionCost<'_, B> {
+    type Error = CheckedModelTupleReadError<B::Error>;
+
+    fn work(&mut self, units: u128) -> Result<(), Self::Error> {
+        traversal_budget::work(self.budget, units, self.locus)
+            .map_err(CheckedModelTupleReadError::Budget)
+    }
+
+    fn storage(&mut self, logical_units: u128, owned_bytes: u128) -> Result<(), Self::Error> {
+        traversal_budget::own(self.budget, logical_units, owned_bytes, self.locus)
+            .map_err(CheckedModelTupleReadError::Budget)
+    }
+
+    fn reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
+        traversal_budget::reserve(self.budget, bytes, self.locus)
+            .map_err(CheckedModelTupleReadError::Budget)
+    }
+
+    fn grow<T>(&mut self, list: &mut Vec<T>, capacity: usize) -> Result<(), Self::Error> {
+        let bytes =
+            capacity
+                .checked_mul(size_of::<T>())
+                .ok_or(CheckedModelTupleReadError::Allocation {
+                    requested: usize::MAX,
+                })?;
+        self.reserve(bytes)?;
+        list.try_reserve_exact(capacity - list.len())
+            .map_err(|_| CheckedModelTupleReadError::Allocation { requested: bytes })
+    }
+}
 
 /// One exposed field of a table: the declaration and the member type FR-322
 /// step 4 derives for it, derived once.
@@ -1801,7 +1838,18 @@ impl From<CollectionKind> for CheckedCollectionKind {
 
 impl From<&MemberType> for CheckedMemberType {
     fn from(member_type: &MemberType) -> Self {
-        match member_type {
+        Self::copy_with_cost(member_type, &mut NativeMemberTypeCost(None))
+            .expect("member copy without a native budget cannot be denied")
+    }
+}
+
+impl CheckedMemberType {
+    fn copy_with_cost<C: MemberTypeTraversalCost>(
+        member_type: &MemberType,
+        cost: &mut C,
+    ) -> Result<Self, C::Error> {
+        cost.detail_work(1)?;
+        Ok(match member_type {
             MemberType::Boolean => Self::Boolean,
             MemberType::Integer => Self::Integer,
             MemberType::Float32 => Self::Float32,
@@ -1830,30 +1878,60 @@ impl From<&MemberType> for CheckedMemberType {
                 scale_max: bounds.scale_max,
             },
             MemberType::CarriedRational(bounds, unit) => Self::CarriedRational {
-                unit: unit.clone(),
-                carrier: Box::new(Self::from(&MemberType::RationalRange(*bounds))),
+                unit: cost.clone_node(unit, 0, 0)?,
+                carrier: Self::box_with_cost(
+                    Self::RationalRange {
+                        numerator_min: bounds.numerator_min,
+                        numerator_max: bounds.numerator_max,
+                        denominator_min: bounds.denominator_min,
+                        denominator_max: bounds.denominator_max,
+                    },
+                    cost,
+                )?,
             },
-            MemberType::TextBounds(bounds) => Self::TextBounds {
-                lower: bounds.lower,
-                upper: bounds.upper,
-                profile: bounds.profile.clone(),
-            },
-            MemberType::Reference(target) => Self::Reference(target.clone()),
-            MemberType::Record(target) => Self::Record(target.clone()),
-            MemberType::Tuple(target) => Self::Tuple(target.clone()),
-            MemberType::Variant(target) => Self::Variant(target.clone()),
-            MemberType::Quantity(target) => Self::Quantity(target.clone()),
-            MemberType::Option(element) => Self::Option(Box::new(Self::from(element.as_ref()))),
+            MemberType::TextBounds(bounds) => {
+                let bytes = bounds.profile.len();
+                cost.detail_work(bytes as u128)?;
+                cost.storage(1 + bytes as u128, bytes as u128)?;
+                if bytes != 0 {
+                    cost.reserve(bytes)?;
+                }
+                Self::TextBounds {
+                    lower: bounds.lower,
+                    upper: bounds.upper,
+                    profile: bounds.profile.clone(),
+                }
+            }
+            MemberType::Reference(target) => Self::Reference(cost.clone_node(target, 0, 0)?),
+            MemberType::Record(target) => Self::Record(cost.clone_node(target, 0, 0)?),
+            MemberType::Tuple(target) => Self::Tuple(cost.clone_node(target, 0, 0)?),
+            MemberType::Variant(target) => Self::Variant(cost.clone_node(target, 0, 0)?),
+            MemberType::Quantity(target) => Self::Quantity(cost.clone_node(target, 0, 0)?),
+            MemberType::Option(element) => Self::Option(Self::box_with_cost(
+                Self::copy_with_cost(element, cost)?,
+                cost,
+            )?),
             MemberType::Collection {
                 kind,
                 element,
                 bounds,
             } => Self::Collection {
                 kind: (*kind).into(),
-                element: Box::new(Self::from(element.as_ref())),
+                element: Self::box_with_cost(Self::copy_with_cost(element, cost)?, cost)?,
                 bounds: *bounds,
             },
-        }
+        })
+    }
+
+    fn box_with_cost<C: MemberTypeTraversalCost>(
+        member: Self,
+        cost: &mut C,
+    ) -> Result<Box<Self>, C::Error> {
+        let bytes = size_of::<Self>();
+        cost.detail_work(1)?;
+        cost.storage(1, bytes as u128)?;
+        cost.reserve(bytes)?;
+        Ok(Box::new(member))
     }
 }
 
@@ -2069,7 +2147,7 @@ pub enum CheckedModelTupleReadErrorCode {
     UnknownNode,
     /// The requested node is not a selected model tuple declaration.
     NotModelTupleType,
-    /// The allocator refused an admitted output allocation.
+    /// The allocator refused an admitted vector allocation.
     Allocation,
 }
 
@@ -2179,8 +2257,8 @@ impl CheckedPackageV2 {
     /// Returns a typed budget or comparison stop, [`CheckedModelTupleReadError::UnknownNode`]
     /// when the graph has no such node, [`CheckedModelTupleReadError::NotModelTupleType`]
     /// when it is not a selected tuple declaration, or `Allocation` if the
-    /// allocator rejects an admitted output reservation.
-    #[implements("FR-038-AC-616")]
+    /// allocator rejects an admitted vector reservation.
+    #[implements("FR-038-AC-686")]
     pub fn model_tuple_positions_with_budget<B: CheckedTraversalBudget + ?Sized>(
         &self,
         node: &CheckedNodeId,
@@ -2209,14 +2287,15 @@ impl CheckedPackageV2 {
         if declaration.form != DeclarationForm::TupleValueType {
             return Err(Error::NotModelTupleType);
         }
+        let mut cost = TuplePositionCost { budget, locus };
+        cost.work(1)?;
         let model = self
             .models
             .models
             .get(declaration.selection)
             .ok_or(Error::NotModelTupleType)?;
-        let source = model
-            .tuple_types
-            .get(&declaration.node)
+        let source = cost
+            .lookup(&model.tuple_types, &declaration.node)?
             .ok_or(Error::NotModelTupleType)?;
         let row_size = size_of::<CheckedModelTuplePosition>();
         let owned_bytes = size_of::<Vec<CheckedModelTuplePosition>>()
@@ -2231,42 +2310,18 @@ impl CheckedPackageV2 {
             .ok_or(Error::Allocation {
                 requested: usize::MAX,
             })?;
-        traversal_budget::own(budget, 1 + source.len() as u128, owned_bytes as u128, locus)
-            .map_err(Error::Budget)?;
-        if !source.is_empty() {
-            traversal_budget::reserve(
-                budget,
-                source
-                    .len()
-                    .checked_mul(row_size)
-                    .ok_or(Error::Allocation {
-                        requested: usize::MAX,
-                    })?,
-                locus,
-            )
-            .map_err(Error::Budget)?;
-        }
+        cost.storage(1 + source.len() as u128, owned_bytes as u128)?;
         let mut positions = Vec::new();
-        positions
-            .try_reserve_exact(source.len())
-            .map_err(|_| Error::Allocation {
-                requested: source.len().saturating_mul(row_size),
-            })?;
+        if !source.is_empty() {
+            cost.grow(&mut positions, source.len())?;
+        }
         for (position, type_ref) in source.iter().enumerate() {
-            traversal_budget::work(budget, 1, locus).map_err(Error::Budget)?;
-            let member_type = match model.element_type(type_ref) {
-                Some(member_type) => {
-                    traversal_budget::own(
-                        budget,
-                        0,
-                        checked_member_type_bytes(&member_type) as u128,
-                        locus,
-                    )
-                    .map_err(Error::Budget)?;
-                    Some(CheckedMemberType::from(&member_type))
-                }
-                None => None,
-            };
+            cost.work(1)?;
+            let member_type = model
+                .element_type_with_cost(type_ref, &mut cost)?
+                .as_ref()
+                .map(|member| CheckedMemberType::copy_with_cost(member, &mut cost))
+                .transpose()?;
             positions.push(CheckedModelTuplePosition {
                 position,
                 member_type,
