@@ -2,12 +2,15 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Strict reader regression over the actual multi-source FSL D10 emission.
+use filament_contract_model::CheckedOccurrence;
+
 use super::*;
 
 const PACKAGE: &str = "example/config-version";
 const HISTORY: &str = "ix://example/config-version/config_history";
 const SECOND_HISTORY: &str = "ix://example/config-version/config_history_copy";
 const OTHER_HISTORY: &str = "ix://example/config-version/other_history";
+const SIBLING_HISTORY: &str = "ix://example/config-version/sibling_history";
 const OVERRIDE_GUARD: &str = "ix://example/config-version/Sub/size/effective-precondition";
 
 fn d10_package() -> Value {
@@ -100,6 +103,10 @@ fn d10_model_document() -> Value {
         format!("ix://{PACKAGE}/ConfigVersion/size")
     );
     assert!(operations.iter().any(|op| op["name"] == "probe"));
+    let unrelated = types
+        .iter()
+        .find(|ty| ty["identity"] == format!("ix://{PACKAGE}/Unrelated"));
+    assert!(unrelated.is_none());
     let history = document["populations"]
         .as_array()
         .unwrap()
@@ -133,12 +140,12 @@ fn append_d10_node(package: &mut Value, node: Value) -> Value {
     id
 }
 
-fn d10_bound(package: &mut Value, maximum: u64) -> Value {
+fn d10_bound(package: &mut Value, member_reference: usize, maximum: u64) -> Value {
     let nodes = package["semantic_graph"]["nodes"].as_array().unwrap();
-    let reference = &nodes[7]["node_id"];
+    let reference = &nodes[member_reference]["node_id"];
     let integer = nodes[1]["node_id"].clone();
-    let set =
-        json!({"package":"d10-package","path":["composite_type","set",{"node":7}],"ordinal":0});
+    let set = json!({"package":"d10-package",
+        "path":["composite_type","set",{"node":member_reference}],"ordinal":0});
     let position = nodes.len();
     append_d10_node(
         package,
@@ -189,7 +196,7 @@ fn package_wire_additions_state_bound_order_is_independent_of_the_fr825_record()
             .unwrap()
             .push(population);
     }
-    let bound = d10_bound(&mut package, 2);
+    let bound = d10_bound(&mut package, 7, 2);
     let claim = package["checked_term_data"]["clause_population_bounds"][0]["clause"].clone();
     let row = package["requirement_items"]
         .as_array()
@@ -313,23 +320,135 @@ fn package_wire_additions_state_bound_order_is_independent_of_the_fr825_record()
     );
 }
 
-#[trace("FSpec-FR-322-AC-677", "FSpec-FR-341-AC-30")]
+#[trace("FSpec-FR-322-AC-677", "FSpec-FR-322-AC-682", "FSpec-FR-341-AC-30")]
 #[test]
 fn package_wire_additions_state_constraint_uses_its_own_complete_census() {
     let mut package = expanded_d10();
-    let document = d10_model_document();
-    let bound = d10_bound(&mut package, 2);
+    let mut document = d10_model_document();
+    let population_template = document["populations"][0].clone();
+    let populations = document["populations"].as_array_mut().unwrap();
+    for (identity, members) in [
+        (SECOND_HISTORY, &["Sub"][..]),
+        (OTHER_HISTORY, &["EarlierUnrelated"][..]),
+        // The canonical member does not overlap the anchor. Only Sibling can hold Both.
+        (SIBLING_HISTORY, &["EarlierUnrelated", "Sibling"][..]),
+    ] {
+        let mut population = population_template.clone();
+        population["identity"] = json!(identity);
+        population["displayName"] = json!(identity);
+        population["members"] = json!(members
+            .iter()
+            .map(|member| format!("ix://{PACKAGE}/{member}"))
+            .collect::<Vec<_>>());
+        populations.push(population);
+    }
+    let object_template = document["types"][2].clone();
+    let objects = document["types"].as_array_mut().unwrap();
+    for (name, parents) in [
+        ("EarlierUnrelated", &[][..]),
+        ("Sibling", &[][..]),
+        ("Both", &["ConfigVersion", "Sibling"][..]),
+    ] {
+        let identity = format!("ix://{PACKAGE}/{name}");
+        let mut declaration = object_template.clone();
+        declaration["identity"] = json!(identity);
+        declaration["displayName"] = json!(identity);
+        declaration["supertypes"] = json!(parents
+            .iter()
+            .map(|parent| format!("ix://{PACKAGE}/{parent}"))
+            .collect::<Vec<_>>());
+        declaration["operations"] = json!([]);
+        declaration["origin"]["generated"]["generatorIdentity"] = json!(identity);
+        declaration["origin"]["generated"]["inputIdentities"] = json!([identity]);
+        objects.push(declaration);
+    }
+    let base_set = package["semantic_graph"]["nodes"].as_array().unwrap().len();
+    let base_bound = d10_bound(&mut package, 7, 1);
+    let subtype_bound = d10_bound(&mut package, 15, 1);
+    let mut with_population_reads = package.clone();
+    let (clause, occurrence) = d10_constraint(&mut package, 3, &base_bound, &subtype_bound, false);
+    let result = read_d10(&package, &document);
+    let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
+        panic!("a state constraint uses its census without an FR-825 record: {result:?}");
+    };
+    assert!(admitted
+        .requirement_items()
+        .iter()
+        .all(|item| item.claim != clause));
+    let bounds: Vec<_> = admitted
+        .clause_population_bounds(&clause, &occurrence)
+        .unwrap()
+        .collect();
+    assert_eq!(
+        bounds
+            .iter()
+            .map(|row| (row.population, row.maximum))
+            .collect::<Vec<_>>(),
+        [(HISTORY, 1), (SECOND_HISTORY, 1)]
+    );
+    for missing in 0..3 {
+        let mut incomplete = package.clone();
+        d10_constraint_domains(&mut incomplete).remove(missing);
+        assert_constraint_census_missing(&incomplete, &document, &clause, &occurrence);
+    }
+
+    let visited = d10_population_comparison(&mut with_population_reads, base_set);
+    let (walking_clause, walking_occurrence) = d10_constraint(
+        &mut with_population_reads,
+        visited[0],
+        &base_bound,
+        &subtype_bound,
+        true,
+    );
+    d10_constraint_population_use_locations(&mut with_population_reads, visited);
+    let result = read_d10(&with_population_reads, &document);
+    assert!(
+        matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
+        "the census unions the anchor populations with both explicit reads: {result:?}"
+    );
+    d10_constraint_domains(&mut with_population_reads).remove(2);
+    assert_constraint_census_missing(
+        &with_population_reads,
+        &document,
+        &walking_clause,
+        &walking_occurrence,
+    );
+
+    d10_constraint_domains(&mut package).pop();
+    let both = document["types"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|declaration| declaration["identity"] == format!("ix://{PACKAGE}/Both"))
+        .unwrap();
+    both["abstract"] = json!(true);
+    let result = read_d10(&package, &document);
+    assert!(
+        matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
+        "the sibling population is outside the census when the common subtype cannot occur: {result:?}"
+    );
+}
+
+fn d10_constraint(
+    package: &mut Value,
+    condition: usize,
+    base_bound: &Value,
+    subtype_bound: &Value,
+    names_other: bool,
+) -> (CheckedNodeId, CheckedOccurrence) {
     let nodes = package["semantic_graph"]["nodes"].as_array().unwrap();
     let mut constraint = nodes[11].clone();
     let context = &nodes[6]["node_id"];
     constraint["node_id"]["path"] =
-        json!(["state","state_clause","constraint",{"node":6},{"node":3}]);
+        json!(["state","state_clause","constraint",{"node":6},{"node":condition}]);
     constraint["body"]["operation"]["member"]["clause"] = json!("constraint");
     constraint["body"]["arguments"][1]["target"] = context.clone();
+    constraint["body"]["arguments"][2]["target"] = nodes[condition]["node_id"].clone();
     let dependencies = constraint["dependencies"].as_array_mut().unwrap();
     dependencies.remove(0);
+    dependencies[0] = nodes[condition]["node_id"].clone();
     dependencies.push(context.clone());
-    let clause = append_d10_node(&mut package, constraint);
+    let clause = append_d10_node(package, constraint);
     let occurrence = json!({"role":"claim","ordinal":0});
     let region = &mut package["source_map"]
         .as_array_mut()
@@ -353,45 +472,162 @@ fn package_wire_additions_state_constraint_uses_its_own_complete_census() {
             0,
             json!({
                 "clause":clause,"occurrence":occurrence,
-                "bounds":[{"model":PACKAGE,"population":HISTORY,"bound":bound}]
+                "bounds":[
+                    {"model":PACKAGE,"population":HISTORY,"bound":base_bound},
+                    {"model":PACKAGE,"population":SECOND_HISTORY,"bound":subtype_bound}
+                ]
             }),
         );
     sidecar["clause_population_domains"] = json!([{
         "clause":clause,"occurrence":occurrence,
-        "domains":[{"model":PACKAGE,"population":HISTORY,"maximum":"2"}]
+        "domains":[
+            {"model":PACKAGE,"population":HISTORY,"maximum":"1"},
+            {"model":PACKAGE,"population":SECOND_HISTORY,"maximum":"1"},
+            {"model":PACKAGE,"population":SIBLING_HISTORY,"maximum":null}
+        ]
     }]);
-    let result = read_d10(&package, &document);
-    let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
-        panic!("a state constraint uses its census without an FR-825 record: {result:?}");
-    };
-    let clause = serde_json::from_value(clause).unwrap();
-    let occurrence = serde_json::from_value(occurrence).unwrap();
-    assert!(admitted
-        .requirement_items()
-        .iter()
-        .all(|item| item.claim != clause));
-    let bounds: Vec<_> = admitted
-        .clause_population_bounds(&clause, &occurrence)
+    if names_other {
+        d10_constraint_domains(package).insert(
+            2,
+            json!({"model":PACKAGE,"population":OTHER_HISTORY,"maximum":null}),
+        );
+    }
+    (
+        serde_json::from_value(clause).unwrap(),
+        serde_json::from_value(occurrence).unwrap(),
+    )
+}
+
+fn d10_constraint_domains(package: &mut Value) -> &mut Vec<Value> {
+    package["checked_term_data"]["clause_population_domains"][0]["domains"]
+        .as_array_mut()
         .unwrap()
-        .collect();
-    assert_eq!(
-        bounds
-            .iter()
-            .map(|row| (row.population, row.maximum))
-            .collect::<Vec<_>>(),
-        [(HISTORY, 2)]
+}
+
+fn d10_population_comparison(package: &mut Value, base_set: usize) -> [usize; 5] {
+    let declared = |package: &mut Value, tag: &str, form: &str, identity: &str| {
+        let position = package["semantic_graph"]["nodes"].as_array().unwrap().len();
+        let id = json!({"package":PACKAGE,"ordinal":0,"path":[tag,form,identity]});
+        append_d10_node(
+            package,
+            json!({
+                "node_id":id,"node_tag":tag,"semantic_form":form,
+                "semantic_type":id,"dependencies":[],"occurrences":[{"role":"generated","ordinal":0}],
+                "owner":{"kind":"model","identity":PACKAGE,"node":identity},
+                "schema_version":"filament.checked-semantic-graph/v2",
+                "body":{"term":"aggregate","members":[]}
+            }),
+        );
+        position
+    };
+    let constructed_type = |package: &mut Value, form, member: usize| {
+        let nodes = package["semantic_graph"]["nodes"].as_array().unwrap();
+        let position = nodes.len();
+        let member_id = &nodes[member]["node_id"];
+        let id = json!({"package":package["name"],"ordinal":0,
+            "path":["composite_type",form,{"node":member}]});
+        append_d10_node(
+            package,
+            json!({
+                "node_id":id,"node_tag":"composite_type","semantic_form":form,
+                "semantic_type":id,"dependencies":[member_id],
+                "occurrences":[{"role":"type","ordinal":0}],
+                "schema_version":"filament.checked-semantic-graph/v2",
+                "body":{"term":"aggregate","members":[{"term":"reference","target":member_id}]}
+            }),
+        );
+        position
+    };
+    let other_type = declared(
+        package,
+        "model",
+        "object_type",
+        &format!("ix://{PACKAGE}/EarlierUnrelated"),
     );
-    package["checked_term_data"]["clause_population_domains"][0]["domains"] = json!([]);
-    let CheckedPackageV2ReadResult::Refused(refusal) = read_d10(&package, &document) else {
-        panic!("omitting the selected context population must refuse");
+    let other_population = declared(package, "relation", "population", OTHER_HISTORY);
+    crate::support::checked_package::align_model_declarations(package);
+    let other_reference = constructed_type(package, "reference", other_type);
+    let other_set = constructed_type(package, "set", other_reference);
+    let size = |package: &mut Value, population, member, set| {
+        let (query, _) = d10_typed_expression(
+            package,
+            "query",
+            "filament.op.model.all_instances",
+            &[population],
+            set,
+            Some(member),
+        );
+        let (size, _) = d10_typed_expression(
+            package,
+            "collection",
+            "filament.op.collection.size",
+            &[query],
+            1,
+            Some(1),
+        );
+        (size, query)
+    };
+    let (base_size, base_query) = size(package, 25, 6, base_set);
+    let (other_size, other_query) = size(package, other_population, other_type, other_set);
+    let (comparison, _) = d10_expression(
+        package,
+        "binary",
+        "filament.op.integer.eq",
+        &[base_size, other_size],
+    );
+    [comparison, base_size, base_query, other_size, other_query]
+}
+
+fn d10_constraint_population_use_locations(package: &mut Value, visited: [usize; 5]) {
+    let claim = &package["claim_names"][0];
+    let declaration = claim["declaration"].clone();
+    let region = claim["declaration_region"].clone();
+    let mut rows = Vec::new();
+    let deltas = [
+        (0, &[][..]),
+        (0, &[0][..]),
+        (0, &[0][..]),
+        (2, &[1][..]),
+        (0, &[0][..]),
+    ];
+    for (visit, (position, (up, down))) in visited.into_iter().zip(deltas).enumerate() {
+        let application = package["semantic_graph"]["nodes"][position]["node_id"].clone();
+        let source = package["source_map"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|source| source["node_id"] == application)
+            .unwrap();
+        source["regions"] = json!([region]);
+        rows.push(json!({
+            "root":{"declaration":declaration,"occurrence":0,"slot":{"kind":"state_condition"}},
+            "application":application,"occurrence":{"role":"expression","ordinal":0},
+            "visit":visit,"term_ordinal":0,"region":region,"location":{"up":up,"down":down}
+        }));
+    }
+    package["checked_term_data"]["use_locations"]
+        .as_array_mut()
+        .unwrap()
+        .splice(..0, rows);
+}
+
+fn assert_constraint_census_missing(
+    package: &Value,
+    document: &Value,
+    clause: &CheckedNodeId,
+    occurrence: &CheckedOccurrence,
+) {
+    let result = read_d10(package, document);
+    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+        panic!("omitting a required population must refuse: {result:?}");
     };
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
     assert_eq!(
         refusal.cause,
         Some(CheckedPackageRefusalCause::InvalidValue)
     );
-    assert_eq!(refusal.locus, Some(clause));
-    assert_eq!(refusal.clause_occurrence, Some(occurrence));
+    assert_eq!(refusal.locus.as_ref(), Some(clause));
+    assert_eq!(refusal.clause_occurrence.as_ref(), Some(occurrence));
     assert_eq!(
         refusal.loci[0].path.as_ref().unwrap().as_str(),
         "/checked_term_data/clause_population_domains/0/domains"
@@ -521,15 +757,23 @@ fn d10_expression(
     identity: &str,
     operands: &[usize],
 ) -> (usize, Value) {
+    d10_typed_expression(package, form, identity, operands, 0, None)
+}
+
+fn d10_typed_expression(
+    package: &mut Value,
+    form: &str,
+    identity: &str,
+    operands: &[usize],
+    result: usize,
+    type_argument: Option<usize>,
+) -> (usize, Value) {
     let nodes = package["semantic_graph"]["nodes"].as_array().unwrap();
     let mut path = vec![json!("expression"), json!(form)];
     path.extend(operands.iter().map(|position| json!({"node":position})));
-    path.extend([
-        json!(identity),
-        json!(form),
-        json!({"node":0}),
-        json!({"node":0}),
-    ]);
+    path.push(json!(identity));
+    path.extend(type_argument.map(|position| json!({"node":position})));
+    path.extend([json!(form), json!({"node":result}), json!({"node":result})]);
     let id = json!({"package":package["name"],"ordinal":0,"path":path});
     let arguments: Vec<_> = operands
         .iter()
@@ -539,20 +783,25 @@ fn d10_expression(
         .iter()
         .map(|value| serde_json::from_value(value["target"].clone()).unwrap())
         .collect();
+    let member = type_argument.map(|position| {
+        let declaration = &nodes[position]["node_id"];
+        dependencies.push(serde_json::from_value(declaration.clone()).unwrap());
+        json!({"kind":"type_argument","declaration":declaration})
+    });
     dependencies.sort();
     dependencies.dedup();
-    let boolean = &nodes[0]["node_id"];
+    let result_type = &nodes[result]["node_id"];
     let position = nodes.len();
     let id = append_d10_node(
         package,
         json!({
             "node_id":id, "node_tag":"expression", "semantic_form":form,
-            "semantic_type":boolean, "dependencies":dependencies,
+            "semantic_type":result_type, "dependencies":dependencies,
             "occurrences":[{"role":"expression","ordinal":0}],
             "schema_version":"filament.checked-semantic-graph/v2",
             "body":{"term":"application","operator":form,"operation":{
-                "identity":identity,"laws":[],"leaves":[],"member":null,"mode":null
-            },"result_type":boolean,"arguments":arguments}
+                "identity":identity,"laws":[],"leaves":[],"member":member,"mode":null
+            },"result_type":result_type,"arguments":arguments}
         }),
     );
     (position, id)
