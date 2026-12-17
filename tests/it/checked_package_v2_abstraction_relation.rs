@@ -1144,7 +1144,7 @@ fn tc_225_the_minimal_abstraction_relation_body_admits_with_its_structural_id() 
     assert_eq!(frames.len(), 1);
     assert_eq!(
         serde_json::to_value(package.term(&node.node_id)).expect("typed relation serializes"),
-        serde_json::to_value(&node.resolved_node().body).expect("typed relation body")
+        serde_json::to_value(&node.body).expect("typed relation body")
     );
     assert_eq!(
         node.dependencies,
