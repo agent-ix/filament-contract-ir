@@ -1997,6 +1997,90 @@ impl fmt::Display for CheckedModelRecordFieldsError {
 
 impl std::error::Error for CheckedModelRecordFieldsError {}
 
+/// One position in a funded selected model-tuple read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckedModelTuplePosition {
+    position: usize,
+    member_type: Option<CheckedMemberType>,
+}
+
+impl CheckedModelTuplePosition {
+    /// The zero-based position in the selected tuple declaration.
+    pub fn position(&self) -> usize {
+        self.position
+    }
+
+    /// The admission-derived type, or `None` when this selected position has
+    /// no mapped member type.
+    pub fn member_type(&self) -> Option<&CheckedMemberType> {
+        self.member_type.as_ref()
+    }
+}
+
+/// Complete selected model-tuple positions, in declaration order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckedModelTuplePositions {
+    positions: Vec<CheckedModelTuplePosition>,
+}
+
+impl CheckedModelTuplePositions {
+    /// Every tuple position, including positions whose type is unmapped.
+    pub fn positions(&self) -> &[CheckedModelTuplePosition] {
+        &self.positions
+    }
+}
+
+/// Stable category for a funded tuple-read stop.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckedModelTupleReadErrorCode {
+    /// Original caller admission failure.
+    Budget,
+    /// Original node-identity comparison failure.
+    Compare,
+    /// The admitted graph has no requested node.
+    UnknownNode,
+    /// The requested node is not a selected model tuple declaration.
+    NotModelTupleType,
+    /// The allocator refused an admitted output allocation.
+    Allocation,
+}
+
+/// Typed result of [`CheckedPackageV2::model_tuple_positions_with_budget`].
+#[derive(Debug, thiserror::Error)]
+pub enum CheckedModelTupleReadError<E> {
+    /// Original caller error, returned unchanged.
+    #[error("tuple-position caller admission failed")]
+    Budget(E),
+    /// Original identity comparator error.
+    #[error(transparent)]
+    Compare(super::CheckedNodeComparisonError<E>),
+    /// The graph has no requested node.
+    #[error("the graph holds no node with that identity")]
+    UnknownNode,
+    /// The requested node is not a selected model tuple declaration.
+    #[error("the node is not a selected model tuple declaration")]
+    NotModelTupleType,
+    /// Physical allocation failed after caller admission.
+    #[error("tuple-position allocation of {requested} bytes failed")]
+    Allocation {
+        /// Requested bytes, or `usize::MAX` when size arithmetic overflowed.
+        requested: usize,
+    },
+}
+
+impl<E> CheckedModelTupleReadError<E> {
+    /// Stable category independent of diagnostic wording.
+    pub const fn code(&self) -> CheckedModelTupleReadErrorCode {
+        match self {
+            Self::Budget(_) => CheckedModelTupleReadErrorCode::Budget,
+            Self::Compare(_) => CheckedModelTupleReadErrorCode::Compare,
+            Self::UnknownNode => CheckedModelTupleReadErrorCode::UnknownNode,
+            Self::NotModelTupleType => CheckedModelTupleReadErrorCode::NotModelTupleType,
+            Self::Allocation { .. } => CheckedModelTupleReadErrorCode::Allocation,
+        }
+    }
+}
+
 /// Why [`CheckedPackageV2::model_object_fields`] returned no fields.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckedModelFieldsError {
@@ -2056,6 +2140,111 @@ impl CheckedPackageV2 {
         position: usize,
     ) -> Option<CheckedMemberType> {
         self.models.tuple_position_type(node, position)
+    }
+
+    /// Read every position of the selected model tuple in declaration order
+    /// under the original caller's work and storage budget. An unmapped type
+    /// remains as a position whose `member_type` is `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed budget or comparison stop, [`CheckedModelTupleReadError::UnknownNode`]
+    /// when the graph has no such node, [`CheckedModelTupleReadError::NotModelTupleType`]
+    /// when it is not a selected tuple declaration, or `Allocation` if the
+    /// allocator rejects an admitted output reservation.
+    #[implements("FR-038-AC-616")]
+    pub fn model_tuple_positions_with_budget<B: CheckedTraversalBudget + ?Sized>(
+        &self,
+        node: &CheckedNodeId,
+        budget: &mut B,
+        locus: NativeJoinLocus,
+    ) -> Result<CheckedModelTuplePositions, CheckedModelTupleReadError<B::Error>> {
+        use CheckedModelTupleReadError as Error;
+
+        traversal_budget::work(budget, 1, locus).map_err(Error::Budget)?;
+        let exists = traversal_budget::node_position(self, node, budget, locus)
+            .map_err(Error::Compare)?
+            .is_some();
+        if !exists {
+            return Err(Error::UnknownNode);
+        }
+        let declaration = self
+            .models
+            .index
+            .0
+            .get_using(|candidate| {
+                traversal_budget::compare_ids(candidate, node, budget, locus)
+                    .map_err(Error::Compare)
+            })?
+            .ok_or(Error::NotModelTupleType)?;
+        traversal_budget::work(budget, 1, locus).map_err(Error::Budget)?;
+        if declaration.form != DeclarationForm::TupleValueType {
+            return Err(Error::NotModelTupleType);
+        }
+        let model = self
+            .models
+            .models
+            .get(declaration.selection)
+            .ok_or(Error::NotModelTupleType)?;
+        let source = model
+            .tuple_types
+            .get(&declaration.node)
+            .ok_or(Error::NotModelTupleType)?;
+        let row_size = size_of::<CheckedModelTuplePosition>();
+        let owned_bytes = size_of::<Vec<CheckedModelTuplePosition>>()
+            .checked_add(
+                source
+                    .len()
+                    .checked_mul(row_size)
+                    .ok_or(Error::Allocation {
+                        requested: usize::MAX,
+                    })?,
+            )
+            .ok_or(Error::Allocation {
+                requested: usize::MAX,
+            })?;
+        traversal_budget::own(budget, 1 + source.len() as u128, owned_bytes as u128, locus)
+            .map_err(Error::Budget)?;
+        if !source.is_empty() {
+            traversal_budget::reserve(
+                budget,
+                source
+                    .len()
+                    .checked_mul(row_size)
+                    .ok_or(Error::Allocation {
+                        requested: usize::MAX,
+                    })?,
+                locus,
+            )
+            .map_err(Error::Budget)?;
+        }
+        let mut positions = Vec::new();
+        positions
+            .try_reserve_exact(source.len())
+            .map_err(|_| Error::Allocation {
+                requested: source.len().saturating_mul(row_size),
+            })?;
+        for (position, type_ref) in source.iter().enumerate() {
+            traversal_budget::work(budget, 1, locus).map_err(Error::Budget)?;
+            let member_type = match model.element_type(type_ref) {
+                Some(member_type) => {
+                    traversal_budget::own(
+                        budget,
+                        0,
+                        checked_member_type_bytes(&member_type) as u128,
+                        locus,
+                    )
+                    .map_err(Error::Budget)?;
+                    Some(CheckedMemberType::from(&member_type))
+                }
+                None => None,
+            };
+            positions.push(CheckedModelTuplePosition {
+                position,
+                member_type,
+            });
+        }
+        Ok(CheckedModelTuplePositions { positions })
     }
 
     /// The admitted selected payload type of one variant case, or `None` for

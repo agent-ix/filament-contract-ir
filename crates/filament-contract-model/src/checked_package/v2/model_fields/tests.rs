@@ -17,6 +17,168 @@ use ix_trace_rs::trace;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+struct TupleReadBudget {
+    denied: bool,
+}
+
+impl crate::checked_package::v2::CheckedTraversalBudget for TupleReadBudget {
+    type Error = &'static str;
+
+    fn charge(
+        &mut self,
+        _event: crate::checked_package::v2::CheckedTraversalCharge,
+    ) -> Result<(), Self::Error> {
+        if self.denied {
+            Err("tuple budget denied")
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn tuple_read_fixture(positions: Value) -> (CheckedPackageV2, CheckedNodeId, CheckedNodeId) {
+    let tuple = format!("{ORDERS}Pair");
+    let mut selected = document(vec![json!({
+        "identity": tuple,
+        "displayName": "Pair",
+        "kind": {"module": "acme/orders", "name": "tuple"},
+        "positions": positions
+    })]);
+    selected["constructs"].as_array_mut().unwrap().push(json!({
+        "kind": {"module": "acme/orders", "name": "tuple"},
+        "construct": {"meaning": "filament.meaning.model.tuple-value-type/v1"}
+    }));
+    let fixture = build_fixture(&selected, &[("Pair", DeclarationForm::TupleValueType)]);
+    let id = id_at(&fixture, 0);
+    let non_tuple = id_at(&fixture, 1);
+    (fixture.package, id, non_tuple)
+}
+
+#[trace("FR-038-AC-616")]
+#[test]
+fn funded_model_tuple_positions_retain_empty_and_unmapped_slots_and_typed_stops() {
+    let positions = json!([
+        {"identity": format!("{ORDERS}Pair/p0"), "typeRef": "ix://filament/native/Boolean"},
+        {"identity": format!("{ORDERS}Pair/p1"), "typeRef": "ix://filament/native/Integer"},
+        {"identity": format!("{ORDERS}Pair/p2"), "typeRef": "ix://filament/native/Boolean"}
+    ]);
+    let (package, node, non_tuple) = tuple_read_fixture(positions);
+    let mut budget = TupleReadBudget { denied: false };
+    let positions = package
+        .model_tuple_positions_with_budget(
+            &node,
+            &mut budget,
+            NativeJoinLocus {
+                source: super::super::NativeJoinLocusSource::Package,
+                form: "tuple_positions_test",
+            },
+        )
+        .expect("complete selected tuple positions");
+    assert_eq!(positions.positions().len(), 3);
+    assert_eq!(positions.positions()[0].position(), 0);
+    assert_eq!(positions.positions()[1].position(), 1);
+    assert_eq!(positions.positions()[2].position(), 2);
+
+    let mut unmapped = package.clone();
+    let models = std::sync::Arc::make_mut(&mut unmapped.models);
+    let tuple_key = format!("{ORDERS}Pair");
+    models.models[0]
+        .tuple_types
+        .get_mut(tuple_key.as_str())
+        .expect("selected tuple table")[1] = SelectedTypeRef::Native(NativeTypeRef::Text);
+    let mut budget = TupleReadBudget { denied: false };
+    let positions = unmapped
+        .model_tuple_positions_with_budget(
+            &node,
+            &mut budget,
+            NativeJoinLocus {
+                source: super::super::NativeJoinLocusSource::Package,
+                form: "tuple_positions_test",
+            },
+        )
+        .expect("unmapped member remains a position");
+    assert_eq!(positions.positions().len(), 3);
+    assert_eq!(
+        positions.positions()[0].member_type(),
+        Some(&CheckedMemberType::Boolean)
+    );
+    assert_eq!(positions.positions()[1].member_type(), None);
+    assert_eq!(
+        positions.positions()[2].member_type(),
+        Some(&CheckedMemberType::Boolean)
+    );
+
+    // A zero-position tuple is a retained-table edge case: the current model
+    // admission rejects an empty source tuple, so synthesize the empty retained
+    // vector after admitting the valid declaration to exercise the reader's
+    // empty output branch directly.
+    let mut empty = package.clone();
+    let tuple_key = format!("{ORDERS}Pair");
+    std::sync::Arc::make_mut(&mut empty.models).models[0]
+        .tuple_types
+        .get_mut(tuple_key.as_str())
+        .expect("selected tuple table")
+        .clear();
+    let mut budget = TupleReadBudget { denied: false };
+    assert!(empty
+        .model_tuple_positions_with_budget(
+            &node,
+            &mut budget,
+            NativeJoinLocus {
+                source: super::super::NativeJoinLocusSource::Package,
+                form: "tuple_positions_test",
+            }
+        )
+        .expect("empty retained tuple")
+        .positions()
+        .is_empty());
+
+    let mut denied = TupleReadBudget { denied: true };
+    assert!(matches!(
+        package.model_tuple_positions_with_budget(
+            &node,
+            &mut denied,
+            NativeJoinLocus {
+                source: super::super::NativeJoinLocusSource::Package,
+                form: "tuple_positions_test",
+            }
+        ),
+        Err(CheckedModelTupleReadError::Budget("tuple budget denied"))
+    ));
+    let mut budget = TupleReadBudget { denied: false };
+    let unknown = MemberType::Uuid
+        .node_id("checked")
+        .expect("unknown node id");
+    assert_eq!(
+        package
+            .model_tuple_positions_with_budget(
+                &unknown,
+                &mut budget,
+                NativeJoinLocus {
+                    source: super::super::NativeJoinLocusSource::Package,
+                    form: "tuple_positions_test",
+                }
+            )
+            .unwrap_err()
+            .code(),
+        CheckedModelTupleReadErrorCode::UnknownNode
+    );
+    assert_eq!(
+        package
+            .model_tuple_positions_with_budget(
+                &non_tuple,
+                &mut budget,
+                NativeJoinLocus {
+                    source: super::super::NativeJoinLocusSource::Package,
+                    form: "tuple_positions_test",
+                }
+            )
+            .unwrap_err()
+            .code(),
+        CheckedModelTupleReadErrorCode::NotModelTupleType
+    );
+}
+
 /// Trace: FR-038-AC-475.
 #[trace("FR-038-AC-475")]
 #[test]
