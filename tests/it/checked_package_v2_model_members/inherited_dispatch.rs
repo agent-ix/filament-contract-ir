@@ -197,58 +197,7 @@ fn package_wire_additions_state_bound_order_is_independent_of_the_fr825_record()
             .push(population);
     }
     let bound = d10_bound(&mut package, 7, 2);
-    let claim = package["checked_term_data"]["clause_population_bounds"][0]["clause"].clone();
-    let row = package["requirement_items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .position(|row| row["claim"]["node"] == claim)
-        .expect("exact FR-825 row");
-    let old_record = package["requirement_items"][row]["record"].clone();
-    let record = package["semantic_graph"]["nodes"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|node| node["node_id"] == old_record)
-        .expect("exact FR-825 node");
-    let populations = &mut record["body"]["members"][6]["value"]["members"];
-    let mut first = populations[0].clone();
-    let integer = first["members"][1]["value"]["type"].clone();
-    first["members"][2]["value"] =
-        json!({"term":"literal","value_kind":"integer","type":integer,"value":2});
-    let mut second = first.clone();
-    second["members"][1]["value"]["value"] = json!(1);
-    *populations = json!([first, second]);
-    let mut new_record = old_record.clone();
-    let path = new_record["path"].as_array_mut().unwrap();
-    let start = path
-        .iter()
-        .position(|segment| segment == "populations")
-        .unwrap();
-    let member_type = path[start + 3].clone();
-    path.truncate(start);
-    path.extend(
-        json!([
-            "populations",
-            "2",
-            "population",
-            member_type,
-            "0",
-            "2",
-            "population",
-            member_type,
-            "1",
-            "2",
-            "extent",
-            "bounded"
-        ])
-        .as_array()
-        .unwrap()
-        .iter()
-        .cloned(),
-    );
-    crate::support::checked_package::reassign_node_id(&mut package, &old_record, &new_record);
-    package["requirement_items"][row]["extent"] = json!({"classification":"bounded"});
+    let (claim, row) = d10_finite_state_record(&mut package, 0, &[0, 1], 2);
 
     let links = "/checked_term_data/clause_population_bounds/0/bounds";
     *package.pointer_mut(links).unwrap() = json!([
@@ -320,6 +269,67 @@ fn package_wire_additions_state_bound_order_is_independent_of_the_fr825_record()
     );
 }
 
+/// Give one existing operation-contract record finite population authority over its original
+/// member type, retaining the selected claim and occurrence.
+fn d10_finite_state_record(
+    package: &mut Value,
+    bounds_group: usize,
+    ordinals: &[usize],
+    maximum: u64,
+) -> (Value, usize) {
+    let claim =
+        package["checked_term_data"]["clause_population_bounds"][bounds_group]["clause"].clone();
+    let row = package["requirement_items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|row| row["claim"]["node"] == claim)
+        .expect("exact FR-825 row");
+    let old_record = package["requirement_items"][row]["record"].clone();
+    let record = package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| node["node_id"] == old_record)
+        .expect("exact FR-825 node");
+    let populations = &mut record["body"]["members"][6]["value"]["members"];
+    let mut template = populations[0].clone();
+    let integer = template["members"][1]["value"]["type"].clone();
+    template["members"][2]["value"] =
+        json!({"term":"literal","value_kind":"integer","type":integer,"value":maximum});
+    *populations = Value::Array(
+        ordinals
+            .iter()
+            .map(|ordinal| {
+                let mut population = template.clone();
+                population["members"][1]["value"]["value"] = json!(ordinal);
+                population
+            })
+            .collect(),
+    );
+    let mut new_record = old_record.clone();
+    let path = new_record["path"].as_array_mut().unwrap();
+    let start = path
+        .iter()
+        .position(|segment| segment == "populations")
+        .unwrap();
+    let member_type = path[start + 3].clone();
+    path.truncate(start);
+    path.extend([json!("populations"), json!(ordinals.len().to_string())]);
+    for ordinal in ordinals {
+        path.extend([
+            json!("population"),
+            member_type.clone(),
+            json!(ordinal.to_string()),
+            json!(maximum.to_string()),
+        ]);
+    }
+    path.extend([json!("extent"), json!("bounded")]);
+    crate::support::checked_package::reassign_node_id(package, &old_record, &new_record);
+    package["requirement_items"][row]["extent"] = json!({"classification":"bounded"});
+    (claim, row)
+}
+
 #[trace("FSpec-FR-322-AC-677", "FSpec-FR-322-AC-682", "FSpec-FR-341-AC-30")]
 #[test]
 fn package_wire_additions_state_constraint_uses_its_own_complete_census() {
@@ -366,7 +376,7 @@ fn package_wire_additions_state_constraint_uses_its_own_complete_census() {
     let base_bound = d10_bound(&mut package, 7, 1);
     let subtype_bound = d10_bound(&mut package, 15, 1);
     let mut with_population_reads = package.clone();
-    let (clause, occurrence) = d10_constraint(&mut package, 3, &base_bound, &subtype_bound, false);
+    let (clause, occurrence) = d10_constraint(&mut package, 3, json!([]), false);
     let result = read_d10(&package, &document);
     let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
         panic!("a state constraint uses its census without an FR-825 record: {result:?}");
@@ -375,36 +385,68 @@ fn package_wire_additions_state_constraint_uses_its_own_complete_census() {
         .requirement_items()
         .iter()
         .all(|item| item.claim != clause));
-    let bounds: Vec<_> = admitted
-        .clause_population_bounds(&clause, &occurrence)
-        .unwrap()
-        .collect();
     assert_eq!(
-        bounds
-            .iter()
-            .map(|row| (row.population, row.maximum))
-            .collect::<Vec<_>>(),
-        [(HISTORY, 1), (SECOND_HISTORY, 1)]
+        admitted
+            .clause_population_bounds(&clause, &occurrence)
+            .unwrap()
+            .count(),
+        0,
+        "finite anchor-only populations stay in the census without evaluator links"
     );
     for missing in 0..3 {
         let mut incomplete = package.clone();
         d10_constraint_domains(&mut incomplete).remove(missing);
         assert_constraint_census_missing(&incomplete, &document, &clause, &occurrence);
     }
+    let mut link_without_read = package.clone();
+    link_without_read["checked_term_data"]["clause_population_bounds"][0]["bounds"] =
+        json!([{"model":PACKAGE,"population":SECOND_HISTORY,"bound":subtype_bound}]);
+    assert_population_refusal(
+        &link_without_read,
+        &document,
+        "/checked_term_data/clause_population_bounds/0/bounds/0/population",
+    );
+    d10_repeated_census_agrees(&package, &document);
+    let mut independent_bound = package.clone();
+    d10_finite_state_record(&mut independent_bound, 1, &[0], 1);
+    independent_bound["checked_term_data"]["clause_population_bounds"][1]["bounds"] =
+        json!([{"model":PACKAGE,"population":HISTORY,"bound":base_bound}]);
+    let result = read_d10(&independent_bound, &document);
+    assert!(
+        matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
+        "the FR-825 authority and link are valid and agree with the census: {result:?}"
+    );
+    d10_constraint_domains(&mut independent_bound)[0]["maximum"] = json!("2");
+    assert_population_refusal(
+        &independent_bound,
+        &document,
+        "/checked_term_data/clause_population_bounds/1/bounds/0/bound",
+    );
 
     let visited = d10_population_comparison(&mut with_population_reads, base_set);
     let (walking_clause, walking_occurrence) = d10_constraint(
         &mut with_population_reads,
         visited[0],
-        &base_bound,
-        &subtype_bound,
+        json!([{"model":PACKAGE,"population":HISTORY,"bound":base_bound}]),
         true,
     );
     d10_constraint_population_use_locations(&mut with_population_reads, visited);
     let result = read_d10(&with_population_reads, &document);
-    assert!(
-        matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
-        "the census unions the anchor populations with both explicit reads: {result:?}"
+    let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
+        panic!("the census unions the anchor populations with both explicit reads: {result:?}");
+    };
+    let bounds: Vec<_> = admitted
+        .clause_population_bounds(&walking_clause, &walking_occurrence)
+        .unwrap()
+        .map(|row| (row.population, row.maximum))
+        .collect();
+    assert_eq!(bounds, [(HISTORY, 1)]);
+    let mut missing_read_link = with_population_reads.clone();
+    missing_read_link["checked_term_data"]["clause_population_bounds"][0]["bounds"] = json!([]);
+    assert_population_refusal(
+        &missing_read_link,
+        &document,
+        "/checked_term_data/clause_population_bounds/0/bounds",
     );
     d10_constraint_domains(&mut with_population_reads).remove(2);
     assert_constraint_census_missing(
@@ -432,8 +474,7 @@ fn package_wire_additions_state_constraint_uses_its_own_complete_census() {
 fn d10_constraint(
     package: &mut Value,
     condition: usize,
-    base_bound: &Value,
-    subtype_bound: &Value,
+    bounds: Value,
     names_other: bool,
 ) -> (CheckedNodeId, CheckedOccurrence) {
     let nodes = package["semantic_graph"]["nodes"].as_array().unwrap();
@@ -472,10 +513,7 @@ fn d10_constraint(
             0,
             json!({
                 "clause":clause,"occurrence":occurrence,
-                "bounds":[
-                    {"model":PACKAGE,"population":HISTORY,"bound":base_bound},
-                    {"model":PACKAGE,"population":SECOND_HISTORY,"bound":subtype_bound}
-                ]
+                "bounds":bounds
             }),
         );
     sidecar["clause_population_domains"] = json!([{
@@ -496,6 +534,67 @@ fn d10_constraint(
         serde_json::from_value(clause).unwrap(),
         serde_json::from_value(occurrence).unwrap(),
     )
+}
+
+fn assert_population_refusal(package: &Value, document: &Value, path: &str) {
+    let result = read_d10(package, document);
+    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+        panic!("{path} must refuse: {result:?}");
+    };
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::InvalidValue)
+    );
+    assert_eq!(refusal.loci[0].path.as_ref().unwrap().as_str(), path);
+}
+
+fn d10_repeated_census_agrees(package: &Value, document: &Value) {
+    let mut repeated = package.clone();
+    let mut name = repeated["claim_names"][0].clone();
+    let clause = name["declaration"].clone();
+    name["occurrence"]["ordinal"] = json!(1);
+    name["name"] = json!("ConstraintAgain");
+    name["qualified_name"] = json!(["ConstraintAgain"]);
+    let region = &mut name["declaration_region"];
+    region["start"] = json!(region["start"].as_u64().unwrap() + 1);
+    let region = region.clone();
+    repeated["claim_names"]
+        .as_array_mut()
+        .unwrap()
+        .insert(1, name);
+    repeated["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| node["node_id"] == clause)
+        .unwrap()["occurrences"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"role":"claim","ordinal":1}));
+    repeated["source_map"].as_array_mut().unwrap().push(json!({
+        "node_id":clause,"role":"claim","ordinal":1,"regions":[region]
+    }));
+    for table in ["clause_population_domains", "clause_population_bounds"] {
+        let rows = repeated["checked_term_data"][table].as_array_mut().unwrap();
+        let mut second = rows[0].clone();
+        second["occurrence"]["ordinal"] = json!(1);
+        rows.insert(1, second);
+    }
+    let result = read_d10(&repeated, document);
+    assert!(
+        matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
+        "two census occurrences can agree: {result:?}"
+    );
+    for different in [json!("2"), Value::Null] {
+        repeated["checked_term_data"]["clause_population_domains"][1]["domains"][0]["maximum"] =
+            different;
+        assert_population_refusal(
+            &repeated,
+            document,
+            "/checked_term_data/clause_population_domains/1/domains/0/maximum",
+        );
+    }
 }
 
 fn d10_constraint_domains(package: &mut Value) -> &mut Vec<Value> {
