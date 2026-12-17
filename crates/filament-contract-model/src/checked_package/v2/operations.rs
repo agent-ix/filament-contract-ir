@@ -1852,6 +1852,39 @@ fn sequence_function_level(
             found = Some(level);
         }
     }
+    for (position, kind) in graph.kinds.iter().enumerate() {
+        work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+        if *kind != CheckedNodeKind::State(StateForm::StateClause) {
+            continue;
+        }
+        let Some(term) = graph.terms.get(position).and_then(Option::as_ref) else {
+            continue;
+        };
+        let Some(clause) = super::structural::typed_clause_body(term) else {
+            continue;
+        };
+        let CheckedTerm::Application { arguments, .. } = term else {
+            continue;
+        };
+        let [_, _, CheckedTerm::Reference { target: condition }] = arguments.as_slice() else {
+            continue;
+        };
+        let Some(condition_position) = graph.index.get(condition).copied() else {
+            continue;
+        };
+        let Some(condition) = graph.terms.get(condition_position).and_then(Option::as_ref) else {
+            continue;
+        };
+        if let Some(depth) = expression_scope_depth(condition, target, graph, application, meter)? {
+            let Some(level) = clause.parameter_count().checked_add(depth) else {
+                return Ok(None);
+            };
+            if found.is_some_and(|previous| previous != level) {
+                return Ok(None);
+            }
+            found = Some(level);
+        }
+    }
     for term in graph.terms {
         work_at_path(meter, &application.read_node().key("node_id"), 1)?;
         let Some(CheckedTerm::Refinement { objects, .. }) = term.as_ref() else {
