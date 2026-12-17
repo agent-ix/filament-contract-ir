@@ -1140,6 +1140,32 @@ fn matches_scalar_type(expected: &CheckedNodeId, actual: CheckedNodeKind) -> boo
 }
 
 #[implements("FR-346-AC-10", "FR-451-AC-1")]
+fn value_view_type_matches<Body: super::model_members::EmptyAggregateBody>(
+    expected: Option<&CheckedNodeId>,
+    view: &ValueView,
+    graph: &StepGraph<'_, '_, Body>,
+    meter: &mut WorkMeter,
+) -> Result<bool, ValidationFailure> {
+    let resolved_view = resolved_value_view_type_id(view, graph.structural_keys, meter)?;
+    let node = graph.node(&view.type_id);
+    let resolved_semantic_type = match node {
+        Some((declaration, _)) => super::node_index::resolve_id_charged(
+            &declaration.semantic_type,
+            graph.structural_keys,
+            meter,
+        )?,
+        None => None,
+    };
+    let scalar_matches =
+        node.is_some_and(|(_, kind)| expected.is_some_and(|id| matches_scalar_type(id, kind)));
+    Ok(expected.is_some_and(|id| {
+        Some(id) == resolved_semantic_type.as_ref()
+            || Some(id) == resolved_view.as_ref()
+            || scalar_matches
+    }))
+}
+
+#[implements("FR-346-AC-10", "FR-451-AC-1")]
 fn require_view_type<Body: super::model_members::EmptyAggregateBody>(
     owner: Owner<'_>,
     member_type: Option<&MemberType>,
@@ -1153,19 +1179,7 @@ fn require_view_type<Body: super::model_members::EmptyAggregateBody>(
         (None, None) => Ok(()),
         (Some(member_type), Some(view)) => {
             let expected = member_type_id(owner, member_type, meter)?;
-            let resolved_view = resolved_value_view_type_id(view, graph.structural_keys, meter)?;
-            let actual = graph
-                .node(&view.type_id)
-                .map(|(declaration, _)| &declaration.semantic_type);
-            let scalar_matches = graph.node(&view.type_id).is_some_and(|(_, kind)| {
-                expected
-                    .as_ref()
-                    .is_some_and(|id| matches_scalar_type(id, kind))
-            });
-            if expected.as_ref() == actual
-                || expected.as_ref() == resolved_view.as_ref()
-                || scalar_matches
-            {
+            if value_view_type_matches(expected.as_ref(), view, graph, meter)? {
                 Ok(())
             } else {
                 Err(model_refusal(ModelRefusal::malformed(), *at, locus, meter))
@@ -1190,19 +1204,7 @@ fn require_view_type_trail<Body: super::model_members::EmptyAggregateBody>(
         (None, None) => Ok(()),
         (Some(member_type), Some(view)) => {
             let expected = member_type_id(owner, member_type, meter)?;
-            let resolved_view = resolved_value_view_type_id(view, graph.structural_keys, meter)?;
-            let actual = graph
-                .node(&view.type_id)
-                .map(|(declaration, _)| &declaration.semantic_type);
-            let scalar_matches = graph.node(&view.type_id).is_some_and(|(_, kind)| {
-                expected
-                    .as_ref()
-                    .is_some_and(|id| matches_scalar_type(id, kind))
-            });
-            if expected.as_ref() == actual
-                || expected.as_ref() == resolved_view.as_ref()
-                || scalar_matches
-            {
+            if value_view_type_matches(expected.as_ref(), view, graph, meter)? {
                 Ok(())
             } else {
                 Err(model_refusal_trail(
@@ -2010,12 +2012,30 @@ mod document_storage_tests {
             ],
             ordinal: 0,
         };
-        let nodes = vec![integer, scalar("text"), scalar("decimal"), sequence];
-        let mut structural_node_ids: Vec<std::sync::Arc<CheckedNodeId>> = nodes
+        sequence.semantic_type = sequence.node_id.clone();
+        let mut wrapper = node(json!({"term":"aggregate","members":[]}));
+        wrapper.node_id = CheckedNodeId {
+            package: "pkg".into(),
+            path: vec![
+                CheckedNodePathSegment::Name("model".into()),
+                CheckedNodePathSegment::Name("value_type".into()),
+                CheckedNodePathSegment::Name("wrapper".into()),
+            ],
+            ordinal: 0,
+        };
+        wrapper.semantic_type = sequence.node_id.clone();
+        let nodes = vec![
+            integer,
+            scalar("text"),
+            scalar("decimal"),
+            sequence,
+            wrapper,
+        ];
+        let mut structural_keys: Vec<std::sync::Arc<CheckedNodeId>> = nodes
             .iter()
             .map(|node| std::sync::Arc::new(node.node_id.clone()))
             .collect();
-        structural_node_ids[3] = std::sync::Arc::new(CheckedNodeId {
+        structural_keys[3] = std::sync::Arc::new(CheckedNodeId {
             package: "pkg".into(),
             path: vec![
                 CheckedNodePathSegment::Name("composite_type".into()),
@@ -2058,7 +2078,7 @@ mod document_storage_tests {
         };
         let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
         let mut meter = WorkMeter::over(&mut budget);
-        let resolved = resolved_value_view_type_id(&view, &structural_node_ids, &mut meter)
+        let resolved = resolved_value_view_type_id(&view, &structural_keys, &mut meter)
             .expect("graph operands resolve")
             .expect("all graph indices are present");
         assert_eq!(resolved, expected);
@@ -2087,10 +2107,36 @@ mod document_storage_tests {
             },
             members: Vec::new(),
         };
-        let resolved = resolved_value_view_type_id(&view, &structural_node_ids, &mut meter)
+        let resolved = resolved_value_view_type_id(&view, &structural_keys, &mut meter)
             .expect("nested graph operands resolve")
             .expect("all nested graph indices are present");
         assert_eq!(resolved, expected);
+
+        let kinds = [
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Integer),
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Text),
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Decimal),
+            CheckedNodeKind::CompositeType(super::super::CompositeTypeForm::Sequence),
+            CheckedNodeKind::Model(ModelForm::ValueType),
+        ];
+        let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut meter)
+            .expect("graph index");
+        let owners = ModelOwners::default();
+        let graph = StepGraph {
+            nodes: &nodes,
+            kinds: &kinds,
+            index: &index,
+            owners: &owners,
+            structural_keys: &structural_keys,
+        };
+        let wrapper_view = ValueView {
+            type_id: nodes[4].node_id.clone(),
+            members: Vec::new(),
+        };
+        assert!(
+            value_view_type_matches(Some(&structural_keys[3]), &wrapper_view, &graph, &mut meter,)
+                .expect("semantic type operand resolves through structural keys")
+        );
     }
 
     fn node(body: serde_json::Value) -> CheckedSemanticNodeV2<CheckedJson> {
