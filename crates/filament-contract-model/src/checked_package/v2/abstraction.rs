@@ -954,24 +954,26 @@ fn matches_scalar_type(expected: &CheckedNodeId, actual: CheckedNodeKind) -> boo
     let CheckedNodeKind::ScalarType(actual) = actual else {
         return false;
     };
-    let [CheckedNodePathSegment::Name(family), CheckedNodePathSegment::Name(form)] =
-        expected.path.as_slice()
+    let [
+        CheckedNodePathSegment::Name(family),
+        CheckedNodePathSegment::Name(form),
+    ] = expected.path.as_slice()
     else {
         return false;
     };
     if family.as_ref() != "scalar_type" {
         return false;
     }
-    match actual {
-        ScalarTypeForm::Boolean => form.as_ref() == "boolean",
-        ScalarTypeForm::Integer => form.as_ref() == "integer",
-        ScalarTypeForm::Rational => form.as_ref() == "rational",
-        ScalarTypeForm::Decimal => form.as_ref() == "decimal",
-        ScalarTypeForm::Float32 => form.as_ref() == "float32",
-        ScalarTypeForm::Float64 => form.as_ref() == "float64",
-        ScalarTypeForm::Text => form.as_ref() == "text",
-        _ => false,
-    }
+    matches!(
+        (actual, form.as_ref()),
+        (ScalarTypeForm::Boolean, "boolean")
+            | (ScalarTypeForm::Integer, "integer")
+            | (ScalarTypeForm::Rational, "rational")
+            | (ScalarTypeForm::Decimal, "decimal")
+            | (ScalarTypeForm::Float32, "float32")
+            | (ScalarTypeForm::Float64, "float64")
+            | (ScalarTypeForm::Text, "text")
+    )
 }
 
 fn require_view_type<Body: super::model_members::EmptyAggregateBody>(
@@ -990,10 +992,15 @@ fn require_view_type<Body: super::model_members::EmptyAggregateBody>(
             let actual = graph
                 .node(&view.type_id)
                 .map(|(declaration, _)| &declaration.semantic_type);
-            let scalar_matches = graph
-                .node(&view.type_id)
-                .is_some_and(|(_, kind)| expected.as_ref().is_some_and(|id| matches_scalar_type(id, kind)));
-            if expected.as_ref() == actual || expected.as_ref() == Some(&view.type_id) || scalar_matches {
+            let scalar_matches = graph.node(&view.type_id).is_some_and(|(_, kind)| {
+                expected
+                    .as_ref()
+                    .is_some_and(|id| matches_scalar_type(id, kind))
+            });
+            if expected.as_ref() == actual
+                || expected.as_ref() == Some(&view.type_id)
+                || scalar_matches
+            {
                 Ok(())
             } else {
                 Err(model_refusal(ModelRefusal::malformed(), *at, locus, meter))
