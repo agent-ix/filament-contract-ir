@@ -732,16 +732,16 @@ fn check_order<Body>(
             return out_of_order(objects_at.index(index).key("fields"), meter);
         }
         for (field_index, field) in entry.fields.iter().enumerate() {
-            if let Err(array_at) = view_ordered(
+            view_ordered(
                 &field.view,
                 objects_at
                     .index(index)
                     .key("fields")
                     .index(field_index)
                     .key("view"),
-            ) {
-                return out_of_order(array_at, meter);
-            }
+                site,
+                meter,
+            )?;
         }
     }
     if !ascending(body.populations.iter().map(|entry| &entry.population)) {
@@ -764,33 +764,41 @@ fn check_order<Body>(
             return out_of_order(frames_at.index(index).key("parameters"), meter);
         }
         for (parameter_index, parameter) in entry.parameters.iter().enumerate() {
-            if let Err(array_at) = view_ordered(
+            view_ordered(
                 &parameter.view,
                 frames_at
                     .index(index)
                     .key("parameters")
                     .index(parameter_index)
                     .key("view"),
-            ) {
-                return out_of_order(array_at, meter);
-            }
+                site,
+                meter,
+            )?;
         }
         if let Some(view) = entry.result_view.as_ref() {
-            if let Err(array_at) = view_ordered(view, frames_at.index(index).key("result_view")) {
-                return out_of_order(array_at, meter);
-            }
+            view_ordered(view, frames_at.index(index).key("result_view"), site, meter)?;
         }
     }
     Ok(())
 }
 
 #[implements("FR-346-AC-10", "FR-451-AC-1")]
-fn view_ordered(root: &ValueView, at: Path<'static>) -> Result<(), Path<'static>> {
+fn view_ordered<Body>(
+    root: &ValueView,
+    at: Path<'static>,
+    site: &Site<'_, Body>,
+    meter: &mut WorkMeter,
+) -> Result<(), ValidationFailure> {
     if !ascending(root.members.iter().map(|member| member.name.as_ref())) {
-        return Err(at.key("members"));
+        return Err(site.invalid(at.key("members"), meter));
     }
     for (index, member) in root.members.iter().enumerate() {
-        view_ordered(&member.view, at.key("members").index(index).key("view"))?;
+        view_ordered(
+            &member.view,
+            at.key("members").index(index).key("view"),
+            site,
+            meter,
+        )?;
     }
     Ok(())
 }
