@@ -19,8 +19,7 @@ use crate::support::checked_package::{
 use filament_contract_model::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeTag, CheckedPackageReadLimits,
     CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
-    CheckedPackageV2ReadResult, CheckedTerm, CompleteLoweringProfileV2, CompleteLoweringRecordV2,
-    CorrespondenceForm,
+    CheckedPackageV2ReadResult, CheckedTerm, CorrespondenceForm,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -2922,37 +2921,23 @@ fn tc_225_nodes_report_in_node_id_order_and_collisions_only_after_every_node() {
 // Lowering.
 
 /// An admitted relation node reaches lowering as any admitted node does: the
-/// lowering outcome for abstraction relations beyond that is an open question
-/// of FR-346.
+/// Abstraction admission retains the value view and includes its type target
+/// in the relation's dependency set; backend lowering is outside this step.
 #[trace("TC-225")]
 #[test]
-fn tc_225_an_admitted_relation_node_lowers_like_any_admitted_node() {
+fn tc_225_an_admitted_relation_node_retains_its_value_views() {
     let minimal = minimal();
     let value = relations(std::slice::from_ref(&minimal));
     let package = admitted("the minimal body", &value);
     let n = at(&value, &minimal);
     let id = typed_node_id(&relation_key(0));
-    let profile = CompleteLoweringProfileV2 {
-        reference: filament_contract_model::LoweringProfileRef {
-            authority: "filament".into(),
-            identity: "complete-v1".into(),
-        },
-        required_source_selections: Vec::new(),
-        supported_tags: [CheckedNodeTag::Correspondence, CheckedNodeTag::Model]
-            .into_iter()
-            .collect(),
-        require_bounds: false,
-        work_limit: u64::MAX,
-    };
-    let result = package.lower(std::slice::from_ref(&id), &profile);
-    let [CompleteLoweringRecordV2::Lowered { node }] = result.records.as_slice() else {
-        panic!("expected one lowered record, read {:?}", result.records);
-    };
-    assert_eq!(node.node_tag, CheckedNodeTag::Correspondence);
-    assert_eq!(node.node.node_id, id);
+    let node = package.graph().node(n).expect("position exists");
     assert_eq!(
-        serde_json::to_value(&node.node).expect("node"),
-        nodes(&value)[n]
+        serde_json::to_value(package.term(&node.node_id)).expect("typed relation"),
+        serde_json::to_value(&node.body).expect("typed relation body")
     );
-    assert_eq!(node.dependencies, vec![typed_node_id(&config_version())]);
+    assert_eq!(
+        node.dependencies,
+        vec![typed_node_id(&config_version()), typed_id(&node_id(INTEGER))]
+    );
 }
