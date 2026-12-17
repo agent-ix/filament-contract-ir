@@ -6,8 +6,9 @@
 //! before the caller arms its allocation counter.
 
 use super::checked_package::{
-    canonical, domain_package_document, evidence_for, fixture_source, index_fixture_node_ids,
-    node_id, rebuild_source_map, select_model, v2_all_families, v2_reference_chain,
+    canonical, domain_package_document, evidence_for, family_key, fixture_source,
+    index_fixture_node_ids, node_id, rebuild_source_map, select_model, v2_all_families,
+    v2_reference_chain,
 };
 use filament_contract_model::{
     CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2ReadResult,
@@ -234,4 +235,29 @@ pub fn selected_models_two_512k() -> Input {
         bytes: canonical(&value),
         evidence,
     }
+}
+
+/// Adds many literal bodies that the strict reader detaches into its retained
+/// checked-JSON document. This exercises the `json_payload` reservation path
+/// at capacities large enough to exceed the whole-read allowance when unpaid.
+pub fn retained_literal_payloads(count: usize) -> Input {
+    assert!(count > 0);
+    let mut value = v2_all_families();
+    let template = value["semantic_graph"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|node| node["node_id"] == node_id(&family_key("dddd")))
+        .expect("literal value node")
+        .clone();
+    let nodes = value["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes");
+    for index in 0..count {
+        let mut node = template.clone();
+        node["node_id"] = node_id(&format!("allocation-payload/{index:05}"));
+        nodes.push(node);
+    }
+    rebuild_source_map(&mut value);
+    input(value)
 }

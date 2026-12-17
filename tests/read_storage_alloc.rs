@@ -165,6 +165,161 @@ fn whole_read_each_actual_request_is_prepaid() {
     every_request::<ThreadCounter>(&canonical(&value), &evidence_for(&value));
 }
 
+#[trace("TC-472", "FR-358-AC-12", "FR-038-AC-511")]
+#[test]
+fn retained_json_payload_requests_are_charged_before_allocation() {
+    initialize_operation_catalog().expect("catalogue gate");
+    let input = read_storage_inputs::retained_literal_payloads(10_000);
+    let limits = generous_limits();
+    let (reference, events) = fspec_read_proof::observe_native::<ThreadCounter>(
+        &input.bytes,
+        &input.evidence,
+        limits,
+        u64::MAX,
+        u64::MAX,
+    );
+    assert!(
+        matches!(
+            &reference.result,
+            CheckedPackageV2BudgetedReadResult::Admitted(_)
+        ),
+        "the retained-payload package admits: {:?}",
+        reference.result
+    );
+    accounted("retained JSON payloads", &reference);
+    let request = events
+        .iter()
+        .filter(|event| {
+            event.resource == filament_contract_model::NativeBudgetResource::ReadStorage
+                && event.locus.is_some_and(|locus| {
+                    locus.form == "json_payload"
+                        && locus.source
+                            == filament_contract_model::NativeJoinLocusSource::PackageRead(
+                                filament_contract_model::PackageReadStage::Retained,
+                                0,
+                            )
+                })
+                && event.amount > u128::from(UNPAID_BOUND)
+        })
+        .max_by_key(|event| event.amount)
+        .copied()
+        .expect("a retained JSON payload reservation exceeds the unpaid bound");
+    assert!(request.admitted);
+    let amount = u64::try_from(request.amount).expect("bounded storage request");
+    let short_limit = request
+        .consumed_before
+        .checked_add(amount - 1)
+        .expect("short request boundary fits");
+    let short = measure_read::<ThreadCounter>(&input.bytes, &input.evidence, limits, short_limit);
+    assert_eq!(
+        short.budget.first_unpaid_read_storage(),
+        Some(request.amount),
+        "one byte short refuses before the retained JSON allocation"
+    );
+    assert_eq!(short.budget.first_unpaid_locus(), request.locus);
+    assert_eq!(
+        short.budget.read_storage_consumed(),
+        request.consumed_before
+    );
+    accounted("retained JSON payloads, one byte short", &short);
+    let short_unpaid = unpaid(&short);
+    assert!(
+        short_unpaid < amount,
+        "the denied {amount}-byte retained JSON request is not allocated"
+    );
+    assert!(
+        !matches!(
+            short.result,
+            CheckedPackageV2BudgetedReadResult::Admitted(_)
+        ),
+        "the denied retained JSON request cannot admit the package"
+    );
+    drop_without_request::<ThreadCounter>(short);
+    drop_without_request::<ThreadCounter>(reference);
+}
+
+#[trace("TC-472", "FR-358-AC-12", "FR-038-AC-511")]
+#[test]
+fn qsl4536_temporary_retained_prefix_probe() {
+    initialize_operation_catalog().expect("catalogue gate");
+    let path = std::env::var("QSL4536_POSITIVE_PACKAGE_PATH").expect("probe package path");
+    let archived = std::fs::read(path).expect("probe package bytes");
+    let mut package: serde_json::Value = serde_json::from_slice(&archived).expect("package JSON");
+    if !package["checked_term_data"]["clause_population_bounds"].is_array() {
+        package["checked_term_data"]["clause_population_bounds"] = serde_json::json!([]);
+    }
+    if !package["checked_term_data"]["clause_population_domains"].is_array() {
+        package["checked_term_data"]["clause_population_domains"] = serde_json::json!([]);
+    }
+    let bytes = canonical(&package);
+    let evidence = evidence_for(&package);
+    let limits = generous_limits();
+    let (reference, events) = fspec_read_proof::observe_native::<ThreadCounter>(
+        &bytes,
+        &evidence,
+        limits,
+        u64::MAX,
+        u64::MAX,
+    );
+    assert!(
+        matches!(
+            &reference.result,
+            CheckedPackageV2BudgetedReadResult::Admitted(_)
+        ),
+        "archived positive package admits: {:?}",
+        reference.result
+    );
+    let retained: Vec<_> = events
+        .iter()
+        .copied()
+        .filter(|event| {
+            event.resource == filament_contract_model::NativeBudgetResource::ReadStorage
+                && event.locus.is_some_and(|locus| {
+                    matches!(
+                        locus.source,
+                        filament_contract_model::NativeJoinLocusSource::PackageRead(
+                            filament_contract_model::PackageReadStage::Retained,
+                            _
+                        )
+                    )
+                })
+        })
+        .collect();
+    assert!(
+        !retained.is_empty(),
+        "retained stage makes storage requests"
+    );
+    let samples = [
+        0,
+        retained.len() / 4,
+        retained.len() / 2,
+        retained.len() * 3 / 4,
+        retained.len() - 1,
+    ];
+    for index in samples {
+        let event = retained[index];
+        if event.amount == 0 {
+            continue;
+        }
+        let amount = u64::try_from(event.amount).expect("bounded storage request");
+        let storage = event
+            .consumed_before
+            .checked_add(amount - 1)
+            .expect("one-byte-short prefix fits");
+        let observation = measure_read::<ThreadCounter>(&bytes, &evidence, limits, storage);
+        let charged = observation.budget.read_storage_consumed();
+        let undercount = observation.requested.saturating_sub(charged);
+        eprintln!(
+            "TEMP-RETAINED-PREFIX index={index}/{} locus={:?} amount={amount} charged={charged} requested={} undercount={undercount}",
+            retained.len(),
+            event.locus,
+            observation.requested
+        );
+        drop_without_request::<ThreadCounter>(observation);
+    }
+    drop_without_request::<ThreadCounter>(reference);
+}
+
 #[trace("TC-472", "FR-038-AC-512")]
 #[test]
 fn malformed_first_fault_and_exact_budget_match_the_public_reader() {
