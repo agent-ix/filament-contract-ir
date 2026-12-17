@@ -319,6 +319,13 @@ fn ledger_document() -> Value {
     };
     let money = iri(LEDGER, "Money");
     let operation = |name: &str, params: Vec<Value>, returns: &str| {
+        let params: Vec<_> = params
+            .into_iter()
+            .map(|mut parameter| {
+                parameter["presence"] = json!("required");
+                parameter
+            })
+            .collect();
         json!({
             "identity": iri(LEDGER, &format!("Ledger/{name}")),
             "name": name,
@@ -2640,6 +2647,111 @@ fn tc_492_a_binder_on_another_binding_is_refused() {
         Cause::InvalidValue,
         "/body/members/0/binder",
     );
+}
+
+#[cfg(feature = "test-support")]
+#[trace("FR-038-AC-495", "FR-038-AC-511", "FR-358-AC-12")]
+#[test]
+fn model_correspondence_winning_refusal_keeps_its_diagnostic_payment() {
+    use crate::fspec_read_proof::{observe_native, DriverCounter};
+    use crate::support::checked_package::{resolve_operands, structural_fixture_id};
+    use filament_contract_model::{
+        initialize_operation_catalog, CheckedPackageV2BudgetedReadResult as Outcome,
+        NativeBudgetResource, NativeJoinLocusSource, PackageReadStage,
+    };
+
+    initialize_operation_catalog().expect("operation catalog");
+    let mut case = stray_binder_case();
+    resolve_operands(&mut case.package);
+    let nodes = case.package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes");
+    // Both keys have a single text segment, so wire and structural order agree.
+    let key = "a";
+    let id = structural_fixture_id(&node_id(key));
+    assert!(id < structural_fixture_id(&nodes[case.node]["node_id"]));
+    let position = nodes.len();
+    let integer = "scalar_type/integer";
+    nodes.push(wire_node(
+        key,
+        "correspondence",
+        "model_correspondence",
+        key,
+        &[integer],
+        "declaration",
+        json!({
+            "term": "model_correspondence",
+            "literal_types": [node_id(integer)],
+            "members": [{"type_ref": 0, "value": "not-an-integer"}],
+        }),
+    ));
+    settle(&mut case.package);
+    index_fixture_node_ids(&mut case.package);
+    let bytes = canonical(&case.package);
+    let read = |storage| {
+        observe_native::<DriverCounter>(
+            &bytes,
+            &case.evidence,
+            CheckedPackageReadLimits::bounded(),
+            u64::MAX,
+            storage,
+        )
+    };
+    let (original, events) = read(u64::MAX);
+    let Outcome::Refused(refusal) = &original.result else {
+        panic!("expected a type mismatch: {:?}", original.result);
+    };
+    assert_eq!(refusal.code, Code::IllTyped, "{refusal:?}");
+    assert_eq!(refusal.cause, Some(Cause::TypeMismatch));
+    assert_eq!(refusal.locus.as_ref(), Some(&id));
+    assert_eq!(
+        refusal.loci[0].path,
+        Some(pointer(&format!(
+            "/semantic_graph/nodes/{position}/body/members/0/value"
+        )))
+    );
+    let diagnostics = events
+        .iter()
+        .filter(|event| event.resource == NativeBudgetResource::ReadStorage && event.admitted)
+        .filter_map(|event| event.locus)
+        .filter(|locus| locus.form == "diagnostic")
+        .map(|locus| locus.source)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        diagnostics,
+        [
+            NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, position),
+            NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, case.node),
+        ]
+    );
+    let required = original.requested;
+    assert_eq!(original.budget.read_storage_consumed(), required);
+    let (exact, _) = read(required);
+    assert_eq!(exact.result, original.result);
+    assert_eq!(exact.requested, required);
+    assert_eq!(exact.budget.read_storage_consumed(), required);
+
+    let (index, last) = events
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, event)| event.resource == NativeBudgetResource::ReadStorage && event.amount > 0)
+        .expect("last allocation");
+    let (short, short_events) = read(required - 1);
+    assert_eq!(short_events[..index], events[..index]);
+    let mut denied = *last;
+    denied.admitted = false;
+    assert_eq!(short_events[index], denied);
+    // Reporting the denied request may itself allocate a paid pointer.
+    let pointer_bytes = match &short.result {
+        Outcome::BudgetIncomplete(stop) => stop.path.as_ref().map_or(0, |p| p.as_str().len()),
+        Outcome::Exhausted(_) => 0,
+        other => panic!("expected a storage denial: {other:?}"),
+    };
+    assert_eq!(short.requested, last.consumed_before + pointer_bytes as u64);
+    assert_eq!(short.budget.read_storage_consumed(), short.requested);
+    assert_eq!(short.budget.first_unpaid_read_storage(), Some(last.amount));
+    assert_eq!(short.budget.first_unpaid_locus(), last.locus);
 }
 
 /// A let returns a container with one integer parameter read. The counterfeit

@@ -13,6 +13,7 @@
 //! | node family | `semantic_graph.nodes.node_tag` | [`CheckedNodeTag`] |
 //! | semantic form, per family | `semantic_graph.nodes.semantic_form` | [`CheckedNodeKind`] over the 14 `*Form` enums |
 //! | selection role | `lock.*_selections.role`, `lock.edition.role` | [`CheckedSelectionRole`] |
+//! | occurrence role | `semantic_graph.nodes.occurrences.role`, `source_map.role` | [`super::CheckedOccurrenceRole`] |
 //! | capability disposition | `capability_report.disposition` | [`CheckedCapabilityDisposition`] |
 //!
 //! A clause's temporal profile (FSpec FR-250's five members), a `fairness`
@@ -30,10 +31,13 @@
 //! catalog is parsed, and an operation's wire mode, member and role are
 //! decoded once where the reader compares them with the catalog.
 //!
-//! Vocabularies decoded by serde at the wire edge ([`super::CheckedDiagnosticStage`],
-//! [`super::CheckedDiagnosticCode`], [`super::CheckedDiagnosticCause`] and
-//! `CheckedOccurrenceRole`) are already enums on the wire type and are not
-//! repeated here.
+//! Vocabularies decoded by serde at the wire edge
+//! ([`super::CheckedDiagnosticStage`], [`super::CheckedDiagnosticCode`] and
+//! [`super::CheckedDiagnosticCause`]) are already enums on the wire type and
+//! are not repeated here. The occurrence-role spelling accessors live on
+//! [`super::CheckedOccurrenceRole`].
+
+use ix_trace_rs::implements;
 
 /// Declares one closed wire vocabulary: the enum, its exhaustive wire
 /// mapping, and every member in schema order.
@@ -785,6 +789,24 @@ impl CheckedNodeKind {
             Self::Claim(form) => form.as_wire(),
             Self::Correspondence(form) => form.as_wire(),
         }
+    }
+
+    /// Whether a reference to this node kind is followed by a function body
+    /// walk.
+    #[implements("FR-322-AC-539")]
+    #[implements("FR-038-AC-658")]
+    #[implements("FR-322-AC-659")]
+    pub const fn is_body_walk_node(self) -> bool {
+        matches!(
+            self,
+            Self::Expression(_)
+                | Self::Value(
+                    ValueForm::RecordValue
+                        | ValueForm::TupleValue
+                        | ValueForm::OptionValue
+                        | ValueForm::MapValue,
+                )
+        )
     }
 
     /// Every kind, family by family in schema order, forms in schema order.

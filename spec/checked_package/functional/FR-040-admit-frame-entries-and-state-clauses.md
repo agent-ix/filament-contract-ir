@@ -305,9 +305,9 @@ failure:
    `value`/`parameter` node, else `invalid_model_binding`/
    `malformed-declaration`, located at the offending target.
 3. **Signature.** The parameters are, in order, `self` of type
-   `Reference<C>`; for a postcondition, the resolved operation's result when
+   `Reference<C>`; for a postcondition, the resolved operation's data result when
    it has one; and for a precondition or postcondition, the resolved
-   operation's parameters in declared order. `C` is the anchor object type,
+   operation's value parameters in declared order. `C` is the anchor object type,
    process or state machine for an invariant or constraint and the anchor's
    `context` otherwise; an
    invariant or constraint binds `self` alone. A different count or type refuses as
@@ -316,7 +316,12 @@ failure:
    every clause. The result and the operation's parameters are checked only
    when the operation resolves on the admitted model declaration context. A
    result or parameter type is compared by the node key of the resolved
-   member's slot type.
+   member's slot type. The reader SHALL resolve each applicable slot before
+   filtering and omit only a resolved FR-322 clock member with no data part,
+   including optional or guarded clock places and clock-only collections.
+   `Reference<Clock>` and types with a data part retain binders. An unresolved
+   or malformed slot refuses; the absence of a value-type node alone does
+   not authorize omission. The original operation and anchor remain authenticated.
 
 4. **Execution point.** A present point already passed FR-322's closed
    schema check before the state step; an unknown variant, missing or extra
@@ -420,6 +425,20 @@ FR-341 requires.
 | FR-040-AC-37 | Implemented (IR-1082). Through the public V2 reader, each admitted invariant, constraint, precondition and postcondition application returns its exact `StateClauseKind` from `state_clause_kind()`; an admitted non-state-clause operation returns `None`. A malformed clause member is refused by admission and cannot produce a value through this accessor. The accessor returns a typed value without exposing a raw operation record. | Test (TC-056) |
 | FR-040-AC-38 | For selected process `Flow` and state machine `Gate`, a frame whose `semantic_type` is that declaring node admits `every-object` field entries naming own and inherited fields, and a `parameter` scoped-delete entry checked against its anchor operation. The process frame also admits `creates` and `deletes` entries naming a process; the state-machine entry of either kind refuses `invalid_model_binding`/`malformed-declaration` at the entry key. A missing process or state-machine field refuses `missing_declaration`/`missing-name` at the field entry. A field entry naming either form also admits in an object-type frame. A `receiver` scoped field on a process or state-machine frame refuses `invalid_model_binding`/`malformed-declaration` at its declaring key; a `receiver` scoped delete refuses the same at the frame node, before canonical-order defects. Both remain admitted on an object-type frame. | Test (TC-056) |
 | FR-040-AC-39 | A process anchor `(Flow, "go")` and state-machine anchor `(Gate, "toggle")` each resolve an operation declared by that exact context, with anchor and frame `semantic_type` equal to it. An operation inherited by subtype process `SubFlow` is anchored at `Flow`; `(SubFlow, "go")` when only inherited refuses `invalid_model_binding`/`malformed-declaration` at the operation binding. Two own operations of one process or state machine with equal frames share a frame node, while anchors of two different declaring types cannot. A context that is a record value type, event type, persistence interface or systems interface refuses at the context target. An invariant or constraint anchored at either admitted type binds only `self: Reference<C>`; preconditions and postconditions bind that `self` and the resolved own operation's result and parameters in the stated order. | Test (TC-056) |
+
+| FR-040-AC-40 | Real precondition and postcondition clauses for `Work(c: Clock)` bind `[self]` and for `Work(c: Clock, n: Integer)` bind `[self, n]` and admit. Clock results, optional/guarded clock places and clock-only collections add no binder; `Reference<Clock>` and types with a data part retain binders. A data result precedes value parameters, including a Boolean result beside an Integer parameter. Invented Clock binders, missing data binders, wrong data parameter/result types, malformed or unresolved slots and an unauthenticated original operation or anchor refuse without an admitted package. The four FSpec `clock-clause-signature-vectors.json` cases retain their exact outcomes and refusal code/cause, at the first clause's parameter aggregate. | Test |
+
+### Imported model operation clauses
+
+The reader SHALL admit and preserve the optional `imported_operation`
+membership on a state-clause operation member according to
+[FSpec FR-341](ix://agent-ix/filament-specification/FR-341), including the
+selected-model own-operation join, the exact set of original Filament indices
+in each pre/post list, duplicate and missing-expected-entry refusals while
+preserving foreign-language gaps, and the existing parameter/result and checked
+condition rules. A public typed operation read SHALL expose the exact
+admitted position, with absence distinct from position zero. Canonical
+writing SHALL retain that membership rather than infer it from graph order.
 
 ## Dependencies
 

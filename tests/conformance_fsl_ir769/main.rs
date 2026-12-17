@@ -2,9 +2,10 @@
 // Copyright (C) 2026 Agent-IX
 
 //! TC-447's explicit producer lane. This target is outside ordinary IR tests:
-//! it compiles authored FSL source using the owning checkout's current binary,
-//! strictly admits those bytes, and queries the resulting ordinary FR-330
-//! package. No generated FSL artifact is copied into this repository.
+//! it compiles authored FSL source with the `fsl` CLI named by
+//! `FILAMENT_SPEC_LANGUAGE_BIN`, strictly admits those bytes, and queries the
+//! resulting ordinary FR-330 package. No generated FSL artifact is copied into
+//! this repository.
 
 use filament_contract_model::{
     BoundedDomainForm, CheckedNodeId, CheckedNodePathSegment, CheckedNodeTag,
@@ -36,6 +37,7 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(self.0.join("result-context.native"));
         let _ = std::fs::remove_file(self.0.join("compile.json"));
+        let _ = std::fs::remove_file(self.0.join("package.json"));
         let _ = std::fs::remove_dir(&self.0);
     }
 }
@@ -47,8 +49,7 @@ fn request(directory: &std::path::Path, source: &str) -> PathBuf {
         "models": [],
         "program": {"source": {
             "file": "result-context.native", "authority": "agent-ix",
-            "identity": "test:ir769-result-context", "revision_namespace": "fixture",
-            "revision": "fixture:1",
+            "identity": "test:ir769-result-context",
             "document": "ResultContext", "formal_revision": 1,
         }}
     }});
@@ -59,20 +60,23 @@ fn request(directory: &std::path::Path, source: &str) -> PathBuf {
 }
 
 fn compile_fsl(source: &str, label: &str) -> CheckedPackageV2 {
-    let fsl = std::env::var_os("FILAMENT_SPEC_LANGUAGE_DIR")
-        .map(PathBuf::from)
-        .expect("real-FSL conformance requires FILAMENT_SPEC_LANGUAGE_DIR");
     let producer = std::env::var_os("FILAMENT_SPEC_LANGUAGE_BIN")
         .map(PathBuf::from)
-        .unwrap_or_else(|| fsl.join("target/debug/fsl"));
-    assert!(producer.is_file(), "build FSL's current fsl binary first");
+        .expect("real-FSL conformance requires FILAMENT_SPEC_LANGUAGE_BIN");
+    assert!(
+        producer.is_file(),
+        "FILAMENT_SPEC_LANGUAGE_BIN must name the fsl CLI"
+    );
     let scratch = Scratch(
         std::env::temp_dir().join(format!("ir769-fsl-producer-{}-{label}", std::process::id())),
     );
     std::fs::create_dir(&scratch.0).expect("create own producer scratch");
     let request_file = request(&scratch.0, source);
+    let package_file = scratch.0.join("package.json");
     let output = Command::new(&producer)
         .arg("compile")
+        .arg("--output")
+        .arg(&package_file)
         .arg(&request_file)
         .output()
         .unwrap_or_else(|error| panic!("run {}: {error}", producer.display()));
@@ -83,11 +87,8 @@ fn compile_fsl(source: &str, label: &str) -> CheckedPackageV2 {
     );
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
-    match CheckedPackageV2::read(
-        &output.stdout,
-        CheckedPackageReadLimits::bounded(),
-        &evidence,
-    ) {
+    let bytes = std::fs::read(&package_file).expect("FSL writes the package to --output");
+    match CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence) {
         CheckedPackageV2ReadResult::Admitted(package) => *package,
         other => panic!("fresh FSL emission must admit: {other:?}"),
     }
@@ -111,7 +112,7 @@ fn exact_operation(package: &CheckedPackageV2, identity: &str) -> CheckedNodeId 
             matches.len()
         );
     };
-    node.node_id.as_ref().clone()
+    node.resolved_node().node_id.clone()
 }
 
 fn occurrence(package: &CheckedPackageV2, key: &CheckedNodeId) -> ContractOccurrenceKeyV1 {
@@ -235,7 +236,7 @@ fn fsl_pair(source: &CheckedPackageV2, upper: &str) -> (CheckedNodeId, CheckedNo
                 return false;
             }
             source.graph().nodes().any(|bound| {
-                bound.node_id.as_ref() == node.semantic_type.as_ref()
+                bound.resolved_node().node_id == node.resolved_node().semantic_type
                     && bound.node_tag().as_ref() == "bounded_domain"
                     && serde_json::to_value(&bound.resolved_node().body)
                         .ok()
@@ -261,8 +262,8 @@ fn fsl_pair(source: &CheckedPackageV2, upper: &str) -> (CheckedNodeId, CheckedNo
         .graph()
         .nodes()
         .filter(|node| {
-            serde_json::to_value(node.node_id.as_ref()).expect("typed id") == target
-                && serde_json::to_value(&node.wire_body())
+            serde_json::to_value(&node.resolved_node().node_id).expect("typed id") == target
+                && serde_json::to_value(&node.resolved_body())
                     .expect("typed FSL body")
                     .pointer("/operation/identity")
                     .and_then(Value::as_str)
@@ -273,8 +274,8 @@ fn fsl_pair(source: &CheckedPackageV2, upper: &str) -> (CheckedNodeId, CheckedNo
         panic!("one add directly feeds narrow with upper bound {upper}");
     };
     (
-        add.node_id.as_ref().clone(),
-        narrow.node_id.as_ref().clone(),
+        add.resolved_node().node_id.clone(),
+        narrow.resolved_node().node_id.clone(),
     )
 }
 
@@ -391,7 +392,7 @@ fn tc_447_fresh_fsl_source_admits_exact_application_and_narrow_context() {
         .graph()
         .nodes()
         .filter(|node| {
-            let body = serde_json::to_value(&node.wire_body()).expect("typed FSL body");
+            let body = serde_json::to_value(&node.resolved_body()).expect("typed FSL body");
             body.pointer("/operation/identity").and_then(Value::as_str)
                 == Some("filament.op.numeric.narrow")
                 && body.pointer("/arguments/0/target")
@@ -401,7 +402,7 @@ fn tc_447_fresh_fsl_source_admits_exact_application_and_narrow_context() {
     let [narrow_node] = narrows.as_slice() else {
         panic!("FSL checked result must have exactly one direct narrow");
     };
-    let narrow_request = occurrence(&checked, &narrow_node.node_id);
+    let narrow_request = occurrence(&checked, &narrow_node.resolved_node().node_id);
     let narrow_key = ContractSourceKeyV1::from_v2_request(&checked, &narrow_request.node_id)
         .expect("FSL narrow request has a source structural key");
     let roots = [add_request.node_id.clone(), narrow_request.node_id.clone()];

@@ -5,8 +5,8 @@
 
 use super::CheckedRational;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceRegion};
-use ix_trace_rs::implements;
 use filament_canonical::{Encode, FixedShape, Sink, Writer};
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 /// The required decision arrays and optional exact consuming-use facts.
@@ -28,6 +28,19 @@ pub struct CheckedTermDataV2 {
     /// Selected semantic locations for the terms of function bodies.
     #[serde(deserialize_with = "super::document_de::exact_vec")]
     pub body_locations: Vec<CheckedBodySemanticLocation>,
+    /// Ordered population bound links for each covered clause occurrence.
+    #[serde(deserialize_with = "super::document_de::exact_vec")]
+    pub clause_population_bounds: Vec<CheckedClausePopulationBounds>,
+    /// Complete population inventories for standalone temporal clauses and constraints.
+    #[serde(deserialize_with = "super::document_de::exact_vec")]
+    pub clause_population_domains: Vec<CheckedClausePopulationDomains>,
+    /// Checker names of the foreign body and guard handles in dispatch tables.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::document_de::exact_nonnull_optional_vec"
+    )]
+    pub selected_function_names: Option<Vec<CheckedSelectedFunctionName>>,
     /// Exact consuming-use associations; absence still requires complete coverage.
     #[serde(
         default,
@@ -35,6 +48,67 @@ pub struct CheckedTermDataV2 {
         deserialize_with = "super::document_de::exact_nonnull_optional_vec"
     )]
     pub use_locations: Option<Vec<CheckedUseSemanticLocation>>,
+}
+
+/// Bound links for one claim occurrence, in runtime check order.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedClausePopulationBounds {
+    /// Full clause handle.
+    pub clause: CheckedNodeId,
+    /// Exact claim occurrence.
+    pub occurrence: CheckedOccurrence,
+    /// Finite population links in checker order.
+    #[serde(deserialize_with = "super::document_de::exact_vec")]
+    pub bounds: Vec<CheckedClausePopulationBound>,
+}
+
+/// Link from an original model population to its bounded domain node.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedClausePopulationBound {
+    /// Original selected model identity.
+    pub model: Box<str>,
+    /// Original population declaration identity.
+    pub population: Box<str>,
+    /// Finite model population domain over the canonical member type.
+    pub bound: CheckedNodeId,
+}
+
+/// Complete checked census for one claim occurrence.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedClausePopulationDomains {
+    /// Full clause handle.
+    pub clause: CheckedNodeId,
+    /// Exact claim occurrence.
+    pub occurrence: CheckedOccurrence,
+    /// Populations in original declaration order.
+    #[serde(deserialize_with = "super::document_de::exact_vec")]
+    pub domains: Vec<CheckedClausePopulationDomain>,
+}
+
+/// The authored boundedness of one original model population.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, FixedShape)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedClausePopulationDomain {
+    /// Original selected model identity.
+    pub model: Box<str>,
+    /// Original population declaration identity.
+    pub population: Box<str>,
+    /// Canonical decimal maximum, or null for an unbounded population.
+    #[serde(deserialize_with = "super::required_nullable")]
+    pub maximum: Option<Box<str>>,
+}
+
+/// A foreign dispatch function's independently carried checker name.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedSelectedFunctionName {
+    /// Exact admitted dispatch body or guard handle.
+    pub function: CheckedNodeId,
+    /// Nonempty checker-emitted function name.
+    pub name: Box<str>,
 }
 
 /// One exact consuming claim occurrence and its closed body slot.
@@ -769,12 +843,46 @@ impl Encode for CheckedTermDataV2 {
             elements
         );
         encode_field!(writer, "body_locations", &self.body_locations, elements);
+        encode_field!(
+            writer,
+            "clause_population_bounds",
+            &self.clause_population_bounds,
+            elements
+        );
+        encode_field!(
+            writer,
+            "clause_population_domains",
+            &self.clause_population_domains,
+            elements
+        );
+        if let Some(names) = &self.selected_function_names {
+            encode_field!(writer, "selected_function_names", names, elements);
+        }
         if let Some(rows) = &self.use_locations {
             encode_field!(writer, "use_locations", rows, elements);
         }
         writer.end_object()
     }
 }
+encode_record!(CheckedClausePopulationBounds {
+    clause: encoded,
+    occurrence: fixed,
+    bounds: elements,
+});
+encode_record!(CheckedClausePopulationBound {
+    model: fixed,
+    population: fixed,
+    bound: encoded,
+});
+encode_record!(CheckedClausePopulationDomains {
+    clause: encoded,
+    occurrence: fixed,
+    domains: elements,
+});
+encode_record!(CheckedSelectedFunctionName {
+    function: encoded,
+    name: fixed,
+});
 encode_record!(CheckedProbabilisticClaim {
     declaration: encoded,
     occurrence: fixed,

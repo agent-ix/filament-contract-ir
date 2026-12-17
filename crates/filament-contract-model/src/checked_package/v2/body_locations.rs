@@ -12,12 +12,14 @@
 use super::checked_term_data::{
     CheckedBodyLocationOrigin, CheckedBodySemanticLocation, CheckedKeyOrdinal,
 };
-use super::dispatch_projection::{data_site, invalid, node_positions, position_of};
+use super::dispatch_projection::{
+    conflicting, data_site, fail, invalid, node_positions, position_of,
+};
 use super::protocol_locations::{refuse_missing_predecessor, validate_rows};
 use super::stage_storage::{self, Path};
 use super::{
-    CheckedBindingNameKind, CheckedNodeKind, CheckedPackageWireV2, CheckedTerm, ExpressionForm,
-    ValueForm, WorkMeter,
+    CheckedBindingNameKind, CheckedNodeKind, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
+    CheckedPackageWireV2, CheckedTerm, ExpressionForm, WorkMeter,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedNodeId;
@@ -25,6 +27,87 @@ use ix_trace_rs::implements;
 use std::collections::BTreeMap;
 
 const ARRAY: &str = "body_locations";
+const NAMES: &str = "selected_function_names";
+
+/// The body root and every descendant have the same package scope.
+pub(super) fn in_body_scope(target: &CheckedNodeId, emitting: &str, owner: &str) -> bool {
+    target.package.as_ref() == emitting || target.package.as_ref() == owner
+}
+
+#[implements("FSpec-FR-322-AC-678")]
+fn selected_names<'w, Body>(
+    wire: &'w CheckedPackageWireV2<Body>,
+    index: &[(&CheckedNodeId, usize)],
+    kinds: &[CheckedNodeKind],
+    terms: &[CheckedTerm],
+    meter: &mut WorkMeter,
+) -> Result<BTreeMap<usize, &'w str>, ValidationFailure> {
+    let Some(data) = &wire.checked_term_data else {
+        return Ok(BTreeMap::new());
+    };
+    let at = Path::root().key("checked_term_data").key(NAMES);
+    let mut eligible = meter.vec(0)?;
+    for table in &data.dispatch_tables {
+        charge(meter, 0, at)?;
+        for candidate in &table.candidates {
+            for function in
+                std::iter::once(&candidate.operation_body).chain(&candidate.effective_precondition)
+            {
+                charge(meter, 0, at)?;
+                if function.package.as_ref() == wire.name.as_ref() {
+                    continue;
+                }
+                if let Some(position) = position_of(index, function).filter(|&position| {
+                    matches!(kinds.get(position), Some(CheckedNodeKind::Function(_)))
+                        && terms.get(position).and_then(body_binding).is_some()
+                }) {
+                    meter.push(&mut eligible, position)?;
+                }
+            }
+        }
+    }
+    eligible.sort_unstable();
+    eligible.dedup();
+    if eligible.is_empty() && data.selected_function_names.as_deref() == Some(&[]) {
+        return Err(invalid(meter, 0, at));
+    }
+    let mut names = BTreeMap::new();
+    let mut previous = None;
+    for (row_index, row) in data.selected_function_names.iter().flatten().enumerate() {
+        let here = at.index(row_index);
+        charge(meter, row_index, here)?;
+        let Some(position) =
+            position_of(index, &row.function).filter(|p| eligible.binary_search(p).is_ok())
+        else {
+            return Err(invalid(meter, row_index, here.key("function")));
+        };
+        if names.insert(position, row.name.as_ref()).is_some() {
+            return Err(conflicting(meter, row_index, here));
+        }
+        if previous.is_some_and(|function| function > &row.function) {
+            return Err(invalid(meter, row_index, at));
+        }
+        previous = Some(&row.function);
+        stage_storage::work(
+            meter,
+            &data_site(row_index, here.key("name")),
+            super::count(row.name.len()),
+        )?;
+        if row.name.is_empty() {
+            return Err(fail(
+                meter,
+                row_index,
+                CheckedPackageRefusalCode::MalformedWire,
+                Some(CheckedPackageRefusalCause::InvalidValue),
+                here.key("name"),
+            ));
+        }
+    }
+    if names.len() != eligible.len() {
+        return Err(invalid(meter, 0, at));
+    }
+    Ok(names)
+}
 
 /// The control applications a body walk passes through without counting a term.
 const WALKED_THROUGH: [&str; 3] = [
@@ -79,23 +162,6 @@ pub(super) fn is_term(kind: CheckedNodeKind, term: &CheckedTerm) -> bool {
     }
 }
 
-/// Whether the body walk follows a reference to this node kind.
-#[implements("FR-322-AC-539")]
-#[implements("FR-038-AC-658")]
-#[implements("FR-322-AC-659")]
-pub(super) fn is_walk_node(kind: CheckedNodeKind) -> bool {
-    matches!(
-        kind,
-        CheckedNodeKind::Expression(_)
-            | CheckedNodeKind::Value(
-                ValueForm::RecordValue
-                    | ValueForm::TupleValue
-                    | ValueForm::OptionValue
-                    | ValueForm::MapValue,
-            )
-    )
-}
-
 /// The graph a walk reads.
 struct Graph<'a, 'w, Body> {
     wire: &'w CheckedPackageWireV2<Body>,
@@ -108,15 +174,20 @@ impl<Body> Graph<'_, '_, Body> {
     /// The positions of local expression and composite-value nodes `term`
     /// references, in the order a pre-order traversal meets them. Record and
     /// tuple aggregates expose their children without contributing a term.
-    fn expression_references(&self, term: &CheckedTerm) -> Vec<usize> {
+    fn expression_references(&self, term: &CheckedTerm, owner: &str) -> Vec<usize> {
         let mut found = Vec::new();
         let mut stack = vec![term];
         while let Some(next) = stack.pop() {
             match next {
                 CheckedTerm::Reference { target } => {
-                    if target.package.as_ref() == self.wire.name.as_ref() {
+                    if in_body_scope(target, &self.wire.name, owner) {
                         if let Some(position) = position_of(self.index, target) {
-                            if self.kinds.get(position).copied().is_some_and(is_walk_node) {
+                            if self
+                                .kinds
+                                .get(position)
+                                .copied()
+                                .is_some_and(CheckedNodeKind::is_body_walk_node)
+                            {
                                 found.push(position);
                             }
                         }
@@ -134,6 +205,7 @@ impl<Body> Graph<'_, '_, Body> {
     /// Walk the body of the function at `function`. A node reached along two
     /// references is visited, and counted, twice.
     #[implements("FR-322-AC-539")]
+    #[implements("FSpec-FR-322-AC-678")]
     fn walk(
         &self,
         function: usize,
@@ -144,7 +216,11 @@ impl<Body> Graph<'_, '_, Body> {
         let Some(Some(start)) = self.terms.get(function).and_then(body_binding) else {
             return Ok(walk);
         };
-        let Some(start) = (start.package.as_ref() == self.wire.name.as_ref())
+        let owner = self.wire.semantic_graph.nodes[function]
+            .node_id
+            .package
+            .as_ref();
+        let Some(start) = in_body_scope(start, &self.wire.name, owner)
             .then(|| position_of(self.index, start))
             .flatten()
         else {
@@ -154,7 +230,12 @@ impl<Body> Graph<'_, '_, Body> {
         // when it names an expression or a composite value. Function, type,
         // atomic value, and foreign targets terminate at the root just as
         // they do for references encountered below it.
-        if !self.kinds.get(start).copied().is_some_and(is_walk_node) {
+        if !self
+            .kinds
+            .get(start)
+            .copied()
+            .is_some_and(CheckedNodeKind::is_body_walk_node)
+        {
             return Ok(walk);
         }
         let mut pending = vec![start];
@@ -168,7 +249,7 @@ impl<Body> Graph<'_, '_, Body> {
                 *walk.counts.entry(position).or_default() += 1;
                 walk.order.push(position);
             }
-            let mut next = self.expression_references(term);
+            let mut next = self.expression_references(term, owner);
             charge_many(meter, row, next.len())?;
             next.reverse();
             pending.extend(next);
@@ -190,6 +271,7 @@ fn charge_many(meter: &mut WorkMeter, row: usize, count: usize) -> Result<(), Va
 #[implements("FR-322-AC-539")]
 #[implements("FR-322-AC-541")]
 #[implements("FR-322-AC-542")]
+#[implements("FSpec-FR-322-AC-678")]
 pub(super) fn validate<Body>(
     wire: &CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],
@@ -197,6 +279,12 @@ pub(super) fn validate<Body>(
     rows: &[CheckedBodySemanticLocation],
     meter: &mut WorkMeter,
 ) -> Result<(), ValidationFailure> {
+    let names_index = if wire.checked_term_data.is_some() {
+        node_positions(wire, meter)?
+    } else {
+        Vec::new()
+    };
+    let selected = selected_names(wire, &names_index, kinds, terms, meter)?;
     let (gap, index) = validate_rows(
         ARRAY,
         &wire.name,
@@ -207,7 +295,9 @@ pub(super) fn validate<Body>(
         rows,
         meter,
     )?;
-    let index = if rows.is_empty() {
+    let index = if !names_index.is_empty() {
+        names_index
+    } else if rows.is_empty() {
         node_positions(wire, meter)?
     } else {
         index
@@ -236,16 +326,21 @@ pub(super) fn validate<Body>(
             index: function_index,
         } = &row.location.origin;
         charge(meter, row_index, here)?;
-        let function_position = (function.package.as_ref() == wire.name.as_ref())
-            .then(|| position_of(&index, function))
-            .flatten()
-            .filter(|position| {
-                matches!(kinds.get(*position), Some(CheckedNodeKind::Function(_)))
-                    && terms.get(*position).and_then(body_binding).is_some()
-            });
+        let function_position = position_of(&index, function).filter(|position| {
+            matches!(kinds.get(*position), Some(CheckedNodeKind::Function(_)))
+                && terms.get(*position).and_then(body_binding).is_some()
+                && (function.package.as_ref() == wire.name.as_ref()
+                    || selected.contains_key(position))
+        });
         let Some(function_position) = function_position else {
             return Err(invalid(meter, row_index, origin.key("function")));
         };
+        if selected
+            .get(&function_position)
+            .is_some_and(|held| *held != name.as_ref())
+        {
+            return Err(invalid(meter, row_index, origin.key("name")));
+        }
         match names.get(&function_position) {
             Some((held_name, held_index)) => {
                 stage_storage::work(
@@ -298,11 +393,12 @@ pub(super) fn validate<Body>(
     let mut functions = Vec::new();
     for (position, term) in terms.iter().enumerate() {
         let is_function = matches!(kinds.get(position), Some(CheckedNodeKind::Function(_)))
-            && wire
-                .semantic_graph
-                .nodes
-                .get(position)
-                .is_some_and(|node| node.node_id.package.as_ref() == wire.name.as_ref());
+            && (selected.contains_key(&position)
+                || wire
+                    .semantic_graph
+                    .nodes
+                    .get(position)
+                    .is_some_and(|node| node.node_id.package.as_ref() == wire.name.as_ref()));
         if !is_function || body_binding(term).is_none() {
             continue;
         }
@@ -315,6 +411,24 @@ pub(super) fn validate<Body>(
         for (application, terms_at) in &walk.counts {
             let held = counts.get(&(position, *application)).copied().unwrap_or(0);
             if held < *terms_at {
+                if let Some(name) = selected.get(&position) {
+                    let site = data_site(0, array_path());
+                    let mut failure = stage_storage::refuse(
+                        meter,
+                        &site,
+                        stage_storage::Refusal::new(
+                            CheckedPackageRefusalCode::InvalidPackage,
+                            array_path(),
+                        )
+                        .because(CheckedPackageRefusalCause::InvalidValue)
+                        .at_node(&wire.semantic_graph.nodes[position].node_id)
+                        .with_extra(name.len()),
+                    );
+                    if let ValidationFailure::Refused(ref mut refusal) = failure {
+                        refusal.selected_function_name = Some((*name).into());
+                    }
+                    return Err(failure);
+                }
                 return Err(invalid(meter, 0, array_path()));
             }
         }
@@ -856,13 +970,11 @@ mod tests {
             } else {
                 (0, vec![key(0)])
             };
-            assert!(
-                step(&mut path, up, &down, |amount| {
-                    charged += amount;
-                    Ok(())
-                })
-                .expect("no meter")
-            );
+            assert!(step(&mut path, up, &down, |amount| {
+                charged += amount;
+                Ok(())
+            })
+            .expect("no meter"));
             assert_eq!(path.len(), k);
         }
         assert_eq!(charged, 0);
@@ -873,13 +985,11 @@ mod tests {
             } else {
                 (1, vec![key(1), key(0)])
             };
-            assert!(
-                step(&mut path, up, &down, |amount| {
-                    charged += amount;
-                    Ok(())
-                })
-                .expect("no meter")
-            );
+            assert!(step(&mut path, up, &down, |amount| {
+                charged += amount;
+                Ok(())
+            })
+            .expect("no meter"));
             // `k` ones then a zero.
             assert_eq!(path.len(), k + 1);
             assert_eq!(path.last(), Some(&key(0)));

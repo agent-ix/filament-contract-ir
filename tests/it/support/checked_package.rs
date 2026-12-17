@@ -206,7 +206,24 @@ pub fn all_families_read_work() -> u64 {
 }
 
 pub fn v2_all_families() -> Value {
-    build_v2_all_families()
+    let mut package = build_v2_all_families();
+    let name = &package["temporal_clause_names"][0];
+    // The fixture ranges over Boolean, so its complete model census is empty.
+    let group = json!({"clause":name["declaration"],
+        "occurrence":{"role":"claim","ordinal":name["occurrence"]}});
+    let mut bounds = group.clone();
+    bounds["bounds"] = json!([]);
+    let mut domains = group;
+    domains["domains"] = json!([]);
+    if package.get("checked_term_data").is_none() {
+        package["checked_term_data"] = json!({
+            "equality_decisions":[], "protocol_locations":[], "dispatch_tables":[],
+            "body_locations":[], "probabilistic_claims":[]
+        });
+    }
+    package["checked_term_data"]["clause_population_bounds"] = json!([bounds]);
+    package["checked_term_data"]["clause_population_domains"] = json!([domains]);
+    package
 }
 
 pub fn v2_nominal() -> Value {
@@ -2997,7 +3014,7 @@ pub fn rebuild_body_locations(package: &mut Value) {
     if package.get("checked_term_data").is_none() {
         package["checked_term_data"] = json!({
             "equality_decisions": [], "protocol_locations": [], "dispatch_tables": [],
-            "body_locations": [], "probabilistic_claims": [],
+            "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": [],
         });
     }
     let rows = Value::Array(rows);
@@ -3097,7 +3114,7 @@ pub fn refresh_temporal_bindings(package: &mut Value) {
                 }
             } else if node["node_tag"] == "protocol" && node["semantic_form"] == "compensation" {
                 (
-                    selected_profile?,
+                    node["body"]["temporal_profile"]["identity"].as_str()?,
                     node["body"]["arguments"][4]["value"]["value"].as_str()?,
                 )
             } else if node["node_tag"] == "protocol"
@@ -3110,7 +3127,10 @@ pub fn refresh_temporal_bindings(package: &mut Value) {
                 } else {
                     argument
                 };
-                (selected_profile?, value["value"].as_str()?)
+                (
+                    node["body"]["temporal_profile"]["identity"].as_str()?,
+                    value["value"].as_str()?,
+                )
             } else {
                 return None;
             };

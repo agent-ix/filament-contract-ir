@@ -153,7 +153,7 @@ pub(crate) fn fixture(rows: Vec<Value>, vectors: &Value) -> Value {
         });
     wire["checked_term_data"] = json!({
         "equality_decisions": [], "protocol_locations": [], "dispatch_tables": [],
-        "body_locations": [], "probabilistic_claims": rows
+        "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": rows
     });
     refresh_identity(&mut wire);
     wire

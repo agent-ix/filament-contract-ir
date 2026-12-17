@@ -295,6 +295,10 @@ const FORMS: &[(&[&str], &str)] = &[
         &["protocol_correlation_occurrences"],
         "protocol_correlation_occurrences",
     ),
+    (
+        &["protocol_requirement_occurrences"],
+        "protocol_requirement_occurrences",
+    ),
     (&["schedulability_claims"], "schedulability_claims"),
     (&["operation_effects"], "operation_effects"),
     (&["operation_bodies"], "operation_bodies"),
@@ -428,6 +432,7 @@ impl<'d> DecodeContext<'d> {
 
     /// Materialize the first closed-schema fault after its diagnostic is paid.
     #[implements("FR-038-AC-677", "FSpec-FR-322-AC-665")]
+    #[implements("FSpec-FR-322-AC-668")]
     pub(in crate::checked_package) fn schema_failure_with_classifier(
         &self,
         classify: impl FnOnce(
@@ -470,7 +475,20 @@ impl<'d> DecodeContext<'d> {
                 length += 1;
             }
         }
-        let code = if matches!(self.schema_error.get(), Some(Error::UnknownMember)) {
+        let row_profile = matches!(
+            &steps[..length],
+            [
+                Step::Key("temporal_bindings"),
+                Step::Index(_),
+                Step::Key("temporal_profile")
+            ]
+        );
+        let code = if row_profile {
+            // The governing reference belongs only to the control body. Its
+            // copy changes the closed row shape, whose locus is the row.
+            length -= 1;
+            CheckedPackageRefusalCode::MalformedWire
+        } else if matches!(self.schema_error.get(), Some(Error::UnknownMember)) {
             CheckedPackageRefusalCode::UnknownMember
         } else {
             CheckedPackageRefusalCode::MalformedWire

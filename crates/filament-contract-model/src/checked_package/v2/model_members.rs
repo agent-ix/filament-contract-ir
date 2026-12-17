@@ -235,11 +235,14 @@ pub(super) struct Multiplicity {
 
 /// A declared `typeRef` with its multiplicity: a field, parameter or result.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[implements("FR-040-AC-40", "FSpec-FR-154-AC-52")]
 pub(super) struct TypedSlot {
     /// The declared `name`, when the slot's member carries one: an
     /// operation parameter's name, which FR-346 compares with a frame entry's
     /// `parameters`.
     pub(super) name: Option<Box<str>>,
+    /// Operation-parameter presence; fields carry presence on `FieldDecl`.
+    pub(super) optional: bool,
     pub(super) type_ref: Option<SelectedTypeRef>,
     /// The bounds of the decimal policy the slot itself carries on a
     /// `typeRef` of the native `Decimal` (FR-322-AC-478): the type of its
@@ -468,6 +471,14 @@ pub(super) struct FieldDecl {
     pub(super) redefines: Option<Box<str>>,
 }
 
+/// Original selected-model text coordinates for one Filament contract entry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ImportedOperationSource {
+    pub(super) position: u64,
+    pub(super) clause: Box<str>,
+    pub(super) bytes: u64,
+}
+
 /// One operation member record.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct OperationDecl {
@@ -479,6 +490,10 @@ pub(super) struct OperationDecl {
     pub(super) frame: SourceOperationFrame,
     /// The IR node identity of the member this one redefines.
     pub(super) redefines: Option<Box<str>>,
+    /// Original pre-list positions whose clause language is Filament.
+    pub(super) imported_preconditions: Vec<ImportedOperationSource>,
+    /// Original post-list positions whose clause language is Filament.
+    pub(super) imported_postconditions: Vec<ImportedOperationSource>,
 }
 
 /// Shallow Semantic IR operation-frame members; absent arrays mean empty effects.
@@ -1022,6 +1037,25 @@ impl NodeAlloc for Budget<'_, '_> {
 }
 
 impl MemberType {
+    /// Whether a resolved member is a clock place without a data part.
+    /// Options and collection layers preserve that property; clock references
+    /// and declared data-part types remain value slots.
+    #[implements("FR-040-AC-40", "FSpec-FR-341-AC-28")]
+    pub(super) fn is_clock_only(
+        &self,
+        budget: &mut Budget<'_, '_>,
+    ) -> Result<bool, ValidationFailure> {
+        let mut current = self;
+        loop {
+            budget.charge_form(1, "member_type")?;
+            match current {
+                Self::Option(inner) | Self::Collection { element: inner, .. } => current = inner,
+                Self::Clock => return Ok(true),
+                _ => return Ok(false),
+            }
+        }
+    }
+
     /// Builds the selected member type's structural identity, reserving every
     /// owned path, text, wrapper and shared-node block before construction.
     pub(super) fn node_id_in<A: NodeAlloc>(
@@ -1493,14 +1527,28 @@ enum BoundTail<'a> {
 /// The member step 3 resolves.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Resolved<'m> {
-    Field(&'m FieldDecl),
+    Field(ResolvedField<'m>),
     Operation(&'m OperationDecl),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ResolvedField<'m> {
+    pub(super) declaration: &'m FieldDecl,
+    pub(super) member_type: Option<&'m MemberType>,
+}
+
+impl std::ops::Deref for ResolvedField<'_> {
+    type Target = FieldDecl;
+
+    fn deref(&self) -> &Self::Target {
+        self.declaration
+    }
 }
 
 impl<'m> Resolved<'m> {
     pub(super) fn identity(self) -> &'m str {
         match self {
-            Self::Field(field) => &field.identity,
+            Self::Field(field) => &field.declaration.identity,
             Self::Operation(operation) => &operation.identity,
         }
     }
@@ -2494,7 +2542,10 @@ impl DomainModel {
             };
             budget.charge(units(table.entries()))?;
             return match table.select(name) {
-                Selected::One(field) => Ok(Resolved::Field(field)),
+                Selected::One(field) => Ok(Resolved::Field(ResolvedField {
+                    declaration: &field.decl,
+                    member_type: field.member_type.as_ref(),
+                })),
                 Selected::Ambiguous => Err(ModelRefusal::ambiguous().into()),
                 Selected::Absent => Err(ModelRefusal::ineligible().into()),
             };
@@ -2518,7 +2569,10 @@ impl DomainModel {
             ))?;
             let fields = declared.fields.iter().map(|field| {
                 (
-                    Resolved::Field(field),
+                    Resolved::Field(ResolvedField {
+                        declaration: field,
+                        member_type: None,
+                    }),
                     field.redefines.as_deref(),
                     MemberKind::Field,
                 )
@@ -2599,6 +2653,7 @@ impl DomainModel {
         self.element_type_runtime_inner(type_ref, Some(budget))
     }
 
+    #[implements("FR-040-AC-40", "FSpec-FR-341-AC-28")]
     fn element_type_runtime_inner(
         &self,
         type_ref: &SelectedTypeRef,
@@ -2609,6 +2664,7 @@ impl DomainModel {
         let mut seen: Vec<&str> = Vec::new();
         let mut layers = Vec::new();
         let mut clock_reference = false;
+        let mut clock_map = false;
         while let SelectedTypeRef::Declared(name) = current {
             runtime_work(&mut budget, 1)?;
             let Some(definition) = self.collection_types.get(name) else {
@@ -2640,7 +2696,10 @@ impl DomainModel {
                 SelectedTypeDefinition::Reference(target) => {
                     current = target;
                 }
-                SelectedTypeDefinition::Map(_) => return Ok(None),
+                SelectedTypeDefinition::Map(map) => {
+                    clock_map = true;
+                    current = &map.values;
+                }
             }
         }
         let leaf = if clock_reference {
@@ -2652,6 +2711,12 @@ impl DomainModel {
         let Some(mut element) = leaf else {
             return Ok(None);
         };
+        if clock_map {
+            // A clock-only map has no data node. Keep the resolved clock
+            // marker without introducing a map value type; maps with a data
+            // leaf retain their existing unresolved value-type outcome.
+            return Ok(matches!(element, MemberType::Clock).then_some(element));
+        }
         for layer in layers.into_iter().rev() {
             element = match layer {
                 SelectedValueLayer::Option => {
@@ -3100,7 +3165,7 @@ impl DomainModel {
         self.slot_type_inner(slot, None).ok().flatten()
     }
 
-    #[implements("FR-322-AC-478")]
+    #[implements("FR-322-AC-478", "FR-040-AC-40", "FSpec-FR-154-AC-52")]
     fn slot_type_inner(
         &self,
         slot: &TypedSlot,
@@ -3120,21 +3185,27 @@ impl DomainModel {
             return Ok(None);
         };
         let multiplicity = slot.multiplicity;
-        if (multiplicity.lower, multiplicity.upper) == (1, Some(1)) {
-            return Ok(Some(element));
-        }
-        let kind = CollectionKind::of(multiplicity.ordered, multiplicity.unique);
-        let bounds = match (multiplicity.lower, multiplicity.upper) {
-            (0, None) => None,
-            (_, None) => return Ok(None),
-            (lower, Some(upper)) => Some((lower, upper)),
+        let mut member = if (multiplicity.lower, multiplicity.upper) == (1, Some(1)) {
+            element
+        } else {
+            let kind = CollectionKind::of(multiplicity.ordered, multiplicity.unique);
+            let bounds = match (multiplicity.lower, multiplicity.upper) {
+                (0, None) => None,
+                (_, None) => return Ok(None),
+                (lower, Some(upper)) => Some((lower, upper)),
+            };
+            runtime_storage(&mut budget, 2)?;
+            MemberType::Collection {
+                kind,
+                element: Box::new(element),
+                bounds,
+            }
         };
-        runtime_storage(&mut budget, 2)?;
-        Ok(Some(MemberType::Collection {
-            kind,
-            element: Box::new(element),
-            bounds,
-        }))
+        if slot.optional {
+            runtime_storage(&mut budget, 2)?;
+            member = MemberType::Option(Box::new(member));
+        }
+        Ok(Some(member))
     }
 
     /// A field's type. Timed clock collections retain optionality on each
@@ -3379,6 +3450,10 @@ pub(super) struct ModelOwners<'m> {
 }
 
 impl<'m> ModelOwners<'m> {
+    /// Selected model documents in their authenticated selection order.
+    pub(super) fn selected_models(&self) -> impl Iterator<Item = (usize, &'m DomainModel)> + '_ {
+        self.models.iter().enumerate()
+    }
     #[implements("FSpec-FR-322-AC-553")]
     pub(super) fn variant_is_enum(&self, key: &CheckedNodeId) -> bool {
         let Some(owner) = self.owner_by_key(key) else {
@@ -4558,7 +4633,7 @@ fn alias_decimal(
     let (mut policies, mut bounded) = (0_usize, false);
     let terminal = alias_chain(model, rows, start, budget, |row| {
         policies += usize::from(row.get("decimal").is_some());
-        bounded |= list(row, "constraints").is_ok_and(|constraints| constraints.len() > 0);
+        bounded |= list(row, "constraints").is_ok_and(|constraints| !constraints.is_empty());
     })?;
     let Some(terminal) = terminal else {
         return Ok(None);
@@ -4701,6 +4776,8 @@ enum Row {
     ParameterName,
     /// A reference names no node or member of the package.
     Reference,
+    /// Parameter presence follows its name and type-reference refusals.
+    ParameterPresence,
     /// A field, operation, clause, state, transition or step repeats the
     /// identity of an earlier member of its owner.
     MemberDuplicate,
@@ -5443,7 +5520,7 @@ pub(super) fn read_semantic_ir_of(
 /// remaining nodes in ascending IR identity; each node's own failures report
 /// in FR-154's table order.
 /// Every node and every member read is charged to `budget`.
-#[implements("FR-322-AC-478", "FR-038-AC-681")]
+#[implements("FR-322-AC-478", "FR-038-AC-681", "FR-040-AC-40")]
 pub(super) fn read_semantic_ir(
     document: View<'_>,
     checked_package: &str,
@@ -5916,27 +5993,35 @@ pub(super) fn read_semantic_ir(
     let mut records: Vec<(&str, FieldBearingTypeDecl)> = budget.vec(counts.records, F)?;
     let mut relationships: SortedMap<Box<str>, RelationshipDecl> =
         SortedMap::with_capacity(budget, counts.relationships, F)?;
-    let mut value_declarations = SortedMap::new();
-    if !scope.events.as_slice().is_empty() {
-        value_declarations = SortedMap::with_capacity(
-            budget,
-            counts.records + counts.tuple_types + counts.variant_types + counts.collection_types,
-            F,
-        )?;
-        for (node, classified) in &classified {
-            budget.charge(1)?;
-            if let Ok((declaration, kind)) = classified {
-                if matches!(
+    // Clock shape and event checks follow authored edges before any member
+    // bodies are read, including collections that sort after their owner.
+    let events = !scope.events.as_slice().is_empty();
+    let value_capacity = counts.collection_types
+        + if events {
+            counts.records + counts.tuple_types + counts.variant_types
+        } else {
+            0
+        };
+    let mut value_declarations = SortedMap::with_capacity(budget, value_capacity, F)?;
+    for (node, classified) in &classified {
+        budget.charge(1)?;
+        if let Ok((declaration, kind)) = classified {
+            let collection = matches!(
+                kind,
+                meaning::Kind::SequenceType
+                    | meaning::Kind::MapType
+                    | meaning::Kind::OptionType
+                    | meaning::Kind::ReferenceType
+            );
+            let event_value = events
+                && matches!(
                     kind,
                     meaning::Kind::RecordValueType
                         | meaning::Kind::TupleValueType
                         | meaning::Kind::VariantType
-                        | meaning::Kind::SequenceType
-                        | meaning::Kind::MapType
-                        | meaning::Kind::OptionType
-                ) {
-                    value_declarations.insert(budget, *node, (*declaration, *kind), F)?;
-                }
+                );
+            if collection || event_value {
+                value_declarations.insert(budget, *node, (*declaration, *kind), F)?;
             }
         }
     }
@@ -6731,10 +6816,139 @@ impl References<'_> {
         let (type_ref, decimal) = self.model.slot_decimal(value, type_ref, selected);
         Ok(TypedSlot {
             name,
+            optional: false,
             type_ref,
             decimal,
             multiplicity,
         })
+    }
+
+    #[implements("FR-040-AC-40", "FSpec-FR-154-AC-40", "FSpec-FR-154-AC-52")]
+    fn member_presence(
+        &self,
+        value: View<'_>,
+        slot: &TypedSlot,
+        row: Row,
+        base: &[Segment],
+        defects: &mut Defects,
+    ) -> bool {
+        let optional = match value.get("presence").and_then(View::as_str) {
+            Some("required") => false,
+            Some("optional") => true,
+            _ => {
+                defects.push(
+                    row,
+                    &joined(base, Segment::Name("presence")),
+                    ModelRefusal::malformed(),
+                );
+                false
+            }
+        };
+        if optional
+            && (slot.multiplicity.lower, slot.multiplicity.upper) == (1, Some(1))
+            && matches!(&slot.type_ref, Some(SelectedTypeRef::Declared(name)) if self.scope.option_types.contains(name.as_ref()))
+        {
+            defects.push(
+                row,
+                &joined(base, Segment::Name("presence")),
+                ModelRefusal::malformed(),
+            );
+        }
+        optional
+    }
+
+    /// Resolve clock-only collection edges from the complete authored index,
+    /// without validating a later declaration ahead of its own refusal turn.
+    #[implements("FR-040-AC-40", "FSpec-FR-341-AC-28", "FSpec-FR-154-AC-23")]
+    fn clock_slot_type(
+        &self,
+        slot: &TypedSlot,
+        budget: &mut Budget<'_, '_>,
+    ) -> Result<bool, ValidationFailure> {
+        let mut name = match slot.type_ref.as_ref() {
+            Some(SelectedTypeRef::Native(NativeTypeRef::Clock)) => return Ok(true),
+            Some(SelectedTypeRef::Declared(name)) => name.as_ref(),
+            _ => return Ok(false),
+        };
+        // Every followed edge names an alias or collection; a longer path
+        // repeats a node. Each lookup is paid before it is inspected.
+        let limit = self.model.aliases.len() + self.value_declarations.len();
+        for _ in 0..=limit {
+            budget.charge_form(1, SET_FORM)?;
+            if let Some(target) = self.model.aliases.get(name) {
+                name = target;
+                continue;
+            }
+            match SelectedTypeRef::admit(name) {
+                Some(Admitted::Native) => return Ok(name == "ix://filament/native/Clock"),
+                Some(Admitted::Declared(_)) => {}
+                _ => return Ok(false),
+            }
+            let Some(&(declaration, kind)) = self.value_declarations.get(name) else {
+                return Ok(false);
+            };
+            let member = match kind {
+                meaning::Kind::SequenceType => "items",
+                meaning::Kind::MapType => "values",
+                meaning::Kind::OptionType => "inner",
+                // Reference<Clock> and every type with a data part remain data.
+                _ => return Ok(false),
+            };
+            let Some(target) = declaration.get(member).and_then(View::as_str) else {
+                return Ok(false);
+            };
+            name = target;
+        }
+        Ok(false)
+    }
+
+    #[implements("FR-040-AC-40", "FSpec-FR-341-AC-28", "FSpec-FR-154-AC-23")]
+    fn clock_slot_shape(
+        &self,
+        value: View<'_>,
+        slot: &TypedSlot,
+        parameter: bool,
+        base: &[Segment],
+        defects: &mut Defects,
+        budget: &mut Budget<'_, '_>,
+    ) -> Result<(), ValidationFailure> {
+        if !self.clock_slot_type(slot, budget)? {
+            return Ok(());
+        }
+        if value.get("nullable").and_then(View::as_bool) != Some(false) {
+            defects.push(
+                Row::Meaning,
+                &joined(base, Segment::Name("nullable")),
+                ModelRefusal::malformed(),
+            );
+        }
+        let default = value.get("defaultKind").and_then(View::as_str);
+        if (parameter || value.get("defaultKind").is_some()) && default != Some("none") {
+            defects.push(
+                Row::Meaning,
+                &joined(base, Segment::Name("defaultKind")),
+                ModelRefusal::malformed(),
+            );
+        }
+        for member in ["defaultValue", "unit", "decimal", "textProfile"] {
+            if value.get(member).is_some() {
+                defects.push(
+                    Row::Meaning,
+                    &joined(base, Segment::Name(member)),
+                    ModelRefusal::malformed(),
+                );
+            }
+        }
+        if value.get("constraints").is_some_and(|constraints| {
+            !constraints.as_array().is_some_and(|items| items.is_empty())
+        }) {
+            defects.push(
+                Row::Meaning,
+                &joined(base, Segment::Name("constraints")),
+                ModelRefusal::malformed(),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -7109,6 +7323,89 @@ fn valid_clause_language(language: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
+/// Retain only original pre/post indices whose referenced clause is Filament.
+/// The checked subset is independent of submitted checked-package rows.
+#[implements("FSpec-FR-341-AC-24", "FSpec-FR-341-AC-26")]
+fn imported_operation_positions<'v>(
+    operation: View<'v>,
+    clauses: &List<'v>,
+    member: &'static str,
+    base: &[Segment],
+    defects: &mut Defects<'v>,
+    budget: &mut Budget<'_, '_>,
+) -> Result<Vec<ImportedOperationSource>, ValidationFailure> {
+    let entries = items_at(
+        operation,
+        member,
+        &joined(base, Segment::Name(member)),
+        defects,
+    );
+    let mut positions = budget.vec(entries.len(), SET_FORM)?;
+    for (position, entry) in entries.iter().enumerate() {
+        budget.charge(1)?;
+        let mut found = None;
+        for clause in clauses.iter() {
+            budget.charge(
+                1_u64
+                    .saturating_add(entry.as_str().map_or(0, |id| units(id.len())))
+                    .saturating_add(
+                        clause
+                            .get("clauseId")
+                            .and_then(View::as_str)
+                            .map_or(0, |id| units(id.len())),
+                    ),
+            )?;
+            if entry.as_str().is_some()
+                && clause.get("clauseId").and_then(View::as_str) == entry.as_str()
+            {
+                found = Some(clause);
+                break;
+            }
+        }
+        match found {
+            Some(clause) if clause.get("language").and_then(View::as_str) == Some("filament") => {
+                if let (Ok(position), Some(text)) = (
+                    u64::try_from(position),
+                    clause.get("text").and_then(View::as_str),
+                ) {
+                    let Some(key) = clause.get("identity").and_then(View::as_str) else {
+                        continue;
+                    };
+                    positions.push(ImportedOperationSource {
+                        position,
+                        clause: budget.text(key, SET_FORM)?,
+                        bytes: units(text.len()),
+                    });
+                } else {
+                    defects.context(clause);
+                    defects.push(Row::Meaning, base, ModelRefusal::malformed());
+                }
+            }
+            Some(_) => {}
+            None => {
+                defects.context(operation);
+                defects.push(
+                    if entry.as_str().is_some() {
+                        Row::Reference
+                    } else {
+                        Row::Meaning
+                    },
+                    &joined(
+                        &joined(base, Segment::Name(member)),
+                        Segment::Index(position),
+                    ),
+                    if entry.as_str().is_some() {
+                        ModelRefusal::missing_name()
+                    } else {
+                        ModelRefusal::malformed()
+                    },
+                );
+            }
+        }
+    }
+    Ok(positions)
+}
+
 /// One object type or systems interface; every failure of the node is
 /// recorded in `defects`, and the declaration returned is meaningful only
 /// when there is none.
@@ -7120,7 +7417,10 @@ fn valid_clause_language(language: &str) -> bool {
     "FR-038-AC-681",
     "FR-154-AC-12",
     "FR-154-AC-20",
-    "FR-379-AC-5"
+    "FR-379-AC-5",
+    "FR-040-AC-40",
+    "FSpec-FR-154-AC-23",
+    "FSpec-FR-154-AC-52"
 )]
 fn semantic_ir_object_type<'v>(
     value: View<'v>,
@@ -7194,6 +7494,26 @@ fn semantic_ir_object_type<'v>(
         .iter()
         .enumerate()
     {
+        defects.context(clause);
+        let base = [Segment::Name("clauses"), Segment::Index(index)];
+        let id = clause.get("clauseId").and_then(View::as_str);
+        let identity_bytes = clause
+            .get("identity")
+            .and_then(View::as_str)
+            .map_or(0, |identity| units(identity.len()));
+        budget.charge(
+            identity_bytes
+                .saturating_add(units(node.len()))
+                .saturating_add(id.map_or(0, |id| units(id.len()))),
+        )?;
+        let identity = identity_of(clause, node, &base, defects, budget)?;
+        if !id.is_some_and(|id| is_member_name(id) && identity.rsplit('/').next() == Some(id)) {
+            defects.push(
+                Row::MemberName,
+                &joined(&base, Segment::Name("clauseId")),
+                ModelRefusal::malformed(),
+            );
+        }
         if !clause
             .get("language")
             .and_then(View::as_str)
@@ -7235,38 +7555,9 @@ fn semantic_ir_object_type<'v>(
                 );
             }
         }
-        let optional = match text(field, "presence") {
-            Ok("required") => false,
-            Ok("optional") => true,
-            Ok(_) => {
-                defects.push(
-                    Row::Meaning,
-                    &joined(&base, Segment::Name("presence")),
-                    ModelRefusal::malformed(),
-                );
-                false
-            }
-            Err(refusal) => {
-                defects.push(
-                    Row::Meaning,
-                    &joined(&base, Segment::Name("presence")),
-                    refusal,
-                );
-                false
-            }
-        };
         let redefines = references.redefinition(field, &base, defects, budget)?;
         let slot = references.slot(field, &base, defects, budget)?;
-        if optional
-            && (slot.multiplicity.lower, slot.multiplicity.upper) == (1, Some(1))
-            && matches!(&slot.type_ref, Some(SelectedTypeRef::Declared(name)) if references.scope.option_types.contains(name.as_ref()))
-        {
-            defects.push(
-                Row::Meaning,
-                &joined(&base, Segment::Name("presence")),
-                ModelRefusal::malformed(),
-            );
-        }
+        let optional = references.member_presence(field, &slot, Row::Meaning, &base, defects);
         if !repeated_members.contains(&(0, index)) {
             check_member_name(field, node, field, &base, Row::MemberName, defects);
         }
@@ -7312,17 +7603,23 @@ fn semantic_ir_object_type<'v>(
                     defects,
                 );
             }
-            parameters.push(references.slot(parameter, &at, defects, budget)?);
+            let mut slot = references.slot(parameter, &at, defects, budget)?;
+            defects.context(operation);
+            slot.optional =
+                references.member_presence(parameter, &slot, Row::ParameterPresence, &at, defects);
+            defects.context(parameter);
+            references.clock_slot_shape(parameter, &slot, true, &at, defects, budget)?;
+            parameters.push(slot);
         }
         drop(colliding_params);
         defects.context(operation);
         let result = match operation.get("returns") {
-            Some(returns) => Some(references.slot(
-                returns,
-                &joined(&base, Segment::Name("returns")),
-                defects,
-                budget,
-            )?),
+            Some(returns) => {
+                let at = joined(&base, Segment::Name("returns"));
+                let slot = references.slot(returns, &at, defects, budget)?;
+                references.clock_slot_shape(returns, &slot, false, &at, defects, budget)?;
+                Some(slot)
+            }
             None => None,
         };
         let frame = match operation.get("frame") {
@@ -7345,6 +7642,22 @@ fn semantic_ir_object_type<'v>(
             result,
             frame,
             redefines: references.redefinition(operation, &base, defects, budget)?,
+            imported_preconditions: imported_operation_positions(
+                operation,
+                &clause_rows,
+                "pre",
+                &base,
+                defects,
+                budget,
+            )?,
+            imported_postconditions: imported_operation_positions(
+                operation,
+                &clause_rows,
+                "post",
+                &base,
+                defects,
+                budget,
+            )?,
         });
     }
     defects.context(value);

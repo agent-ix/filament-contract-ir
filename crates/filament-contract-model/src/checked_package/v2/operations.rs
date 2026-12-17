@@ -17,6 +17,7 @@ use super::model_members::{
 use super::operation_catalog::{
     CatalogLeafSource, CatalogResult, FamilyClass, OperationCatalog, OperationCatalogEntry,
 };
+use super::stage_storage;
 use super::structural::{
     typed_aggregate, typed_reference, typed_union_type_body, typed_union_value_body, UnionMember,
 };
@@ -227,6 +228,7 @@ impl OperationWire {
         }
     }
 
+    #[implements("FSpec-FR-341-AC-21")]
     fn admitted_views(
         &self,
         entry: &OperationCatalogEntry,
@@ -289,7 +291,7 @@ impl OperationWire {
             _ => None,
         };
         let state_clause_kind = match member.as_ref() {
-            Some(CheckedOperationMember::StateClause { clause }) => Some(*clause),
+            Some(CheckedOperationMember::StateClause { clause, .. }) => Some(*clause),
             _ => None,
         };
         let mode_view = match self.mode.as_ref() {
@@ -394,6 +396,8 @@ pub(super) struct OperationNodeOrder<'a> {
     pub(super) allow_unselected_law_definitions: bool,
 }
 
+#[implements("FSpec-FR-772-AC-3", "FR-038-AC-508")]
+#[implements("FR-358-AC-12", "FR-038-AC-511")]
 pub(super) fn validate_operations(
     nodes: &[CheckedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
@@ -415,6 +419,8 @@ pub(super) fn validate_operations(
         terms,
     };
     let references = DependencyReferences::new(dependencies);
+    let scoped_domains =
+        super::timed_model::scoped_guard_domain_index(terms, kinds, order.wire_index, meter)?;
     let mut admitted_views = Vec::new();
     // Temporal placement precedes every operation refusal, including one at
     // a structurally earlier node (FR-038-AC-67).
@@ -429,7 +435,7 @@ pub(super) fn validate_operations(
     // Comparing only defective entries keeps a valid deep chain linear in
     // its shared-key depth. An incomplete read cannot establish a first
     // refusal and is returned as incomplete.
-    let mut first_refusal: Option<(usize, ValidationFailure)> = None;
+    let mut first_refusal = None;
     for &position in order.wire_index.values() {
         let node = &nodes[position];
         meter.at_node(position, super::graph_storage::node_form(&node.node_tag));
@@ -468,6 +474,7 @@ pub(super) fn validate_operations(
                 owners,
                 references,
                 OperationResolution {
+                    scoped_domain: scoped_domains.nodes.get(position).copied().unwrap_or(false),
                     catalog,
                     fast_index: Some(&flat_index),
                     binder_reads: Some(&binder_reads),
@@ -489,21 +496,111 @@ pub(super) fn validate_operations(
             if !matches!(failure, ValidationFailure::Refused(_)) {
                 return Err(failure);
             }
-            if first_refusal.as_ref().is_none_or(|(first, _)| {
+            // Every built diagnostic keeps its charge. Move only the payment
+            // marker with its candidate, so a later defect cannot pay for or
+            // erase payment of the structurally first refusal.
+            let paid = meter
+                .budget_mut()
+                .and_then(super::NativeJoinBudget::take_paid);
+            if first_refusal.as_ref().is_none_or(|(first, _, _)| {
                 order
                     .wire_index
                     .resolved_at(position, order.structural_keys)
                     < order.wire_index.resolved_at(*first, order.structural_keys)
             }) {
-                first_refusal = Some((position, failure));
+                first_refusal = Some((position, failure, paid));
             }
         }
     }
-    if let Some((_, failure)) = first_refusal {
+    if let Some((_, failure, paid)) = first_refusal {
+        if let (Some(budget), Some(outcome)) = (meter.budget_mut(), paid) {
+            budget.set_paid(outcome);
+        }
         return Err(failure);
     }
+    validate_slot_uses(&graph, &scoped_domains.edges, meter)?;
     one_alias_one_type(nodes, terms, meter)?;
     Ok(admitted_views)
+}
+
+const SLOTS: &str = "filament.op.option.slots";
+const COLLECTION_SIZE: &str = "filament.op.collection.size";
+
+fn executable_size(kind: CheckedNodeKind, identity: &str, arity: usize) -> bool {
+    matches!(kind, CheckedNodeKind::Expression(_)) && identity == COLLECTION_SIZE && arity == 1
+}
+
+#[implements("FSpec-FR-772-AC-5")]
+fn validate_slot_uses(
+    graph: &Graph<'_>,
+    scoped_edges: &[*const CheckedNodeId],
+    meter: &mut WorkMeter,
+) -> Result<(), ValidationFailure> {
+    let is_slots = |position: usize| {
+        matches!(
+            graph.terms.get(position).and_then(Option::as_ref),
+            Some(CheckedTerm::Application { operation, .. }) if operation.identity() == Some(SLOTS)
+        )
+    };
+    if !graph.index.values().any(|&position| is_slots(position)) {
+        return Ok(());
+    }
+    let mut used = meter.filled(graph.nodes.len(), false)?;
+    for &position in graph.index.values() {
+        let Some(root) = graph.terms.get(position).and_then(Option::as_ref) else {
+            continue;
+        };
+        let allow_operand = match root {
+            CheckedTerm::Application {
+                operation,
+                arguments,
+                ..
+            } => operation.identity().is_some_and(|identity| {
+                matches!(
+                    identity,
+                    "filament.op.collection.forall" | "filament.op.collection.exists"
+                ) || executable_size(graph.kinds[position], identity, arguments.len())
+            }),
+            _ => false,
+        };
+        super::dependency_references::walk_slot_uses(
+            Referrer {
+                node: &graph.nodes[position],
+                position,
+            },
+            root,
+            allow_operand,
+            |target, legal_argument| {
+                let slot = graph
+                    .index
+                    .get(target)
+                    .copied()
+                    .filter(|&slot| is_slots(slot))?;
+                let legal = legal_argument
+                    || scoped_edges
+                        .binary_search(&std::ptr::from_ref(target))
+                        .is_ok();
+                used[slot] |= legal;
+                Some(legal)
+            },
+            meter,
+        )?;
+    }
+    for &position in graph.index.values() {
+        if is_slots(position) && !used[position] {
+            let application = Application {
+                node: &graph.nodes[position],
+                position,
+            };
+            return Err(application.refuse_read(
+                CheckedPackageRefusalCode::IllTyped,
+                application.read_node().key("body"),
+                CheckedPackageRefusalCause::OperatorIneligible,
+                meter,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// FR-322 "Named type arguments" rule 5 over `(alias, declaration, position)`
@@ -698,6 +795,7 @@ fn literal_kind_for_type(
 }
 
 #[implements("FSpec-FR-322-AC-553")]
+#[implements("FR-038-AC-508", "FR-038-AC-511")]
 fn model_correspondence_literal_defect(
     node: &CheckedSemanticNodeV2,
     position: usize,
@@ -713,57 +811,47 @@ fn model_correspondence_literal_defect(
     else {
         return Ok(None);
     };
+    // Keep the member path on the stack. Only a denied work charge or a
+    // malformed literal needs an owned pointer, paid before construction.
+    let members_at = stage_storage::node_path(position)
+        .key("body")
+        .key("members");
     for (member_index, member) in members.iter().enumerate() {
-        let member_at = node_pointer(position)
-            .key("body")
-            .key("members")
-            .index(member_index);
-        meter.charge(1, || member_at.clone())?;
-        let Ok(type_ref) = usize::try_from(member.type_ref) else {
-            return Ok(Some(ValidationFailure::refused(
+        let member_at = members_at.index(member_index);
+        stage_storage::charge_at(meter, member_at)?;
+        let Some(type_id) = usize::try_from(member.type_ref)
+            .ok()
+            .and_then(|index| literal_types.get(index))
+        else {
+            // The closed-body reader has already range-checked this index.
+            return Ok(Some(stage_storage::refuse_unlocated(
+                meter,
                 CheckedPackageRefusalCode::InvalidSemanticGraph,
                 member_at.key("type_ref"),
             )));
         };
-        let Some(type_id) = literal_types.get(type_ref) else {
-            // The closed-body reader has already range-checked this index.
-            return Ok(Some(ValidationFailure::refused(
-                CheckedPackageRefusalCode::InvalidSemanticGraph,
-                member_at.key("type_ref"),
-            )));
+        let mismatch = |meter: &mut WorkMeter| {
+            stage_storage::refuse_at(
+                meter,
+                CheckedPackageRefusalCode::IllTyped,
+                Some(CheckedPackageRefusalCause::TypeMismatch),
+                member_at.key("value"),
+                &node.node_id,
+            )
         };
         let Some(value_kind) = literal_kind_for_type(type_id, graph, owners) else {
-            return Ok(Some(ValidationFailure::refused_at(
-                CheckedPackageRefusalCode::IllTyped,
-                member_at.key("value"),
-                Some(CheckedPackageRefusalCause::TypeMismatch),
-                node.node_id.clone(),
-            )));
+            return Ok(Some(mismatch(meter)));
         };
         if (value_kind == LiteralKind::Reference
             && !reference_literal_target_is_object(type_id, graph))
             || super::typed_terms::literal_value(value_kind, &member.value).is_none()
         {
-            return Ok(Some(ValidationFailure::refused_at(
-                CheckedPackageRefusalCode::IllTyped,
-                member_at.key("value"),
-                Some(CheckedPackageRefusalCause::TypeMismatch),
-                node.node_id.clone(),
-            )));
+            return Ok(Some(mismatch(meter)));
         }
-        if value_kind == LiteralKind::Text {
-            match text_literal_membership(type_id, &member.value, graph) {
-                Ok(Some(false)) => {
-                    return Ok(Some(ValidationFailure::refused_at(
-                        CheckedPackageRefusalCode::IllTyped,
-                        member_at.key("value"),
-                        Some(CheckedPackageRefusalCause::TypeMismatch),
-                        node.node_id.clone(),
-                    )));
-                }
-                Err(failure) => return Err(failure),
-                Ok(Some(true) | None) => {}
-            }
+        if value_kind == LiteralKind::Text
+            && text_literal_membership(type_id, &member.value, graph)? == Some(false)
+        {
+            return Ok(Some(mismatch(meter)));
         }
     }
     Ok(None)
@@ -1764,6 +1852,39 @@ fn sequence_function_level(
             found = Some(level);
         }
     }
+    for (position, kind) in graph.kinds.iter().enumerate() {
+        work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+        if *kind != CheckedNodeKind::State(StateForm::StateClause) {
+            continue;
+        }
+        let Some(term) = graph.terms.get(position).and_then(Option::as_ref) else {
+            continue;
+        };
+        let Some(clause) = super::structural::typed_clause_body(term) else {
+            continue;
+        };
+        let CheckedTerm::Application { arguments, .. } = term else {
+            continue;
+        };
+        let [_, _, CheckedTerm::Reference { target: condition }] = arguments.as_slice() else {
+            continue;
+        };
+        let Some(condition_position) = graph.index.get(condition).copied() else {
+            continue;
+        };
+        let Some(condition) = graph.terms.get(condition_position).and_then(Option::as_ref) else {
+            continue;
+        };
+        if let Some(depth) = expression_scope_depth(condition, target, graph, application, meter)? {
+            let Some(level) = clause.parameter_count().checked_add(depth) else {
+                return Ok(None);
+            };
+            if found.is_some_and(|previous| previous != level) {
+                return Ok(None);
+            }
+            found = Some(level);
+        }
+    }
     for term in graph.terms {
         work_at_path(meter, &application.read_node().key("node_id"), 1)?;
         let Some(CheckedTerm::Refinement { objects, .. }) = term.as_ref() else {
@@ -2213,6 +2334,7 @@ fn check_sequence_bounds(
 
 #[derive(Clone, Copy)]
 struct OperationResolution<'a> {
+    scoped_domain: bool,
     catalog: &'a OperationCatalog,
     fast_index: Option<&'a FlatWireIndex<'a>>,
     binder_reads: Option<&'a BinderReads<'a>>,
@@ -2317,6 +2439,7 @@ fn check_type_argument_alias(
 #[allow(clippy::too_many_arguments)] // The event walk marks outlive each application.
 #[ix_trace_rs::string_edge]
 #[implements("FR-038-AC-24", "FR-019-AC-15", "FR-322-AC-482")]
+#[implements("FSpec-FR-772-AC-3")]
 fn operation_defect(
     application: Application<'_>,
     graph: &Graph<'_>,
@@ -2329,6 +2452,7 @@ fn operation_defect(
     admitted_views: &mut Vec<(usize, CheckedOperationViews)>,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let OperationResolution {
+        scoped_domain,
         catalog,
         fast_index,
         binder_reads,
@@ -2702,7 +2826,14 @@ fn operation_defect(
     let place_presence = check_place_presence(application, &operation, graph, owners, meter)?;
     let place_reference =
         check_place_reference(application, &operation, graph, owners, catalog, meter)?;
-    let place_slot_domain = check_place_slot_domain(application, &operation, graph, owners, meter)?;
+    let place_slot_domain = check_place_slot_domain(
+        application,
+        &operation.identity,
+        graph,
+        owners,
+        scoped_domain,
+        meter,
+    )?;
     if !place_presence && !place_slot_domain && !place_reference {
         if let Some(failure) = check_operands(
             application,
@@ -5542,7 +5673,7 @@ fn check_reference_edge(
     };
     let edge = MemberType::Reference(edge_id.clone());
     let is_edge = match owner.package.field_type_charged(
-        field,
+        field.declaration,
         &mut super::model_members::Budget::new(meter, owner.package.root, owner.package.bytes),
         "member_type",
     )? {
@@ -6559,18 +6690,21 @@ fn reference_owner_conforms(
         .conforms_to(actual_owner.node, expected_owner.node, &mut budget)
 }
 
-/// FR-772: admit the derived slot set only as a collection-quantifier domain.
+/// FR-772: admit the derived slot set as a collection-quantifier domain or
+/// an authenticated scoped guard-family domain.
 /// The clock place is a structural operand, followed by its owner and every
 /// selector except the final slot selector.
 #[ix_trace_rs::string_edge]
+#[implements("FSpec-FR-772-AC-3")]
 fn check_place_slot_domain(
     application: Application<'_>,
-    operation: &OperationWire,
+    identity: &str,
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
+    scoped_domain: bool,
     meter: &mut WorkMeter,
 ) -> Result<bool, ValidationFailure> {
-    if operation.identity.as_ref() != "filament.op.option.slots" {
+    if identity != "filament.op.option.slots" {
         return Ok(false);
     }
     if application.node.semantic_form.as_ref() != "presence_read" {
@@ -6612,11 +6746,25 @@ fn check_place_slot_domain(
     let Some(path_steps) = operation_bound(place_body, 1).map(operation_typed_members) else {
         return Ok(false);
     };
-    let Some(last_step) = path_steps.last() else {
+    let Some(mut last_step) = path_steps.last() else {
         return Err(refuse(meter, arguments_at.index(0)));
     };
     if operation_spelling(operation_bound(last_step, 0)) != Some("slot") {
-        return Err(refuse(meter, arguments_at.index(0)));
+        if !scoped_domain {
+            return Err(refuse(meter, arguments_at.index(0)));
+        }
+        let mut selected = None;
+        for step in path_steps.iter().rev() {
+            work_at_path(meter, &OperationPath::Read(arguments_at.index(0)), 1)?;
+            if operation_spelling(operation_bound(step, 0)) == Some("slot") {
+                selected = Some(step);
+                break;
+            }
+        }
+        let Some(slot) = selected else {
+            return Err(refuse(meter, arguments_at.index(0)));
+        };
+        last_step = slot;
     }
     let Some((model, selectors)) = super::timed_model::place_template(place_body) else {
         return Err(refuse(meter, arguments_at.index(0)));
@@ -6690,6 +6838,50 @@ fn check_place_slot_domain(
     // A slot domain omits the last selector from its arguments; the loop above
     // checks only the outer selectors that remain in the path.
     Ok(true)
+}
+
+/// Check only this family's slot application at the timed-model step.
+/// Catalog/law checks and unrelated applications retain the operation step.
+#[implements("FSpec-FR-772-AC-3", "FR-038-AC-321")]
+pub(super) fn validate_scoped_slot_arguments<'g>(
+    nodes: &'g [CheckedSemanticNodeV2],
+    kinds: &'g [CheckedNodeKind],
+    terms: &'g [Option<CheckedTerm>],
+    index: &'g GraphIndex<'g>,
+    owners: &ModelOwners<'_>,
+    position: usize,
+    meter: &mut WorkMeter,
+) -> Result<(), ValidationFailure> {
+    let Some(CheckedTerm::Application { operation, .. }) =
+        terms.get(position).and_then(Option::as_ref)
+    else {
+        return Ok(());
+    };
+    let Some(identity) = operation.identity() else {
+        return Ok(());
+    };
+    let graph = Graph {
+        nodes,
+        kinds,
+        terms,
+        index,
+        structural_keys: &[],
+    };
+    let previous = meter.site();
+    meter.at_node(position, "guard_domain_arguments");
+    let checked = check_place_slot_domain(
+        Application {
+            node: &nodes[position],
+            position,
+        },
+        identity,
+        &graph,
+        owners,
+        true,
+        meter,
+    );
+    meter.restore_site(previous);
+    checked.map(|_| ())
 }
 
 fn slot_domain_result_matches(
@@ -6793,6 +6985,7 @@ fn operation_spelling(term: Option<&CheckedTerm>) -> Option<&str> {
     }
 }
 
+#[implements("FSpec-FR-772-AC-4", "FSpec-FR-772-AC-5")]
 fn check_quantifier_domain_only_use(
     application: Application<'_>,
     operation: &OperationWire,
@@ -6805,6 +6998,11 @@ fn check_quantifier_domain_only_use(
     let is_quantifier = matches!(
         operation.identity.as_ref(),
         "filament.op.collection.forall" | "filament.op.collection.exists"
+    );
+    let is_size = executable_size(
+        graph.kinds[application.position],
+        &operation.identity,
+        arguments.len(),
     );
     for (index, argument) in arguments.iter().enumerate() {
         work_at_path(meter, &arguments_at, 1)?;
@@ -6828,7 +7026,7 @@ fn check_quantifier_domain_only_use(
                 .iter()
                 .any(|constraint| constraint.kind == OperationConstraintKind::QuantifierDomainOnly)
         });
-        if slot_domain_only && !(is_quantifier && index == 0) {
+        if slot_domain_only && !(index == 0 && (is_quantifier || (is_size && identity == SLOTS))) {
             return Ok(Some(application.refuse_read(
                 CheckedPackageRefusalCode::IllTyped,
                 arguments_at.index(index),
@@ -7036,11 +7234,29 @@ fn check_model_member(
         Err(ModelFailure::Limit(failure)) => return Err(failure),
     };
     let member_type = match resolved {
-        Resolved::Field(field) => owner.package.field_type_charged(
-            field,
-            &mut super::model_members::Budget::new(meter, owner.package.root, owner.package.bytes),
-            "member_type",
-        )?,
+        Resolved::Field(field) => {
+            let Some(member_type) = field.member_type.as_ref() else {
+                let member_type = owner.package.field_type_charged(
+                    field.declaration,
+                    &mut Budget::new(meter, owner.package.root, owner.package.bytes),
+                    "member_type",
+                )?;
+                return check_member_result(
+                    application,
+                    owner.package,
+                    member_type.as_ref(),
+                    graph,
+                    meter,
+                );
+            };
+            return check_member_result(
+                application,
+                owner.package,
+                Some(member_type),
+                graph,
+                meter,
+            );
+        }
         Resolved::Operation(resolved) => {
             if object.interface {
                 return ineligible(member_at("name"));
@@ -7101,7 +7317,13 @@ fn check_model_member(
             }
         }
     };
-    check_member_result(application, owner.package, member_type, graph, meter)
+    check_member_result(
+        application,
+        owner.package,
+        member_type.as_ref(),
+        graph,
+        meter,
+    )
 }
 
 /// FR-322 steps 2 to 4 for an event field projection's `field` member: the
@@ -7140,12 +7362,16 @@ fn check_event_field_projection(
         Err(ModelFailure::Refused(refusal)) => return refuse(member_at("name"), refusal),
         Err(ModelFailure::Limit(failure)) => return Err(failure),
     };
-    let member_type = package.field_type_charged(
-        field,
-        &mut Budget::new(meter, package.root, package.bytes),
-        "member_type",
-    )?;
-    check_member_result(application, package, member_type, graph, meter)
+    if let Some(member_type) = field.member_type.as_ref() {
+        check_member_result(application, package, Some(member_type), graph, meter)
+    } else {
+        let member_type = package.field_type_charged(
+            field.declaration,
+            &mut Budget::new(meter, package.root, package.bytes),
+            "member_type",
+        )?;
+        check_member_result(application, package, member_type.as_ref(), graph, meter)
+    }
 }
 
 /// The `name` a member names, empty when it carries none.
@@ -7162,7 +7388,7 @@ fn member_name_text(operation: &OperationWire) -> &str {
 fn check_member_result(
     application: Application<'_>,
     package: &super::model_members::DomainModel,
-    member_type: Option<MemberType>,
+    member_type: Option<&MemberType>,
     graph: &Graph<'_>,
     meter: &mut WorkMeter,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
@@ -8693,10 +8919,11 @@ mod tests {
     use super::super::operation_catalog::operation_catalog;
     use super::super::CheckedSelectionRole;
     use super::{
-        is_type_shaped, operand_family, operation_defect, Application, ApplicationOperator,
-        CheckedNodeId, CheckedNodeKind, CheckedNodeTag, CheckedPackageLockV2,
-        CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedSemanticNodeV2,
-        DependencyReferences, ExpressionForm, Graph, LawRole, ModelOwners, StructuralTypes,
+        admitted_arguments, check_member_result, conforms_to_type, is_type_shaped, operand_family,
+        operand_type_node_typed, operation_defect, Application, ApplicationOperator, CheckedNodeId,
+        CheckedNodeKind, CheckedNodeTag, CheckedPackageLockV2, CheckedPackageRefusalCause,
+        CheckedPackageRefusalCode, CheckedSemanticNodeV2, DependencyReferences, ExpressionForm,
+        Graph, LawRole, MemberKind, ModelOwners, OperationWire, StructuralTypes,
         SuppliedDependencies, TemporalForm, ValidationFailure, WorkMeter,
     };
     use crate::checked_package::shared::{
@@ -8735,6 +8962,70 @@ mod tests {
             (("p", "a"), &3, 9),
         ];
         assert_eq!(super::first_alias_conflict(&mut three), Some((7, 0)));
+    }
+
+    #[trace("TC-472", "FR-038-AC-508", "FR-038-AC-511")]
+    #[test]
+    fn correspondence_member_work_denial_builds_only_a_paid_pointer() {
+        use super::super::{
+            NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadResource,
+            PackageReadStage,
+        };
+
+        let body = json!({
+            "term": "model_correspondence",
+            "literal_types": [node_id('t')],
+            "members": [{"type_ref": 0, "value": 7}, {"type_ref": 0, "value": 8}],
+        });
+        let nodes = [
+            graph_node(
+                'c',
+                "correspondence",
+                "model_correspondence",
+                &node_id('t'),
+                body,
+            ),
+            scalar_type_node('t', "integer"),
+        ];
+        let graph = Graph {
+            nodes: &nodes,
+            kinds: &kinds_of(&nodes),
+            index: &[(&nodes[0].node_id, 0), (&nodes[1].node_id, 1)]
+                .into_iter()
+                .collect(),
+            structural_keys: &[],
+            terms: &decoded_terms(&nodes),
+        };
+        let owners = ModelOwners::default();
+        let path = "/semantic_graph/nodes/0/body/members/1";
+        let bytes = path.len() as u64;
+        for (storage, expected, requested) in [(bytes - 1, None, 0), (bytes, Some(path), bytes)] {
+            let mut budget = NativeJoinBudget::new(1, 0).with_read_storage_limit(storage);
+            let mut result = None;
+            let allocation = allocation_counter::measure(|| {
+                let mut meter = WorkMeter::over(&mut budget);
+                meter.at_node(0, "correspondence");
+                result = Some(super::literal_defect(
+                    &nodes[0], 0, &graph, &owners, &mut meter,
+                ));
+            });
+            let Some(Err(ValidationFailure::Budget(stop))) = result else {
+                panic!("the second member must exhaust work: {result:?}");
+            };
+            assert_eq!(stop.resource, PackageReadResource::Work);
+            assert_eq!(stop.amount, 1);
+            assert_eq!(stop.path.as_ref().map(JsonPointer::as_str), expected);
+            assert_eq!(budget.consumed().work, 1);
+            assert_eq!(
+                budget.first_unpaid_locus(),
+                Some(NativeJoinLocus {
+                    source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0),
+                    form: "correspondence",
+                })
+            );
+            assert_eq!(allocation.bytes_total, requested);
+            assert_eq!(budget.read_storage_consumed(), requested);
+        }
     }
 
     #[trace("TC-472", "FR-038-AC-511")]
@@ -9915,6 +10206,7 @@ mod tests {
             &ModelOwners::default(),
             DependencyReferences::new(&SuppliedDependencies::default()),
             super::OperationResolution {
+                scoped_domain: false,
                 catalog: operation_catalog(),
                 fast_index: None,
                 binder_reads: None,
@@ -9964,6 +10256,7 @@ mod tests {
             &ModelOwners::default(),
             DependencyReferences::new(&SuppliedDependencies::default()),
             super::OperationResolution {
+                scoped_domain: false,
                 catalog: operation_catalog(),
                 fast_index: None,
                 binder_reads: None,
@@ -10089,6 +10382,7 @@ mod tests {
             &ModelOwners::default(),
             DependencyReferences::new(&SuppliedDependencies::default()),
             super::OperationResolution {
+                scoped_domain: false,
                 catalog: operation_catalog(),
                 fast_index: None,
                 binder_reads: None,
@@ -10398,6 +10692,299 @@ mod tests {
             Ok(None),
             "a catalogued identity used correctly must not be refused, got {result:?}"
         );
+    }
+
+    /// FR-040 field-table admission derives a declared field's alias type
+    /// once. Repeated expression reads then reuse that retained value instead
+    /// of charging the alias walk again in `check_model_member`.
+    #[trace("TC-048", "FR-038-AC-30")]
+    #[test]
+    fn repeated_model_field_reads_reuse_the_admitted_member_type() {
+        use crate::checked_package::v2::model_members::{declaration_id, DeclarationForm};
+
+        fn run(
+            limit: u64,
+            unsupported_field_type: bool,
+        ) -> (Result<(), ValidationFailure>, u64, u64) {
+            use crate::checked_package::v2::model_fields::build_field_tables;
+            use crate::checked_package::v2::model_members::{
+                tests as model_tests, Budget, Resolved,
+            };
+            use crate::checked_package::v2::{CheckedNodeKind, CheckedNodeTag};
+
+            const WIDGET: &str = "ix://acme/orders/Widget";
+            let type_ref = if unsupported_field_type {
+                "ix://acme/orders/NumberMap"
+            } else {
+                "ix://acme/orders/Digit"
+            };
+            let named_type = if unsupported_field_type {
+                json!({
+                    "identity": "ix://acme/orders/NumberMap", "kind": "map",
+                    "keys": "ix://filament/native/String",
+                    "values": "ix://filament/native/Integer", "bound": {"lower": 0}
+                })
+            } else {
+                json!({
+                    "identity": "ix://acme/orders/Digit", "displayName": "Digit",
+                    "kind": {"module": "acme/orders", "name": "digit"},
+                    "roles": [], "extensions": [], "unknownPolicy": "reject",
+                    "scalar": "integer",
+                    "constraints": [
+                        {"keyword": "min", "operands": {"value": 0}},
+                        {"keyword": "max", "operands": {"value": "9"}},
+                    ],
+                })
+            };
+            let document = model_tests::document(vec![
+                named_type,
+                model_tests::object_type(
+                    WIDGET,
+                    &[],
+                    vec![model_tests::field(WIDGET, "digit", type_ref)],
+                ),
+            ]);
+            let mut meter = WorkMeter::new(limit);
+            let model = model_tests::read(&document).expect("selected model reads");
+            let mut models = [model];
+            if let Err(failure) = build_field_tables(&mut models, &mut meter) {
+                return (Err(failure), meter.consumed(), u64::MAX);
+            }
+            let admission_work = meter.consumed();
+            let model = &models[0];
+            let declaration = declaration_id("acme/orders", DeclarationForm::ObjectType, WIDGET);
+            let member_type = model.fields.member_type(WIDGET, "digit").flatten();
+            if !unsupported_field_type {
+                assert!(member_type.is_some(), "supported field type is retained");
+            } else {
+                assert!(
+                    member_type.is_none(),
+                    "map with a data leaf has no member type"
+                );
+            }
+            let result_type = member_type
+                .and_then(|member_type| member_type.node_id("checked"))
+                .unwrap_or_else(|| node_id('t'));
+
+            let mut owner_node = graph_node(
+                'w',
+                "model",
+                "object_type",
+                &declaration,
+                json!({"term": "aggregate", "members": []}),
+            );
+            owner_node.node_id = declaration.clone();
+            owner_node.semantic_type = declaration.clone();
+            owner_node.owner = Some(
+                serde_json::from_value(json!({
+                    "kind": "model", "identity": "acme/orders", "node": WIDGET,
+                }))
+                .expect("selected object owner"),
+            );
+
+            let mut operation = plain_operation("filament.op.record.project");
+            operation["member"] = json!({
+                "kind": "field", "declaration": declaration, "name": "digit",
+            });
+            let mut dereference = custom_application_node(
+                "query",
+                plain_operation("filament.op.model.deref"),
+                vec![],
+            );
+            dereference.node_id = node_id('d');
+            dereference.semantic_type = declaration.clone();
+            let mut expression = custom_application_node(
+                "query",
+                operation.clone(),
+                vec![json!({"term": "reference", "target": node_ref_of('d')})],
+            );
+            edit_body(&mut expression, |body| {
+                body["result_type"] = json!(result_type);
+            });
+            let mut result_node = graph_node(
+                't',
+                "scalar_type",
+                "integer",
+                &result_type,
+                json!({"term": "aggregate", "members": []}),
+            );
+            result_node.node_id = result_type.clone();
+            result_node.semantic_type = result_type.clone();
+            let mut nodes = vec![expression, owner_node, dereference, result_node];
+            let structural_keys: Vec<_> = nodes
+                .iter()
+                .map(|node| std::sync::Arc::new(node.node_id.clone()))
+                .collect();
+            let mut fixture_ids = std::collections::BTreeMap::new();
+            for node in &mut nodes {
+                let mut value = serde_json::to_value(&*node).expect("raw fixture node");
+                flatten_fixture_ids(&mut value, &mut fixture_ids);
+                *node = serde_json::from_value(value).expect("flat fixture node");
+            }
+            flatten_fixture_ids(&mut operation, &mut fixture_ids);
+            let translated_result_type = translated_fixture_result(&result_type, &fixture_ids);
+            let kinds: Vec<_> = nodes
+                .iter()
+                .map(|node| {
+                    let tag = CheckedNodeTag::from_wire(&node.node_tag).expect("node tag");
+                    CheckedNodeKind::decode(tag, &node.semantic_form).expect("node kind")
+                })
+                .collect();
+            let mut terms = decoded_terms(&nodes);
+            if let Some(super::CheckedTerm::Application {
+                result_type: admitted_result,
+                ..
+            }) = terms.get_mut(0).and_then(Option::as_mut)
+            {
+                *admitted_result = translated_result_type;
+            }
+            let index: super::GraphIndex<'_> = nodes
+                .iter()
+                .enumerate()
+                .map(|(position, node)| (&node.node_id, position))
+                .collect();
+            let graph = Graph {
+                nodes: &nodes,
+                kinds: &kinds,
+                index: &index,
+                structural_keys: &structural_keys,
+                terms: &terms,
+            };
+            let owners = ModelOwners::new(std::slice::from_ref(model), &nodes, |_| Ok(()))
+                .expect("selected model owners");
+            let member =
+                crate::checked_package::v2::CheckedJson::from_serializable(&operation["member"])
+                    .expect("canonical member");
+            let operation = OperationWire {
+                identity: "filament.op.record.project".into(),
+                laws: Vec::new(),
+                mode: None,
+                member: Some(member),
+                leaves: Vec::new(),
+                member_ids: Default::default(),
+            };
+            let application = Application {
+                node: &nodes[0],
+                position: 0,
+            };
+
+            // Compute the exact read-path work independently: operand
+            // conformance, field resolution, and either result checking or
+            // the original charged type derivation when no type is retained.
+            // This is deliberately independent of `check_model_member`, so
+            // reintroducing a per-read `field_type_charged` walk makes the
+            // assertion below fail by the alias-walk charge.
+            let mut expected_meter = WorkMeter::new(u64::MAX);
+            let arguments = admitted_arguments(application, &graph).expect("application args");
+            let operand_type =
+                operand_type_node_typed(&arguments[0], graph.nodes, graph.kinds, graph.index)
+                    .expect("typed dereference operand");
+            assert!(conforms_to_type(
+                &nodes[1].node_id,
+                Some(operand_type),
+                &graph,
+                &owners,
+                &mut expected_meter,
+            )
+            .expect("operand conformance"));
+            let owner = owners.recover(&nodes[1]).expect("model declaration owner");
+            let mut budget =
+                Budget::new(&mut expected_meter, owner.package.root, owner.package.bytes);
+            let Resolved::Field(field) = owner
+                .package
+                .resolve(owner.node, MemberKind::Field, "digit", &mut budget)
+                .expect("field resolution")
+            else {
+                panic!("the selected member is a field")
+            };
+            drop(budget);
+            if let Some(member_type) = field.member_type.as_ref() {
+                check_member_result(
+                    application,
+                    owner.package,
+                    Some(member_type),
+                    &graph,
+                    &mut expected_meter,
+                )
+                .expect("member result check");
+            } else {
+                assert!(owner
+                    .package
+                    .field_type_charged(
+                        field.declaration,
+                        &mut Budget::new(
+                            &mut expected_meter,
+                            owner.package.root,
+                            owner.package.bytes,
+                        ),
+                        "member_type",
+                    )
+                    .expect("fallback derivation is funded")
+                    .is_none());
+            }
+            let reads = if unsupported_field_type { 1_usize } else { 2 };
+            let expected_total = admission_work + reads as u64 * expected_meter.consumed();
+
+            for _ in 0..reads {
+                let result = super::check_model_member(
+                    application,
+                    &operation,
+                    MemberKind::Field,
+                    &nodes[1],
+                    &graph,
+                    &owners,
+                    &mut meter,
+                );
+                match result {
+                    Ok(None) if !unsupported_field_type => {}
+                    Ok(Some(failure)) | Err(failure) => {
+                        return (Err(failure), meter.consumed(), expected_total);
+                    }
+                    Ok(None) => return (Ok(()), meter.consumed(), expected_total),
+                }
+            }
+            (Ok(()), meter.consumed(), expected_total)
+        }
+
+        fn assert_work_incomplete_at_selected_owner(result: Result<(), ValidationFailure>) {
+            let Err(ValidationFailure::Incomplete(incomplete)) = result else {
+                panic!("expected typed Work incompleteness, got {result:?}")
+            };
+            assert_eq!(
+                incomplete.limit_kind,
+                crate::checked_package::shared::CheckedPackageLimit::Work
+            );
+            assert_eq!(
+                incomplete.path.as_ref().map(ToString::to_string).as_deref(),
+                Some("/semantic_graph/nodes/0/owner")
+            );
+        }
+
+        let (at_limit, actual, exact) = run(u64::MAX, false);
+        assert_eq!(at_limit, Ok(()));
+        assert!(exact > 0, "field-table admission and reads are charged");
+        assert_eq!(
+            actual, exact,
+            "the two expression reads use the retained type without another alias walk"
+        );
+        assert_eq!(
+            run(exact, false).0,
+            Ok(()),
+            "the exact admitted work is sufficient"
+        );
+        assert_work_incomplete_at_selected_owner(run(exact - 1, false).0);
+
+        let (unsupported, actual, exact) = run(u64::MAX, true);
+        assert!(matches!(unsupported, Err(ValidationFailure::Refused(_))));
+        assert_eq!(
+            actual, exact,
+            "the missing cached type uses its charged fallback"
+        );
+        assert!(matches!(
+            run(exact, true).0,
+            Err(ValidationFailure::Refused(_))
+        ));
+        assert_work_incomplete_at_selected_owner(run(exact - 1, true).0);
     }
 
     /// `filament.op.model.reaches_field` whose member declaration names no node
@@ -14016,6 +14603,7 @@ mod tests {
             &ModelOwners::default(),
             DependencyReferences::new(&SuppliedDependencies::default()),
             super::OperationResolution {
+                scoped_domain: false,
                 catalog: operation_catalog(),
                 fast_index: None,
                 binder_reads: None,
@@ -15385,9 +15973,10 @@ mod tests {
                 node: &nodes[0],
                 position: 0,
             },
-            &operation,
+            &operation.identity,
             &graph,
             &ModelOwners::default(),
+            false,
             &mut WorkMeter::new(100),
         ) else {
             panic!("slot domains require the presence_read semantic form");
@@ -15557,9 +16146,10 @@ mod tests {
                     node: &nodes[0],
                     position: 0,
                 },
-                &operation,
+                &operation.identity,
                 &graph,
                 &ModelOwners::default(),
+                false,
                 &mut WorkMeter::new(1_000),
             );
             nodes.clear();

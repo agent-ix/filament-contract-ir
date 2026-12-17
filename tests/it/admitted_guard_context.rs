@@ -531,6 +531,74 @@ fn tc_450_guard_context_preserves_order_polarity_identity_and_root_accounting() 
     );
 }
 
+#[trace("TC-450", "FR-050-AC-3")]
+#[test]
+fn tc_450_guard_context_charges_source_root_search_before_returning_a_prefix() {
+    let source = admit_source(&guard_source());
+    let app = node_with_operation(&source, "filament.op.boolean.and");
+    let guard = reference_guard_node(&source);
+    let app_id = app.node_id.clone();
+    let app_occurrence = occurrence(&app, 0);
+    let guard_occurrence = occurrence(&guard, 0);
+    let context = package(&source, &[app_id.clone(), guard.node_id.clone()]);
+
+    let (empty_context, empty_work) =
+        context.guard_context_with_work_for_test(&app_id, &app_occurrence, &[], u64::MAX);
+    assert!(matches!(
+        empty_context,
+        Ok(ContractGuardContextViewV1::Lowered(_))
+    ));
+
+    let guard_key = filament_contract_model::ContractSourceKeyV1::from_v2_request(
+        &source,
+        &guard_occurrence.node_id,
+    )
+    .expect("guard has a structural source key");
+    let filament_contract_model::ContractRootViewV1::Lowered(reached) = context
+        .reached_closure(&guard_key)
+        .expect("guard reaches its admitted output root")
+    else {
+        panic!("guard root is lowered");
+    };
+    let mut output_roots = context
+        .wire()
+        .source_map
+        .nodes
+        .iter()
+        .map(|entry| entry.node_id.clone())
+        .collect::<Vec<_>>();
+    output_roots.sort();
+    let candidates = output_roots
+        .iter()
+        .position(|output| output == &reached.root.node_id)
+        .expect("reached output root has a source-map row") as u64
+        + 1;
+
+    // The no-guard query accounts for the shared index/application prefix.
+    // The extra one is the guard-entry charge; charging the first N-1 source
+    // root candidates then reaches exactly this cap before the Nth comparison.
+    let work_limit = empty_work + candidates;
+    let (guard_context, consumed) = context.guard_context_with_work_for_test(
+        &app_id,
+        &app_occurrence,
+        &[path_guard(guard_occurrence, true)],
+        work_limit,
+    );
+    let Err(ContractGuardContextErrorV1::Guard(failure)) = guard_context else {
+        panic!("source-root search exhaustion must return no guard prefix");
+    };
+    assert_eq!(failure.position, 0);
+    assert!(matches!(
+        failure.cause,
+        ContractGuardContextFailureCauseV1::InvalidBody(
+            filament_contract_model::ContractRootViewError::Incomplete(ref incomplete)
+        ) if incomplete.limit_kind == filament_contract_model::CheckedPackageLimit::Work
+            && incomplete.limit == work_limit
+            && incomplete.consumed == work_limit + 1
+    ));
+    assert_eq!(consumed, work_limit);
+}
+
 #[trace("TC-450", "FR-050-AC-3", "FR-050-AC-4")]
 #[test]
 fn tc_450_guard_context_refuses_first_bad_occurrence_without_a_prefix() {

@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Agent-IX
 
 //! TC-445's producer-origin assertion using the authoritative FSL executables.
-//! Set `FILAMENT_SPEC_LANGUAGE_DIR` after building that checkout's `fsl`
-//! and `config_version_fixtures` binaries from its current source. An absent
-//! producer leaves this external case unrun in the ordinary IR test lane.
+//! Set `FILAMENT_SPEC_LANGUAGE_DIR` to an FSL checkout with its
+//! `config_version_fixtures` example built, and `FILAMENT_SPEC_LANGUAGE_BIN` to
+//! the `fsl` CLI. An absent producer leaves this external case unrun in the
+//! ordinary IR test lane.
 
-use crate::support::checked_package::sha256_hex;
 use filament_contract_model::{
     CheckedClauseComparison, CheckedComparisonClauseKind, CheckedComparisonObservation,
     CheckedComparisonOperandIdentity, CheckedComparisonOperandKind, CheckedComparisonOperator,
@@ -44,11 +44,30 @@ fn run(program: &Path, arguments: &[&Path]) -> Vec<u8> {
         .unwrap_or_else(|error| panic!("start {}: {error}", program.display()));
     assert!(
         output.status.success(),
-        "{} failed: {}",
+        "{} {:?} failed: {}{}",
         program.display(),
+        arguments,
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     output.stdout
+}
+
+fn compile(producer: &Path, request: &Path) -> Vec<u8> {
+    let package = request.with_file_name("ir703-package.json");
+    run(
+        producer,
+        &[
+            Path::new("compile"),
+            Path::new("--output"),
+            &package,
+            request,
+        ],
+    );
+    let bytes = std::fs::read(&package).expect("FSL writes the package to --output");
+    // FSL never overwrites an output path, and every variant reuses this one.
+    std::fs::remove_file(&package).expect("remove read package output");
+    bytes
 }
 
 fn selected_model(wire: &Value) -> &str {
@@ -64,17 +83,11 @@ fn selected_model(wire: &Value) -> &str {
 }
 
 fn compile_request(directory: &Path) -> PathBuf {
-    let program = std::fs::read(directory.join("spine-unit.native")).expect("fresh spine unit");
-    let model = std::fs::read(directory.join("spine-model.semantic-ir.json"))
-        .expect("fresh semantic model");
-    let source = |file: &str, identity: &str, document: &str, bytes: &[u8]| {
+    let source = |file: &str, identity: &str, document: &str| {
         json!({
             "file": file,
             "authority": "agent-ix",
             "identity": identity,
-            "revision_namespace": "example",
-            "revision": "1",
-            "digest": format!("sha256:{}", sha256_hex(bytes)),
             "document": document,
             "formal_revision": 1,
         })
@@ -82,9 +95,9 @@ fn compile_request(directory: &Path) -> PathBuf {
     let request = json!({"format": "native-compile/1", "request": {
         "models": [{"format": "semantic-ir/2.0.0", "source": source(
             "spine-model.semantic-ir.json", "ix://example/config-version/spine/model",
-            "ConfigVersionSpineModel", &model)}],
+            "ConfigVersionSpineModel")}],
         "program": {"source": source("spine-unit.native",
-            "ix://example/config-version/spine/unit", "ConfigVersionSpineUnit", &program)},
+            "ix://example/config-version/spine/unit", "ConfigVersionSpineUnit")},
     }});
     let path = directory.join("ir703-compile.json");
     std::fs::write(&path, serde_json::to_vec(&request).expect("request JSON"))
@@ -154,7 +167,7 @@ fn version_unchanged(package: &CheckedPackageV2) -> CheckedClauseComparison {
         })
         .flat_map(|clause| {
             let package = &package;
-            let id = clause.node_id.clone().into_owned();
+            let id = clause.resolved_node().node_id.clone();
             clause
                 .resolved_node()
                 .occurrences
@@ -252,33 +265,42 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
         panic!("TC-445 conformance requires FILAMENT_SPEC_LANGUAGE_DIR");
     };
     let fixture = root.join("target/debug/examples/config_version_fixtures");
-    let producer = root.join("target/debug/fsl");
-    let revision = Command::new("git")
-        .args([
-            "-C",
-            root.to_str().expect("UTF-8 checkout path"),
-            "rev-parse",
-            "HEAD",
-        ])
-        .output()
-        .expect("inspect producing FSL revision");
-    assert!(revision.status.success(), "FSL revision must be available");
+    let Some(producer) = std::env::var_os("FILAMENT_SPEC_LANGUAGE_BIN").map(PathBuf::from) else {
+        panic!("TC-445 conformance requires FILAMENT_SPEC_LANGUAGE_BIN");
+    };
+    let version = run(&producer, &[Path::new("--version")]);
     let scratch = Scratch::new();
     run(&fixture, &[&scratch.0]);
     let case = scratch.0.join("unchanged-version");
-    let original_unit =
+    let fixture_unit =
         std::fs::read_to_string(case.join("spine-unit.native")).expect("fresh FSL spine source");
-    assert!(original_unit.contains("self.versionNumber = pre(self.versionNumber)"));
+    // The fixture's postcondition joins both result cases with `and`; TC-445
+    // reads one direct comparison, so that clause becomes its unchanged case.
+    let original_unit = fixture_unit
+        .lines()
+        .map(|line| {
+            if line.starts_with("post VersionAdvances ") {
+                "post VersionUnchanged using v on Config::ConfigVersion::attemptUpdate \
+                 { self.versionNumber = pre(self.versionNumber) }"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_ne!(original_unit, fixture_unit, "fixture has its postcondition");
+    std::fs::write(case.join("spine-unit.native"), &original_unit)
+        .expect("write direct-comparison unit");
     let request = compile_request(&case);
     eprintln!(
-        "TC-445 FSL revision={} commands='{} {}; {} compile {}'",
-        String::from_utf8_lossy(&revision.stdout).trim(),
+        "TC-445 FSL version={} commands='{} {}; {} compile {}'",
+        String::from_utf8_lossy(&version).trim(),
         fixture.display(),
         scratch.0.display(),
         producer.display(),
         request.display()
     );
-    let bytes = run(&producer, &[Path::new("compile"), &request]);
+    let bytes = compile(&producer, &request);
     let wire: Value = serde_json::from_slice(&bytes).expect("FSL emits V2 JSON");
     let model = std::fs::read(
         scratch
@@ -301,7 +323,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
     let result = version_unchanged(&package);
     external_consumer_matches_closed_types(&result);
     let missing_clause: CheckedNodeId = serde_json::from_value(json!({
-        "domain": "filament.checked-semantic-node/v1", "digest": "f".repeat(64)
+        "package": "ix://example/config-version/spine/unit", "path": ["missing"], "ordinal": 0
     }))
     .expect("well-shaped unknown clause id");
     let refusal = package
@@ -326,7 +348,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
             assert!(package
                 .graph()
                 .nodes()
-                .any(|node| &*node.node_id == declaration));
+                .any(|node| &node.resolved_node().node_id == declaration));
             (project, *observation)
         }
         other => panic!("expected StateField read, got {other:?}"),
@@ -357,7 +379,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
         );
         std::fs::write(case.join("spine-unit.native"), variant).expect("write FSL source variant");
         let variant_request = compile_request(&case);
-        let bytes = run(&producer, &[Path::new("compile"), &variant_request]);
+        let bytes = compile(&producer, &variant_request);
         let admitted =
             match CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence) {
                 CheckedPackageV2ReadResult::Admitted(package) => package,
@@ -377,7 +399,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
     std::fs::write(case.join("spine-unit.native"), contextual)
         .expect("write current-observation clauses");
     let contextual_request = compile_request(&case);
-    let contextual_bytes = run(&producer, &[Path::new("compile"), &contextual_request]);
+    let contextual_bytes = compile(&producer, &contextual_request);
     let contextual_package = match CheckedPackageV2::read(
         &contextual_bytes,
         CheckedPackageReadLimits::bounded(),
@@ -399,7 +421,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
             })
             .flat_map(|clause| {
                 let package = &contextual_package;
-                let id = clause.node_id.clone().into_owned();
+                let id = clause.resolved_node().node_id.clone();
                 clause
                     .resolved_node()
                     .occurrences
@@ -448,7 +470,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
             );
         };
         assert!(contextual_package.graph().nodes().any(|node| {
-            &*node.node_id == literal_id
+            &node.resolved_node().node_id == literal_id
                 && node.node_tag().as_ref() == "value"
                 && node.semantic_form().as_ref() == "literal"
         }));
@@ -461,7 +483,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
     );
     std::fs::write(case.join("spine-unit.native"), reversed).expect("write reversed reads");
     let reversed_request = compile_request(&case);
-    let reversed_bytes = run(&producer, &[Path::new("compile"), &reversed_request]);
+    let reversed_bytes = compile(&producer, &reversed_request);
     let reversed_package = match CheckedPackageV2::read(
         &reversed_bytes,
         CheckedPackageReadLimits::bounded(),
@@ -494,7 +516,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
     );
     std::fs::write(case.join("spine-unit.native"), repeated).expect("write repeated clause");
     let repeated_request = compile_request(&case);
-    let repeated_bytes = run(&producer, &[Path::new("compile"), &repeated_request]);
+    let repeated_bytes = compile(&producer, &repeated_request);
     let repeated_package = match CheckedPackageV2::read(
         &repeated_bytes,
         CheckedPackageReadLimits::bounded(),
@@ -518,7 +540,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
                     .count()
                     >= 2
         })
-        .map(|node| node.to_owned_wire())
+        .map(|node| node.resolved_node().clone())
         .expect("two producer claims share one content-addressed clause");
     let claims: Vec<_> = repeated_clause
         .occurrences
@@ -547,7 +569,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
         &extreme_model,
         "self.versionNumber = pre(self.versionNumber)",
     );
-    let extreme_bytes = run(&producer, &[Path::new("compile"), &extreme_request]);
+    let extreme_bytes = compile(&producer, &extreme_request);
     let extreme_package = admit_selected_variant(&case, &extreme_bytes);
     let extreme = version_unchanged(&extreme_package);
     for operand in &extreme.operands {
@@ -569,7 +591,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
         &unbounded_model,
         "self.versionNumber = pre(self.versionNumber)",
     );
-    let unbounded_bytes = run(&producer, &[Path::new("compile"), &unbounded_request]);
+    let unbounded_bytes = compile(&producer, &unbounded_request);
     let unbounded_package = admit_selected_variant(&case, &unbounded_bytes);
     let refusals: Vec<_> = unbounded_package
         .graph()
@@ -579,7 +601,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
         })
         .flat_map(|clause| {
             let package = &unbounded_package;
-            let id = clause.node_id.clone().into_owned();
+            let id = clause.resolved_node().node_id.clone();
             clause
                 .resolved_node()
                 .occurrences
@@ -597,7 +619,7 @@ fn tc_445_fresh_fsl_config_version_has_shared_field_with_post_and_pre_observatio
     // The fresh producer's selected model is extended with a bounded input.
     // Recompute its selection digest and compile the changed source through FSL.
     let input_request = bounded_input_variant(&case, &original_unit, &original_model);
-    let input_bytes = run(&producer, &[Path::new("compile"), &input_request]);
+    let input_bytes = compile(&producer, &input_request);
     let input_package = admit_selected_variant(&case, &input_bytes);
     let input = version_unchanged(&input_package);
     assert!(matches!(

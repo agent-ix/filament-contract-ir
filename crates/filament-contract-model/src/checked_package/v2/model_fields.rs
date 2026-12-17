@@ -39,12 +39,14 @@ use std::sync::Arc;
 #[derive(Debug, Eq, PartialEq)]
 pub(super) struct FieldEntry {
     /// The field's IR node identity, `<owner>/<name>`.
-    identity: Arc<str>,
+    pub(super) identity: Arc<str>,
     pub(super) decl: FieldDecl,
     /// Selected declaration owner retained while building the table.
     declaring_owner: Box<str>,
     /// `DomainModel::field_type` of the declaration.
-    member_type: Option<MemberType>,
+    pub(super) member_type: Option<MemberType>,
+    /// The admitted member has a clock place and no data part.
+    pub(super) clock_only: bool,
 }
 
 /// One effective field and the identities whose inherited position it holds.
@@ -87,11 +89,7 @@ impl FieldTable {
 
     /// The exposed field named `name`.
     pub(super) fn select(&self, name: &str) -> Selected<'_> {
-        let mut named = self
-            .exposed
-            .iter()
-            .filter(|entry| entry.name() == name)
-            .map(|entry| &entry.decl);
+        let mut named = self.exposed.iter().filter(|entry| entry.name() == name);
         match (named.next(), named.next()) {
             (None, _) => Selected::Absent,
             (Some(field), None) => Selected::One(field),
@@ -128,6 +126,7 @@ pub(super) struct SelectedRecordField<'a> {
     pub(super) name: &'a str,
     pub(super) member_type: Option<&'a MemberType>,
     pub(super) optional: bool,
+    pub(super) clock_only: bool,
 }
 
 /// A record's checked binder types, or an inherited same-name ambiguity.
@@ -139,7 +138,7 @@ pub(super) enum RecordBinderTypes {
 /// The exposed fields of a table that bear one name.
 pub(super) enum Selected<'t> {
     Absent,
-    One(&'t FieldDecl),
+    One(&'t FieldEntry),
     Ambiguous,
 }
 
@@ -161,6 +160,23 @@ impl FieldTables {
     /// and without repeats, borrowed from its table.
     pub(super) fn exposed_names(&self, node: &str) -> Option<&[Box<str>]> {
         Some(self.of(node)?.names.as_slice())
+    }
+
+    /// The derived member type of one unambiguous field in `node`'s retained
+    /// table. Field-table admission has already paid to resolve every type
+    /// alias, so repeated graph reads borrow this value instead of repeating
+    /// that walk.
+    pub(super) fn member_type(&self, node: &str, name: &str) -> Option<Option<&MemberType>> {
+        let mut matching = self
+            .of(node)?
+            .exposed
+            .iter()
+            .filter(|entry| entry.name() == name);
+        let entry = matching.next()?;
+        if matching.next().is_some() {
+            return None;
+        }
+        Some(entry.member_type.as_ref())
     }
 }
 
@@ -549,7 +565,9 @@ fn build_component(
         })?;
         // The member type charges for itself, so it is derived before the
         // entry's request: a charge is followed at once by its allocations.
-        let member_type = model.field_type_charged(decl, budget, F)?;
+        let derived = model.derive_field_type_charged(decl, budget, F)?;
+        let clock_only = derived.as_ref().is_some_and(|member| member.clock_only);
+        let member_type = derived.map(|member| member.member_type);
         budget.request(
             arc_str_bytes(identity.len())
                 .saturating_add(owner.len())
@@ -563,6 +581,7 @@ fn build_component(
                 identity: Arc::from(identity),
                 declaring_owner: Box::from(owner),
                 member_type,
+                clock_only,
                 decl: decl.clone(),
             }),
         ));
@@ -1225,6 +1244,7 @@ impl RetainedModels {
                 name: field.entry.name(),
                 member_type: field.entry.member_type.as_ref(),
                 optional: field.entry.decl.optional,
+                clock_only: field.entry.clock_only,
             });
         Some((table.ambiguous.as_deref(), fields))
     }
@@ -1254,6 +1274,7 @@ impl RetainedModels {
                 name: field.entry.name(),
                 member_type: field.entry.member_type.as_ref(),
                 optional: field.entry.decl.optional,
+                clock_only: field.entry.clock_only,
             });
         Some((table.ambiguous.as_deref(), fields))
     }
@@ -1588,8 +1609,15 @@ impl RetainedModels {
         check_declaration_node(declared.form, node, empty_declaration_term(term)).ok()?;
         // The map holds relationship identities only, so an indexed
         // declaration of another form finds nothing.
-        self.relationships
-            .get(&(declared.selection, declared.node.clone()))
+        let rows = self.relationships.as_slice();
+        let at = rows
+            .binary_search_by(|((selection, name), _)| {
+                selection
+                    .cmp(&declared.selection)
+                    .then_with(|| name.cmp(&declared.node))
+            })
+            .ok()?;
+        rows.get(at).map(|(_, retained)| retained)
     }
 
     /// The selected own operation whose signature the FR-341 clause join checked.
@@ -1636,16 +1664,16 @@ impl RetainedModels {
         term: &CheckedTerm,
         name: &str,
     ) -> Option<Option<CheckedMemberType>> {
-        let mut matching = self
-            .object_table(node, term)?
-            .exposed
-            .iter()
-            .filter(|entry| entry.name() == name);
-        let entry = matching.next()?;
-        if matching.next().is_some() {
+        let declared = self.index.0.get(&node.node_id)?;
+        check_declaration_node(declared.form, node, empty_declaration_term(term)).ok()?;
+        if declared.form != DeclarationForm::ObjectType {
             return None;
         }
-        Some(entry.member_type.as_ref().map(CheckedMemberType::from))
+        self.models
+            .get(declared.selection)?
+            .fields
+            .member_type(&declared.node, name)
+            .map(|member_type| member_type.map(CheckedMemberType::from))
     }
 }
 

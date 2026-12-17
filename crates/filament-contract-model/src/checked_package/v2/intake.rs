@@ -102,6 +102,11 @@ struct BorrowedWire {
     claim_names: Option<Vec<super::ClaimNameRow>>,
     #[serde(default, deserialize_with = "super::document_de::exact_optional_vec")]
     protocol_correlation_occurrences: Option<Vec<super::ProtocolCorrelationRow>>,
+    #[serde(
+        default,
+        deserialize_with = "super::document_de::exact_nonnull_optional_vec"
+    )]
+    protocol_requirement_occurrences: Option<Vec<super::ProtocolRequirementOccurrenceRow>>,
     #[serde(default, deserialize_with = "super::document_de::exact_optional_vec")]
     schedulability_claims: Option<Vec<super::CheckedSchedulabilityClaimRow>>,
     #[serde(default, deserialize_with = "super::document_de::exact_optional_vec")]
@@ -352,6 +357,7 @@ pub(super) fn decode_borrowed_wire(
         temporal_clause_names: wire.temporal_clause_names,
         claim_names: wire.claim_names,
         protocol_correlation_occurrences: wire.protocol_correlation_occurrences,
+        protocol_requirement_occurrences: wire.protocol_requirement_occurrences,
         schedulability_claims: wire.schedulability_claims,
         requirement_items: wire.requirement_items,
         path_condition_frames: wire.path_condition_frames,
@@ -430,6 +436,7 @@ fn classify_wire_fault(
                 "temporal_clause_names"
                 | "claim_names"
                 | "protocol_correlation_occurrences"
+                | "protocol_requirement_occurrences"
                 | "schedulability_claims",
             ), Step::Index(_), ..] => {
                 code = MalformedWire;
@@ -487,6 +494,9 @@ fn classify_wire_fault(
         } else if let Some(field) = missing_use_location_field(document, at) {
             steps[length] = Step::Key(field);
             length += 1;
+        } else if let Some(field) = missing_population_sidecar_field(document, at) {
+            steps[length] = Step::Key(field);
+            length += 1;
         } else if let Some(parent) = operation_effect_schema_parent_length(at) {
             length = parent;
         }
@@ -521,6 +531,37 @@ fn classify_wire_fault(
         ),
         super::stage_storage::Refusal::new(code, Trail::Base(&steps[..length])),
     )
+}
+
+#[ix_trace_rs::string_edge]
+#[implements("FSpec-FR-322-AC-676", "FSpec-FR-322-AC-677")]
+fn missing_population_sidecar_field(document: &Document, at: &[Step<'_>]) -> Option<&'static str> {
+    let required: &[&str] = match at {
+        [Step::Key("checked_term_data")] => {
+            &["clause_population_bounds", "clause_population_domains"]
+        }
+        [Step::Key("checked_term_data"), Step::Key("clause_population_bounds"), Step::Index(_)] => {
+            &["clause", "occurrence", "bounds"]
+        }
+        [Step::Key("checked_term_data"), Step::Key("clause_population_domains"), Step::Index(_)] => {
+            &["clause", "occurrence", "domains"]
+        }
+        [Step::Key("checked_term_data"), Step::Key("clause_population_bounds"), Step::Index(_), Step::Key("bounds"), Step::Index(_)] => {
+            &["model", "population", "bound"]
+        }
+        [Step::Key("checked_term_data"), Step::Key("clause_population_domains"), Step::Index(_), Step::Key("domains"), Step::Index(_)] => {
+            &["model", "population", "maximum"]
+        }
+        [Step::Key("checked_term_data"), Step::Key("clause_population_bounds" | "clause_population_domains"), Step::Index(_), Step::Key("occurrence")] => {
+            &["role", "ordinal"]
+        }
+        _ => return None,
+    };
+    let value = term_at_steps(document, at)?;
+    required
+        .iter()
+        .copied()
+        .find(|field| value.get(field).is_none())
 }
 
 fn operation_effect_schema_parent_length(at: &[Step<'_>]) -> Option<usize> {
@@ -824,6 +865,15 @@ pub(super) fn check_lossless_source(
             ));
         }
         None => {}
+    }
+    if let Some(rows) = wire.protocol_requirement_occurrences.as_deref() {
+        compare_row_collection(
+            root,
+            super::protocol_requirement_occurrences::MEMBER,
+            rows,
+            &[],
+            meter,
+        )?;
     }
     compare_optional_rows(
         root,

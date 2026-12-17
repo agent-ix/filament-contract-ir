@@ -7,6 +7,17 @@
 
 use std::{env, fs, path::PathBuf};
 
+use ix_trace_rs::trace;
+use fsl_analyze::monitor_root::{
+    emit_plan_root, AdmittedPlanAuthority, PlanAuthoritySelection, PlanAuthorityValidationCaps,
+    PlanRoot, PlanRootRequest,
+};
+use fsl_foundation::SourceIdentity;
+use fsl_replay::spine::SpineLimits;
+use fsl_replay::{MonitorTarget, TimingObligationSettings};
+use fsl_semantics::library::LibraryName;
+use filament_contract_model as current_ir;
+use filament_checked::model::temporal::TimeSourceKind;
 use filament_contract_model::{
     read_checked_package, CheckedMonitorClock, CheckedNodeId, CheckedOccurrence,
     CheckedOccurrenceRole, CheckedPackageDispatchResult, CheckedPackageReadLimits,
@@ -18,16 +29,6 @@ use filament_contract_model::{
 };
 use filament_exact::{Cancel, Integer, Rational};
 use filament_observation::authority::{self, clock, progress, SubjectSelection};
-use fsl_analyze::monitor_root::{
-    emit_plan_root, AdmittedPlanAuthority, PlanAuthoritySelection, PlanAuthorityValidationCaps,
-    PlanRoot, PlanRootRequest,
-};
-use fsl_foundation::SourceIdentity;
-use fsl_replay::spine::SpineLimits;
-use fsl_replay::{MonitorTarget, TimingObligationSettings};
-use fsl_semantics::check::TimeSourceKind;
-use fsl_semantics::library::LibraryName;
-use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
 #[path = "support/observation.rs"]
@@ -41,6 +42,16 @@ const LIMITS: CheckedPackageReadLimits = CheckedPackageReadLimits {
     diagnostics: 10_000,
     work: 1_000_000_000,
 };
+
+const CURRENT_LIMITS: current_ir::CheckedPackageReadLimits =
+    current_ir::CheckedPackageReadLimits {
+        bytes: 1 << 26,
+        nodes: 1_000_000,
+        edges: 10_000_000,
+        occurrences: 10_000_000,
+        diagnostics: 10_000,
+        work: 1_000_000_000,
+    };
 
 const FORMULA: &str =
     "always (holds(c.versionNumber = 2) implies eventually[0 ms, 3 ms] holds(c.versionNumber = 3))";
@@ -91,7 +102,8 @@ fn authored(time_source: &str) -> String {
 
 fn root_of(fsl: &std::path::Path, time_source: &str) -> PlanRoot {
     let document = domain_document(fsl);
-    let packages = fsl_semantics::model::intake::package_input([document.as_slice()]).unwrap();
+    let packages = fsl_model_intake::package_input([document.as_slice()])
+        .expect("the FSL model intake admits the domain package");
     let source = SourceIdentity::new("agent-ix", "monitor-root");
     let name = LibraryName::new("fixture").unwrap();
     let text = authored(time_source);
@@ -112,12 +124,46 @@ fn root_of(fsl: &std::path::Path, time_source: &str) -> PlanRoot {
     .expect("genuine FSL plan root")
 }
 
+#[test]
+fn current_ir_reader_admits_exact_fsl_v031_emission_bytes() {
+    let fsl = fsl_dir();
+    let document = domain_document(fsl.as_path());
+    let root = root_of(
+        fsl.as_path(),
+        "time M tick M::ConfigVersion::attemptUpdate period 2 ms unit ms;",
+    );
+    let bytes = root.emission().package().bytes();
+
+    let mut evidence = current_ir::CheckedPackageEvidence::new();
+    evidence
+        .insert_domain_package_document("example/config-version", document)
+        .expect("one owner domain document");
+    for feature in [
+        "filament.value.complete/v1",
+        "filament.temporal.timed/v1",
+        "filament.temporal.complete/v1",
+    ] {
+        evidence.support_feature(feature);
+    }
+
+    match current_ir::read_checked_package(bytes, CURRENT_LIMITS, &evidence) {
+        current_ir::CheckedPackageDispatchResult::AdmittedV2(package) => {
+            assert_eq!(package.monitor_plans().count(), 1);
+        }
+        other => panic!("current IR refused FSL v0.3.1 package bytes: {other:?}"),
+    }
+}
+
 fn node(key: filament_exact::NodeKey) -> progress::NodeIdentity {
     progress::NodeIdentity::from_key(key, authority::Limits::owner_max()).unwrap()
 }
 
 fn row(root: &PlanRoot) -> progress::AssociationRow {
-    let source = &root.checked_unit().package().graph().time_sources()[0];
+    let source = &root
+        .checked_unit()
+        .package()
+        .checker_record()
+        .time_sources()[0];
     let claim = root.plan().subject();
     progress::AssociationRow {
         model: source.model.clone(),
@@ -231,23 +277,25 @@ fn project<'a>(
     let emission = root.emission();
     let mut prepare = NativeJoinBudget::new(100_000_000, 100_000_000);
     let identities = Box::leak(Box::new(
-        emission
-            .identity_rows(package, &mut prepare)
+        fsl_package_read::source_read::identity_rows(emission, package, &mut prepare)
             .expect("same-emission identity rows"),
     ));
     let equality = Box::leak(Box::new(
-        emission
-            .equality_witness(package, &mut prepare)
+        fsl_package_read::source_read::equality_witness(emission, package, &mut prepare)
             .expect("same-emission equality rows"),
     ));
     let enums: &'static _ = Vec::leak(
-        emission
-            .selected_source_enum_rows(&mut prepare)
+        fsl_package_read::source_read::selected_rows::selected_source_enum_rows(
+            emission,
+            &mut prepare,
+        )
             .expect("source enum adapter"),
     );
     let shapes: &'static _ = Vec::leak(
-        emission
-            .selected_ir_model_enum_shape_rows(&mut prepare)
+        fsl_package_read::source_read::selected_rows::selected_ir_model_enum_shape_rows(
+            emission,
+            &mut prepare,
+        )
             .expect("model enum adapter"),
     );
     let collections: &'static _ = Vec::leak(
@@ -256,15 +304,15 @@ fn project<'a>(
             .iter()
             .enumerate()
             .map(|(index, collection)| {
-                collection
-                    .to_ir(
-                        &mut prepare,
-                        NativeJoinLocus {
-                            source: NativeJoinLocusSource::AdapterRow(index),
-                            form: "monitor_source_collection_row",
-                        },
-                    )
-                    .expect("collection converts")
+                fsl_package_base::selected_source_collection_row_to_ir(
+                    collection,
+                    &mut prepare,
+                    NativeJoinLocus {
+                        source: NativeJoinLocusSource::AdapterRow(index),
+                        form: "monitor_source_collection_row",
+                    },
+                )
+                .expect("source collection adapter")
             })
             .collect(),
     );
@@ -280,8 +328,8 @@ fn project<'a>(
                 source_units: emission.selected_source_unit_rows(),
                 model_enum_declarations: emission.selected_model_enum_declaration_rows(),
                 model_enum_members: emission.selected_model_enum_member_rows(),
+                model_unions: emission.selected_model_union_rows(),
                 model_enum_shapes: shapes,
-                model_unions: &[],
                 source_records: identities.source_records(),
                 source_tuples: emission.selected_source_tuple_rows(),
                 source_unions: identities.source_unions(),

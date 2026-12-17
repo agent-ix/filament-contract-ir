@@ -29,15 +29,15 @@
 //! (`structural`); a body that no longer parses here refuses as that stage
 //! would.
 
-use super::frame::{DeletesScopedEntry, ModifiesEntry, StepGraph, join, read_frame_body};
-use super::graph_storage::{GraphIndex, first_repeat};
+use super::frame::{join, read_frame_body, DeletesScopedEntry, ModifiesEntry, StepGraph};
+use super::graph_storage::{first_repeat, GraphIndex};
 use super::model_members::{
     MemberKind, MemberType, ModelOwners, ModelRefusal, OperationDecl, Owner, Resolved,
 };
-use super::stage_storage::{Path, Position, node_path, refuse_at};
+use super::stage_storage::{node_path, refuse_at, Path, Position};
 use super::structural::{
-    AnchorBody, TransitionBody, reference_type_target_ref, typed_anchor_body, typed_clause_body,
-    typed_parameter_binding, typed_reference, typed_transition_body,
+    reference_type_target_ref, typed_anchor_body, typed_clause_body, typed_parameter_binding,
+    typed_reference, typed_transition_body, AnchorBody, TransitionBody,
 };
 use super::{
     ApplicationOperator, CheckedNodeKind, CheckedTerm, CompositeTypeForm, ExecutionPoint,
@@ -50,7 +50,15 @@ use crate::checked_package::shared::{
 };
 use crate::checked_package::terms::{At, Cursor};
 use filament_walk::{Children, Walk};
+use ix_trace_rs::implements;
 use std::ops::ControlFlow;
+
+pub(super) struct ImportedSource {
+    pub(super) position: usize,
+    authority: Box<str>,
+    clause: Box<str>,
+    bytes: u64,
+}
 
 fn frame_work(
     meter: &mut WorkMeter,
@@ -67,6 +75,7 @@ fn frame_work(
 }
 
 /// The state step. See the module documentation for the order.
+#[implements("FSpec-FR-341-AC-23", "FSpec-FR-341-AC-24")]
 pub(super) fn validate_state(
     nodes: &[CheckedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
@@ -75,7 +84,7 @@ pub(super) fn validate_state(
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     owners: &ModelOwners<'_>,
     meter: &mut WorkMeter,
-) -> Result<(), ValidationFailure> {
+) -> Result<Vec<ImportedSource>, ValidationFailure> {
     let graph = StepGraph {
         nodes,
         kinds,
@@ -118,6 +127,7 @@ pub(super) fn validate_state(
         meter.at_node(position, "state");
         check_clause(node, position, terms, &graph, structural_keys, meter)?;
     }
+    let imported_sources = validate_imported_clauses(terms, &graph, meter)?;
     // A transition whose anchor and subject repeat an earlier one's refuses
     // after its own checks and before the next transition's: the repeat is
     // found over the keys of the transitions that read, then met in order.
@@ -156,6 +166,305 @@ pub(super) fn validate_state(
                 Some(CheckedPackageRefusalCause::AmbiguousName),
                 node_path(position),
                 &node.node_id,
+            ));
+        }
+    }
+    Ok(imported_sources)
+}
+
+/// Imported clauses share the ordinary clause/anchor joins and add only
+/// selected-model membership at original kind-local authored positions.
+#[implements("FSpec-FR-341-AC-23", "FSpec-FR-341-AC-24")]
+fn validate_imported_clauses(
+    terms: &[Option<CheckedTerm>],
+    graph: &StepGraph<'_, '_>,
+    meter: &mut WorkMeter,
+) -> Result<Vec<ImportedSource>, ValidationFailure> {
+    let count = graph
+        .each(CheckedNodeKind::State(StateForm::StateClause))
+        .count();
+    let mut rows = meter.vec(count)?;
+    let mut sources = meter.vec(0)?;
+    for (position, clause) in graph.each(CheckedNodeKind::State(StateForm::StateClause)) {
+        meter.at_node(position, "state");
+        let Some(body) = terms
+            .get(position)
+            .and_then(Option::as_ref)
+            .and_then(typed_clause_body)
+        else {
+            continue;
+        };
+        let Some(authored) = body.imported_position else {
+            continue;
+        };
+        let malformed = |meter: &mut WorkMeter| {
+            model_refusal(
+                meter,
+                ModelRefusal::malformed(),
+                node_path(position),
+                &clause.node_id,
+            )
+        };
+        if !matches!(
+            body.clause,
+            StateClauseKind::Precondition | StateClauseKind::Postcondition
+        ) || body.execution_point.is_some()
+        {
+            return Err(malformed(meter));
+        }
+        let Some(anchor) = graph
+            .index
+            .get(body.anchor)
+            .and_then(|&at| terms.get(at))
+            .and_then(Option::as_ref)
+            .and_then(typed_anchor_body)
+        else {
+            return Err(malformed(meter));
+        };
+        if anchor.execution_point.is_some() || graph.owners.owner_by_key(anchor.context).is_none() {
+            return Err(malformed(meter));
+        }
+        if clause.occurrences.len() != 1 || clause.occurrences[0].ordinal != 0 {
+            return Err(malformed(meter));
+        }
+        let Some((context, kind)) = graph.node(anchor.context) else {
+            return Err(malformed(meter));
+        };
+        let Ok(Some((owner, operation))) =
+            resolve_operation(context, kind, anchor.operation, graph, meter)?
+        else {
+            return Err(malformed(meter));
+        };
+        rows.push((
+            (
+                owner.package.identity.as_ref(),
+                operation.identity.as_ref(),
+                body.clause,
+            ),
+            authored,
+            position,
+        ));
+        let expected = match body.clause {
+            StateClauseKind::Precondition => &operation.imported_preconditions,
+            StateClauseKind::Postcondition => &operation.imported_postconditions,
+            StateClauseKind::Invariant | StateClauseKind::Constraint => {
+                return Err(malformed(meter));
+            }
+        };
+        for source in expected {
+            frame_work(meter, position, 1)?;
+            if source.position == authored {
+                frame_work(
+                    meter,
+                    position,
+                    (owner.package.identity.len() as u64)
+                        .saturating_add(source.clause.len() as u64),
+                )?;
+                let retained = ImportedSource {
+                    position,
+                    authority: meter.boxed_str(&owner.package.identity)?,
+                    clause: meter.boxed_str(&source.clause)?,
+                    bytes: source.bytes,
+                };
+                meter.push(&mut sources, retained)?;
+                break;
+            }
+        }
+    }
+    if let Some(repeat) = first_repeat(rows.iter().map(|row| (row.0, row.1)), meter)? {
+        let position = rows[repeat].2;
+        return Err(refuse_at(
+            meter,
+            CheckedPackageRefusalCode::AmbiguousDeclaration,
+            Some(CheckedPackageRefusalCause::AmbiguousName),
+            node_path(position),
+            &graph.nodes[position].node_id,
+        ));
+    }
+    let expected_count = graph
+        .owners
+        .selected_models()
+        .flat_map(|(_, model)| model.object_types.iter())
+        .flat_map(|(_, declaring)| &declaring.operations)
+        .map(|operation| {
+            operation
+                .imported_preconditions
+                .len()
+                .saturating_add(operation.imported_postconditions.len())
+        })
+        .fold(0_usize, usize::saturating_add);
+    let mut expected = meter.vec(expected_count)?;
+    for (_, model) in graph.owners.selected_models() {
+        for (_, declaring) in model.object_types.iter() {
+            for operation in &declaring.operations {
+                for (kind, positions) in [
+                    (
+                        StateClauseKind::Precondition,
+                        &operation.imported_preconditions,
+                    ),
+                    (
+                        StateClauseKind::Postcondition,
+                        &operation.imported_postconditions,
+                    ),
+                ] {
+                    for source in positions {
+                        frame_work(meter, model.root, 1)?;
+                        expected.push((
+                            (model.identity.as_ref(), operation.identity.as_ref(), kind),
+                            source.position,
+                            model.root,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    expected.sort_unstable();
+    for &(key, authored, position) in &rows {
+        frame_work(meter, position, 1)?;
+        if expected
+            .binary_search_by_key(&(key, authored), |row| (row.0, row.1))
+            .is_err()
+        {
+            return Err(model_refusal(
+                meter,
+                ModelRefusal::malformed(),
+                node_path(position),
+                &graph.nodes[position].node_id,
+            ));
+        }
+    }
+    rows.sort_unstable_by_key(|row| (row.0, row.1));
+    for &(key, authored, model_root) in &expected {
+        if rows
+            .binary_search_by_key(&(key, authored), |row| (row.0, row.1))
+            .is_err()
+        {
+            return Err(model_refusal(
+                meter,
+                ModelRefusal::malformed(),
+                node_path(model_root),
+                &graph.nodes[model_root].node_id,
+            ));
+        }
+    }
+    Ok(sources)
+}
+
+/// Check imported root coordinates against the actual selected clause text.
+/// Generic source-map validation and imported operation joins ran earlier.
+#[implements("FSpec-FR-341-AC-25", "FSpec-FR-341-AC-26")]
+pub(super) fn validate_imported_sources(
+    nodes: &[CheckedSemanticNodeV2],
+    sources: &[super::CheckedSourceMapEntry],
+    source_index: &super::source_map::ValidatedSources<'_>,
+    imported: &[ImportedSource],
+    uses: &[super::CheckedUseSemanticLocation],
+    index: &GraphIndex<'_>,
+    meter: &mut WorkMeter,
+) -> Result<(), ValidationFailure> {
+    use super::use_location_walk::{self as walk, Charge, CheckedUseLocationLocus as Locus};
+    if imported.is_empty() {
+        return Ok(());
+    }
+    let mut selected = meter.vec(0)?;
+    let mut cost = super::use_locations::Admission { meter };
+    for (expected_index, expected) in imported.iter().enumerate() {
+        let key = &nodes[expected.position].node_id;
+        let original = source_index.find_using(|(id, role, ordinal), original| {
+            let at = Locus::Source(original);
+            cost.work(at, 3)?;
+            Ok(walk::cmp_ids(id, key, at, &mut cost)?
+                .then(role.cmp(&super::CheckedOccurrenceRole::Claim))
+                .then(ordinal.cmp(&0)))
+        })?;
+        if let Some(original) = original {
+            for region in 0..sources[original].regions.len() {
+                cost.meter
+                    .push(&mut selected, (original, region, expected_index))?;
+            }
+        }
+    }
+    for row in uses {
+        cost.work(Locus::Root, 1)?;
+        if row.root.occurrence != 0
+            || row.root.slot != super::CheckedUseLocationSlot::StateCondition
+        {
+            continue;
+        }
+        let Some(position) = index.find_using(&row.root.declaration, |position, left, right| {
+            walk::cmp_ids(left, right, Locus::Node(position), &mut cost)
+        })?
+        else {
+            continue;
+        };
+        let mut expected_index = None;
+        for (candidate, expected) in imported.iter().enumerate() {
+            cost.work(Locus::Root, 1)?;
+            if expected.position == position {
+                expected_index = Some(candidate);
+                break;
+            }
+        }
+        let Some(expected_index) = expected_index else {
+            continue;
+        };
+        let original = source_index.find_using(|(id, role, ordinal), original| {
+            let at = Locus::Source(original);
+            cost.work(at, 3)?;
+            Ok(walk::cmp_ids(id, &row.application, at, &mut cost)?
+                .then(role.cmp(&row.occurrence.role))
+                .then(ordinal.cmp(&row.occurrence.ordinal)))
+        })?;
+        if let Some(original) = original {
+            for (region_index, region) in sources[original].regions.iter().enumerate() {
+                if super::temporal_intervals::same(
+                    region,
+                    &row.region,
+                    Locus::Source(original),
+                    &mut cost,
+                )? {
+                    cost.meter
+                        .push(&mut selected, (original, region_index, expected_index))?;
+                }
+            }
+        }
+    }
+    selected.sort_unstable();
+    for (source_index, region_index, expected_index) in selected {
+        let expected = &imported[expected_index];
+        let region = &sources[source_index].regions[region_index];
+        let position = expected.position;
+        frame_work(
+            cost.meter,
+            position,
+            1_u64
+                .saturating_add(region.source.authority.len() as u64)
+                .saturating_add(expected.authority.len() as u64)
+                .saturating_add(region.source.identity.len() as u64)
+                .saturating_add(expected.clause.len() as u64),
+        )?;
+        if region.source.authority.as_ref() != expected.authority.as_ref()
+            || region.source.identity.as_ref() != expected.clause.as_ref()
+            || region.end > expected.bytes
+        {
+            let at = Path::root()
+                .key("source_map")
+                .index(source_index)
+                .key("regions")
+                .index(region_index);
+            let site = super::stage_storage::Site::new(
+                super::PackageReadStage::Graph,
+                source_index,
+                "imported_operation_source",
+                at,
+            );
+            return Err(super::stage_storage::refuse(
+                cost.meter,
+                &site,
+                super::stage_storage::Refusal::new(CheckedPackageRefusalCode::InvalidPackage, at)
+                    .because(CheckedPackageRefusalCause::InvalidValue)
+                    .at_node(&nodes[position].node_id),
             ));
         }
     }
@@ -364,6 +673,7 @@ pub(super) type OperationResolution<'m> =
 /// The operation a model-owned context declares under `name`: `Ok(None)`
 /// when the context is not a model declaration node, else the owner and
 /// the operation, or the refusal FR-342's operation check determines.
+#[implements("FR-040-AC-7", "FR-040-AC-40")]
 pub(super) fn resolve_operation<'m, Body: super::model_members::EmptyAggregateBody>(
     context: &super::CheckedSemanticNodeV2<Body>,
     context_kind: CheckedNodeKind,
@@ -405,6 +715,7 @@ pub(super) fn resolve_operation<'m, Body: super::model_members::EmptyAggregateBo
 }
 
 /// FR-342's checks over one anchor: context, frame, types, operation, scoped deletes.
+#[implements("FR-040-AC-7", "FR-040-AC-40")]
 fn check_anchor(
     anchor: &CheckedSemanticNodeV2,
     position: usize,
@@ -521,6 +832,13 @@ fn check_anchor(
 }
 
 /// FR-341's checks over one clause: anchor, parameters, signature.
+#[implements(
+    "FR-040-AC-9",
+    "FR-040-AC-40",
+    "FSpec-FR-341-AC-5",
+    "FSpec-FR-341-AC-27",
+    "FSpec-FR-341-AC-28"
+)]
 fn check_clause(
     clause: &CheckedSemanticNodeV2,
     position: usize,
@@ -645,11 +963,8 @@ fn check_clause(
         .as_ref()
         .filter(|_| body.clause == StateClauseKind::Postcondition);
     let expected = result.into_iter().chain(&operation.parameters);
-    let bound = parameters.get(1..).unwrap_or_default();
-    if bound.len() != expected.clone().count() {
-        return Err(signature_refusal(meter));
-    }
-    for (parameter, slot) in bound.iter().zip(expected) {
+    let mut bound = parameters.get(1..).unwrap_or_default().iter();
+    for slot in expected {
         let Some(slot_type) = owner.package.slot_type_charged(
             slot,
             false,
@@ -659,6 +974,14 @@ fn check_clause(
         else {
             return Err(signature_refusal(meter));
         };
+        if slot_type.is_clock_only(&mut super::model_members::Budget::new(
+            meter,
+            owner.package.root,
+            owner.package.bytes,
+        ))? {
+            continue;
+        }
+        let parameter = bound.next().ok_or_else(|| signature_refusal(meter))?;
         let expected = slot_type
             .node_id_in(
                 &clause.node_id.package,
@@ -689,6 +1012,9 @@ fn check_clause(
         if !same {
             return Err(signature_refusal(meter));
         }
+    }
+    if bound.next().is_some() {
+        return Err(signature_refusal(meter));
     }
     check_clause_point(meter, clause, position, &body, Some(anchor_body))
 }
@@ -811,6 +1137,7 @@ fn check_transition(
         operation: project,
         result_type: subject_result,
         arguments,
+        ..
     }) = terms.get(subject_position).and_then(Option::as_ref)
     else {
         return Err(malformed_subject(meter));
@@ -918,7 +1245,7 @@ fn check_transition(
                     return Err(malformed_subject(meter));
                 }
                 field_owner.package.field_type_charged(
-                    field,
+                    field.declaration,
                     &mut super::model_members::Budget::new(
                         meter,
                         field_owner.package.root,

@@ -904,7 +904,7 @@ fn tc_056_record_fields_keep_value_types_and_effective_names() {
         _ => panic!("the record subtype inherits home"),
     };
     assert_eq!(
-        model.field_type(inherited),
+        model.field_type(&inherited.decl),
         Some(MemberType::Option(Box::new(MemberType::Record(
             record_key.clone(),
         ))))
@@ -1413,6 +1413,7 @@ fn build_fixture(document: &Value, declared: &[(&str, DeclarationForm)]) -> Fixt
         temporal_clause_names: None,
         claim_names: None,
         protocol_correlation_occurrences: None,
+        protocol_requirement_occurrences: None,
         schedulability_claims: None,
         requirement_items: None,
         path_condition_frames: None,
@@ -1438,6 +1439,7 @@ fn build_fixture(document: &Value, declared: &[(&str, DeclarationForm)]) -> Fixt
         package: CheckedPackageV2 {
             use_location_roots: None,
             correlation: Default::default(),
+            protocol_requirement_joins: Vec::new(),
             schedulability_claim_index: Vec::new(),
             monitor_plan_index: Vec::new(),
             terminal_rows: std::sync::Arc::new(Vec::new()),
@@ -2209,7 +2211,7 @@ fn tc_472_declaration_tables_allocate_exactly_what_they_request() {
 fn tc_472_retained_operations_and_relationships_allocate_exactly_what_they_request() {
     use crate::checked_package::v2::model_members::tests::{relationship, GADGET, WIDGET};
     let parameter = |name: &str, type_ref: &str, lower: u64, upper: Option<u64>| {
-        json!({"identity": format!("{WIDGET}/act/{name}"), "name": name,
+        json!({"identity": format!("{WIDGET}/act/{name}"), "name": name, "presence":"required",
             "typeRef": type_ref, "multiplicity": multiplicity(lower, upper)})
     };
     let mut widget = object_type(WIDGET, &[], vec![]);
@@ -2349,7 +2351,7 @@ fn retained_operation_classes_allocate_exactly_what_they_request() {
     let original = format!("{ORDERS}Widget");
     let mut object = object_type(&original, &[], vec![]);
     object["operations"] = json!([{"identity":format!("{original}/act"), "name": "act", "params":[{
-        "identity":format!("{original}/act/value"), "name":"value", "typeRef":"ix://filament/native/Integer", "multiplicity":multiplicity(1, Some(1))
+        "identity":format!("{original}/act/value"), "name":"value", "presence":"required", "typeRef":"ix://filament/native/Integer", "multiplicity":multiplicity(1, Some(1))
     }]}]);
     let fixture = build_fixture(
         &document(vec![object]),

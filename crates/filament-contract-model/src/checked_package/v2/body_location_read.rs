@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Bounded, lazy reconstruction of admitted function-body locations.
 
-use super::body_locations::{is_term, is_walk_node};
+use super::body_locations::{in_body_scope, is_term};
 use super::checked_term_data::{
     CheckedBodyLocationOrigin, CheckedBodySemanticLocation, CheckedKeyOrdinal,
 };
@@ -92,6 +92,7 @@ enum Task<'a> {
 }
 struct State<'a> {
     package: &'a CheckedPackageV2,
+    owner: &'a str,
     rows: &'a [CheckedBodySemanticLocation],
     slots: Vec<(usize, usize)>,
     visits: Vec<usize>,
@@ -542,6 +543,7 @@ impl<B: CheckedTraversalBudget> CheckedBodyLocationsWithBudget<'_, B> {
 }
 impl<'a> State<'a> {
     #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    #[implements("FSpec-FR-322-AC-678")]
     fn new<C: Cost>(
         package: &'a CheckedPackageV2,
         function: &CheckedNodeId,
@@ -549,12 +551,12 @@ impl<'a> State<'a> {
     ) -> Result<Self, C::Error> {
         let at = package_at();
         cost.inspection(at, 1)?;
-        let rows = &package
+        let data = package
             .wire
             .checked_term_data
             .as_ref()
-            .ok_or_else(|| cost.read(CheckedBodyLocationReadError::Unavailable))?
-            .body_locations;
+            .ok_or_else(|| cost.read(CheckedBodyLocationReadError::Unavailable))?;
+        let rows = &data.body_locations;
         cost.work(at, 1)?;
         let position = find(package, function, cost)?
             .ok_or_else(|| cost.read(CheckedBodyLocationReadError::MissingFunction))?;
@@ -564,13 +566,30 @@ impl<'a> State<'a> {
                 .saturating_add(package.wire.name.len() as u128)
                 .saturating_add(1),
         )?;
-        if function.package.as_ref() != package.wire.name.as_ref()
-            || !matches!(
-                package.kinds.get(position),
-                Some(CheckedNodeKind::Function(_))
-            )
-        {
+        if !matches!(
+            package.kinds.get(position),
+            Some(CheckedNodeKind::Function(_))
+        ) {
             return Err(cost.read(CheckedBodyLocationReadError::MissingFunction));
+        }
+        let owner = package.wire.semantic_graph.nodes[position]
+            .node_id
+            .package
+            .as_ref();
+        if owner != package.wire.name.as_ref() {
+            let names = data.selected_function_names.as_deref().unwrap_or_default();
+            let (mut first, mut end) = (0, names.len());
+            while first < end {
+                let middle = first + (end - first) / 2;
+                match cost.compare(&names[middle].function, function, at)? {
+                    std::cmp::Ordering::Less => first = middle + 1,
+                    std::cmp::Ordering::Equal => break,
+                    std::cmp::Ordering::Greater => end = middle,
+                }
+            }
+            if first == end {
+                return Err(cost.read(CheckedBodyLocationReadError::MissingFunction));
+            }
         }
         let mut start = None;
         let CheckedTerm::Aggregate { members, .. } =
@@ -595,6 +614,7 @@ impl<'a> State<'a> {
         cost.own(at, 4, std::mem::size_of::<Self>() as u128)?;
         let mut state = Self {
             package,
+            owner,
             rows,
             slots: Vec::new(),
             visits: Vec::new(),
@@ -607,16 +627,23 @@ impl<'a> State<'a> {
         };
         cost.inspection(
             at,
-            (start.package.len() as u128).saturating_add(package.wire.name.len() as u128),
+            (start.package.len() as u128)
+                .saturating_add(package.wire.name.len() as u128)
+                .saturating_add(owner.len() as u128),
         )?;
-        if start.package.as_ref() != package.wire.name.as_ref() {
+        if !in_body_scope(start, &package.wire.name, owner) {
             return Ok(state);
         }
         cost.work(at, 1)?;
         let start = find(package, start, cost)?
             .ok_or_else(|| cost.read(CheckedBodyLocationReadError::MissingFunction))?;
         cost.inspection(node_at(start), 1)?;
-        if !package.kinds.get(start).copied().is_some_and(is_walk_node) {
+        if !package
+            .kinds
+            .get(start)
+            .copied()
+            .is_some_and(CheckedNodeKind::is_body_walk_node)
+        {
             return Ok(state);
         }
         cost.work(at, package.wire.semantic_graph.nodes.len() as u128)?;
@@ -712,6 +739,7 @@ impl<'a> State<'a> {
         }
     }
     #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    #[implements("FSpec-FR-322-AC-678")]
     fn advance<C: Cost>(&mut self, cost: &mut C) -> Result<Option<usize>, C::Error> {
         while !self.pending.is_empty() {
             cost.work(package_at(), 1)?;
@@ -805,9 +833,10 @@ impl<'a> State<'a> {
                         cost.inspection(
                             at,
                             (target.package.len() as u128)
-                                .saturating_add(self.package.wire.name.len() as u128),
+                                .saturating_add(self.package.wire.name.len() as u128)
+                                .saturating_add(self.owner.len() as u128),
                         )?;
-                        if target.package.as_ref() == self.package.wire.name.as_ref() {
+                        if in_body_scope(target, &self.package.wire.name, self.owner) {
                             if let Some(position) = find(self.package, target, cost)? {
                                 cost.inspection(node_at(position), 1)?;
                                 if self
@@ -815,7 +844,7 @@ impl<'a> State<'a> {
                                     .kinds
                                     .get(position)
                                     .copied()
-                                    .is_some_and(is_walk_node)
+                                    .is_some_and(CheckedNodeKind::is_body_walk_node)
                                 {
                                     self.push(Task::Node(position), node_at(position), cost)?;
                                 }
@@ -904,7 +933,7 @@ mod tests {
             },
             "checked_term_data":{
                 "equality_decisions":[],"protocol_locations":[],"dispatch_tables":[],
-                "body_locations":[{
+                "clause_population_bounds": [], "clause_population_domains": [], "body_locations":[{
                     "application":app,
                     "occurrence":{"role":"expression","ordinal":0},
                     "term_ordinal":0,
@@ -931,6 +960,7 @@ mod tests {
         CheckedPackageV2 {
             use_location_roots: None,
             correlation: Default::default(),
+            protocol_requirement_joins: Vec::new(),
             schedulability_claim_index: Vec::new(),
             monitor_plan_index: Vec::new(),
             terminal_rows: std::sync::Arc::new(Vec::new()),

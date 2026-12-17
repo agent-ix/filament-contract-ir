@@ -85,8 +85,11 @@ mod complete_identity_witness;
 mod checked_package_v2_graph_read_storage;
 #[path = "../it/checked_package_v2_map_type.rs"]
 mod checked_package_v2_map_type;
+mod clock_clause_signature;
 mod clock_payload_tuple;
 mod clock_predicate;
+mod governing_control_profiles;
+mod guard_families;
 use checked_package_v2_map_type as map_type;
 mod claim_names;
 mod model_root;
@@ -108,6 +111,7 @@ mod projection_read_form;
 mod protocol_correlation;
 mod protocol_locations;
 mod protocol_mutation_manifest;
+mod protocol_requirement_occurrences;
 mod protocol_vectors;
 mod reaches_population;
 mod requirement_records;
@@ -928,7 +932,7 @@ fn assert_fspec_operation_record(
             assert_eq!(member["kind"], "profile_operator");
             assert_eq!(operator.as_deref(), member["operator"].as_str());
         }
-        Some(CheckedOperationMember::StateClause { clause }) => {
+        Some(CheckedOperationMember::StateClause { clause, .. }) => {
             assert_eq!(member["kind"], "state_clause");
             assert_eq!(member["clause"], clause.as_wire());
         }

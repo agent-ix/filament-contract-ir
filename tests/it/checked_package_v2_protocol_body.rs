@@ -5716,6 +5716,9 @@ pub(super) fn protocol_holder_case_on(mut package: Value, operator: &str) -> (Va
     };
     let mut body = leaf_body;
     body["operation"]["member"]["operator"] = json!(operator);
+    if operator == "await" {
+        body["temporal_profile"] = json!({"authority":"agent-ix", "identity":"filament.temporal.event-position.false-extension/v1"});
+    }
     body["arguments"] = match operator {
         "choice" => json!([
             binding("owner", reference(&role_target)),
@@ -7299,6 +7302,7 @@ fn compensation_template(package: &mut Value, declaration: &[&str]) -> Value {
         package["semantic_graph"]["nodes"][protocol_position(package, "control")]["body"].clone();
     let mut compensation = protocol_named_node("compensation", declaration, body, &[]);
     compensation["body"]["operation"]["member"]["operator"] = json!("compensate");
+    compensation["body"]["temporal_profile"] = json!({"authority":"agent-ix", "identity":"filament.temporal.event-position.false-extension/v1"});
     compensation["body"]["arguments"] = json!([
         binding("forward", reference(&effect_target)),
         binding("forward_binder", reference(&forward_binder)),
@@ -8246,9 +8250,22 @@ fn package_with_admitted_attempt() -> (Value, usize, Value) {
     (package, root, anchor)
 }
 
-fn package_with_operation_contract_record() -> (Value, usize) {
-    let (mut package, claim_position) =
+pub(crate) fn package_with_operation_contract_record() -> (Value, usize) {
+    let (package, claim_position) =
         crate::checked_package_v2_frame_entries::state_operand_fixture();
+    let fixture = add_state_clause_operation_contract_record(package, claim_position);
+    assert!(
+        matches!(read(&fixture.0), CheckedPackageV2ReadResult::Admitted(_)),
+        "operation-contract fixture must admit before mutation: {:?}",
+        read(&fixture.0)
+    );
+    fixture
+}
+
+pub(crate) fn add_state_clause_operation_contract_record(
+    mut package: Value,
+    claim_position: usize,
+) -> (Value, usize) {
     let claim = package["semantic_graph"]["nodes"][claim_position].clone();
     let claim_id = claim["node_id"].clone();
     let occurrence = claim["occurrences"][0].clone();
@@ -8369,15 +8386,18 @@ fn package_with_operation_contract_record() -> (Value, usize) {
         .expect("record source entry");
     record_source["regions"] = claim_regions;
     package["requirement_items"] = json!([{
-        "claim":{"node":claim["node_id"], "occurrence":occurrence},
+        "claim":{"node":claim["node_id"], "occurrence":occurrence.clone()},
         "kind":"operation-contract", "extent":{"classification":"bounded"},
         "record":record_reference
     }]);
-    assert!(
-        matches!(read(&package), CheckedPackageV2ReadResult::Admitted(_)),
-        "operation-contract fixture must admit before mutation: {:?}",
-        read(&package)
-    );
+    package["checked_term_data"]["clause_population_bounds"]
+        .as_array_mut()
+        .expect("population-bound groups")
+        .push(json!({
+            "clause":claim["node_id"],
+            "occurrence":occurrence,
+            "bounds":[]
+        }));
     (package, record_position)
 }
 
@@ -8907,6 +8927,10 @@ pub(super) fn compensation_clock_case(
             .as_array_mut()
             .expect("nodes")
         {
+            if node["node_tag"] == "protocol" && node["semantic_form"] == "compensation" {
+                node["body"]["temporal_profile"]["identity"] =
+                    json!("filament.temporal.infinite-trace/v1");
+            }
             if let Some(laws) = node
                 .get_mut("body")
                 .and_then(|body| body.get_mut("operation"))

@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "filament-contract-ir"
-version = "0.1.5"
+version = "0.1.7"
 dependencies = [
  "allocation-counter",
  "filament-canonical",
@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "filament-contract-model"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "allocation-counter",
  "filament-canonical",
@@ -360,8 +360,8 @@ dependencies = [
 
 [[package]]
 name = "filament-exact"
-version = "0.3.0"
-source = "git+https://github.com/agent-ix/filament-exact?rev=d4d9096c732b1e6c374c502eb9f53f9a98b148f6#d4d9096c732b1e6c374c502eb9f53f9a98b148f6"
+version = "0.3.1"
+source = "git+https://github.com/agent-ix/filament-exact?rev=cef38817ed962811b37cb3805fce602f2c75533d#cef38817ed962811b37cb3805fce602f2c75533d"
 dependencies = [
  "allocator-api2",
  "arrayvec",
@@ -379,8 +379,8 @@ dependencies = [
 
 [[package]]
 name = "filament-semantic-value"
-version = "0.1.5"
-source = "git+https://github.com/agent-ix/filament-semantic-value?rev=0004f6e311f308066d0fe15ac20993b49df89418#0004f6e311f308066d0fe15ac20993b49df89418"
+version = "0.1.6"
+source = "git+https://github.com/agent-ix/filament-semantic-value?rev=0799a50b5d24a5ff6c8a559bddc6451da499f3fe#0799a50b5d24a5ff6c8a559bddc6451da499f3fe"
 dependencies = [
  "filament-canonical",
  "filament-exact",
@@ -409,8 +409,8 @@ dependencies = [
 
 [[package]]
 name = "filament-walk"
-version = "0.1.1"
-source = "git+https://github.com/agent-ix/filament-walk?tag=v0.1.1#6b37f032708dd0a3be9fd82f595641f9574af4fe"
+version = "0.1.2"
+source = "git+https://github.com/agent-ix/filament-walk?rev=c8d7004ebeaa9344fb22b02cfce5d9224608931e#c8d7004ebeaa9344fb22b02cfce5d9224608931e"
 
 [[package]]
 name = "find-msvc-tools"
@@ -750,8 +750,8 @@ dependencies = [
 
 [[package]]
 name = "ix-trace-rs"
-version = "0.1.2"
-source = "git+https://github.com/agent-ix/ix-trace-rs?tag=v0.1.2#e29cc07f70394ff018884d12406c1e150bded5f4"
+version = "0.1.3"
+source = "git+https://github.com/agent-ix/ix-trace-rs?tag=v0.1.3#9eef9db8656726039e56b185b4905a9b832e290d"
 
 [[package]]
 name = "js-sys"

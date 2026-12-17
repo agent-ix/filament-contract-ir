@@ -6,6 +6,68 @@ use super::*;
 
 const PACKAGE: &str = "example/config-version";
 const HISTORY: &str = "ix://example/config-version/config_history";
+const SECOND_HISTORY: &str = "ix://example/config-version/config_history_copy";
+const OTHER_HISTORY: &str = "ix://example/config-version/other_history";
+const OVERRIDE_GUARD: &str = "ix://example/config-version/Sub/size/effective-precondition";
+
+fn d10_package() -> Value {
+    let mut package: Value = serde_json::from_str(include_str!(
+        "../../fixtures/inherited-dispatch/d10-package.json"
+    ))
+    .expect("actual emitted package");
+    let bounds: Vec<_> = package["requirement_items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["claim"]["occurrence"]["role"] == "claim")
+        .map(|row| {
+            json!({
+                "clause": row["claim"]["node"],
+                "occurrence": row["claim"]["occurrence"],
+                "bounds": []
+            })
+        })
+        .collect();
+    let candidates = &package["checked_term_data"]["dispatch_tables"][0]["candidates"];
+    let override_guard = candidates[1]["effective_precondition"].clone();
+    let names = json!([
+        {"function":candidates[0]["effective_precondition"], "name":"ix://example/config-version/ConfigVersion/size/effective-precondition"},
+        {"function":candidates[0]["operation_body"], "name":"ix://example/config-version/ConfigVersion/size/body"},
+        {"function":override_guard, "name":OVERRIDE_GUARD},
+        {"function":candidates[1]["operation_body"], "name":"ix://example/config-version/Sub/size/body"}
+    ]);
+    let mut locations: Vec<_> = [
+        "filament.op.boolean.or",
+        "filament.op.boolean.and",
+        "filament.op.reference.eq",
+        "filament.op.model.lookup",
+    ].into_iter().enumerate().map(|(visit, operation)| {
+        let entry = package["source_map"].as_array().unwrap().iter().find(|entry| {
+            entry["ordinal"] == 0 && entry["node_id"]["path"].as_array().unwrap()
+                .iter().any(|part| part == operation)
+        }).expect("guard expression occurrence");
+        json!({
+            "application":entry["node_id"],
+            "occurrence":{"role":entry["role"],"ordinal":entry["ordinal"]},
+            "term_ordinal":0,
+            "location":{
+                "origin":{"kind":"function_body","function":override_guard,"name":OVERRIDE_GUARD,"index":3},
+                "up":0,
+                "down": if visit == 0 { vec![] } else { vec![0] }
+            }
+        })
+    }).collect();
+    locations.sort_by_cached_key(|row| {
+        serde_json::from_value::<CheckedNodeId>(row["application"].clone())
+            .expect("indexed application handle")
+    });
+    let sidecar = &mut package["checked_term_data"];
+    sidecar["clause_population_bounds"] = json!(bounds);
+    sidecar["clause_population_domains"] = json!([]);
+    sidecar["selected_function_names"] = names;
+    sidecar["body_locations"] = json!(locations);
+    package
+}
 
 fn d10_model_document() -> Value {
     let document: Value = serde_json::from_str(include_str!(
@@ -51,13 +113,295 @@ fn d10_model_document() -> Value {
     document
 }
 
+fn expanded_d10() -> Value {
+    let mut package = d10_package();
+    crate::support::checked_package::resolve_operands(&mut package);
+    package
+}
+
+fn append_d10_node(package: &mut Value, node: Value) -> Value {
+    let id = node["node_id"].clone();
+    let occurrence = &node["occurrences"][0];
+    let regions = package["source_map"][0]["regions"].clone();
+    package["source_map"].as_array_mut().unwrap().push(json!({
+        "node_id":id, "role":occurrence["role"], "ordinal":occurrence["ordinal"], "regions":regions
+    }));
+    package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(node);
+    id
+}
+
+fn d10_bound(package: &mut Value, maximum: u64) -> Value {
+    let nodes = package["semantic_graph"]["nodes"].as_array().unwrap();
+    let reference = &nodes[7]["node_id"];
+    let integer = nodes[1]["node_id"].clone();
+    let set =
+        json!({"package":"d10-package","path":["composite_type","set",{"node":7}],"ordinal":0});
+    let position = nodes.len();
+    append_d10_node(
+        package,
+        json!({
+            "node_id":set, "node_tag":"composite_type", "semantic_form":"set",
+            "semantic_type":set, "dependencies":[reference],
+            "occurrences":[{"role":"type","ordinal":0}],
+            "schema_version":"filament.checked-semantic-graph/v2",
+            "body":{"term":"aggregate","members":[{"term":"reference","target":reference}]}
+        }),
+    );
+    let maximum = maximum.to_string();
+    let bound = json!({"package":"d10-package","ordinal":0,
+        "path":["bounded_domain","model_population","max",{"node":1},maximum,{"node":position}]});
+    append_d10_node(
+        package,
+        json!({
+            "node_id":bound, "node_tag":"bounded_domain", "semantic_form":"model_population",
+            "semantic_type":set, "dependencies":[set], "occurrences":[{"role":"type","ordinal":0}],
+            "schema_version":"filament.checked-semantic-graph/v2",
+            "body":{"term":"aggregate","members":[{"term":"binding","name":"max","value":{
+                "term":"literal","type":integer,"value_kind":"integer","value":maximum
+            }}]}
+        }),
+    )
+}
+
+fn read_d10(package: &Value, document: &Value) -> CheckedPackageV2ReadResult {
+    let evidence = evidence_with_document(package, PACKAGE, document);
+    CheckedPackageV2::read(
+        &canonical(package),
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+    )
+}
+
+#[trace("FSpec-FR-322-AC-676")]
+#[test]
+fn package_wire_additions_state_bound_order_is_independent_of_the_fr825_record() {
+    let mut package = expanded_d10();
+    let mut document = d10_model_document();
+    for identity in [SECOND_HISTORY, OTHER_HISTORY] {
+        let mut population = document["populations"][0].clone();
+        population["identity"] = json!(identity);
+        population["displayName"] = json!(identity);
+        document["populations"]
+            .as_array_mut()
+            .unwrap()
+            .push(population);
+    }
+    let bound = d10_bound(&mut package, 2);
+    let claim = package["checked_term_data"]["clause_population_bounds"][0]["clause"].clone();
+    let row = package["requirement_items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|row| row["claim"]["node"] == claim)
+        .expect("exact FR-825 row");
+    let old_record = package["requirement_items"][row]["record"].clone();
+    let record = package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| node["node_id"] == old_record)
+        .expect("exact FR-825 node");
+    let populations = &mut record["body"]["members"][6]["value"]["members"];
+    let mut first = populations[0].clone();
+    let integer = first["members"][1]["value"]["type"].clone();
+    first["members"][2]["value"] =
+        json!({"term":"literal","value_kind":"integer","type":integer,"value":2});
+    let mut second = first.clone();
+    second["members"][1]["value"]["value"] = json!(1);
+    *populations = json!([first, second]);
+    let mut new_record = old_record.clone();
+    let path = new_record["path"].as_array_mut().unwrap();
+    let start = path
+        .iter()
+        .position(|segment| segment == "populations")
+        .unwrap();
+    let member_type = path[start + 3].clone();
+    path.truncate(start);
+    path.extend(
+        json!([
+            "populations",
+            "2",
+            "population",
+            member_type,
+            "0",
+            "2",
+            "population",
+            member_type,
+            "1",
+            "2",
+            "extent",
+            "bounded"
+        ])
+        .as_array()
+        .unwrap()
+        .iter()
+        .cloned(),
+    );
+    crate::support::checked_package::reassign_node_id(&mut package, &old_record, &new_record);
+    package["requirement_items"][row]["extent"] = json!({"classification":"bounded"});
+
+    let links = "/checked_term_data/clause_population_bounds/0/bounds";
+    *package.pointer_mut(links).unwrap() = json!([
+        {"model":PACKAGE,"population":HISTORY,"bound":bound},
+        {"model":PACKAGE,"population":SECOND_HISTORY,"bound":bound},
+    ]);
+    let claim = serde_json::from_value(claim).unwrap();
+    let occurrence =
+        serde_json::from_value(package["requirement_items"][row]["claim"]["occurrence"].clone())
+            .unwrap();
+    for expected in [[HISTORY, SECOND_HISTORY], [SECOND_HISTORY, HISTORY]] {
+        let result = read_d10(&package, &document);
+        let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
+            panic!("two finite populations from one FR-825 record must admit: {result:?}");
+        };
+        let bounds: Vec<_> = admitted
+            .clause_population_bounds(&claim, &occurrence)
+            .unwrap()
+            .collect();
+        assert_eq!(
+            bounds
+                .iter()
+                .map(|entry| entry.population)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(bounds.iter().all(|entry| entry.model == PACKAGE
+            && entry.maximum == 2
+            && entry.bound == bounds[0].bound));
+        let record = admitted
+            .requirement_items()
+            .iter()
+            .find(|row| row.claim == claim)
+            .unwrap();
+        let Some(filament_contract_model::RequirementRecord::OperationContract(record)) =
+            &record.record
+        else {
+            panic!("the state authority must come from its operation-contract record");
+        };
+        assert_eq!(
+            record
+                .populations
+                .iter()
+                .map(|row| (row.ordinal, row.maximum))
+                .collect::<Vec<_>>(),
+            [(0, Some(2)), (1, Some(2))]
+        );
+        package
+            .pointer_mut(links)
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+    }
+    package.pointer_mut(links).unwrap()[1]["population"] = json!(OTHER_HISTORY);
+    let CheckedPackageV2ReadResult::Refused(refusal) = read_d10(&package, &document) else {
+        panic!(
+            "another selected population of the same member type is outside the FR-825 authority"
+        );
+    };
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::InvalidValue)
+    );
+    assert_eq!(
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
+        "/checked_term_data/clause_population_bounds/0/bounds/1/population"
+    );
+}
+
+#[trace("FSpec-FR-322-AC-677", "FSpec-FR-341-AC-30")]
+#[test]
+fn package_wire_additions_state_constraint_uses_its_own_complete_census() {
+    let mut package = expanded_d10();
+    let document = d10_model_document();
+    let bound = d10_bound(&mut package, 2);
+    let nodes = package["semantic_graph"]["nodes"].as_array().unwrap();
+    let mut constraint = nodes[11].clone();
+    let context = &nodes[6]["node_id"];
+    constraint["node_id"]["path"] =
+        json!(["state","state_clause","constraint",{"node":6},{"node":3}]);
+    constraint["body"]["operation"]["member"]["clause"] = json!("constraint");
+    constraint["body"]["arguments"][1]["target"] = context.clone();
+    let dependencies = constraint["dependencies"].as_array_mut().unwrap();
+    dependencies.remove(0);
+    dependencies.push(context.clone());
+    let clause = append_d10_node(&mut package, constraint);
+    let occurrence = json!({"role":"claim","ordinal":0});
+    let region = &mut package["source_map"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap()["regions"][0];
+    region["start"] = json!(region["start"].as_u64().unwrap() + 1);
+    let region = region.clone();
+    package["claim_names"].as_array_mut().unwrap().insert(
+        0,
+        json!({
+            "declaration":clause, "declaration_region":region, "name":"Constraint",
+            "occurrence":occurrence, "qualified_name":["Constraint"]
+        }),
+    );
+    let sidecar = &mut package["checked_term_data"];
+    sidecar["clause_population_bounds"]
+        .as_array_mut()
+        .unwrap()
+        .insert(
+            0,
+            json!({
+                "clause":clause,"occurrence":occurrence,
+                "bounds":[{"model":PACKAGE,"population":HISTORY,"bound":bound}]
+            }),
+        );
+    sidecar["clause_population_domains"] = json!([{
+        "clause":clause,"occurrence":occurrence,
+        "domains":[{"model":PACKAGE,"population":HISTORY,"maximum":"2"}]
+    }]);
+    let result = read_d10(&package, &document);
+    let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
+        panic!("a state constraint uses its census without an FR-825 record: {result:?}");
+    };
+    let clause = serde_json::from_value(clause).unwrap();
+    let occurrence = serde_json::from_value(occurrence).unwrap();
+    assert!(admitted
+        .requirement_items()
+        .iter()
+        .all(|item| item.claim != clause));
+    let bounds: Vec<_> = admitted
+        .clause_population_bounds(&clause, &occurrence)
+        .unwrap()
+        .collect();
+    assert_eq!(
+        bounds
+            .iter()
+            .map(|row| (row.population, row.maximum))
+            .collect::<Vec<_>>(),
+        [(HISTORY, 2)]
+    );
+    package["checked_term_data"]["clause_population_domains"][0]["domains"] = json!([]);
+    let CheckedPackageV2ReadResult::Refused(refusal) = read_d10(&package, &document) else {
+        panic!("omitting the selected context population must refuse");
+    };
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::InvalidValue)
+    );
+    assert_eq!(refusal.locus, Some(clause));
+    assert_eq!(refusal.clause_occurrence, Some(occurrence));
+    assert_eq!(
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
+        "/checked_term_data/clause_population_domains/0/domains"
+    );
+}
+
 #[trace("TC-472", "FR-354-AC-13")]
 #[test]
 fn genuine_fsl_d10_retains_static_context_and_complete_selected_family() {
-    let package: Value = serde_json::from_str(include_str!(
-        "../../fixtures/inherited-dispatch/d10-package.json"
-    ))
-    .expect("actual emitted package");
+    let package = d10_package();
     let document = d10_model_document();
     assert_eq!(
         package["checked_term_data"]["use_locations"]
@@ -106,6 +450,489 @@ fn genuine_fsl_d10_retains_static_context_and_complete_selected_family() {
     assert_eq!(
         serde_json::to_value(&call.body).unwrap()["operation"]["member"]["declaration"],
         serde_json::to_value(&view.table.context).unwrap()
+    );
+}
+
+#[trace("FSpec-FR-322-AC-678")]
+#[test]
+fn package_wire_additions_selected_guard_retains_its_walk_and_independent_name() {
+    let package = d10_package();
+    let document = d10_model_document();
+    let evidence = evidence_with_document(&package, PACKAGE, &document);
+    let read = |wire: &Value| {
+        CheckedPackageV2::read(
+            &canonical(wire),
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+        )
+    };
+    let CheckedPackageV2ReadResult::Admitted(admitted) = read(&package) else {
+        panic!(
+            "selected body and guard package must admit: {:?}",
+            read(&package)
+        );
+    };
+    let function: CheckedNodeId = serde_json::from_value(
+        package["checked_term_data"]["selected_function_names"][2]["function"].clone(),
+    )
+    .unwrap();
+    let mut cursor = admitted
+        .body_locations(&function, 100_000)
+        .expect("selected guard");
+    let mut depths = Vec::new();
+    while let Some(location) = cursor.next_location().expect("complete guard walk") {
+        depths.push(location.path.len());
+    }
+    assert_eq!(depths, [0, 1, 2, 3]);
+    let mut missing = package.clone();
+    missing["checked_term_data"]["body_locations"] = json!([]);
+    let CheckedPackageV2ReadResult::Refused(refusal) = read(&missing) else {
+        panic!("a selected guard with its entire walk missing must refuse");
+    };
+    assert_eq!(
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
+        "/checked_term_data/body_locations"
+    );
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::InvalidValue)
+    );
+    assert_eq!(refusal.locus.as_ref(), Some(&function));
+    assert_eq!(
+        refusal.selected_function_name.as_deref(),
+        Some(OVERRIDE_GUARD)
+    );
+    let mut wrong_name = package;
+    wrong_name["checked_term_data"]["body_locations"][0]["location"]["origin"]["name"] =
+        json!("wrong");
+    let CheckedPackageV2ReadResult::Refused(refusal) = read(&wrong_name) else {
+        panic!("a selected guard location with the wrong checker name must refuse");
+    };
+    assert_eq!(
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
+        "/checked_term_data/body_locations/0/location/origin/name"
+    );
+}
+
+fn d10_expression(
+    package: &mut Value,
+    form: &str,
+    identity: &str,
+    operands: &[usize],
+) -> (usize, Value) {
+    let nodes = package["semantic_graph"]["nodes"].as_array().unwrap();
+    let mut path = vec![json!("expression"), json!(form)];
+    path.extend(operands.iter().map(|position| json!({"node":position})));
+    path.extend([
+        json!(identity),
+        json!(form),
+        json!({"node":0}),
+        json!({"node":0}),
+    ]);
+    let id = json!({"package":package["name"],"ordinal":0,"path":path});
+    let arguments: Vec<_> = operands
+        .iter()
+        .map(|&position| json!({"term":"reference","target":nodes[position]["node_id"]}))
+        .collect();
+    let mut dependencies: Vec<CheckedNodeId> = arguments
+        .iter()
+        .map(|value| serde_json::from_value(value["target"].clone()).unwrap())
+        .collect();
+    dependencies.sort();
+    dependencies.dedup();
+    let boolean = &nodes[0]["node_id"];
+    let position = nodes.len();
+    let id = append_d10_node(
+        package,
+        json!({
+            "node_id":id, "node_tag":"expression", "semantic_form":form,
+            "semantic_type":boolean, "dependencies":dependencies,
+            "occurrences":[{"role":"expression","ordinal":0}],
+            "schema_version":"filament.checked-semantic-graph/v2",
+            "body":{"term":"application","operator":form,"operation":{
+                "identity":identity,"laws":[],"leaves":[],"member":null,"mode":null
+            },"result_type":boolean,"arguments":arguments}
+        }),
+    );
+    (position, id)
+}
+
+fn redirect_d10_body(
+    package: &mut Value,
+    function: &Value,
+    root: &Value,
+    dependency: Option<&Value>,
+) {
+    let node = package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| node["node_id"] == *function)
+        .expect("foreign dispatch function");
+    let body = node["body"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|member| member["name"] == "body")
+        .unwrap();
+    let old = std::mem::replace(&mut body["value"]["target"], root.clone());
+    let mut dependencies: Vec<CheckedNodeId> = node["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| {
+            serde_json::from_value(if *id == old { root.clone() } else { id.clone() }).unwrap()
+        })
+        .collect();
+    dependencies
+        .extend(dependency.map(|id| serde_json::from_value::<CheckedNodeId>(id.clone()).unwrap()));
+    dependencies.sort();
+    dependencies.dedup();
+    node["dependencies"] = json!(dependencies);
+}
+
+#[trace("FSpec-FR-322-AC-678")]
+#[test]
+fn package_wire_additions_shared_foreign_body_visits_keep_each_cursor_rank_and_path() {
+    use filament_contract_model::{CheckedBodyLocationOrigin, CheckedKeyOrdinal};
+
+    let mut package = expanded_d10();
+    let document = d10_model_document();
+    let (shared_position, shared) =
+        d10_expression(&mut package, "unary", "filament.op.boolean.not", &[3]);
+    let (_, base_root) = d10_expression(
+        &mut package,
+        "binary",
+        "filament.op.boolean.and",
+        &[shared_position, 3],
+    );
+    let (_, override_root) = d10_expression(
+        &mut package,
+        "binary",
+        "filament.op.boolean.and",
+        &[shared_position, shared_position],
+    );
+    let (_, excluded) = d10_expression(&mut package, "binary", "filament.op.boolean.or", &[3, 3]);
+    let names = &package["checked_term_data"]["selected_function_names"];
+    let base = names[0]["function"].clone();
+    let base_name = names[0]["name"].as_str().unwrap().to_owned();
+    let override_guard = names[2]["function"].clone();
+    let term_free = names[1]["function"].clone();
+    redirect_d10_body(&mut package, &base, &base_root, None);
+    redirect_d10_body(
+        &mut package,
+        &override_guard,
+        &override_root,
+        Some(&excluded),
+    );
+    let location =
+        |application: &Value, rank, function: &Value, name: &str, index, up, down: &[u64]| {
+            json!({
+                "application":application,"occurrence":{"role":"expression","ordinal":0},
+                "term_ordinal":rank,"location":{
+                    "origin":{"kind":"function_body","function":function,"name":name,"index":index},
+                    "up":up,"down":down
+                }
+            })
+        };
+    let mut locations = [
+        location(&base_root, 0, &base, &base_name, 0, 0, &[]),
+        location(
+            &override_root,
+            0,
+            &override_guard,
+            OVERRIDE_GUARD,
+            3,
+            0,
+            &[],
+        ),
+        location(&shared, 0, &base, &base_name, 0, 0, &[0]),
+        location(&shared, 1, &override_guard, OVERRIDE_GUARD, 3, 0, &[0]),
+        location(&shared, 2, &override_guard, OVERRIDE_GUARD, 3, 1, &[1]),
+    ];
+    locations.sort_by_cached_key(|row| {
+        (
+            serde_json::from_value::<CheckedNodeId>(row["application"].clone()).unwrap(),
+            row["term_ordinal"].as_u64().unwrap(),
+        )
+    });
+    package["checked_term_data"]["body_locations"] = json!(locations);
+    let result = read_d10(&package, &document);
+    let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
+        panic!("shared emitting application and its separate dependency entry: {result:?}");
+    };
+    let checked = |id: &Value| serde_json::from_value::<CheckedNodeId>(id.clone()).unwrap();
+    assert!(admitted
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| node.node_id == checked(&override_guard))
+        .unwrap()
+        .dependencies
+        .contains(&checked(&excluded)));
+    let first = CheckedKeyOrdinal::Safe(0);
+    let second = CheckedKeyOrdinal::Safe(1);
+    for (function, name, index, paths) in [
+        (
+            &base,
+            base_name.as_str(),
+            0,
+            vec![(&base_root, 0, vec![]), (&shared, 0, vec![first.clone()])],
+        ),
+        (
+            &override_guard,
+            OVERRIDE_GUARD,
+            3,
+            vec![
+                (&override_root, 0, vec![]),
+                (&shared, 1, vec![first]),
+                (&shared, 2, vec![second]),
+            ],
+        ),
+    ] {
+        let function = checked(function);
+        let mut cursor = admitted.body_locations(&function, 100_000).unwrap();
+        for (application, rank, path) in paths {
+            let visit = cursor
+                .next_location()
+                .unwrap()
+                .expect("eligible body visit");
+            let CheckedBodyLocationOrigin::FunctionBody {
+                function: owner,
+                name: checker_name,
+                index: checker_index,
+            } = &visit.row.location.origin;
+            assert_eq!(
+                (owner, checker_name.as_ref(), *checker_index),
+                (&function, name, index)
+            );
+            assert_eq!(
+                (&visit.row.application, visit.row.term_ordinal, visit.path),
+                (&checked(application), rank, path.as_slice())
+            );
+        }
+        assert!(cursor.next_location().unwrap().is_none());
+    }
+    assert!(admitted
+        .body_locations(&checked(&term_free), 100_000)
+        .unwrap()
+        .next_location()
+        .unwrap()
+        .is_none());
+
+    let mut missing_row = package.clone();
+    missing_row["checked_term_data"]["body_locations"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| row["application"] != shared || row["term_ordinal"] != 2);
+    let CheckedPackageV2ReadResult::Refused(refusal) = read_d10(&missing_row, &document) else {
+        panic!("the dependency entry cannot supply a missing eligible visit");
+    };
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::InvalidValue)
+    );
+    assert_eq!(refusal.locus, Some(checked(&override_guard)));
+    assert_eq!(
+        refusal.selected_function_name.as_deref(),
+        Some(OVERRIDE_GUARD)
+    );
+    assert_eq!(
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
+        "/checked_term_data/body_locations"
+    );
+
+    package["checked_term_data"]["selected_function_names"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| row["function"] != term_free);
+    let CheckedPackageV2ReadResult::Refused(refusal) = read_d10(&package, &document) else {
+        panic!("an eligible foreign body requires its name even with no terms");
+    };
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::InvalidValue)
+    );
+    assert_eq!(
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
+        "/checked_term_data/selected_function_names"
+    );
+}
+
+#[trace("FSpec-FR-322-AC-676")]
+#[test]
+fn package_wire_additions_state_bounds_require_exact_occurrence_coverage() {
+    let mut package = d10_package();
+    let document = d10_model_document();
+    let evidence = evidence_with_document(&package, PACKAGE, &document);
+    let read = |wire: &Value| {
+        CheckedPackageV2::read(
+            &canonical(wire),
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+        )
+    };
+    let result = read(&package);
+    let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
+        panic!("verified empty bound groups must admit: {result:?}");
+    };
+    let row = &package["checked_term_data"]["clause_population_bounds"][0];
+    let clause = serde_json::from_value(row["clause"].clone()).unwrap();
+    let occurrence = serde_json::from_value(row["occurrence"].clone()).unwrap();
+    assert_eq!(
+        admitted
+            .clause_population_bounds(&clause, &occurrence)
+            .unwrap()
+            .count(),
+        0
+    );
+    package["checked_term_data"]["clause_population_bounds"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    let CheckedPackageV2ReadResult::Refused(refusal) = read(&package) else {
+        panic!("absence of a required empty bound group must refuse");
+    };
+    assert_eq!(
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
+        "/checked_term_data/clause_population_bounds"
+    );
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::InvalidValue)
+    );
+    assert_eq!(refusal.clause_occurrence, Some(occurrence));
+}
+
+#[trace("FR-038-AC-685", "TC-048")]
+#[test]
+fn package_wire_additions_contributing_state_occurrence_has_no_population_group() {
+    let mut package = d10_package();
+    let document = d10_model_document();
+    let names = package["claim_names"].as_array_mut().unwrap();
+    let mixed_rank = names.iter().position(|row| row["name"] == "PB1").unwrap();
+    let contributor = names
+        .iter()
+        .find(|row| row["name"] == "PB2")
+        .unwrap()
+        .clone();
+    let mixed_node = names[mixed_rank]["declaration"].clone();
+    let contributor_node = contributor["declaration"].clone();
+    let own = json!({"role":"claim", "ordinal":0});
+    let contributing = json!({"role":"claim", "ordinal":1});
+    let mut repeated = contributor;
+    repeated["declaration"] = mixed_node.clone();
+    repeated["occurrence"] = contributing.clone();
+    names.insert(mixed_rank + 1, repeated);
+
+    // The name rows cite document-held structural keys. This fixture's PB1 is
+    // the precondition whose condition is the original reference equality.
+    let mixed = package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| {
+            node["semantic_form"] == "state_clause"
+                && node["body"]["arguments"][2]["target"]["path"]
+                    .as_array()
+                    .is_some_and(|path| path.contains(&json!("filament.op.reference.eq")))
+        })
+        .unwrap();
+    mixed["occurrences"]
+        .as_array_mut()
+        .unwrap()
+        .push(contributing.clone());
+
+    let sources = package["source_map"].as_array_mut().unwrap();
+    let mut repeated = sources
+        .iter()
+        .find(|row| row["node_id"] == contributor_node && row["role"] == "claim")
+        .unwrap()
+        .clone();
+    repeated["node_id"] = mixed_node.clone();
+    repeated["ordinal"] = json!(1);
+    let location = sources
+        .iter()
+        .position(|row| row["node_id"] == mixed_node && row["role"] == "claim")
+        .unwrap();
+    sources.insert(location + 1, repeated);
+
+    let result = read_d10(&package, &document);
+    let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
+        panic!("only the two authored occurrences require bounds: {result:?}");
+    };
+    let query = |id: &Value, occurrence: &Value| {
+        let id = serde_json::from_value(id.clone()).unwrap();
+        let occurrence = serde_json::from_value(occurrence.clone()).unwrap();
+        admitted
+            .clause_population_bounds(&id, &occurrence)
+            .map(Iterator::count)
+    };
+    assert_eq!(query(&mixed_node, &own), Some(0));
+    assert_eq!(query(&contributor_node, &own), Some(0));
+    assert_eq!(query(&mixed_node, &contributing), None);
+
+    for missing in [&mixed_node, &contributor_node] {
+        let mut mutation = package.clone();
+        let groups = mutation["checked_term_data"]["clause_population_bounds"]
+            .as_array_mut()
+            .unwrap();
+        let at = groups
+            .iter()
+            .position(|row| row["clause"] == *missing)
+            .unwrap();
+        groups.remove(at);
+        let result = read_d10(&mutation, &document);
+        let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+            panic!("missing own group must refuse: {result:?}");
+        };
+        assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+        assert_eq!(
+            refusal.cause,
+            Some(CheckedPackageRefusalCause::InvalidValue)
+        );
+        assert_eq!(
+            refusal.locus,
+            Some(serde_json::from_value(missing.clone()).unwrap())
+        );
+        assert_eq!(
+            refusal.clause_occurrence,
+            Some(serde_json::from_value(own.clone()).unwrap())
+        );
+        assert_eq!(
+            refusal.loci[0].path.as_ref().unwrap().as_str(),
+            "/checked_term_data/clause_population_bounds"
+        );
+    }
+
+    let groups = package["checked_term_data"]["clause_population_bounds"]
+        .as_array_mut()
+        .unwrap();
+    let at = groups
+        .iter()
+        .position(|row| row["clause"] == mixed_node)
+        .unwrap()
+        + 1;
+    groups.insert(
+        at,
+        json!({"clause":mixed_node, "occurrence":contributing, "bounds":[]}),
+    );
+    let result = read_d10(&package, &document);
+    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+        panic!("extra contributing group must refuse: {result:?}");
+    };
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::InvalidValue)
+    );
+    assert_eq!(
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
+        format!("/checked_term_data/clause_population_bounds/{at}/occurrence")
     );
 }
 
@@ -158,7 +985,7 @@ fn family_package(document: &Value, context: &str) -> Value {
     let context = node_id(&model_key("object_type", IDENTITY, context));
     let witness = json!({"declaring":declaring, "operation":"total"});
     package["checked_term_data"] = json!({
-        "equality_decisions":[], "protocol_locations":[], "body_locations": [], "probabilistic_claims":[],
+        "equality_decisions":[], "protocol_locations":[], "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims":[],
         "dispatch_tables":[{
             "application":call, "occurrence":{"role":"type", "ordinal":0},
             "operation":witness, "context":context,

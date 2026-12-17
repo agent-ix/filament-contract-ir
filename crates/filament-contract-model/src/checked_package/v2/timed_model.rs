@@ -22,7 +22,9 @@ use crate::checked_package::shared::{
     CheckedSourceMapEntry,
 };
 
+mod scoped_guards;
 mod source_place;
+pub(super) use scoped_guards::domain_index as scoped_guard_domain_index;
 
 // Timed-model records name at most sixteen closed-schema steps. Arbitrary
 // term depth is inspected by retained handles and never extends these paths.
@@ -504,6 +506,7 @@ fn clock_predicate_shape(
 }
 
 #[ix_trace_rs::string_edge]
+#[implements("FSpec-FR-322-AC-568", "FSpec-FR-322-AC-569")]
 fn check_wire_shape(
     node: &CheckedSemanticNodeV2,
     form: TimedModelForm,
@@ -719,8 +722,12 @@ fn check_wire_shape(
             if parts.is_empty() {
                 return Err(malformed(body_at, failure_at));
             }
+            scoped_guards::wire(&parts, &body_at, budget, site, failure_at)?;
             for (index, part) in parts.iter().enumerate() {
                 let at = b[1].1.key("members").index(index);
+                if scoped_guards::wire_families(*part).is_some() {
+                    continue;
+                }
                 let members = aggregate(*part, &at, budget, site, failure_at)?;
                 if members.len() < 2 {
                     return Err(malformed(body_at, failure_at));
@@ -923,8 +930,32 @@ fn check_wire_shape(
     Ok(())
 }
 
-fn work(meter: &mut WorkMeter, at: impl Into<Path>, amount: u64) -> Result<(), ValidationFailure> {
-    super::natural::work_at(meter, at.into().site(), amount)
+#[derive(Clone, Copy)]
+enum WorkAt<'a> {
+    Fixed(Path),
+    Legacy(stage_storage::Site<'a>),
+    Scoped(stage_storage::Site<'a>),
+}
+impl From<Path> for WorkAt<'_> {
+    fn from(path: Path) -> Self { Self::Fixed(path) }
+}
+impl From<&Path> for WorkAt<'_> {
+    fn from(path: &Path) -> Self { Self::Fixed(*path) }
+}
+impl<'a> From<stage_storage::Site<'a>> for WorkAt<'a> {
+    fn from(site: stage_storage::Site<'a>) -> Self { Self::Legacy(site) }
+}
+#[implements("FR-038-AC-26", "FR-038-AC-508")]
+fn work<'a>(
+    meter: &mut WorkMeter,
+    at: impl Into<WorkAt<'a>>,
+    amount: u64,
+) -> Result<(), ValidationFailure> {
+    match at.into() {
+        WorkAt::Fixed(at) => super::natural::work_at(meter, at.site(), amount),
+        WorkAt::Scoped(at) => stage_storage::work(meter, &at, amount),
+        WorkAt::Legacy(at) => super::natural::work_at(meter, at, amount),
+    }
 }
 
 use super::{
@@ -1218,6 +1249,7 @@ fn terminal_clock(value: &str) -> bool {
 }
 
 #[ix_trace_rs::string_edge]
+#[implements("FR-038-AC-335")]
 fn selector_fits(
     parent_type: &str,
     collection: &str,
@@ -1227,9 +1259,22 @@ fn selector_fits(
     match RenderedCollectionType::from_wire(parent_type) {
         RenderedCollectionType::Map(inner) if collection == "map" => {
             inner.split_once(", ").is_some_and(|(key, value)| {
-                key == "Text"
-                    && value == member_type
-                    && selector_kind == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text))
+                value == member_type
+                    && match (key, selector_kind) {
+                        ("Text", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text)))
+                        | ("String", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text)))
+                        | ("Integer", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Integer)))
+                        | ("Boolean", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean)))
+                        | ("UUID", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Uuid)))
+                        | (
+                            "Timestamp",
+                            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Timestamp)),
+                        )
+                        | ("Bytes", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Bytes))) => {
+                            true
+                        }
+                        _ => false,
+                    }
             })
         }
         RenderedCollectionType::OtherCollection(inner, kind) if collection == kind => {
@@ -1390,7 +1435,8 @@ fn check_resolved_path(
                 None
             };
             let actual_type =
-                declared_field_type(field, |_| rendered, meter)?.ok_or_else(|| fail(meter, at))?;
+                declared_field_type(field.declaration, |_| rendered, meter)?
+                    .ok_or_else(|| fail(meter, at))?;
             if actual_declaring != declaring
                 || Some(field.identity.as_ref()) != identity
                 || actual_type != member_type.unwrap_or_default()
@@ -2205,7 +2251,11 @@ fn is_guard_part_quantifier(term: Option<&CheckedTerm>) -> bool {
     matches!(term, Some(CheckedTerm::Binding { name, .. }) if name.as_ref() == "quantifier")
 }
 
+#[implements("FSpec-FR-322-AC-568")]
 fn guard_part_constraint_start(part: &CheckedTerm) -> usize {
+    if scoped_guards::families(part).is_some() {
+        return 2;
+    }
     if !is_quantified_binders(typed_members(part).get(1)) {
         return 1;
     }
@@ -2430,10 +2480,11 @@ fn compare_keys(
     Ok(left.len().cmp(&right.len()))
 }
 
+#[implements("FR-038-AC-26", "FR-038-AC-508")]
 fn quantity_key<'g>(
     term: Option<&CheckedTerm>,
     meter: &mut WorkMeter,
-    at: &Path,
+    at: WorkAt<'_>,
 ) -> Result<Option<OrderPart<'g>>, ValidationFailure> {
     let Some(value) = term.and_then(spelling) else {
         return Ok(None);
@@ -2459,12 +2510,13 @@ fn quantity_key<'g>(
 /// source regions therefore cannot decide the order of a shared term.
 /// `active` marks the positions on the current reference path, all clear on
 /// entry and on return.
+#[implements("FR-038-AC-26", "FR-038-AC-508")]
 fn term_key<'g>(
     graph: &Graph<'g>,
     term: Option<&'g CheckedTerm>,
     active: &mut [bool],
     meter: &mut WorkMeter,
-    at: &Path,
+    at: WorkAt<'_>,
 ) -> Result<Option<Vec<OrderPart<'g>>>, ValidationFailure> {
     enum Visit<'g> {
         Term(&'g CheckedTerm),
@@ -2660,7 +2712,7 @@ struct KeyWork<'w, 'g, 'b> {
     graph: &'w Graph<'g>,
     active: &'w mut [bool],
     meter: &'w mut WorkMeter<'b>,
-    at: &'w Path,
+    at: WorkAt<'w>,
 }
 
 impl<'g> KeyWork<'_, 'g, '_> {
@@ -2831,12 +2883,13 @@ impl<'g> KeyWork<'_, 'g, '_> {
     }
 }
 
+#[implements("FR-038-AC-26")]
 fn structural_order_key<'g>(
     graph: &Graph<'g>,
     position: usize,
     active: &mut [bool],
     meter: &mut WorkMeter,
-    at: &Path,
+    at: WorkAt<'_>,
 ) -> Result<Option<Vec<OrderPart<'g>>>, ValidationFailure> {
     KeyWork {
         graph,
@@ -3036,10 +3089,17 @@ fn source_order_keys<'a>(
     Ok(keys)
 }
 
+struct OrderAt<'a> {
+    base: Path,
+    nested: Option<&'a [Step<'static>]>,
+}
+
+#[implements("FSpec-FR-322-AC-569")]
+#[implements("FR-038-AC-26", "FR-038-AC-508")]
 fn check_reference_order<'g>(
     graph: &Graph<'g>,
     members: &'g [CheckedTerm],
-    at: &Path,
+    at: OrderAt<'_>,
     first_index: usize,
     keys: &[(&CheckedNodeId, SourceOrderKey<'_>)],
     active: &mut [bool],
@@ -3047,13 +3107,26 @@ fn check_reference_order<'g>(
 ) -> Result<(), ValidationFailure> {
     let mut previous: Option<(SourceOrderKey<'_>, Vec<OrderPart<'g>>)> = None;
     for (index, member) in members.iter().enumerate() {
-        let member_at = at.key("members").index(index + first_index);
-        work(meter, member_at, 1)?;
+        let member_at = at.base.key("members").index(index + first_index);
+        let nested = Trail::Base(at.nested.unwrap_or(&[]));
+        let nested_members = nested.key("members");
+        let nested_member = nested_members.index(index + first_index);
+        let site = match at.nested {
+            Some(_) => stage_storage::Site::new(
+                super::PackageReadStage::Graph,
+                match at.base.steps[2] { Step::Index(position) => position, _ => 0 },
+                "guard_family_order",
+                nested_member,
+            ),
+            None => member_at.site(),
+        };
+        let charge = if at.nested.is_some() { WorkAt::Scoped(site) } else { WorkAt::Legacy(site) };
+        work(meter, charge, 1)?;
         let Some(target) = typed_target(member) else {
             continue;
         };
         let member_key = match graph.index.get(target) {
-            Some(&target) => structural_order_key(graph, target, active, meter, &member_at)?,
+            Some(&target) => structural_order_key(graph, target, active, meter, charge)?,
             None => None,
         };
         let source = find_id(keys, target, meter)?.map(|position| keys[position].1);
@@ -3065,7 +3138,7 @@ fn check_reference_order<'g>(
         };
         work(
             meter,
-            member_at,
+            charge,
             u64::try_from(key.1.len()).unwrap_or(u64::MAX),
         )?;
         if let Some(before) = previous.as_ref() {
@@ -3076,10 +3149,10 @@ fn check_reference_order<'g>(
             if order != Ordering::Greater {
                 return Err(stage_storage::refuse(
                     meter,
-                    &member_at.site(),
+                    &site,
                     Refusal::new(
                         CheckedPackageRefusalCode::InvalidSemanticGraph,
-                        member_at.trail(),
+                        site.at,
                     ),
                 ));
             }
@@ -3089,6 +3162,7 @@ fn check_reference_order<'g>(
     Ok(())
 }
 
+#[implements("FSpec-FR-322-AC-569")]
 fn check_timed_reference_order(
     graph: &Graph<'_>,
     source_map: &[CheckedSourceMapEntry],
@@ -3115,7 +3189,10 @@ fn check_timed_reference_order(
             check_reference_order(
                 graph,
                 bound(body, binding).map(typed_members).unwrap_or_default(),
-                &binding_at(position, binding),
+                OrderAt {
+                    base: binding_at(position, binding),
+                    nested: None,
+                },
                 0,
                 &keys,
                 &mut active,
@@ -3125,6 +3202,7 @@ fn check_timed_reference_order(
         if graph.kinds.get(position) != Some(&CheckedNodeKind::TimedModel(TimedModelForm::Guard)) {
             continue;
         }
+        scoped_guards::order(graph, position, body, &keys, &mut active, meter)?;
         for (part_index, part) in bound(body, 1)
             .map(typed_members)
             .unwrap_or_default()
@@ -3137,7 +3215,10 @@ fn check_timed_reference_order(
                 check_reference_order(
                     graph,
                     members,
-                    &at,
+                    OrderAt {
+                        base: at,
+                        nested: None,
+                    },
                     first_constraint,
                     &keys,
                     &mut active,
@@ -3276,7 +3357,7 @@ fn check_clock_predicates<'g>(
                     graph.index.resolved_at(target, structural_keys),
                 )?;
                 let Some(next) =
-                    structural_order_key(graph, target, &mut active, meter, &member_at)?
+                    structural_order_key(graph, target, &mut active, meter, member_at.site().into())?
                 else {
                     continue;
                 };
@@ -3614,6 +3695,7 @@ impl super::CheckedPackageV2 {
 
 /// Join the retained timed roots, members and local typed targets in structural ID order.
 #[implements("FR-038-AC-651")]
+#[implements("FSpec-FR-322-AC-568", "FSpec-FR-322-AC-569")]
 #[ix_trace_rs::string_edge]
 #[allow(clippy::too_many_arguments)] // each argument is a separate admitted table the timed joins read
 pub(super) fn validate_models<'a>(
@@ -4196,6 +4278,7 @@ pub(super) fn validate_models<'a>(
                     root_model,
                     true,
                 )?;
+                scoped_guards::validate(&graph, position, body, anchor, owners, meter)?;
                 for (part_index, part) in bound(body, 1)
                     .map(typed_members)
                     .unwrap_or_default()
@@ -4203,6 +4286,9 @@ pub(super) fn validate_models<'a>(
                     .enumerate()
                 {
                     let at = binding_at(position, 1).key("members").index(part_index);
+                    if scoped_guards::families(part).is_some() {
+                        continue;
+                    }
                     graph.boolean(
                         meter,
                         position,
@@ -4367,6 +4453,19 @@ pub(super) fn validate_models<'a>(
                         Cause::TimedNodeReference,
                         binding_at(guard, 0).key("target"),
                     ));
+                }
+            }
+            for member in scoped_guards::constraints(guard_body, guard, meter)? {
+                if let Some(target) = typed_target(member) {
+                    if search_id_refs(&listed_constraints, target, meter)?.is_err() {
+                        return Err(graph.issue(
+                            meter,
+                            guard,
+                            Cause::TimedNodeReference,
+                            binding_at(guard, 1),
+                        ));
+                    }
+                    insert_id_ref(&mut used_constraints, target, meter)?;
                 }
             }
             for (part_index, part) in bound(guard_body, 1)
@@ -5477,6 +5576,74 @@ mod tests {
         ));
     }
 
+    /// Trace: FR-038-AC-335.
+    #[trace("FR-038-AC-335")]
+    #[test]
+    fn clock_map_slot_selectors_match_the_emitted_scalar_keys() {
+        let clock = "ix://filament/native/Clock";
+        let pairs = [
+            ("Text", ScalarTypeForm::Text),
+            ("String", ScalarTypeForm::Text),
+            ("Integer", ScalarTypeForm::Integer),
+            ("Boolean", ScalarTypeForm::Boolean),
+            ("UUID", ScalarTypeForm::Uuid),
+            ("Timestamp", ScalarTypeForm::Timestamp),
+            ("Bytes", ScalarTypeForm::Bytes),
+        ];
+        for (key, form) in pairs {
+            assert!(
+                selector_fits(
+                    &format!("Map<{key}, {clock}>"),
+                    "map",
+                    clock,
+                    Some(CheckedNodeKind::ScalarType(form)),
+                ),
+                "{key} selector"
+            );
+            for (other_key, other_form) in pairs {
+                if form != other_form {
+                    assert!(
+                        !selector_fits(
+                            &format!("Map<{key}, {clock}>"),
+                            "map",
+                            clock,
+                            Some(CheckedNodeKind::ScalarType(other_form)),
+                        ),
+                        "{other_key} selector must not fit Map<{key}, _>"
+                    );
+                }
+            }
+        }
+
+        for (key, form) in [
+            ("Float32", ScalarTypeForm::Float32),
+            ("Float64", ScalarTypeForm::Float64),
+            ("JsonObject", ScalarTypeForm::JsonObject),
+            ("Rational", ScalarTypeForm::Rational),
+            ("Enum", ScalarTypeForm::Enum),
+            ("Unit", ScalarTypeForm::Unit),
+        ] {
+            assert!(
+                !selector_fits(
+                    &format!("Map<{key}, {clock}>"),
+                    "map",
+                    clock,
+                    Some(CheckedNodeKind::ScalarType(form)),
+                ),
+                "FR-154-allowed but un-emitted {key} key remains unsupported"
+            );
+        }
+        assert!(
+            !selector_fits(
+                &format!("Map<String, {clock}>"),
+                "map",
+                clock,
+                Some(CheckedNodeKind::ScalarType(ScalarTypeForm::String)),
+            ),
+            "a String scalar selector does not replace FSL's Text selector"
+        );
+    }
+
     #[test]
     fn ir1083_selected_field_presence_and_multiplicity_render_the_clock_path_type() {
         use super::super::model_members::{Multiplicity, NativeTypeRef, TypedSlot};
@@ -5484,6 +5651,7 @@ mod tests {
             identity: "ix://acme/orders/Order/v".into(),
             slot: TypedSlot {
                 name: Some("v".into()),
+                optional: false,
                 type_ref: Some(SelectedTypeRef::Native(NativeTypeRef::Clock)),
                 decimal: None,
                 multiplicity: Multiplicity {
@@ -5585,7 +5753,7 @@ mod tests {
         let mut meter = WorkMeter::over(&mut budget);
         let mut active = vec![false; 2];
         let at = Path::root();
-        let key = term_key(&graph, terms[0].as_ref(), &mut active, &mut meter, &at);
+        let key = term_key(&graph, terms[0].as_ref(), &mut active, &mut meter, at.site().into());
         let words = key.ok().flatten().map(|key| {
             key.iter()
                 .map(|part| match part {
@@ -5760,6 +5928,7 @@ mod tests {
             identity: "ix://acme/orders/Order/v".into(),
             slot: TypedSlot {
                 name: Some("v".into()),
+                optional: false,
                 type_ref: Some(SelectedTypeRef::Native(NativeTypeRef::Clock)),
                 decimal: None,
                 multiplicity: Multiplicity {

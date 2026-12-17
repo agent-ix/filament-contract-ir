@@ -186,7 +186,7 @@ fn malformed(meter: &mut WorkMeter, row: usize, at: Path<'static>) -> Validation
 
 #[implements("FR-038-AC-656")]
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-662")]
-fn shape(
+pub(super) fn shape(
     rows: &[CheckedUseSemanticLocation],
     meter: &mut WorkMeter,
 ) -> Result<(), ValidationFailure> {
@@ -474,6 +474,17 @@ pub(super) struct AdmissionIndexes<'read, 'wire> {
     pub(super) sources: &'read super::source_map::ValidatedSources<'wire>,
 }
 
+pub(super) struct ValidationInput<'read, 'wire, Body> {
+    pub(super) wire: &'read CheckedPackageWireV2<Body>,
+    pub(super) kinds: &'read [CheckedNodeKind],
+    pub(super) terms: &'read [CheckedTerm],
+    pub(super) rows: &'read [CheckedUseSemanticLocation],
+    pub(super) keys: &'read [std::sync::Arc<CheckedNodeId>],
+    pub(super) indexes: AdmissionIndexes<'read, 'wire>,
+    pub(super) own_claim_rows: &'read [bool],
+    pub(super) imported: &'read [super::state::ImportedSource],
+}
+
 /// Join the formula's exact expression occurrence and selected whole operator.
 #[implements("FR-038-AC-612", "FR-038-AC-663")]
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-665", "FSpec-FR-322-AC-666")]
@@ -569,17 +580,21 @@ fn has_captured_interval<C: Charge>(
     "FSpec-FR-322-AC-665",
     "FSpec-FR-322-AC-666"
 )]
+#[implements("FSpec-FR-341-AC-25")]
 pub(super) fn validate<Body>(
-    wire: &CheckedPackageWireV2<Body>,
-    kinds: &[CheckedNodeKind],
-    terms: &[CheckedTerm],
-    rows: &[CheckedUseSemanticLocation],
-    keys: &[std::sync::Arc<CheckedNodeId>],
-    indexes: AdmissionIndexes<'_, '_>,
-    own_claim_rows: &[bool],
+    input: ValidationInput<'_, '_, Body>,
     meter: &mut WorkMeter,
 ) -> Result<Retained, ValidationFailure> {
-    shape(rows, meter)?;
+    let ValidationInput {
+        wire,
+        kinds,
+        terms,
+        rows,
+        keys,
+        indexes,
+        own_claim_rows,
+        imported,
+    } = input;
     let mut cost = Admission { meter };
     cost.work(
         Locus::Root,
@@ -593,7 +608,8 @@ pub(super) fn validate<Body>(
             wire.claim_names.as_deref().unwrap_or_default().len(),
         )),
     )?;
-    if rows.is_empty() && names(wire, own_claim_rows).next().is_none() {
+    let has_imported = !imported.is_empty();
+    if rows.is_empty() && names(wire, own_claim_rows).next().is_none() && !has_imported {
         return Ok(Retained::default());
     }
     let graph = Graph::new(
@@ -623,6 +639,42 @@ pub(super) fn validate<Body>(
                     occurrence,
                     region,
                     eligible,
+                    position,
+                },
+                Locus::Root,
+                &mut cost,
+            )?;
+        }
+    }
+    for imported in imported {
+        let position = imported.position;
+        let node = &wire.semantic_graph.nodes[position];
+        cost.work(Locus::Node(position), 1)?;
+        let source_index = indexes
+            .sources
+            .find_using(|(id, role, ordinal), original| {
+                let at = Locus::Source(original);
+                cost.work(at, 3)?;
+                Ok(walk::cmp_ids(id, &node.node_id, at, &mut cost)?
+                    .then(role.cmp(&CheckedOccurrenceRole::Claim))
+                    .then(ordinal.cmp(&0)))
+            })?;
+        if let Some(source_index) = source_index {
+            let source = &wire.source_map[source_index];
+            let [region] = source.regions.as_slice() else {
+                return Err(invalid(
+                    cost.meter,
+                    source_index,
+                    Path::root().key("source_map").index(source_index),
+                ));
+            };
+            walk::push(
+                &mut named,
+                Named {
+                    declaration: &node.node_id,
+                    occurrence: 0,
+                    region,
+                    eligible: true,
                     position,
                 },
                 Locus::Root,

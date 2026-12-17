@@ -536,6 +536,15 @@ pub enum CheckedProtocolRefusalDetail {
         /// The first uncovered zero-based canonical position.
         canonical_index: u64,
     },
+    /// A present authored carrier leaves a structural requirement uncovered.
+    RequirementCoverage {
+        /// Protocol declaration node owning the requirement.
+        protocol: CheckedNodeId,
+        /// The owning protocol's exact declaration occurrence.
+        occurrence: CheckedOccurrence,
+        /// The first uncovered structural temporal target.
+        required_temporal: CheckedNodeId,
+    },
     /// An awaited control cannot produce the event shape the profile requires.
     AwaitedEvent {
         /// The offending control operator.
@@ -622,6 +631,12 @@ pub struct CheckedPackageRefusal {
     /// The resolved and named type nodes at a named type argument's
     /// `type-mismatch` refusal.
     pub type_argument_detail: Option<Box<CheckedTypeArgumentRefusalDetail>>,
+    /// Checker name of the selected function with missing body locations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_function_name: Option<Box<str>>,
+    /// Exact claim occurrence of an incomplete clause population contract.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clause_occurrence: Option<CheckedOccurrence>,
 }
 
 impl std::fmt::Display for CheckedPackageRefusal {
@@ -655,6 +670,8 @@ impl CheckedPackageRefusal {
             extension_detail: None,
             protocol_detail: None,
             type_argument_detail: None,
+            selected_function_name: None,
+            clause_occurrence: None,
         }
     }
 
@@ -2299,6 +2316,37 @@ pub enum CheckedOccurrenceRole {
     Claim,
     /// Generated occurrence.
     Generated,
+}
+
+impl CheckedOccurrenceRole {
+    /// The exact wire spelling of this occurrence role.
+    #[ix_trace_rs::string_edge]
+    #[implements("FR-038-AC-2")]
+    pub const fn as_wire(&self) -> &'static str {
+        match self {
+            Self::Declaration => "declaration",
+            Self::Type => "type",
+            Self::Expression => "expression",
+            Self::Anchor => "anchor",
+            Self::Claim => "claim",
+            Self::Generated => "generated",
+        }
+    }
+
+    /// Parses one exact occurrence-role wire spelling.
+    #[ix_trace_rs::string_edge]
+    #[implements("FR-038-AC-2")]
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "declaration" => Some(Self::Declaration),
+            "type" => Some(Self::Type),
+            "expression" => Some(Self::Expression),
+            "anchor" => Some(Self::Anchor),
+            "claim" => Some(Self::Claim),
+            "generated" => Some(Self::Generated),
+            _ => None,
+        }
+    }
 }
 
 /// One semantic occurrence named by a graph node.

@@ -3,6 +3,8 @@ id: TC-048
 title: "CheckedPackage V2 strict reader validates structural identities"
 type: TC
 relationships:
+  - target: ix://agent-ix/filament-contract-ir/FR-038-AC-685
+    type: verifies
   - target: ix://agent-ix/filament-contract-ir/FR-038-AC-591
     type: verifies
   - target: ix://agent-ix/filament-contract-ir/FR-038-AC-600
@@ -209,8 +211,9 @@ misplaced applications, the pre-order pointer, the order ahead of identity recom
 the absence of a depth limit and of call-stack recursion, and the five body-grammar
 mutations. FR-038-AC-119 through FR-038-AC-122 (IR-551) are against the timed interval form of
 merged FSpec FR-370 and FR-370-AC-8: the four end variants, rational bounds in lowest
-terms, the refusal of a negative, malformed or non-reduced bound, a null upper bound,
-an open end with equal bounds and a missing or extra member, and the profile fit.
+terms, the refusal of a negative, malformed or non-reduced bound, a null upper bound
+with a closed upper end, an open upper bound under the timed profile, an open end with
+equal bounds, a missing or extra member, and the profile fit.
 FR-038-AC-159 through FR-038-AC-164 verify the typed scalar operand accessor
 over admitted application nodes and explicit post-admission mutation rows.
 FR-038-AC-210 through FR-038-AC-213 have tagged public-reader admission
@@ -2017,13 +2020,14 @@ Admission (AC-119). Under a clause whose `temporal_profile` law names
 self-built package, read the timed form `{lower, upper, lower_end, upper_end}`
 with bounds `{0, 1}` and `{3, 1}` for each of the four end pairs, with `lower`
 `{1, 2}`, as the punctual `[3, 3]` (both bounds `{3, 1}`, both ends `closed`), and
-read the `null` interval.
+read the `null` interval. Also, for every operator and each `lower_end` value
+`closed` and `open`, read `upper: null` with `upper_end: open` under the timed profile.
 
 Pattern refusals (AC-120). Under `timed/v1`, and again under
 `filament.temporal.infinite-trace/v1` and each of the three bounded profiles, read the timed form with
 `lower` numerator `"-1"`, `lower` numerator `"01"`, `upper` denominator `"0"`,
 `upper` denominator `"-2"`, `lower` a JSON integer, `lower` the string `"3"`, and
-`upper` `null`; with `lower` numerator `"-1"` and `upper` denominator `"0"` together;
+`upper: null` with `upper_end: closed`; with `lower` numerator `"-1"` and `upper` denominator `"0"` together;
 a package with a non-reduced bound `{2, 4}` in the first node and a pattern
 failure in a later node, and the two swapped; and a package with an independent duplicate structural id together with a timed or integer bound outside its pattern.
 
@@ -2039,17 +2043,22 @@ that its GCD or cross-multiplication takes past.
 
 Profile fit and member-set defects (AC-122). Read the timed form with bounds `{0, 1}`
 and `{3, 1}` and both ends `closed` under `infinite-trace` and under each of the three
-bounded profiles and under `timed/v1`; the form with valid rational bounds and
-`lower_end` `"half"`, and with `upper_end` `"half"`; `{lower: "0", upper: "3",
+bounded profiles and under `timed/v1`; for each interval operator and both lower-end
+values, read `upper: null` with `upper_end: open` under the timed profile and under
+each non-timed profile; read `upper: null` with `upper_end: closed` under every
+profile; and read a null upper with malformed `upper_end` to exercise the stage-5
+operation-member check. Also read the form with valid rational bounds and `lower_end`
+`"half"`, and with `upper_end` `"half"`; `{lower: "0", upper: "3",
 lower_end: "closed"}` and the same with the four ends and a fifth member `extra`, both
 with integer-string bounds; the same two with the rational-object bounds of the timed
 form; and a clause holding such a member-set defect beside a profile-fit defect in a
 higher-structural-id clause.
 
-Expected: AC-119's inputs all admit. AC-120's inputs refuse
+Expected: AC-119's inputs all admit. AC-120's pattern inputs refuse
 `invalid_package`/`invalid-value` at `.../interval/lower` or `.../interval/upper`
 (the failing bound, first in member order, so `lower` for the two-failure input), in
-strict wire validation and under each profile read, the package with the later pattern
+strict wire validation and under each profile read; null upper with a closed upper
+end refuses at `.../interval/upper` under every profile. The package with the later pattern
 failure refuses at that later node, and the body-edited packages with retained structural ids refuse
 `invalid-value` at the bound before a later profile-fit defect. AC-121: `{2, 4}` refuses
 `invalid_semantic_graph` at its bound, including beside the profile-fit defect; the
@@ -2060,7 +2069,10 @@ lower with a non-reduced upper `invalid-value` at `lower`, the `{2, 4}` upper al
 to `{2, 3}` pair admits and its swap refuses; the beyond-2^64 pair refuses and its swap
 admits; and the work-limited read returns `incomplete` naming the work limit. AC-122:
 the closed `closed` form refuses `operation-member-mismatch` at the application under
-`infinite-trace` and the bounded profiles and admits under `timed/v1`; the two `"half"`
+`infinite-trace` and the bounded profiles and admits under `timed/v1`; open-null upper
+admits under `timed/v1` and refuses `operation-member-mismatch` at the reached
+application body under other profiles; malformed `upper_end` refuses at
+`operation.member` in stage 5; the two `"half"`
 inputs, the missing-end and fifth-member inputs with integer-string bounds refuse
 `operation-member-mismatch` at `operation.member`, reported after the higher-structural-id
 clause's profile-fit defect; and the two inputs with rational-object bounds refuse
@@ -2550,10 +2562,10 @@ construct the expected name or level from the accessor under test. The
 compiled public inventory of the two new types is covered by
 [TC-058](../../model/matrix/TC-058-model-crate-public-interface.md).
 
-## Typed relationship end of a reaches application (FR-038-AC-262 through FR-038-AC-268)
+## Typed relationship end (FR-038-AC-262 through FR-038-AC-268)
 
-Implemented (IR-851); tagged tests. The two new types are listed in
-the FR-019 Public items table by the code change that exported them; [TC-058](../../model/matrix/TC-058-model-crate-public-interface.md)
+The FR-019 Public items table lists the end, flags and error types.
+[TC-058](../../model/matrix/TC-058-model-crate-public-interface.md)
 compares the compiled exports to that table.
 
 Build admitted packages from the IR-824 reaches fixtures: a homogeneous
@@ -2576,8 +2588,24 @@ relationship id, the destination end's `lower`, `upper`, `unique`, `role` and
 `forward`, `ordered` false and `upper` `Some`, and the destination type id
 exactly as supplied in the member (also for the subtype operand and the
 missing-node variant); the forward and
-inverse applications of the unequal relationship return different bounds. Supply
-an unknown id (`UnknownNode`) and a navigate application, an `integer.add`
+inverse applications of the unequal relationship return different bounds.
+Admit navigation over the same self-relationship in both directions. Use a
+set of two to three references for forward navigation and a single reference
+for inverse navigation. Check all nine result fields. The forward application
+returns the unique `peer` end and the inverse application returns the nonunique
+`links` end. Check `relationship_end_flags` against the expected direction
+and destination uniqueness for both applications. Also check forward
+reachability with a nonunique destination so swapping the flags fails.
+Use resolved ids for the flags accessor. Prepare separate admitted packages
+and resolved application ids for forward reachability and inverse navigation
+with named ends. Count allocations only during the first successful flags
+read on each package. Verify the returned flags outside the measurement
+and require zero total allocations, including temporaries freed by the call.
+Supply an id containing a raw
+operand slot and assert `UnknownNode` with the lazy slot view still absent.
+Remove the retained relationship from an admitted package of each kind
+and require `UnresolvedEnd` without a partial result.
+Supply an unknown id (`UnknownNode`) and an `integer.add`
 application, the relationship node, an object declaration node, a field-read
 node and a literal (`NotReachesApplication`). In crate-internal unit tests
 beside the accessor, where the private wire is available, mutate an admitted
@@ -3320,3 +3348,13 @@ published no vector file for them.
   acceptance criterion states this numbering yet (FR-322-AC-455 covers the
   catalog entries only), so the test is tagged TC-048 alone; FSpec needs the
   AC text.
+
+### Population bounds of derived state clauses (FR-038-AC-685)
+
+Strict-read a package in which one precondition node has an authored row of
+its own and also carries a row for a declaration with its own separate node.
+Assert that both authored occurrences have bounds groups and the contributing
+occurrence has none. Strict-read three independent mutations: remove the
+first authored bounds group, remove the contributor's own group, and add
+a group for the contributing occurrence. Compare each typed refusal and its
+whereabouts with FR-038-AC-685.

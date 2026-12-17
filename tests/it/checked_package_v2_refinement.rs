@@ -23,6 +23,70 @@ const MODEL_IDENTITY: &str = "test/refinement";
 const MODEL_NODE: &str = "ix://test/refinement/Machine";
 const FAMILY_MODEL_IDENTITY: &str = "test/families";
 
+/// The public source producer's bytes, without reindexing or key repair.
+#[trace("FR-038-AC-325", "FSpec-FR-375-AC-23", "FSpec-FR-432-AC-14")]
+#[test]
+fn refinement_catalog_reads_unit_record_channel_binders_from_original_producer() {
+    let bytes = include_bytes!("../fixtures/unit-record-refinement/package.json");
+    let wire: Value = serde_json::from_slice(bytes).expect("original producer JSON");
+    let mut evidence = CheckedPackageEvidence::new();
+    for feature in wire["lock"]["required_features"]
+        .as_array()
+        .expect("features")
+    {
+        evidence.support_feature(feature.as_str().expect("feature name"));
+    }
+    for (identity, document) in [
+        (
+            "example/lock",
+            include_bytes!("../fixtures/unit-record-refinement/lock.semantic-ir.json").as_slice(),
+        ),
+        (
+            "example/lock-abstract",
+            include_bytes!("../fixtures/unit-record-refinement/lock-abstract.semantic-ir.json")
+                .as_slice(),
+        ),
+    ] {
+        evidence
+            .insert_domain_package_document(identity, document)
+            .expect("original selected document");
+    }
+    let result = CheckedPackageV2::read(bytes, CheckedPackageReadLimits::bounded(), &evidence);
+    assert!(
+        matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
+        "unit records flatten to their declared fields: {result:?}"
+    );
+
+    // The original declaration identities and dependency set stay intact:
+    // the other channel and finish signatures still name Boolean.
+    let mut wrong = wire;
+    let refinement = wrong["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|node| node["semantic_form"] == "refinement")
+        .unwrap();
+    wrong["semantic_graph"]["nodes"][refinement]["body"]["class_catalog"]["concrete"][0]
+        ["binder_types"] = json!([]);
+    let result = CheckedPackageV2::read(
+        &serde_json::to_vec(&wrong).expect("canonical original wire with one edited array"),
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+    );
+    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+        panic!("wrong record signature admitted: {result:?}");
+    };
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidModelBinding);
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::MalformedDeclaration)
+    );
+    assert_eq!(
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
+        format!("/semantic_graph/nodes/{refinement}/body/class_catalog/concrete/0")
+    );
+}
+
 fn node_id_order(left: &Value, right: &Value) -> std::cmp::Ordering {
     // Fixture construction sorts authored structural operands before the
     // graph-local index conversion at the read boundary.
@@ -172,7 +236,7 @@ fn selected_form_document() -> Value {
     declared["operations"] = json!([{
         "identity":format!("ix://{MODEL_IDENTITY}/Flow/go"), "name": "go",
         "params":[{"identity":format!("ix://{MODEL_IDENTITY}/Flow/go/step"),
-            "name":"step", "typeRef":"ix://filament/native/Integer",
+            "name":"step", "presence":"required", "typeRef":"ix://filament/native/Integer",
             "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}],
         "returns":{"typeRef":"ix://filament/native/Integer",
             "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}
@@ -1006,7 +1070,7 @@ fn catalog_free_operation_package_config_with_document(
         "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}
     }]);
     document["types"][0]["operations"][0]["params"] = json!([{
-        "identity":format!("{MODEL_NODE}/toggle/target"), "name":"target",
+        "identity":format!("{MODEL_NODE}/toggle/target"), "name":"target", "presence":"required",
         "typeRef":format!("ix://{MODEL_IDENTITY}/Account"),
         "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}
     }]);
@@ -6764,8 +6828,8 @@ fn operation_model_nodes() -> (Value, Value, Value, Value) {
             "operations": [{
                 "identity": "ix://test/refinement/Worker/run", "name": "run",
                 "params": [
-                    {"identity":"ix://test/refinement/Worker/run/count", "name":"count", "typeRef":"ix://filament/native/Integer", "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}},
-                    {"identity":"ix://test/refinement/Worker/run/confirmed", "name":"confirmed", "typeRef":"ix://filament/native/Boolean", "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}
+                    {"identity":"ix://test/refinement/Worker/run/count", "name":"count", "presence":"required", "typeRef":"ix://filament/native/Integer", "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}},
+                    {"identity":"ix://test/refinement/Worker/run/confirmed", "name":"confirmed", "presence":"required", "typeRef":"ix://filament/native/Boolean", "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}
                 ]
             }]
         }));
@@ -8986,7 +9050,7 @@ fn recommend_fixture() -> (Value, CheckedPackageEvidence) {
     let one = json!({"lower": 1, "upper": 1, "ordered": false, "unique": true});
     let mut family = crate::support::checked_package::family_model_document();
     family["types"][0]["operations"][1]["params"] = json!([{
-        "name": "k", "typeRef": "ix://filament/native/Integer", "multiplicity": one,
+        "name": "k", "typeRef": "ix://filament/native/Integer", "multiplicity": one, "presence":"required",
     }]);
     family["types"][0]["operations"][1]["returns"] =
         json!({"typeRef": "ix://filament/native/Integer", "multiplicity": one});

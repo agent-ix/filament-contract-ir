@@ -17,8 +17,8 @@ use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code, CheckedSourceRef,
 };
-use ix_trace_rs::implements;
 use filament_canonical::{Encode, Error, Sink, Writer};
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 /// One declared name of a state-clause, refinement or claim declaration.
@@ -91,6 +91,12 @@ fn is_claim_bearing(kind: CheckedNodeKind) -> bool {
     )
 }
 
+#[implements("FSpec-FR-341-AC-25")]
+fn is_imported_clause(term: Option<&CheckedTerm>) -> bool {
+    term.and_then(super::structural::typed_clause_body)
+        .is_some_and(|body| body.imported_position.is_some())
+}
+
 fn is_named_role(role: &CheckedOccurrenceRole) -> bool {
     matches!(
         role,
@@ -139,6 +145,7 @@ fn malformed(index: usize, at: Path<'_>, meter: &mut WorkMeter) -> ValidationFai
 
 #[allow(clippy::too_many_arguments)]
 #[implements("FR-038-AC-662")]
+#[implements("FSpec-FR-341-AC-25")]
 pub(super) fn validate(
     rows: Option<&[ClaimNameRow]>,
     temporal: Option<&[TemporalClauseName]>,
@@ -185,10 +192,10 @@ pub(super) fn validate(
     }
     for (row_index, row) in all.iter().enumerate() {
         let at = root().index(row_index);
-        let Some(&position) = index
-            .get(&row.declaration)
-            .filter(|&&position| is_claim_bearing(kinds[position]))
-        else {
+        let Some(&position) = index.get(&row.declaration).filter(|&&position| {
+            is_claim_bearing(kinds[position])
+                && !is_imported_clause(terms.get(position).and_then(Option::as_ref))
+        }) else {
             return Err(invalid(
                 at.key("declaration"),
                 &row.declaration,
@@ -432,7 +439,9 @@ pub(super) fn validate(
         row_node.push(position);
     }
     for (position, node) in nodes.iter().enumerate() {
-        if !is_claim_bearing(kinds[position]) {
+        if !is_claim_bearing(kinds[position])
+            || is_imported_clause(terms.get(position).and_then(Option::as_ref))
+        {
             continue;
         }
         for occurrence in &node.occurrences {

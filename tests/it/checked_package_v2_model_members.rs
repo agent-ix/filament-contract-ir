@@ -22,8 +22,9 @@ use filament_contract_model::{
     CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
     CheckedPackageV2ReadResult, CheckedRelationshipEnd, CheckedRelationshipEndError,
-    SelectedModelEnumDeclarationRow, SelectedModelEnumErrorCode, SelectedModelEnumMemberRow,
-    SelectedModelEnumShapeCaseRow, SelectedModelEnumShapeRow, SelectedModelEnums,
+    CheckedRelationshipEndFlags, SelectedModelEnumDeclarationRow, SelectedModelEnumErrorCode,
+    SelectedModelEnumMemberRow, SelectedModelEnumShapeCaseRow, SelectedModelEnumShapeRow,
+    SelectedModelEnums,
 };
 use filament_exact::{EnumShape, NodeKey, PathSegment, VariantId};
 use ix_trace_rs::trace;
@@ -191,6 +192,12 @@ fn slot(identity: Option<&str>, type_ref: &str) -> Value {
     slot
 }
 
+fn parameter_slot(type_ref: &str) -> Value {
+    let mut parameter = slot(None, type_ref);
+    parameter["presence"] = json!("required");
+    parameter
+}
+
 /// The domain package document: an `Order` with the operation
 /// `total(Integer): Integer`, plus `extra` merged into `Order`.
 fn domain_document(extra: Value) -> Value {
@@ -201,7 +208,8 @@ fn domain_document(extra: Value) -> Value {
         "supertypes": [], "fields": [],
         "operations": [{
             "identity": "ix://acme/orders/Order/total", "name": "total",
-            "params": [slot(None, "ix://filament/native/Integer")],
+            "params": [{"presence":"required", "typeRef":"ix://filament/native/Integer",
+                "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}}],
             "returns": slot(None, "ix://filament/native/Integer"),
         }],
     });
@@ -425,7 +433,7 @@ fn checked_dispatch_sidecar_retains_empty_and_bounded_candidate_sets() {
         "candidates":[]
     });
     package["checked_term_data"] = json!({
-        "equality_decisions":[], "protocol_locations":[], "dispatch_tables":[table], "body_locations": [], "probabilistic_claims":[]
+        "equality_decisions":[], "protocol_locations":[], "dispatch_tables":[table], "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims":[]
     });
     let CheckedPackageV2ReadResult::Admitted(admitted) = read(&package, &evidence) else {
         panic!("empty producer candidate set must admit");
@@ -614,7 +622,7 @@ fn checked_dispatch_sidecar_refuses_wrong_witness_and_duplicate_key() {
             "context": declaring,
             "candidates": [candidate]
         }],
-        "body_locations": [], "probabilistic_claims": []
+        "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
     });
     let refusal = refused(&package, &evidence);
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
@@ -781,7 +789,7 @@ fn checked_dispatch_candidate_cannot_borrow_another_rows_selected_operation() {
                 "candidates": [candidate("subtotal")]
             }
         ],
-        "body_locations": [], "probabilistic_claims": []
+        "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
     });
     let CheckedPackageV2ReadResult::Admitted(_) = read(&package, &evidence) else {
         panic!("each dispatch row with its own candidate witness must admit");
@@ -817,7 +825,7 @@ fn checked_term_sidecar_refuses_unowned_equality_and_admits_protocol_rows() {
             "right":{"operand":1, "source_type":integer, "conversion_target":null},
             "schedule":"text", "units":[], "enum_members":[]
         }],
-        "protocol_locations":[], "dispatch_tables":[], "body_locations": [], "probabilistic_claims":[]
+        "protocol_locations":[], "dispatch_tables":[], "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims":[]
     });
     let refusal = refused(&package, &evidence);
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
@@ -877,7 +885,7 @@ fn selected_native_parameters_and_results_keep_their_type_nodes() {
             "presence": "required", "nullable": false, "defaultKind": "none",
             "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true},
         }]);
-        document["types"][0]["operations"][0]["params"] = json!([slot(None, &type_ref)]);
+        document["types"][0]["operations"][0]["params"] = json!([parameter_slot(&type_ref)]);
         document["types"][0]["operations"][0]["returns"] = slot(None, &type_ref);
         let (mut package, evidence) = package_over(&document, "total");
         let key = format!("scalar/{form}");
@@ -1122,7 +1130,7 @@ fn variant_package_named(
                 json!({"lower": 0, "upper": 3, "ordered": true, "unique": false})
             ),
         ]);
-        order["operations"][0]["params"] = json!([slot(None, declared)]);
+        order["operations"][0]["params"] = json!([parameter_slot(declared)]);
         order["operations"][0]["returns"] = slot(None, declared);
     }
     let (mut package, evidence) = package_over(&document, "total");
@@ -1598,7 +1606,7 @@ fn held_model_enum_equality(operation: &str) -> HeldModelEnumEquality {
         "left": {"operand": 0, "source_type": tier, "conversion_target": null},
         "right": {"operand": 1, "source_type": tier, "conversion_target": null},
         "units": [], "enum_members": members,
-    }], "protocol_locations": [], "dispatch_tables": [], "body_locations": [],
+    }], "protocol_locations": [], "dispatch_tables": [], "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [],
         "probabilistic_claims": []});
     refresh_identity(&mut wire);
     let CheckedPackageV2ReadResult::Admitted(package) = read(&wire, &evidence) else {
@@ -2961,7 +2969,8 @@ fn unit_dispatch_call(
     result_unit: bool,
 ) -> (Value, filament_contract_model::CheckedPackageEvidence) {
     let mut document = domain_document(json!({}));
-    document["types"][0]["operations"][0]["params"] = json!([slot(None, "ix://filament/unit/ms")]);
+    document["types"][0]["operations"][0]["params"] =
+        json!([parameter_slot("ix://filament/unit/ms")]);
     if result_unit {
         document["types"][0]["operations"][0]["returns"] = slot(None, "ix://filament/unit/ms");
     }
@@ -4337,6 +4346,13 @@ fn tc_048_relationship_end_returns_the_declared_bounds_role_and_derived_type() {
         );
         let (package, application) = admitted_reaching(relation, "links");
         assert_eq!(
+            package.relationship_end_flags(&application),
+            Ok(CheckedRelationshipEndFlags {
+                forward: true,
+                unique
+            })
+        );
+        assert_eq!(
             package.relationship_end(&application),
             Ok(expected_end(
                 &application,
@@ -4432,19 +4448,70 @@ fn tc_048_relationship_end_returns_the_declared_bounds_role_and_derived_type() {
 
 #[trace("TC-048", "FR-038-AC-264")]
 #[test]
-fn tc_048_relationship_end_refuses_every_node_that_is_not_a_reaches_application() {
+fn tc_048_relationship_end_navigates_both_directions_of_an_asymmetric_self_edge() {
+    let relation = relationship_of(
+        end_json(Some("links"), 1, 1, false, false),
+        end_json(Some("peer"), 2, 3, true, false),
+    );
+    let order = order_declaration_id();
+    let (wire, evidence) = navigation_with_result(relation.clone(), NavigationResult::Set(2, 3));
+    let package = admitted(&wire, &evidence);
+    let forward = application_of(&package, "filament.op.model.navigate");
+    assert_eq!(
+        package.relationship_end_flags(&forward),
+        Ok(CheckedRelationshipEndFlags {
+            forward: true,
+            unique: true
+        })
+    );
+    assert_eq!(
+        package.relationship_end(&forward),
+        Ok(expected_end(
+            &forward,
+            &order,
+            Some("peer"),
+            (2, 3, true),
+            true
+        ))
+    );
+
+    let (wire, evidence) = relationship_package(relation, "peer");
+    let package = admitted(&wire, &evidence);
+    let inverse = application_of(&package, "filament.op.model.navigate");
+    assert_eq!(
+        package.relationship_end_flags(&inverse),
+        Ok(CheckedRelationshipEndFlags {
+            forward: false,
+            unique: false
+        })
+    );
+    assert_eq!(
+        package.relationship_end(&inverse),
+        Ok(expected_end(
+            &inverse,
+            &order,
+            Some("links"),
+            (1, 1, false),
+            false
+        ))
+    );
+}
+
+#[trace("TC-048", "FR-038-AC-264")]
+#[test]
+fn tc_048_relationship_end_refuses_unknown_ids_and_unrelated_operations() {
     let refusal = Err(CheckedRelationshipEndError::NotReachesApplication);
     let (navigate, evidence) = relationship_package(authored_relationship(), "links");
     let package = admitted(&navigate, &evidence);
+    assert_eq!(
+        package.relationship_end_flags(&typed_id(&"f".repeat(64))),
+        Err(CheckedRelationshipEndError::UnknownNode)
+    );
     assert_eq!(
         package.relationship_end(&typed_id(&"f".repeat(64))),
         Err(CheckedRelationshipEndError::UnknownNode)
     );
     for (label, node) in [
-        (
-            "navigate",
-            application_of(&package, "filament.op.model.navigate"),
-        ),
         ("relationship", relationship_id()),
         ("object declaration", order_declaration_id()),
     ] {
@@ -4458,6 +4525,10 @@ fn tc_048_relationship_end_refuses_every_node_that_is_not_a_reaches_application(
 
     let package = crate::checked_package_v2_model_fields::integer_add_control();
     let add = application_of(&package, "filament.op.integer.add");
+    assert_eq!(
+        package.relationship_end_flags(&add),
+        Err(CheckedRelationshipEndError::NotReachesApplication)
+    );
     assert_eq!(package.relationship_end(&add), refusal, "integer.add");
     let literal = package
         .resolved_graph()
@@ -4777,7 +4848,8 @@ fn decimal_subject_document(policy: Option<Value>, constraints: Value) -> Value 
         soc["decimal"] = policy;
     }
     document["types"].as_array_mut().expect("types").push(soc);
-    document["types"][0]["operations"][0]["params"] = json!([slot(None, "ix://acme/orders/Soc")]);
+    document["types"][0]["operations"][0]["params"] =
+        json!([parameter_slot("ix://acme/orders/Soc")]);
     document["types"][0]["operations"][0]["returns"] = slot(None, "ix://acme/orders/Soc");
     document
 }
@@ -4835,7 +4907,8 @@ fn decimal_subject_package(
 #[trace("TC-2056", "FR-322-AC-478")]
 #[test]
 fn a_policy_bearing_decimal_value_type_is_a_decimal_subject_with_scaled_bounds() {
-    let bound = |keyword: &str, value: &str| json!({"keyword": keyword, "operands": {"value": value}});
+    let bound =
+        |keyword: &str, value: &str| json!({"keyword": keyword, "operands": {"value": value}});
     for (policy, constraints, key) in [
         (
             json!({"precision": 5, "scale": 2}),

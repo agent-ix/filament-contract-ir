@@ -274,13 +274,16 @@ pub(crate) fn evidence_for_node_index_ni40(
     Ok(evidence)
 }
 
-pub(crate) const POSITIVE_ALL: [&str; 19] = [
+pub(crate) const POSITIVE_ALL: [&str; 22] = [
+    "clock-clause-clock-only.json",
+    "clock-clause-mixed.json",
     "positive-all-families.json",
     "positive-clause-operations.json",
     "positive-control-operations.json",
     "positive-dependency-call.json",
     "positive-dependency-library.json",
     "positive-extension-nodes.json",
+    "positive-guard-families.json",
     "positive-integer-literal-references.json",
     "positive-model-tuple-union.json",
     "positive-nominal-identities.json",
@@ -364,6 +367,9 @@ pub(crate) fn apply_vector_patch(package: &mut Value, patch: &Value) {
         }
         ("replace", Value::Object(map)) => {
             *map.get_mut(member).expect("replaced member") = patch["value"].clone();
+        }
+        ("replace", Value::Array(items)) => {
+            items[member.parse::<usize>().expect("array index")] = patch["value"].clone();
         }
         ("remove", Value::Array(items)) => {
             items.remove(member.parse::<usize>().expect("array index"));

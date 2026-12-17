@@ -387,8 +387,9 @@ pub(super) fn interval_bound_outside_pattern_node(operation: TermNode<'_>) -> Op
     })
 }
 
-/// Whether the retained `temporal_interval` member has a timed null upper end.
-pub(super) fn timed_upper_is_null_node(operation: TermNode<'_>) -> bool {
+/// Whether a timed interval's null upper endpoint is explicitly closed.
+#[implements("FR-038-AC-120")]
+pub(super) fn timed_null_upper_is_closed_node(operation: TermNode<'_>) -> bool {
     let Some(member) = operation.get("member") else {
         return false;
     };
@@ -406,6 +407,7 @@ pub(super) fn timed_upper_is_null_node(operation: TermNode<'_>) -> bool {
     };
     interval.exact_members(&["lower", "upper", "lower_end", "upper_end"])
         && interval.get("upper").is_some_and(TermNode::is_null)
+        && interval.get("upper_end").and_then(TermNode::as_str) == Some("closed")
 }
 
 /// FR-038 "The timed interval form" stage 2, a graph check: a bound of a
@@ -1729,9 +1731,7 @@ fn check_clause(
     if let Some(profile) = profile {
         let fit = profile.interval_fit();
         for (formula, interval) in &intervals {
-            if !interval_fits(fit, interval)
-                || matches!(interval, Interval::Timed { upper: None, .. }) && !hybrid_claim
-            {
+            if !interval_fits(fit, interval) {
                 return Err(temporal_fault(
                     meter,
                     *formula,
@@ -1800,6 +1800,7 @@ fn check_clause(
     Ok(())
 }
 
+#[implements("FR-038-AC-104", "FR-038-AC-119", "FR-038-AC-122")]
 fn interval_fits(fit: IntervalFit, interval: &Interval) -> bool {
     match (fit, interval) {
         (

@@ -20,7 +20,6 @@
 // funding replay helpers, which link `allocation_counter` and its global
 // allocator, and this binary installs its own counting allocator.
 #[path = "it/support/checked_package.rs"]
-#[allow(dead_code)] // This binary uses only some of the shared fixtures.
 mod checked_package;
 
 #[path = "it/support/fspec_read_proof.rs"]

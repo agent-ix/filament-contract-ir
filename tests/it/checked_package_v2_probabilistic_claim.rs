@@ -359,7 +359,7 @@ fn document() -> Value {
     let one = json!({"lower": 1, "upper": 1, "ordered": false, "unique": true});
     for operation in 0..2 {
         document["types"][0]["operations"][operation]["params"] = json!([{
-            "name": "n", "typeRef": "ix://filament/native/Integer", "multiplicity": one,
+            "name": "n", "typeRef": "ix://filament/native/Integer", "multiplicity": one, "presence":"required",
         }]);
     }
     document
@@ -482,7 +482,7 @@ fn package_over(claims: Vec<(&str, Value)>, nodes: bool) -> Value {
     rows.sort_by_key(Value::to_string);
     value["checked_term_data"] = json!({
         "equality_decisions": [], "protocol_locations": [], "dispatch_tables": [],
-        "body_locations": [], "probabilistic_claims": rows,
+        "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": rows,
     });
     refresh_identity(&mut value);
     value

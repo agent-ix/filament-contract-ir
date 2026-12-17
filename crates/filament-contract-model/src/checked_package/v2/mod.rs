@@ -28,6 +28,8 @@ pub use model_operations::{
     CheckedOperationReadError, CheckedOperationReadErrorCode,
 };
 mod checked_term_data;
+mod clause_populations;
+pub use clause_populations::CheckedClausePopulation;
 mod claim_terminal;
 pub use claim_terminal::{TerminalDeclaration, TerminalRow};
 mod closure_index;
@@ -100,14 +102,14 @@ mod operation_catalog_index;
 pub(in crate::checked_package) mod read_charge;
 pub use operation_catalog::{initialize_operation_catalog, CatalogReadError};
 mod body_location_read;
-mod traversal_budget;
 mod node_id_read;
+mod traversal_budget;
 pub use node_id_read::read_checked_node_id_with_budget;
 pub use traversal_budget::{
-    compare_ids as compare_checked_node_ids,
-    CheckedNativeTraversalBudget, CheckedNodeComparisonError, CheckedNodeComparisonErrorCode,
-    CheckedTraversalBudget, CheckedTraversalBudgetError, CheckedTraversalBudgetErrorCode,
-    CheckedTraversalCharge, CheckedTraversalFootprint,
+    compare_ids as compare_checked_node_ids, CheckedNativeTraversalBudget,
+    CheckedNodeComparisonError, CheckedNodeComparisonErrorCode, CheckedTraversalBudget,
+    CheckedTraversalBudgetError, CheckedTraversalBudgetErrorCode, CheckedTraversalCharge,
+    CheckedTraversalFootprint,
 };
 mod body_locations;
 mod use_location_read;
@@ -132,11 +134,13 @@ mod parameter_declaration;
 mod protocol_body;
 mod protocol_correlation;
 mod protocol_locations;
+mod protocol_requirement_occurrences;
 mod reaches_population;
 mod refinement;
 mod relationship_end;
 mod runtime_type_projection;
 mod rust_spelling;
+mod scalar_claim;
 mod scalar_operands;
 mod schedulability;
 mod selected_document;
@@ -277,6 +281,10 @@ pub use native_join_budget::{
     NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
 };
 pub use protocol_locations::CheckedProtocolLocationReadError;
+pub use protocol_requirement_occurrences::{
+    CheckedProtocolRequirementOccurrence, ProtocolRequirementOccurrenceRow,
+    UnavailableProtocolRequirementProvenance,
+};
 pub use selected_facts::{
     SelectedFactEquality, SelectedFactEqualityId, SelectedFactField, SelectedFactFieldId,
     SelectedFactIds, SelectedFactRows, SelectedFacts, SelectedFactsError, SelectedFactsErrorCode,
@@ -317,12 +325,18 @@ pub use protocol_correlation::{
 };
 pub use reaches_population::CheckedReachesPopulationError;
 pub use refinement::*;
-pub use relationship_end::{CheckedRelationshipEnd, CheckedRelationshipEndError};
+pub use relationship_end::{
+    CheckedRelationshipEnd, CheckedRelationshipEndError, CheckedRelationshipEndFlags,
+};
 pub use runtime_type_projection::{
     SelectedTypeDeclarations, SelectedTypeDeclarationsError, SelectedTypeDimension,
-    SelectedTypeModelUnit, SelectedTypeObject, SelectedTypeObjectField,
-    SelectedTypeObjectOperation, SelectedTypeOperationParameter, SelectedTypeRecord,
-    SelectedTypeTuple, SelectedTypeUnit,
+    SelectedTypeModelUnit, SelectedTypeObject, SelectedTypeObjectClockField,
+    SelectedTypeObjectField, SelectedTypeObjectOperation, SelectedTypeOperationParameter,
+    SelectedTypeRecord, SelectedTypeTuple, SelectedTypeUnit,
+};
+pub use scalar_claim::{
+    CheckedScalarClaimError, CheckedScalarClaimErrorCode, CheckedScalarClaimSelection,
+    CheckedScalarClaimView,
 };
 pub use scalar_operands::{
     CheckedScalarOperand, CheckedScalarOperandChild, CheckedScalarOperandError,
@@ -361,6 +375,8 @@ use ix_trace_rs::implements;
 use ix_trace_rs::string_edge;
 use operations::{validate_operations, OperationNodeOrder};
 use owner::{validate_owner_joins, validate_owner_schema};
+pub use retained_index::NodeHandle;
+pub use retained_index::NodeIdMap;
 pub(in crate::checked_package) use retained_index::{
     source_index as retained_source_positions, PositionIndex,
 };
@@ -1271,7 +1287,7 @@ macro_rules! checked_package_envelope {
     ($($name:ident: $parameter:ident => $encoding:ident),+ $(,)?) => {
         #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct CheckedPackageEnvelope<C, N, L, G, S, R, T, B, M, K, H, Q, F, E, O, I, A, D, P> {
+        struct CheckedPackageEnvelope<C, N, L, G, S, R, T, B, M, K, H, Q, F, E, O, I, A, D, P, U> {
             $($name: $parameter,)+
             #[serde(default, skip_serializing_if = "Option::is_none")]
             refinement_step_rows: Option<R>,
@@ -1285,6 +1301,8 @@ macro_rules! checked_package_envelope {
             claim_names: Option<K>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             protocol_correlation_occurrences: Option<P>,
+            #[serde(default, deserialize_with = "operation_effects::present_rows", bound(deserialize = "U: Deserialize<'de>"), skip_serializing_if = "Option::is_none")]
+            protocol_requirement_occurrences: Option<U>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             schedulability_claims: Option<H>,
             #[serde(default, deserialize_with = "operation_effects::present_rows", bound(deserialize = "Q: Deserialize<'de>"), skip_serializing_if = "Option::is_none")]
@@ -1319,6 +1337,7 @@ macro_rules! checked_package_envelope {
             &[CheckedCapability],
             &CheckedDiagnosticsV2,
             &[ProtocolCorrelationRow],
+            &[ProtocolRequirementOccurrenceRow],
         > {
             fn encode_into<T: filament_canonical::Sink + ?Sized>(
                 &self,
@@ -1341,6 +1360,9 @@ macro_rules! checked_package_envelope {
                 }
                 if let Some(rows) = self.protocol_correlation_occurrences {
                     encode::elements(writer, "protocol_correlation_occurrences", rows)?;
+                }
+                if let Some(rows) = self.protocol_requirement_occurrences {
+                    encode::elements(writer, protocol_requirement_occurrences::MEMBER, rows)?;
                 }
                 if let Some(rows) = self.schedulability_claims {
                     encode::elements(writer, "schedulability_claims", rows)?;
@@ -1396,6 +1418,7 @@ type CheckedPackageWireV2<Body = CheckedTerm> = CheckedPackageEnvelope<
     Vec<CheckedCapability>,
     CheckedDiagnosticsV2,
     Vec<ProtocolCorrelationRow>,
+    Vec<ProtocolRequirementOccurrenceRow>,
 >;
 
 type RawCheckedPackageWireV2 = CheckedPackageWireV2<CheckedJson>;
@@ -1511,6 +1534,45 @@ pub fn encode_checked_package_v2_with_type_invariant_forms<Body: filament_canoni
     diagnostics: &CheckedDiagnosticsV2,
     limits: filament_canonical::Limits,
 ) -> Result<Vec<u8>, filament_canonical::Error> {
+    encode_checked_package_v2_with_protocol_requirement_occurrences(
+        name,
+        lock,
+        semantic_graph,
+        sources,
+        sidecars,
+        requirement_items,
+        protocol_correlation_occurrences,
+        path_condition_frames,
+        type_invariant_forms,
+        None,
+        capability_report,
+        diagnostics,
+        limits,
+    )
+}
+
+/// Encodes the complete checked-package envelope with authored protocol
+/// requirement occurrences. An omitted carrier differs from a present empty
+/// array. The writer preserves the producer's row order and occurrence keys.
+#[allow(clippy::too_many_arguments)] // Optional carriers remain independent.
+#[implements("FSpec-FR-464-AC-28")]
+pub fn encode_checked_package_v2_with_protocol_requirement_occurrences<
+    Body: filament_canonical::Encode,
+>(
+    name: &str,
+    lock: &CheckedPackageLockV2,
+    semantic_graph: &CheckedSemanticGraphV2<Body>,
+    sources: CheckedPackageSourceCorrespondenceRef<'_>,
+    sidecars: CheckedPackageSidecarsRef<'_>,
+    requirement_items: Option<&[RequirementItemRow]>,
+    protocol_correlation_occurrences: Option<&[ProtocolCorrelationRow]>,
+    path_condition_frames: Option<&[PathConditionFrame]>,
+    type_invariant_forms: Option<&[TypeInvariantFormRow]>,
+    protocol_requirement_occurrences: Option<&[ProtocolRequirementOccurrenceRow]>,
+    capability_report: &[CheckedCapability],
+    diagnostics: &CheckedDiagnosticsV2,
+    limits: filament_canonical::Limits,
+) -> Result<Vec<u8>, filament_canonical::Error> {
     if semantic_graph.nodes.iter().any(|node| {
         [&node.node_id, &node.semantic_type]
             .into_iter()
@@ -1537,6 +1599,7 @@ pub fn encode_checked_package_v2_with_type_invariant_forms<Body: filament_canoni
         temporal_clause_names: sidecars.temporal_clause_names,
         claim_names: sidecars.claim_names,
         protocol_correlation_occurrences,
+        protocol_requirement_occurrences,
         schedulability_claims: sidecars.schedulability_claims,
         requirement_items,
         path_condition_frames,
@@ -1694,6 +1757,7 @@ pub struct CheckedPackageV2 {
     /// Exact identities reachable through the direct edges, shared with children.
     closure_index: ClosureIndex,
     correlation: protocol_correlation::Retained,
+    protocol_requirement_joins: Vec<protocol_requirement_occurrences::RowJoins>,
     /// The operation catalog this package was admitted against.
     catalog: operation_catalog::CatalogRef,
 }
@@ -2179,7 +2243,7 @@ impl CheckedPackageV2 {
         budget: &mut NativeJoinBudget,
         opaque_law_definitions: bool,
         allow_unselected_law_definitions: bool,
-    ) -> Result<Self, ValidationFailure> {
+    ) -> Result<Box<Self>, ValidationFailure> {
         let admitted = Self::admit_named_document(
             catalog,
             document,
@@ -2193,6 +2257,7 @@ impl CheckedPackageV2 {
         admitted
     }
 
+    #[implements("FR-378-AC-4")]
     fn admit_named_document(
         catalog: operation_catalog::CatalogRef,
         document: filament_canonical::Document,
@@ -2201,7 +2266,7 @@ impl CheckedPackageV2 {
         budget: &mut NativeJoinBudget,
         opaque_law_definitions: bool,
         allow_unselected_law_definitions: bool,
-    ) -> Result<Self, ValidationFailure> {
+    ) -> Result<Box<Self>, ValidationFailure> {
         let document = budgeted_read::share_document(document, budget)?;
         let package = TermNode::from_ref(document.root());
         let version_path = stage_storage::Path::root().key("contract_version");
@@ -2299,6 +2364,7 @@ impl CheckedPackageV2 {
             lowering_facts,
             structural_keys,
             use_locations,
+            protocol_requirement_joins,
         } = validated;
         let site = |form| read_charge::Site::new(PackageReadStage::Retained, 0, form);
         let selections = &wire.lock.dependency_selections;
@@ -2330,6 +2396,7 @@ impl CheckedPackageV2 {
             temporal_clause_names,
             claim_names,
             protocol_correlation_occurrences,
+            protocol_requirement_occurrences,
             schedulability_claims,
             requirement_items,
             path_condition_frames,
@@ -2371,6 +2438,7 @@ impl CheckedPackageV2 {
             temporal_clause_names,
             claim_names,
             protocol_correlation_occurrences,
+            protocol_requirement_occurrences,
             schedulability_claims,
             requirement_items,
             path_condition_frames,
@@ -2448,14 +2516,12 @@ impl CheckedPackageV2 {
             closure_index,
             catalog,
             correlation: protocol_correlation::Retained::default(),
+            protocol_requirement_joins,
         };
-        let mut package = package.retain_admission(budget)?;
-        if package.wire.protocol_correlation_occurrences.is_some() {
-            // FR-831 states the step's storage limits over a budget that
-            // already holds the result's box (the read's last request for any
-            // other package, made by the caller after this step).
-            Self::charge_result_box(budget)?;
-        }
+        // FR-378 includes the actual result box in the correlation baseline.
+        // A stopped scan drops that private box. With no correlation rows to
+        // admit, this remains the last storage request.
+        let mut package = package.retain_admission(budget)?.box_result(budget)?;
         package.correlation.groups = protocol_correlation::admit(&package, budget)?;
         Ok(package)
     }
@@ -2547,6 +2613,22 @@ impl CheckedPackageV2 {
     /// The graph position of `id` by the retained node index.
     fn node_position(&self, id: &CheckedNodeId) -> Option<usize> {
         self.node_index.node(&self.wire.semantic_graph.nodes, id)
+    }
+
+    /// Finds the canonical local handle for an identity using the caller's
+    /// funded comparison. The callback receives the borrowed candidate row and
+    /// must charge before inspecting it; its typed error is returned unchanged.
+    /// Handles are scoped to this retained index, shared by package clones,
+    /// and distinct across independent admissions.
+    #[implements("FR-038-AC-684")]
+    pub fn find_handle_using<E>(
+        &self,
+        compare_at: impl FnMut(&CheckedNodeId) -> Result<std::cmp::Ordering, E>,
+    ) -> Result<Option<NodeHandle>, E> {
+        self.node_index.handle_using(
+            |position| &self.wire.semantic_graph.nodes[position].node_id,
+            compare_at,
+        )
     }
 
     /// The graph positions of the nodes in ascending node-id order.
@@ -2882,9 +2964,11 @@ struct ValidatedPackage {
     lowering_facts: Vec<lower::LoweringNodeFacts>,
     structural_keys: Vec<std::sync::Arc<CheckedNodeId>>,
     use_locations: use_locations::Retained,
+    protocol_requirement_joins: Vec<protocol_requirement_occurrences::RowJoins>,
 }
 
 struct ValidatedGraph<'w> {
+    imported_sources: Vec<state::ImportedSource>,
     /// The graph's node-ID table, built once by the graph stage and joined by
     /// every later per-row stage.
     index: GraphIndex<'w>,
@@ -2914,6 +2998,8 @@ struct ValidationArgs<'a> {
 
 #[implements("FR-038-AC-657", "FR-038-AC-612", "FR-038-AC-663")]
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-665")]
+#[implements("FSpec-FR-341-AC-26")]
+#[implements("FR-038-AC-656")]
 fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFailure> {
     let ValidationArgs {
         catalog,
@@ -2932,8 +3018,15 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
     // The body grammar is strict wire validation: a body outside it refuses
     // here, before any identity is recomputed (FR-038-AC-116).
     let flat_kinds = flat_wire::check(wire, bodies, budget)?;
+    if let Some(data) = wire.checked_term_data.as_ref() {
+        clause_populations::shape(data, &mut WorkMeter::over(budget))?;
+        use_locations::shape(
+            data.use_locations.as_deref().unwrap_or_default(),
+            &mut WorkMeter::over(budget),
+        )?;
+    }
     let structural_keys = node_index::check(document, wire, evidence, budget)?;
-    flat_wire::check_interval_bounds(wire, bodies, &flat_kinds, budget)?;
+    flat_wire::check_interval_bounds(wire, &flat_kinds, budget)?;
     let mut meter = WorkMeter::over(budget);
     meter.attach_bodies(bodies, &wire.semantic_graph.operand_rows);
     let LockAdmission {
@@ -2942,6 +3035,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         dependencies,
     } = validate_lock(wire, evidence, &mut meter, limits.bytes)?;
     let ValidatedGraph {
+        imported_sources,
         index: graph_index,
         kinds,
         schedulability_claim_index,
@@ -2978,6 +3072,17 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         )?,
     };
     identity::validate_equivalence_occurrences(wire, &kinds, &mut meter)?;
+    state::validate_imported_sources(
+        &wire.semantic_graph.nodes,
+        &wire.source_map,
+        &source_map_index,
+        &imported_sources,
+        wire.checked_term_data.as_ref().map_or(&[], |data| {
+            data.use_locations.as_deref().unwrap_or_default()
+        }),
+        &graph_index,
+        &mut meter,
+    )?;
     extension::validate_source_regions(wire, &kinds, &mut meter)?;
     temporal_intervals::validate_maps(wire, &kinds, &terms, &graph_index, &mut meter)?;
     validate_capabilities(wire, evidence, &mut meter)?;
@@ -3017,6 +3122,16 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         evidence,
         &mut meter,
     )?;
+    clause_populations::validate(
+        wire,
+        &kinds,
+        &terms,
+        &graph_index,
+        &structural_keys,
+        &models,
+        &own_claim_rows,
+        &mut meter,
+    )?;
     let use_indexes = use_locations::AdmissionIndexes {
         graph: &graph_index,
         sources: &source_map_index,
@@ -3031,23 +3146,26 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &structural_keys,
             use_indexes,
             &own_claim_rows,
+            &imported_sources,
             &mut meter,
         )?
     } else {
         require_probabilistic_sidecar(&kinds, &mut meter)?;
         body_locations::validate(wire, &kinds, &terms, &[], &mut meter)?;
         use_locations::validate(
-            wire,
-            &kinds,
-            &terms,
-            &[],
-            &structural_keys,
-            use_indexes,
-            &own_claim_rows,
+            use_locations::ValidationInput {
+                wire,
+                kinds: &kinds,
+                terms: &terms,
+                rows: &[],
+                keys: &structural_keys,
+                indexes: use_indexes,
+                own_claim_rows: &own_claim_rows,
+                imported: &imported_sources,
+            },
             &mut meter,
         )?
     };
-    drop(source_map_index);
     type_invariants::validate(
         wire,
         &graph_index,
@@ -3058,6 +3176,16 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         &documents,
         &mut meter,
     )?;
+    let protocol_requirement_joins = protocol_requirement_occurrences::admit(
+        wire,
+        &kinds,
+        &terms,
+        &graph_index,
+        &structural_keys,
+        &source_map_index,
+        &mut meter,
+    )?;
+    drop(source_map_index);
     models.charge_selected_owner_visits(&mut meter)?;
     Ok(ValidatedPackage {
         kinds,
@@ -3069,6 +3197,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         lowering_facts,
         structural_keys,
         use_locations,
+        protocol_requirement_joins,
     })
 }
 
@@ -3750,6 +3879,7 @@ fn source_nominal_body(kind: CheckedNodeKind, term: Option<&str>) -> bool {
 /// reference edges `validate_graph` resolves for every other body.
 /// `at` is the body's own position, `/semantic_graph/nodes/{n}/body`.
 #[implements("FR-377-AC-5")]
+#[implements("FSpec-FR-322-AC-668")]
 fn validate_body<'a, V: TermSource<'a>>(
     kind: CheckedNodeKind,
     body: V,
@@ -3839,12 +3969,31 @@ fn validate_body<'a, V: TermSource<'a>>(
             identity::NominalBodyKind::Enum { members, .. } => members.len() as u64,
         });
     }
-    // Claim profiles are canonical material of the root aggregate.
-    if !matches!(
-        kind,
-        CheckedNodeKind::Claim(ClaimForm::Hyperproperty | ClaimForm::ProbabilisticClaim)
-    ) && body.member("temporal_profile").is_some()
-    {
+    // Governing profiles are canonical material of the eligible root body.
+    let temporal_control = body.kind() == Some(BodyTerm::Application)
+        && body.operator() == Some(ApplicationOperator::ProtocolControl)
+        && matches!(
+            (
+                kind,
+                body.member("operation")
+                    .and_then(|operation| operation.member("member"))
+                    .and_then(|member| member.member("operator"))
+                    .and_then(TermSource::text)
+            ),
+            (
+                CheckedNodeKind::Protocol(ProtocolForm::Compensation),
+                Some("compensate")
+            ) | (
+                CheckedNodeKind::Protocol(ProtocolForm::Control),
+                Some("await")
+            )
+        );
+    let profiled_claim_aggregate = body.kind() == Some(BodyTerm::Aggregate)
+        && matches!(
+            kind,
+            CheckedNodeKind::Claim(ClaimForm::Hyperproperty | ClaimForm::ProbabilisticClaim)
+        );
+    if !profiled_claim_aggregate && !temporal_control && body.member("temporal_profile").is_some() {
         return Err(refuse(
             CheckedPackageRefusalCode::MalformedWire,
             at.pointer(),
@@ -3892,7 +4041,18 @@ fn validate_body<'a, V: TermSource<'a>>(
         | BodyGrammar::Term
         | BodyGrammar::TimedModel
         | BodyGrammar::Probabilistic
-        | BodyGrammar::Hybrid => validate_term(node, TermGrammar::V2, true, at, visit, ids),
+        | BodyGrammar::Hybrid => validate_term(
+            node,
+            if temporal_control {
+                TermGrammar::V2ControlBody
+            } else {
+                TermGrammar::V2
+            },
+            true,
+            at,
+            visit,
+            ids,
+        ),
     }
 }
 
@@ -4542,6 +4702,7 @@ fn structural_key<'a>(
 #[allow(clippy::too_many_arguments)] // the catalog and the node bodies are two inputs of one graph check
 #[implements("FR-038-AC-612", "FR-038-AC-663")]
 #[implements("FR-038-AC-683")]
+#[implements("FR-038-AC-321")]
 fn validate_graph<'w>(
     catalog: &operation_catalog::OperationCatalog,
     wire: &'w RawCheckedPackageWireV2,
@@ -5144,7 +5305,7 @@ fn validate_graph<'w>(
     extension::validate(wire, &kinds, &terms, &index, evidence, &owners, meter)?;
     let declarations = owners.index_charged(&mut Budget::node(meter, 0))?;
     frame::validate_frame_semantics(frames, &graph.nodes, &kinds, &index, &owners, meter)?;
-    state::validate_state(
+    let imported_sources = state::validate_state(
         &graph.nodes,
         &kinds,
         &terms,
@@ -5604,6 +5765,7 @@ fn validate_graph<'w>(
         meter.push(&mut admitted_terms, term)?;
     }
     Ok(ValidatedGraph {
+        imported_sources,
         index,
         kinds,
         schedulability_claim_index,
@@ -6189,6 +6351,67 @@ mod tests {
     };
     use ix_trace_rs::trace;
     use serde_json::json;
+
+    #[test]
+    #[trace("FSpec-FR-322-AC-668")]
+    fn governing_control_body_profiles_require_the_exact_node_and_term_pair() {
+        use super::{ClaimForm, ProtocolForm};
+        let target = super::test_support::node_id('1');
+        let profile =
+            json!({"authority":"filament", "identity":"filament.temporal.infinite-trace/v1"});
+        let path = [
+            Step::Key("semantic_graph"),
+            Step::Key("nodes"),
+            Step::Index(7),
+            Step::Key("body"),
+        ];
+        let run = |kind, body: &serde_json::Value| {
+            validate_value_body(kind, body, &Trail::Base(&path), &mut |id, _, _, _, _| {
+                assert_eq!(id, target);
+                Ok(())
+            })
+        };
+        for operator in ["compensate", "await"] {
+            let body = json!({
+                "term":"application", "operator":"protocol_control",
+                "operation":{"identity":"filament.op.protocol.control", "laws":[], "mode":null,
+                    "member":{"kind":"profile_operator","operator":operator}, "leaves":[]},
+                "result_type":target, "arguments":[], "temporal_profile":profile
+            });
+            for kind in [
+                CheckedNodeKind::Claim(ClaimForm::Hyperproperty),
+                CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim),
+                CheckedNodeKind::Protocol(if operator == "await" {
+                    ProtocolForm::Compensation
+                } else {
+                    ProtocolForm::Control
+                }),
+            ] {
+                let Err(ValidationFailure::Refused(refusal)) = run(kind, &body) else {
+                    panic!("misplaced {operator} body must refuse for {kind:?}");
+                };
+                assert_eq!(refusal.code, CheckedPackageRefusalCode::MalformedWire);
+                assert_eq!(
+                    refusal.loci[0].path.as_ref().unwrap().as_str(),
+                    "/semantic_graph/nodes/7/body"
+                );
+            }
+            run(
+                CheckedNodeKind::Protocol(if operator == "await" {
+                    ProtocolForm::Control
+                } else {
+                    ProtocolForm::Compensation
+                }),
+                &body,
+            )
+            .expect("eligible control body retains its required reference");
+        }
+        let aggregate = json!({"term":"aggregate", "members":[], "temporal_profile":profile});
+        for kind in [ClaimForm::Hyperproperty, ClaimForm::ProbabilisticClaim] {
+            run(CheckedNodeKind::Claim(kind), &aggregate)
+                .expect("existing profiled claim aggregate");
+        }
+    }
 
     #[trace("FR-038-AC-674")]
     #[test]
@@ -6979,6 +7202,72 @@ mod tests {
         .expect("private owned wire")
     }
 
+    #[test]
+    #[trace("FSpec-FR-464-AC-28")]
+    fn protocol_requirement_occurrences_writer_preserves_presence_and_canonical_positions() {
+        let wire = tc_451_private_owned_wire();
+        let row = super::ProtocolRequirementOccurrenceRow {
+            protocol: serde_json::from_value(super::test_support::id('p')).unwrap(),
+            protocol_occurrence: super::CheckedOccurrence {
+                role: super::CheckedOccurrenceRole::Declaration,
+                ordinal: 0,
+            },
+            required_temporal: serde_json::from_value(super::test_support::id('t')).unwrap(),
+            temporal_occurrence: super::CheckedOccurrence {
+                role: super::CheckedOccurrenceRole::Claim,
+                ordinal: 1,
+            },
+            requirement_position: 9_007_199_254_740_991,
+            temporal_declaration_position: 9_007_199_254_740_990,
+        };
+        let write = |rows: Option<&[super::ProtocolRequirementOccurrenceRow]>| {
+            super::encode_checked_package_v2_with_protocol_requirement_occurrences(
+                &wire.name,
+                &wire.lock,
+                &wire.semantic_graph,
+                super::CheckedPackageSourceCorrespondenceRef {
+                    source_map: &wire.source_map,
+                    refinement_step_rows: None,
+                },
+                super::CheckedPackageSidecarsRef {
+                    temporal_clause_names: None,
+                    claim_names: None,
+                    operation_effects: None,
+                    operation_bodies: None,
+                    checked_term_data: None,
+                    temporal_bindings: None,
+                    schedulability_claims: None,
+                },
+                None,
+                None,
+                None,
+                None,
+                rows,
+                &wire.capability_report,
+                &wire.diagnostics,
+                filament_canonical::Limits::new(u64::MAX),
+            )
+        };
+        for rows in [None, Some(&[][..]), Some(std::slice::from_ref(&row))] {
+            let bytes = write(rows).expect("canonical envelope");
+            let decoded: super::CheckedPackageWireV2 =
+                serde_json::from_slice(&bytes).expect("closed wire envelope");
+            assert_eq!(decoded.protocol_requirement_occurrences.as_deref(), rows);
+        }
+        // The JSON member holds a u64. The canonical writer still enforces
+        // the enclosing package's exact integer representation.
+        let above_canonical_range: super::ProtocolRequirementOccurrenceRow = serde_json::from_value(
+            json!({"protocol": row.protocol, "protocol_occurrence": row.protocol_occurrence,
+                   "required_temporal": row.required_temporal, "temporal_occurrence": row.temporal_occurrence,
+                   "requirement_position": u64::MAX, "temporal_declaration_position": 0}),
+        )
+        .expect("positions fit the wire row's JSON shape");
+        assert!(matches!(
+            write(Some(&[above_canonical_range])),
+            Err(filament_canonical::Error::IntegerMagnitudeAboveMaximum(_))
+        ));
+    }
+
     /// Trace: FR-378-AC-5.
     #[test]
     fn writer_preserves_correlation_rows_and_their_order() {
@@ -7068,6 +7357,7 @@ mod tests {
                 let wire = tc_451_private_owned_wire();
                 let package = super::CheckedPackageV2 {
                     correlation: Default::default(),
+                    protocol_requirement_joins: Vec::new(),
                     schedulability_claim_index: Vec::new(),
                     monitor_plan_index: Vec::new(),
                     terminal_rows: std::sync::Arc::new(Vec::new()),
@@ -7138,7 +7428,7 @@ mod tests {
                     }
                 ]
             }],
-            "body_locations": [], "probabilistic_claims": []
+            "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
         });
         let mut next_equality = populated["equality_decisions"][0].clone();
         next_equality["occurrence"]["ordinal"] = json!(1);
@@ -7154,7 +7444,7 @@ mod tests {
             .insert(0, next_location);
 
         let empty = json!({
-            "equality_decisions": [], "protocol_locations": [], "dispatch_tables": [], "body_locations": [], "probabilistic_claims": []
+            "equality_decisions": [], "protocol_locations": [], "dispatch_tables": [], "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
         });
         let mut wire = tc_451_private_owned_wire();
         for sidecar in [None, Some(empty), Some(populated)] {

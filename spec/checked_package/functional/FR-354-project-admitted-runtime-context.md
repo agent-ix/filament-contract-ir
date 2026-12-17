@@ -97,6 +97,19 @@ identity or a representable type. FSL may construct its `TypeEnvironment`
 from the complete view, but Contract IR SHALL NOT claim that a newly constructed
 environment was itself the producer's checked result.
 
+For a selected object, the projection SHALL publish the object's own admitted
+clock-place fields in a separate list in authored order. Each entry SHALL
+preserve the original member identity, name, presence, declaring object node and
+zero-based position among all of the object's authored fields. Only a clock-only
+member type derived from the retained selected model document authorizes a
+clock entry. This includes optional and collection clock places. Clock
+references remain data fields. The projection SHALL omit clock places from its
+effective and declared data-field lists. Existing supertype links identify the
+declaring object of an inherited place. The projection SHALL retain the
+original Exact refusal for any unsupported data field and the separate Exact
+value-type read SHALL still refuse a plain Clock. The caller's work and storage
+budget SHALL pay for clock-field reads and owned output before allocation.
+
 For each selected object operation, Contract IR SHALL preserve its declaring
 object and original member identity, admission-retained ordered parameter names
 and projected types, admission-retained optional result type, and the FSL producer's declared effect, including
@@ -246,6 +259,9 @@ typed outcomes.
 | FR-354-AC-14 | Changing only that captured table's declaring witness to an unrelated selected declaration with a same-named operation refuses `InvalidPackage` with cause `InvalidValue` at `/checked_term_data/dispatch_tables/0/operation`; it returns no admitted package or dispatch view. Names alone cannot satisfy the family join. | Test |
 | FR-354-AC-15 | A table witness that differs from the call member's static declaration without an admitted inherited operation-family relation refuses `InvalidPackage` with cause `InvalidValue` at `/checked_term_data/dispatch_tables/0/operation`. In particular, merely making its declaration an ancestor with a same-named independent operation cannot replace the declared operation/redefinition-family join. | Test |
 | FR-354-AC-16 | A retained redefinition link to a field, to an operation outside the redefiner owner's ancestry, or into a cycle cannot authorize a mismatched table witness and refuses `InvalidPackage` with cause `InvalidValue` at the row's `operation` pointer. A valid multi-hop operation-family join succeeds with sufficient reader work; one unit below its measured successful work allowance returns the existing typed reader exhaustion with its selected-model owner locus and no admitted package. | Test |
+| FR-354-AC-17 | A selected object with ordinary fields and required or optional clock places projects its data fields and separate clock entries, each with original identity, name, presence, declaring object node, and authored position. Clock-only collection fields are clock places and clock references remain data fields. Inherited places are available on their declaring object. | Test |
+| FR-354-AC-18 | A purported clock mark cannot override an admitted data field. Unsupported data fields retain the existing refusal code, locus and field projection charges. A separate Exact request for a plain Clock still refuses. | Test |
+| FR-354-AC-19 | Clock-place field projection charges the caller's existing budget for each read and allocation. At the exact successful work and storage limits the complete view is available, and one unit below either limit returns typed exhaustion without a partial view. | Test |
 
 ## Dependencies
 

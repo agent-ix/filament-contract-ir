@@ -307,6 +307,7 @@ fn rendered_collection_parameter_and_result_refs_are_malformed() {
                 let mut parameter = slot;
                 parameter["identity"] = json!(format!("{WIDGET}/act/n"));
                 parameter["name"] = json!("n");
+                parameter["presence"] = json!("required");
                 operation["params"] = json!([parameter]);
             }
             let mut owner = object_type(WIDGET, &[], vec![]);
@@ -735,6 +736,7 @@ fn inherited_operation_binders_use_named_receiver_and_retained_result() {
     parent["operations"] = json!([{
         "identity": format!("{WIDGET}/act"), "name": "act",
         "params": [{
+            "presence": "required",
             "typeRef": "ix://filament/native/Integer",
             "multiplicity": multiplicity(1, Some(1))
         }],
@@ -860,12 +862,12 @@ fn operation_redefinitions_refuse_malformed_and_missing_targets() {
     for (target, parameter, expected) in [
         (
             Value::Null,
-            json!({"typeRef": "ix://acme/orders/Absent", "multiplicity": multiplicity(1, Some(1))}),
+            json!({"presence":"required", "typeRef": "ix://acme/orders/Absent", "multiplicity": multiplicity(1, Some(1))}),
             ModelRefusal::malformed(),
         ),
         (
             json!("ix://acme/orders/Absent/act"),
-            json!({"typeRef": "ix://filament/native/Integer", "multiplicity": multiplicity(3, Some(1))}),
+            json!({"presence":"required", "typeRef": "ix://filament/native/Integer", "multiplicity": multiplicity(3, Some(1))}),
             ModelRefusal::missing_name(),
         ),
     ] {
@@ -882,7 +884,7 @@ fn operation_redefinitions_refuse_malformed_and_missing_targets() {
 fn operation_parameter_names_are_validated_at_selection() {
     let operation = format!("{WIDGET}/act");
     let parameter = |name: Value, identity: &str| {
-        json!({"identity": identity, "name": name,
+        json!({"identity": identity, "name": name, "presence":"required",
             "typeRef": "ix://filament/native/Integer",
             "multiplicity": multiplicity(1, Some(1))})
     };
@@ -960,7 +962,7 @@ fn operation_parameter_name_refusal_retains_the_operation_origin() {
         "identity": operation, "name": "act",
         "origin": {"source": {"sourceIdentity": WIDGET, "path": "Widget.md",
             "startLine": 3, "startColumn": 7}},
-        "params": [{"identity": format!("{operation}/n"), "name": "other",
+        "params": [{"identity": format!("{operation}/n"), "name": "other", "presence":"required",
             "typeRef": "ix://filament/native/Integer",
             "multiplicity": multiplicity(1, Some(1))}]
     }]);
@@ -1060,7 +1062,7 @@ fn tc_048_relationship_slot_does_not_change_nested_field_operation_or_parameter_
         json!([field(WIDGET, "count", "ix://filament/native/Integer")]);
     document["types"][0]["operations"] = json!([{
         "identity": format!("{WIDGET}/inspect"), "name": "inspect",
-        "params": [{"identity": format!("{WIDGET}/inspect/item"), "name": "item",
+        "params": [{"identity": format!("{WIDGET}/inspect/item"), "name": "item", "presence":"required",
             "typeRef": "ix://filament/native/Integer",
             "multiplicity": multiplicity(1, Some(1))}],
     }]);
@@ -1349,7 +1351,7 @@ fn tc_048_a_semantic_ir_document_reads_inherited_members_and_conformance() {
         panic!("a field");
     };
     assert_eq!(code.identity.as_ref(), "ix://acme/orders/Widget/code");
-    assert_eq!(model.field_type(code), Some(MemberType::Integer));
+    assert_eq!(model.field_type(code.declaration), Some(MemberType::Integer));
     let conforms = |a, b| {
         let mut meter = WorkMeter::new(u64::MAX);
         model
@@ -1407,7 +1409,7 @@ fn tc_048_selected_native_type_refs_are_retained_for_member_typing() {
             Some(SelectedTypeRef::Native(native)),
             "{name}"
         );
-        assert_eq!(model.field_type(field), expected, "{name}");
+        assert_eq!(model.field_type(field.declaration), expected, "{name}");
     }
 }
 
@@ -1439,7 +1441,10 @@ fn tc_048_a_semantic_ir_integer_value_type_is_an_integer_range() {
     else {
         panic!("a field");
     };
-    assert_eq!(model.field_type(digit), Some(MemberType::IntRange(DIGIT)));
+    assert_eq!(
+        model.field_type(digit.declaration),
+        Some(MemberType::IntRange(DIGIT))
+    );
 }
 
 /// FR-154's declaration refusals the reader draws, each for one defect.
@@ -2449,7 +2454,7 @@ fn tc_234_a_reference_to_clock_is_a_data_member() {
         else {
             panic!("expected a field");
         };
-        model.field_type(field)
+        model.field_type(field.declaration)
     };
     let one = Some(MemberType::ClockReference);
     assert_eq!(type_of("x"), Some(MemberType::Clock));
@@ -2477,9 +2482,13 @@ fn tc_234_a_reference_to_clock_is_a_data_member() {
         };
         let mut meter = WorkMeter::new(u64::MAX);
         let charged = model
-            .field_type_charged(field, &mut Budget::new(&mut meter, 0, BYTES), "member_type")
+            .field_type_charged(
+                field.declaration,
+                &mut Budget::new(&mut meter, 0, BYTES),
+                "member_type",
+            )
             .expect("no limit is reached");
-        assert_eq!(charged, model.field_type(field), "{name}");
+        assert_eq!(charged, model.field_type(field.declaration), "{name}");
     }
     let mut meter = WorkMeter::new(u64::MAX);
     let id = MemberType::ClockReference
@@ -2588,7 +2597,7 @@ fn native_target_values_validate_constraint_keywords() {
             } else {
                 expected.clone()
             };
-            assert_eq!(model.field_type(field), Some(expected));
+            assert_eq!(model.field_type(field.declaration), Some(expected));
         }
     }
     for keyword in ["min", "max"] {
@@ -2632,7 +2641,7 @@ fn native_target_object_kind_preserves_reference_and_fields() {
         panic!("field");
     };
     assert!(
-        matches!(model.field_type(g), Some(MemberType::Reference(_))),
+        matches!(model.field_type(g.declaration), Some(MemberType::Reference(_))),
         "object reference retained"
     );
     let Resolved::Field(n) =
@@ -2640,7 +2649,7 @@ fn native_target_object_kind_preserves_reference_and_fields() {
     else {
         panic!("field");
     };
-    assert_eq!(model.field_type(n), Some(MemberType::Integer));
+    assert_eq!(model.field_type(n.declaration), Some(MemberType::Integer));
 }
 
 #[trace("TC-2048", "FR-154-AC-51", "TC-048", "FR-038-AC-600")]
@@ -2728,7 +2737,7 @@ fn tc_234_bound_value_type_refusals_and_option_over_a_reference() {
         panic!("expected a field");
     };
     assert_eq!(
-        model.field_type(field),
+        model.field_type(field.declaration),
         Some(MemberType::Option(Box::new(MemberType::ClockReference)))
     );
 }
@@ -2830,9 +2839,13 @@ fn a_decimal_alias_with_its_own_policy_or_bounds_derives_its_member_type() {
         };
         let mut meter = WorkMeter::new(u64::MAX);
         let charged = model
-            .field_type_charged(field, &mut Budget::new(&mut meter, 0, BYTES), "member_type")
+            .field_type_charged(
+                field.declaration,
+                &mut Budget::new(&mut meter, 0, BYTES),
+                "member_type",
+            )
             .expect("no limit is reached");
-        assert_eq!(charged, model.field_type(field), "{name}");
+        assert_eq!(charged, model.field_type(field.declaration), "{name}");
         charged
     };
     assert_eq!(type_of("soc"), decimal_member(0, 100, 2));
@@ -2866,6 +2879,7 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
         |type_ref: &str| json!({"typeRef": type_ref, "multiplicity": multiplicity(1, Some(1))});
     let named = |name: &str, mut slot: Value| {
         slot["name"] = json!(name);
+        slot["presence"] = json!("required");
         slot["identity"] = json!(format!("{WIDGET}/act/{name}"));
         slot
     };
@@ -2889,9 +2903,13 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
         };
         let mut meter = WorkMeter::new(u64::MAX);
         let charged = model
-            .field_type_charged(field, &mut Budget::new(&mut meter, 0, BYTES), "member_type")
+            .field_type_charged(
+                field.declaration,
+                &mut Budget::new(&mut meter, 0, BYTES),
+                "member_type",
+            )
             .expect("no limit is reached");
-        assert_eq!(charged, model.field_type(field), "{name}");
+        assert_eq!(charged, model.field_type(field.declaration), "{name}");
         charged
     };
     assert_eq!(field_type("fee"), decimal_member(-999_999, 999_999, 2));
@@ -2927,4 +2945,123 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
         runtime(operation("/noop").result.as_ref().expect("result")),
         None
     );
+}
+
+#[trace("FR-040-AC-40", "FSpec-FR-341-AC-28", "FR-038-AC-30")]
+#[test]
+fn clock_map_type_walk_charges_every_named_layer_on_clock_and_data_exit() {
+    for leaf in ["ix://filament/native/Clock", "ix://filament/native/Integer"] {
+        for depth in [0, 8] {
+            let mut types = vec![object_type(WIDGET, &[], vec![])];
+            let mut value = leaf.to_owned();
+            for index in 0..depth {
+                let identity = format!("ix://acme/orders/Layer{index}");
+                types.push(json!({"identity":identity,"kind":"sequence","items":value}));
+                value = identity;
+            }
+            let map = "ix://acme/orders/ClockMap";
+            types.push(json!({"identity":map,"kind":"map","keys":"ix://filament/native/Integer","values":value,"bound":{"lower":0,"upper":3}}));
+            let model = read(&document(types)).expect("selected map model");
+            let selected = SelectedTypeRef::Declared(map.into());
+            let run = |limit| {
+                let mut meter = WorkMeter::new(limit);
+                let mut budget = Budget::new(&mut meter, 0, BYTES);
+                let result = model
+                    .bottom(&selected, &mut budget, "member_type")
+                    .map(|_| ());
+                (result, budget.work())
+            };
+            let (result, work) = run(u64::MAX);
+            assert!(result.is_ok());
+            assert_eq!(work, depth + 1);
+            assert_eq!(
+                run(1).0.is_ok(),
+                depth == 0,
+                "each named layer needs prepaid work, including a non-Clock exit"
+            );
+            let mut runtime = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let result = model.element_type_runtime(&selected, &mut runtime).unwrap();
+            // The runtime path also pays one unit to classify the leaf.
+            assert_eq!(runtime.consumed().work, depth + 2);
+            let mut tight = NativeJoinBudget::new(2, u64::MAX);
+            assert_eq!(
+                model.element_type_runtime(&selected, &mut tight).is_ok(),
+                depth == 0
+            );
+            assert_eq!(
+                result,
+                if leaf.ends_with("/Clock") {
+                    Some(MemberType::Clock)
+                } else {
+                    None
+                }
+            );
+        }
+    }
+}
+
+#[trace("FR-040-AC-40", "FSpec-FR-154-AC-52")]
+#[test]
+fn operation_parameter_presence_is_retained_and_reports_after_name_and_type() {
+    let operation = format!("{WIDGET}/act");
+    let mut owner = object_type(WIDGET, &[], vec![]);
+    owner["operations"] = json!([{"identity":operation,"name":"act","params":[field(&operation,"n","ix://filament/native/Integer")]}]);
+    let valid = document(vec![owner]);
+    for optional in [false, true] {
+        let mut doc = valid.clone();
+        doc["types"][0]["operations"][0]["params"][0]["presence"] =
+            json!(if optional { "optional" } else { "required" });
+        let model = read(&doc).unwrap();
+        let parameter = &model.object_types[WIDGET].operations[0].parameters[0];
+        assert_eq!(parameter.optional, optional);
+        assert_eq!(
+            model.slot_type(parameter),
+            Some(if optional {
+                MemberType::Option(Box::new(MemberType::Integer))
+            } else {
+                MemberType::Integer
+            })
+        );
+    }
+    for (name, type_ref, last) in [
+        ("n", "ix://filament/native/Integer", "presence"),
+        ("other", "ix://filament/native/Integer", "name"),
+        ("n", "ix://acme/orders/Missing", "typeRef"),
+    ] {
+        let mut doc = valid.clone();
+        let parameter = &mut doc["types"][0]["operations"][0]["params"][0];
+        parameter["presence"] = json!("maybe");
+        parameter["name"] = json!(name);
+        parameter["typeRef"] = json!(type_ref);
+        let mut meter = WorkMeter::new(u64::MAX);
+        let Err(SelectionFailure::Refused(refusal)) = read_semantic_ir(
+            view_of(&doc),
+            "checked",
+            &mut Budget::new(&mut meter, 0, BYTES),
+            &UnitRefs::default(),
+        ) else {
+            panic!("invalid original parameter must refuse")
+        };
+        assert_eq!(
+            refusal.declaration_path,
+            Some(SegPath::from_slice(&[
+                Segment::Name("operations"),
+                Segment::Index(0),
+                Segment::Name("params"),
+                Segment::Index(0),
+                Segment::Name(last)
+            ]))
+        );
+        if last == "presence" {
+            assert_eq!(
+                refusal.declaration_identity.as_deref(),
+                Some(operation.as_str())
+            );
+        }
+    }
+    let mut double = valid.clone();
+    double["types"].as_array_mut().unwrap().push(json!({"identity":"ix://acme/orders/OptInt","kind":"option","inner":"ix://filament/native/Integer"}));
+    double["types"][0]["operations"][0]["params"][0]["presence"] = json!("optional");
+    double["types"][0]["operations"][0]["params"][0]["typeRef"] = json!("ix://acme/orders/OptInt");
+    assert_eq!(read(&double).map(|_| ()), Err(ModelRefusal::malformed()));
 }

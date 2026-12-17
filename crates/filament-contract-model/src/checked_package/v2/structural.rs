@@ -1642,14 +1642,14 @@ pub(super) fn validate_selected_type_bounds(
                             return None;
                         }
                         Some((
-                        [
-                            bound(cmin, "coefficient_min")?,
-                            bound(cmax, "coefficient_max")?,
-                            bound(smin, "scale_min")?,
-                            bound(smax, "scale_max")?,
-                        ],
-                        5,
-                    ))
+                            [
+                                bound(cmin, "coefficient_min")?,
+                                bound(cmax, "coefficient_max")?,
+                                bound(smin, "scale_min")?,
+                                bound(smax, "scale_max")?,
+                            ],
+                            5,
+                        ))
                     }
                     (ValueBounds::Rational(..), [nmin, nmax, dmin, dmax]) => Some((
                         [
@@ -2078,6 +2078,8 @@ pub(super) struct ClauseBody<'a> {
     pub(super) anchor: &'a CheckedNodeId,
     /// Optional closed point of the clause application member.
     pub(super) execution_point: Option<&'a ExecutionPoint>,
+    /// Authored imported-operation position; absence is an ordinary clause.
+    pub(super) imported_position: Option<u64>,
 }
 
 impl<'a> ClauseBody<'a> {
@@ -2163,6 +2165,7 @@ pub(super) fn typed_transition_body(body: &super::CheckedTerm) -> Option<Transit
 /// arguments an `aggregate` of one or more `reference` terms, a `reference`
 /// and the condition.
 // Decodes a state clause member's kind and clause.
+#[implements("FSpec-FR-341-AC-22")]
 pub(super) fn typed_clause_body(body: &super::CheckedTerm) -> Option<ClauseBody<'_>> {
     let super::CheckedTerm::Application {
         operator: ApplicationOperator::StateClause,
@@ -2180,7 +2183,9 @@ pub(super) fn typed_clause_body(body: &super::CheckedTerm) -> Option<ClauseBody<
     }
     let member = operation.member_node()?;
     if !(member.exact_members(&["kind", "clause"])
-        || member.exact_members(&["kind", "clause", "execution_point"]))
+        || member.exact_members(&["kind", "clause", "execution_point"])
+        || member.exact_members(&["kind", "clause", "imported_operation"])
+        || member.exact_members(&["kind", "clause", "execution_point", "imported_operation"]))
     {
         return None;
     }
@@ -2193,6 +2198,15 @@ pub(super) fn typed_clause_body(body: &super::CheckedTerm) -> Option<ClauseBody<
         return None;
     }
     let execution_point = operation.execution_point();
+    let imported_position = match member.get("imported_operation") {
+        Some(imported) => {
+            if !imported.exact_members(&["position"]) {
+                return None;
+            }
+            Some(imported.get("position")?.as_u64()?)
+        }
+        None => None,
+    };
     let clause = StateClauseKind::from_wire(member.get("clause")?.as_str()?)?;
     let [parameters, anchor, _condition] = arguments.as_slice() else {
         return None;
@@ -2210,6 +2224,7 @@ pub(super) fn typed_clause_body(body: &super::CheckedTerm) -> Option<ClauseBody<
         parameters,
         anchor: typed_reference(anchor)?,
         execution_point,
+        imported_position,
     })
 }
 

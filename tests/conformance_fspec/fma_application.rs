@@ -42,6 +42,7 @@ fn tc_048_fma_applications_follow_published_fspec_cases() {
                     operation,
                     result_type,
                     arguments,
+                    ..
                 } = &node.body
                 else {
                     panic!("{id}: admitted node is not an application");

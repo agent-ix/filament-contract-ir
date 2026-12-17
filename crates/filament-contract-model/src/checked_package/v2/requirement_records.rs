@@ -16,11 +16,28 @@ use crate::checked_package::shared::{
 use crate::checked_package::shared::{
     CheckedOccurrenceRole, CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
 };
-use ix_trace_rs::implements;
 use filament_canonical::{Encode, Error, FixedShape, Sink, Writer};
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 mod extent_decode;
+
+pub(super) fn operation_record_populations(
+    term: &CheckedTerm,
+) -> Option<impl Iterator<Item = (&CheckedNodeId, u64, Option<u64>)>> {
+    Some(
+        record_views::operation_record(term)?
+            .populations
+            .iter()
+            .map(|population| {
+                (
+                    population.member_type,
+                    population.ordinal,
+                    population.maximum,
+                )
+            }),
+    )
+}
 
 #[cfg(test)]
 mod extent_decode_tests;
@@ -990,10 +1007,15 @@ pub(super) fn validate(
                 meter,
             ));
         };
-        if !nodes[claim_position]
-            .occurrences
-            .iter()
-            .any(|occurrence| occurrence == &row.claim.occurrence)
+        let constraint = kinds[claim_position]
+            == CheckedNodeKind::State(super::StateForm::StateClause)
+            && super::structural::typed_clause_body(&terms[claim_position])
+                .is_some_and(|body| body.clause == super::StateClauseKind::Constraint);
+        if constraint
+            || !nodes[claim_position]
+                .occurrences
+                .iter()
+                .any(|occurrence| occurrence == &row.claim.occurrence)
         {
             return Err(refuse(
                 row_index,
@@ -1221,7 +1243,7 @@ pub(super) fn validate(
         }
         let key: RowKey<'_> = (
             index.resolved_at(claim_position, structural_keys),
-            occurrence_role_wire(&row.claim.occurrence.role),
+            row.claim.occurrence.role.as_wire(),
             row.claim.occurrence.ordinal,
             capability_wire(row.kind),
         );
@@ -1504,7 +1526,7 @@ fn is_type_kind(kind: CheckedNodeKind) -> bool {
     )
 }
 
-#[implements("FR-358-AC-12", "FR-358-AC-13")]
+#[implements("FR-358-AC-12", "FR-358-AC-13", "FSpec-FR-208-AC-9")]
 fn validate_operation_contract_node(
     position: usize,
     nodes: &[RawSemanticNodeV2],
@@ -1720,13 +1742,17 @@ fn validate_operation_contract_node(
                 _ => None,
             })
             .is_some_and(|member_term| {
-                reference_is_kind(
-                    member_term,
-                    CheckedNodeKind::Model(ModelForm::ObjectType),
-                    kinds,
-                    index,
-                    evidence,
-                )
+                [ModelForm::ObjectType, ModelForm::Process]
+                    .into_iter()
+                    .any(|form| {
+                        reference_is_kind(
+                            member_term,
+                            CheckedNodeKind::Model(form),
+                            kinds,
+                            index,
+                            evidence,
+                        )
+                    })
             });
         let key = (population.member_type, population.ordinal);
         if !valid || previous_population.is_some_and(|previous| previous >= key) {
@@ -1851,23 +1877,9 @@ fn read_operation_contract_join(
     }
     let role = named_value(members.first()?, "role")
         .and_then(string)
-        .and_then(occurrence_role_from_wire)?;
+        .and_then(CheckedOccurrenceRole::from_wire)?;
     let ordinal = named_value(members.get(1)?, "ordinal").and_then(integer)?;
     Some((claim, super::CheckedOccurrence { role, ordinal }))
-}
-
-/// The occurrence role a record's `role` literal spells.
-#[ix_trace_rs::string_edge]
-fn occurrence_role_from_wire(text: &str) -> Option<CheckedOccurrenceRole> {
-    match text {
-        "declaration" => Some(CheckedOccurrenceRole::Declaration),
-        "type" => Some(CheckedOccurrenceRole::Type),
-        "expression" => Some(CheckedOccurrenceRole::Expression),
-        "anchor" => Some(CheckedOccurrenceRole::Anchor),
-        "claim" => Some(CheckedOccurrenceRole::Claim),
-        "generated" => Some(CheckedOccurrenceRole::Generated),
-        _ => None,
-    }
 }
 
 enum OwnerWalkTask<'a> {
@@ -2619,17 +2631,6 @@ fn is_scalar_operation(identity: &str) -> bool {
             .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('.'))
             && identity != "filament.op.numeric.narrow"
     })
-}
-
-fn occurrence_role_wire(role: &CheckedOccurrenceRole) -> &'static str {
-    match role {
-        CheckedOccurrenceRole::Declaration => "declaration",
-        CheckedOccurrenceRole::Type => "type",
-        CheckedOccurrenceRole::Expression => "expression",
-        CheckedOccurrenceRole::Anchor => "anchor",
-        CheckedOccurrenceRole::Claim => "claim",
-        CheckedOccurrenceRole::Generated => "generated",
-    }
 }
 
 /// The facts retained from a `claim`/`value_validity` node.
@@ -3570,8 +3571,9 @@ mod tests {
             )]),
             record: None,
         };
-        let bytes = filament_canonical::to_vec(&unbounded, filament_canonical::Limits::new(u64::MAX))
-            .expect("canonical unbounded requirement row");
+        let bytes =
+            filament_canonical::to_vec(&unbounded, filament_canonical::Limits::new(u64::MAX))
+                .expect("canonical unbounded requirement row");
         let encoded: serde_json::Value =
             serde_json::from_slice(&bytes).expect("encoded unbounded requirement JSON");
         assert_eq!(

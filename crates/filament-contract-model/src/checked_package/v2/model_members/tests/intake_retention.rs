@@ -61,7 +61,7 @@ fn selected_invalid_clause_languages_refuse_at_their_original_member() {
             owner["clauses"][0]["origin"] = source("clause.md");
             if mixed {
                 owner["clauses"].as_array_mut().unwrap().push(json!({
-                    "clauseId":"New", "language":"filament", "text":"new body"
+                    "identity":format!("{WIDGET}/New"), "clauseId":"New", "language":"filament", "text":"new body"
                 }));
             }
             let refused = refusal(document(vec![owner]));
@@ -147,7 +147,7 @@ fn selected_member_names_refuse_hyphens_and_other_non_member_names() {
     const INTEGER: &str = "ix://filament/native/Integer";
     let operation = |name: &str, param: Value| json!({"identity": format!("{OWNER}/{name}"), "name": name, "params": [param]});
     let param = |identity: &str| {
-        json!({"identity": identity, "name": "created_at", "typeRef": INTEGER,
+        json!({"identity": identity, "name": "created_at", "presence":"required", "typeRef": INTEGER,
             "multiplicity": multiplicity(1, Some(1))})
     };
     let with = |fields: Vec<Value>, operations: Vec<Value>| {
@@ -749,7 +749,7 @@ fn tc_048_intake_retains_actual_nested_declaration_not_owner_or_missing_target()
     // before a later owner's list/supertype or operation-return defect.
     let mut valid_field = field(WIDGET, "valid", "ix://filament/native/Integer");
     valid_field["origin"] = source("wrong-field-context.md");
-    let valid_param = json!({"identity":"ix://acme/orders/Widget/perform/argument", "name":"argument",
+    let valid_param = json!({"identity":"ix://acme/orders/Widget/perform/argument", "name":"argument", "presence":"required",
         "typeRef":"ix://filament/native/Integer", "multiplicity":multiplicity(1,Some(1)),
         "origin":source("wrong-param-context.md")});
     let valid_operation = json!({"identity":"ix://acme/orders/Widget/perform", "name":"perform",

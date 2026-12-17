@@ -271,7 +271,7 @@ fn provider_json(
                       "requested_classes":requested,"classes":reached,"input_binding":"exact-borrowed-input-evidence-and-callsite"})
 }
 
-struct DriverCounter;
+pub(crate) struct DriverCounter;
 impl Counter for DriverCounter {
     fn measure(read: impl FnOnce()) -> u64 {
         crate::measure_fspec_read_requests(read)
@@ -596,7 +596,7 @@ fn native_event_json(event: &filament_contract_model::NativeBudgetEvent) -> serd
 }
 
 #[cfg(feature = "test-support")]
-fn assert_native_denial(
+pub(crate) fn assert_native_denial(
     observation: &Observation,
     event: filament_contract_model::NativeBudgetEvent,
     bound: u64,

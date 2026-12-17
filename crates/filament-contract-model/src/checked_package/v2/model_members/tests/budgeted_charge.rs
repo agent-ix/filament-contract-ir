@@ -62,6 +62,7 @@ fn operation(owner: &str, name: &str) -> Value {
         "identity": identity, "name": name,
         "params": [{
             "identity": format!("{identity}/amount"), "name": "amount",
+            "presence": "required",
             "typeRef": "ix://filament/native/Integer",
             "multiplicity": multiplicity(1, Some(1)),
         }],

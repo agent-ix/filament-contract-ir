@@ -36,6 +36,14 @@ use serde_json::error::Category;
 #[cfg(test)]
 use serde_json::Value;
 
+/// Authenticated membership of a checked imported model-operation clause.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedImportedOperationClause {
+    /// Zero-based authored position among this operation's clauses of one kind.
+    pub position: u64,
+}
+
 /// An application operation whose state-clause point has a typed carrier.
 /// Equality compares the represented record and point; admission views are
 /// private provenance and do not affect represented-body equality.
@@ -830,6 +838,8 @@ pub enum CheckedOperationMember {
     StateClause {
         /// Closed clause kind.
         clause: StateClauseKind,
+        /// Imported-model membership and authored position, when present.
+        imported_operation: Option<CheckedImportedOperationClause>,
     },
     /// An optional temporal interval.
     TemporalInterval {
@@ -1277,6 +1287,7 @@ impl CheckedOperationMember {
     }
 
     #[implements("FR-038-AC-644", "FR-322-AC-482")]
+    #[implements("FSpec-FR-341-AC-21")]
     pub(super) fn from_validated_node(
         value: super::TermNode<'_>,
         ids: &CheckedOperationMemberIds,
@@ -1420,6 +1431,12 @@ impl CheckedOperationMember {
                     .get("clause")
                     .and_then(TermNode::as_str)
                     .and_then(StateClauseKind::from_wire)),
+                imported_operation: match value.get("imported_operation") {
+                    Some(imported) => Some(CheckedImportedOperationClause {
+                        position: need!(imported.get("position").and_then(TermNode::as_u64)),
+                    }),
+                    None => None,
+                },
             },
             OperationMemberKind::TemporalInterval => Self::TemporalInterval {
                 interval: {
@@ -1456,6 +1473,7 @@ impl CheckedOperationMember {
 
     #[cfg(test)]
     #[cfg(test)]
+    #[implements("FSpec-FR-341-AC-21")]
     pub(super) fn from_validated_value(value: &Value) -> Option<Self> {
         let kind = OperationMemberKind::from_wire(value.get("kind")?.as_str()?)?;
         let declaration = || structural_member_id_value(value.get("declaration")?);
@@ -1524,6 +1542,11 @@ impl CheckedOperationMember {
             },
             OperationMemberKind::StateClause => Self::StateClause {
                 clause: StateClauseKind::from_wire(value.get("clause")?.as_str()?)?,
+                imported_operation: value
+                    .get("imported_operation")
+                    .map(|value| serde_json::from_value(value.clone()))
+                    .transpose()
+                    .ok()?,
             },
             OperationMemberKind::TemporalInterval => Self::TemporalInterval {
                 interval: match value.get("interval")? {
@@ -1752,6 +1775,20 @@ impl CheckedApplicationOperation {
     /// Returns `NotAdmitted` when validated views were not installed.
     pub fn state_clause_kind(&self) -> Result<Option<StateClauseKind>, CheckedOperationViewError> {
         Ok(self.admitted_views()?.state_clause_kind)
+    }
+
+    /// The admitted imported-operation membership, or `None` for an ordinary clause.
+    /// Returns `NotAdmitted` when operation admission has not installed its views.
+    #[implements("FSpec-FR-341-AC-21")]
+    pub fn imported_operation_clause(
+        &self,
+    ) -> Result<Option<CheckedImportedOperationClause>, CheckedOperationViewError> {
+        Ok(match self.read()?.member {
+            Some(CheckedOperationMember::StateClause {
+                imported_operation, ..
+            }) => *imported_operation,
+            _ => None,
+        })
     }
 
     /// The admitted field declaration and name, or `None` for another member shape.
@@ -2300,6 +2337,9 @@ pub enum CheckedTerm {
         result_type: CheckedNodeId,
         /// Typed argument terms in source order.
         arguments: Vec<CheckedTerm>,
+        /// Exact governing temporal selection of a compensate or await body.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        temporal_profile: Option<CheckedArtifactRef>,
     },
     /// An ordered aggregate.
     Aggregate {
@@ -3508,6 +3548,10 @@ impl CheckedTerm {
                 operation: field(wire, TermField::Operation)?,
                 result_type: field(wire, TermField::ResultType)?,
                 arguments: children(wire, TermField::Arguments)?,
+                temporal_profile: match wire.field(TermField::TemporalProfile) {
+                    None => None,
+                    Some(_) => Some(field(wire, TermField::TemporalProfile)?),
+                },
             }),
             TermTag::Known(BodyTerm::Aggregate) => Ok(Self::Aggregate {
                 members: children(wire, TermField::Members)?,
@@ -3581,6 +3625,7 @@ impl CheckedTerm {
 }
 
 impl Encode for CheckedTerm {
+    #[implements("FSpec-FR-322-AC-673")]
     #[implements("FR-051-AC-4")]
     #[implements("FR-038-AC-672")]
     #[implements("FSpec-FR-322-AC-553")]
@@ -3673,6 +3718,7 @@ impl Encode for CheckedTerm {
                             operation,
                             result_type,
                             arguments,
+                            temporal_profile,
                         } => {
                             writer.name("term")?;
                             writer.string("application")?;
@@ -3684,6 +3730,10 @@ impl Encode for CheckedTerm {
                             result_type.encode_into(writer)?;
                             writer.name("arguments")?;
                             writer.begin_array()?;
+                            if let Some(profile) = temporal_profile {
+                                writer.reserve_list(&mut actions, 1)?;
+                                actions.push(Action::TemporalProfile(profile));
+                            }
                             writer.reserve_list(&mut actions, 1)?;
                             actions.push(Action::EndArray);
                             for argument in arguments.iter().rev() {
@@ -4317,6 +4367,7 @@ struct MemberWrite<'a> {
 
 impl Serialize for MemberWrite<'_> {
     #[implements("FR-038-AC-644", "FR-322-AC-482")]
+    #[implements("FSpec-FR-341-AC-21")]
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         match self.member {
@@ -4398,9 +4449,15 @@ impl Serialize for MemberWrite<'_> {
                 map.serialize_entry("kind", "step_identity_component")?;
                 map.serialize_entry("name", name)?;
             }
-            CheckedOperationMember::StateClause { clause } => {
+            CheckedOperationMember::StateClause {
+                clause,
+                imported_operation,
+            } => {
                 map.serialize_entry("kind", "state_clause")?;
                 map.serialize_entry("clause", clause)?;
+                if let Some(imported) = imported_operation {
+                    map.serialize_entry("imported_operation", imported)?;
+                }
                 if let Some(point) = self.execution_point {
                     map.serialize_entry("execution_point", point)?;
                 }
@@ -4836,6 +4893,7 @@ mod tests {
             (
                 CheckedOperationMember::StateClause {
                     clause: StateClauseKind::Precondition,
+                    imported_operation: None,
                 },
                 Some(ExecutionPoint::Pre {
                     operation: ExecutionPointName::new("go").expect("name"),
@@ -5112,6 +5170,7 @@ mod tests {
             operation,
             result_type: original.clone(),
             arguments: Vec::new(),
+            temporal_profile: None,
         };
         let mut visits = 0;
         term.map_node_ids(|id| {
@@ -5193,6 +5252,7 @@ mod tests {
             operation,
             result_type: original.clone(),
             arguments: Vec::new(),
+            temporal_profile: None,
         };
         let mut visits = 0;
         term.map_node_ids(|seen| {
@@ -5811,6 +5871,7 @@ mod tests {
                 operation,
                 result_type: original.clone(),
                 arguments: Vec::new(),
+                temporal_profile: None,
             };
             let mut visits = 0;
             term.map_node_ids(|id| {

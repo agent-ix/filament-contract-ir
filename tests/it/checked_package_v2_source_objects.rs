@@ -8,6 +8,7 @@ use crate::support::checked_package::{
     canonical, evidence_for, family_key, fixture_source, index_fixture_node_ids, node_id,
     reassign_node_id, settle, structural_key, v2_all_families,
 };
+use filament_canonical::Limits;
 use filament_contract_model::{
     encode_checked_package_v2, CheckedNodeId, CheckedNodeOwner, CheckedOperationEffectOrigin,
     CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause as Cause,
@@ -23,7 +24,6 @@ use filament_contract_model::{
     SelectedOperationMembers, SelectedSourceOperationRow, SelectedSourceOperations,
 };
 use ix_trace_rs::trace;
-use filament_canonical::Limits;
 use serde_json::{json, Value};
 
 pub(crate) mod clock;
@@ -1467,7 +1467,7 @@ fn table(application: &str, context: &Value, declaring: &Value, candidates: Vec<
 
 fn with_tables(mut package: Value, tables: Vec<Value>) -> Value {
     package["checked_term_data"] = json!({"equality_decisions": [], "protocol_locations": [],
-        "dispatch_tables": tables, "body_locations": [], "probabilistic_claims": []});
+        "dispatch_tables": tables, "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []});
     package
 }
 

@@ -17,6 +17,7 @@ use super::v2::{
     ApplicationOperator, BodyTerm, LiteralKind, NodeIdRead, StepIdentityField, StepIdentityKind,
 };
 use filament_walk::{Children, Walk};
+use ix_trace_rs::implements;
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -778,7 +779,7 @@ pub(super) type ReferenceVisitor<'v> = dyn FnMut(
     ) -> Result<(), ValidationFailure>
     + 'v;
 
-/// The literal-value grammar a semantic term is validated against.
+/// The semantic-term grammar, including the authorized root body shape.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TermGrammar {
     /// V2 `SemanticTerm`: a numeric literal value must be an integer token
@@ -786,6 +787,9 @@ pub(super) enum TermGrammar {
     /// only `integer` numbers; a fraction, exponent or out-of-range integer is
     /// refused rather than rounded.
     V2,
+    /// V2 with a governing-profile application at the root, authorized by the
+    /// caller's compensation/compensate or control/await node-kind pair.
+    V2ControlBody,
 }
 
 /// Validates one public semantic term at position `at`, returning its work
@@ -954,6 +958,7 @@ impl<'a, V: TermSource<'a>> Walk for TermWalk<'a, '_, '_, '_, '_, '_, V> {
 /// term's members are read, and each reference it carries reported to `visit`.
 /// An `application` or `aggregate` whose `arguments` or `members` is no array is
 /// refused here, at that member, before any subterm is entered.
+#[implements("FSpec-FR-322-AC-668")]
 fn validate_one<'a, V: TermSource<'a>>(
     wire: V,
     grammar: TermGrammar,
@@ -980,7 +985,6 @@ fn validate_one<'a, V: TermSource<'a>>(
     let Some(term) = wire.kind() else {
         return Err(invalid(at));
     };
-    let _ = grammar;
     match term {
         BodyTerm::Literal => {
             if wire.exact_members(&["term", "type", "value_kind", "value"])
@@ -1022,9 +1026,31 @@ fn validate_one<'a, V: TermSource<'a>>(
             }
         }
         BodyTerm::Application => {
-            if !(wire.exact_members(&["term", "operator", "operation", "result_type", "arguments"])
-                && wire.operator().is_some())
-            {
+            let timed_control = grammar == TermGrammar::V2ControlBody
+                && is_body_root
+                && wire.operator() == Some(ApplicationOperator::ProtocolControl)
+                && wire
+                    .member("operation")
+                    .and_then(|operation| operation.member("member"))
+                    .and_then(|member| member.member("operator"))
+                    .and_then(TermSource::text)
+                    .is_some_and(|operator| matches!(operator, "compensate" | "await"));
+            if timed_control {
+                check_temporal_profile(wire, at, ids)?;
+            }
+            let shape = if timed_control {
+                wire.exact_members(&[
+                    "term",
+                    "operator",
+                    "operation",
+                    "result_type",
+                    "arguments",
+                    "temporal_profile",
+                ])
+            } else {
+                wire.exact_members(&["term", "operator", "operation", "result_type", "arguments"])
+            };
+            if !(shape && wire.operator().is_some()) {
                 return Err(invalid(at));
             }
             // The `operation` member's presence is checked here; its own
@@ -1163,6 +1189,7 @@ fn term_refusal(
 /// A body aggregate's `temporal_profile` is exactly a definition reference:
 /// an object of two non-empty texts, `authority` and `identity`. A defect is
 /// `malformed_wire` at the member, or at the text that is empty or not text.
+#[implements("FSpec-FR-322-AC-668")]
 fn check_temporal_profile<'a, V: TermSource<'a>>(
     wire: V,
     at: &Trail<'_>,

@@ -2314,7 +2314,52 @@ fn slot_domain_wire(maximum: u64) -> (Value, Value, PathBuf) {
         9211,
     );
     fixture_support::refresh_identity(&mut wire);
+    let clause = wire["temporal_clause_names"][0]["declaration"].clone();
+    let occurrence =
+        json!({"role":"claim","ordinal":wire["temporal_clause_names"][0]["occurrence"]});
+    wire["checked_term_data"]["clause_population_bounds"] =
+        json!([{"clause":clause,"occurrence":occurrence,"bounds":[]}]);
+    wire["checked_term_data"]["clause_population_domains"] =
+        json!([{"clause":clause,"occurrence":occurrence,"domains":[]}]);
     (wire, document, proposal)
+}
+
+fn add_slot_consumer(wire: &mut Value, operation: &str, predicate: Option<Value>) {
+    let slots = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["body"]["operation"]["identity"] == "filament.op.option.slots")
+        .expect("slot-domain node")["node_id"]
+        .clone();
+    let integer = integer_type();
+    let mut arguments = vec![json!({"term":"reference","target":slots})];
+    arguments.extend(predicate);
+    let mut dependencies = vec![slots, integer.clone()];
+    sort_ids(&mut dependencies);
+    push_node(
+        wire,
+        json!({
+            "body":{
+                "term":"application",
+                "operator":"collection",
+                "operation":{"identity":operation,"laws":[],"leaves":[],"member":{
+                    "kind":"type_argument","declaration":integer
+                },"mode":null},
+                "result_type":integer,
+                "arguments":arguments
+            },
+            "dependencies":dependencies,
+            "node_id":{"ordinal":0,"package":"example","path":["expression","collection",operation]},
+            "node_tag":"expression",
+            "occurrences":[{"ordinal":0,"role":"expression"}],
+            "schema_version":"filament.checked-semantic-graph/v2",
+            "semantic_form":"collection",
+            "semantic_type":integer,
+        }),
+        9214,
+    );
+    fixture_support::refresh_identity(wire);
 }
 
 /// FR-772-AC-1 end to end: a real `field clocks` + `slot` place passes the row
@@ -2323,13 +2368,15 @@ fn slot_domain_wire(maximum: u64) -> (Value, Value, PathBuf) {
 #[trace("FR-038-AC-616", "FR-772-AC-1", "FR-772-AC-2", "TC-048")]
 #[test]
 fn slot_domain_over_a_field_and_slot_place_admits_its_declared_maximum_only() {
-    let (wire, document, proposal) = slot_domain_wire(2);
+    let (mut wire, document, proposal) = slot_domain_wire(2);
+    add_slot_consumer(&mut wire, "filament.op.collection.size", None);
     let result = read(&wire, &document, &proposal, "slot domain [0, 2]");
     assert!(
         matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
         "the declared maximum 2 admits: {result:?}"
     );
-    let (wire, document, proposal) = slot_domain_wire(3);
+    let (mut wire, document, proposal) = slot_domain_wire(3);
+    add_slot_consumer(&mut wire, "filament.op.collection.size", None);
     assert_clock_reference_refusal(
         &wire,
         &document,
@@ -2338,4 +2385,244 @@ fn slot_domain_over_a_field_and_slot_place_admits_its_declared_maximum_only() {
         Cause::OperatorIneligible,
         "/body/result_type",
     );
+}
+
+#[trace("FSpec-FR-772-AC-4", "FSpec-FR-772-AC-5")]
+#[test]
+fn package_wire_additions_slot_domain_requires_each_use_to_be_eligible() {
+    let (mut wire, document, proposal) = slot_domain_wire(2);
+    assert_clock_reference_refusal(
+        &wire,
+        &document,
+        &proposal,
+        "unconsumed slots",
+        Cause::OperatorIneligible,
+        "/body",
+    );
+    add_slot_consumer(&mut wire, "filament.op.collection.size", None);
+    let result = read(&wire, &document, &proposal, "size of slots");
+    let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
+        panic!("a direct size use must admit: {result:?}");
+    };
+    let size = admitted
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| {
+            matches!(&node.body,
+                filament_contract_model::CheckedTerm::Application {operation, ..}
+                if operation.identity() == Some("filament.op.collection.size")
+            )
+        })
+        .expect("admitted size");
+    let filament_contract_model::CheckedTerm::Application {
+        operation,
+        result_type,
+        ..
+    } = &size.body
+    else {
+        panic!("size is an application");
+    };
+    assert_eq!(operation.member_declaration().unwrap(), Some(result_type));
+    assert_eq!(result_type, &size.semantic_type);
+
+    let mut with_alias = wire.clone();
+    let nodes = with_alias["semantic_graph"]["nodes"].as_array().unwrap();
+    let slots = nodes
+        .iter()
+        .position(|node| node["body"]["operation"]["identity"] == "filament.op.option.slots")
+        .expect("the size operand");
+    let target = nodes[slots]["node_id"].clone();
+    let slot_type = nodes[slots]["semantic_type"].clone();
+    let alias = push_node(
+        &mut with_alias,
+        json!({
+            "body":{"term":"reference","target":target},
+            "dependencies":[target],
+            "node_id":fixture_support::structural_id("example", vec![
+                json!("expression"), json!("reference"), target.clone(), slot_type.clone()
+            ], 0),
+            "node_tag":"expression", "occurrences":[{"ordinal":0,"role":"expression"}],
+            "schema_version":"filament.checked-semantic-graph/v2",
+            "semantic_form":"reference", "semantic_type":slot_type,
+        }),
+        9216,
+    );
+    fixture_support::index_fixture_node_ids(&mut with_alias);
+    let alias_result = read(
+        &with_alias,
+        &document,
+        &proposal,
+        "size and alias share slots",
+    );
+    let CheckedPackageV2ReadResult::Refused(alias_refusal) = alias_result else {
+        panic!("the alias must refuse while the valid size edge remains: {alias_result:?}");
+    };
+    assert_eq!(alias_refusal.code, Code::IllTyped);
+    assert_eq!(alias_refusal.cause, Some(Cause::OperatorIneligible));
+    assert_eq!(
+        alias_refusal.loci[0].path.as_ref().unwrap().as_str(),
+        format!("/semantic_graph/nodes/{alias}/body/target")
+    );
+    assert_eq!(
+        serde_json::to_value(alias_refusal.locus).unwrap(),
+        with_alias["semantic_graph"]["nodes"][alias]["node_id"]
+    );
+
+    add_slot_consumer(
+        &mut wire,
+        "filament.op.collection.count",
+        Some(json!({"term":"literal","type":integer_type(),"value_kind":"integer","value":"0"})),
+    );
+    assert_clock_reference_refusal(
+        &wire,
+        &document,
+        &proposal,
+        "size and count share slots",
+        Cause::OperatorIneligible,
+        "/body/arguments/0",
+    );
+}
+
+#[trace("FSpec-FR-322-AC-677", "FSpec-FR-370-AC-23")]
+#[test]
+fn package_wire_additions_temporal_census_requires_the_exact_finite_link() {
+    let (mut wire, mut document, proposal) = published();
+    fixture_support::resolve_operands(&mut wire);
+    let model = "acme/orders";
+    let population = "ix://acme/orders/orders";
+    document["constructs"].as_array_mut().unwrap().push(json!({
+        "kind":{"module":model,"name":"population"},
+        "construct":{"meaning":"filament.meaning.model.population/v1"}
+    }));
+    document["populations"] = json!([{
+        "kind":{"module":model,"name":"population"},"identity":population,
+        "displayName":"Orders","extent":"closed","members":[ORDER],
+        "origin":{"generated":{"generatorIdentity":population,"generatorVersion":"1.0.0","inputIdentities":[population]}}
+    }]);
+    let reference = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| {
+            node["node_tag"] == "composite_type"
+                && node["semantic_form"] == "reference"
+                && node["body"]["members"][0]["target"] == order_node()
+        })
+        .expect("reference to Order")["node_id"]
+        .clone();
+    let set = fixture_support::structural_id(
+        "example",
+        vec![json!("composite_type"), json!("set"), reference.clone()],
+        0,
+    );
+    push_node(
+        &mut wire,
+        json!({
+            "body":aggregate(vec![json!({"term":"reference","target":reference})]),
+            "dependencies":[reference], "node_id":set, "node_tag":"composite_type",
+            "occurrences":[{"ordinal":0,"role":"type"}],
+            "schema_version":"filament.checked-semantic-graph/v2",
+            "semantic_form":"set", "semantic_type":set,
+        }),
+        9215,
+    );
+    let mut add_bound = |maximum: u64| {
+        let node_id = fixture_support::structural_id(
+            "example",
+            vec![
+                json!("bounded_domain"),
+                json!("model_population"),
+                json!("max"),
+                integer_type(),
+                json!(maximum.to_string()),
+                set.clone(),
+            ],
+            0,
+        );
+        push_node(
+            &mut wire,
+            json!({
+                "body":aggregate(vec![bind("max",integer(maximum))]),
+                "dependencies":[set], "node_id":node_id, "node_tag":"bounded_domain",
+                "occurrences":[{"ordinal":0,"role":"type"}],
+                "schema_version":"filament.checked-semantic-graph/v2",
+                "semantic_form":"model_population", "semantic_type":set,
+            }),
+            9215 + maximum,
+        );
+        node_id
+    };
+    let bound = add_bound(2);
+    add_bound(3);
+    let clause = wire["temporal_clause_names"][0]["declaration"].clone();
+    let occurrence = json!({"role":"claim","ordinal":0});
+    let link = json!({"model":model,"population":population,"bound":bound});
+    wire["checked_term_data"]["clause_population_bounds"] =
+        json!([{"clause":clause,"occurrence":occurrence,"bounds":[link]}]);
+    wire["checked_term_data"]["clause_population_domains"] = json!([{"clause":clause,"occurrence":occurrence,"domains":[{"model":model,"population":population,"maximum":"2"}]}]);
+    fixture_support::index_fixture_node_ids(&mut wire);
+    for node in wire["semantic_graph"]["nodes"].as_array_mut().unwrap() {
+        if node["semantic_form"] == "model_population" {
+            let maximum = &mut node["body"]["members"][0]["value"]["value"];
+            if let Some(number) = maximum.as_u64() {
+                *maximum = json!(number.to_string());
+            }
+        }
+    }
+    let result = read(&wire, &document, &proposal, "finite temporal context bound");
+    let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
+        panic!("a complete finite census and link must admit: {result:?}");
+    };
+    let group = &admitted
+        .checked_term_data()
+        .unwrap()
+        .clause_population_bounds[0];
+    let bounds: Vec<_> = admitted
+        .clause_population_bounds(&group.clause, &group.occurrence)
+        .expect("exact temporal occurrence")
+        .collect();
+    assert_eq!(bounds.len(), 1);
+    assert_eq!(
+        (bounds[0].model, bounds[0].population, bounds[0].maximum),
+        (model, population, 2)
+    );
+    let wrong_maximum = wire["semantic_graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| {
+            node["semantic_form"] == "model_population"
+                && node["body"]["members"][0]["value"]["value"] == "3"
+        })
+        .expect("valid population bound of three")["node_id"]
+        .clone();
+    let valid = wire["checked_term_data"]["clause_population_bounds"][0]["bounds"][0].clone();
+    let mut wrong_node = valid.clone();
+    wrong_node["bound"] = integer_type();
+    let mut wrong_limit = valid.clone();
+    wrong_limit["bound"] = wrong_maximum;
+    for (links, locus) in [
+        (json!([]), "/bounds"),
+        (json!([valid, valid]), "/bounds/1/population"),
+        (json!([wrong_node]), "/bounds/0/bound"),
+        (json!([wrong_limit]), "/bounds/0/bound"),
+    ] {
+        wire["checked_term_data"]["clause_population_bounds"][0]["bounds"] = links;
+        let result = read(&wire, &document, &proposal, locus);
+        let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+            panic!("{locus}: the bad join must refuse: {result:?}");
+        };
+        assert_eq!(refusal.code, Code::InvalidPackage);
+        assert_eq!(refusal.cause, Some(Cause::InvalidValue));
+        assert!(
+            refusal.loci[0]
+                .path
+                .as_ref()
+                .unwrap()
+                .as_str()
+                .ends_with(locus),
+            "{refusal:?}"
+        );
+    }
 }

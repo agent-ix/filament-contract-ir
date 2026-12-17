@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! One prepaid root extractor and multiplicity-preserving walk for use locations.
 
-use super::body_locations::{is_term, is_walk_node};
+use super::body_locations::is_term;
 use super::{
     CheckedBindingNameKind, CheckedNodeId, CheckedNodeKind, CheckedSourceRegion, CheckedTerm,
     CheckedUseLocationSlot as Slot, ClaimForm, StateForm, TemporalForm,
@@ -389,7 +389,7 @@ impl<'a> Walk<'a> {
                                     Mode::Formula => {
                                         kind == CheckedNodeKind::Temporal(TemporalForm::Formula)
                                     }
-                                    Mode::Expression => is_walk_node(kind),
+                                    Mode::Expression => kind.is_body_walk_node(),
                                     Mode::Interval(_) => false,
                                 };
                                 if follows {
