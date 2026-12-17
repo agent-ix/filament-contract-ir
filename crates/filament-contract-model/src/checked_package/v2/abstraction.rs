@@ -64,7 +64,7 @@ use crate::checked_package::common::{
 };
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
-    CheckedNodeId, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
+    CheckedNodeId, CheckedNodePathSegment, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
 };
 use crate::checked_package::terms::TermSource;
 use ix_trace_rs::implements;
@@ -950,10 +950,35 @@ fn member_type_id(
     )
 }
 
-fn require_view_type(
+fn matches_scalar_type(expected: &CheckedNodeId, actual: CheckedNodeKind) -> bool {
+    let CheckedNodeKind::ScalarType(actual) = actual else {
+        return false;
+    };
+    let [CheckedNodePathSegment::Name(family), CheckedNodePathSegment::Name(form)] =
+        expected.path.as_slice()
+    else {
+        return false;
+    };
+    if family.as_ref() != "scalar_type" {
+        return false;
+    }
+    match actual {
+        ScalarTypeForm::Boolean => form.as_ref() == "boolean",
+        ScalarTypeForm::Integer => form.as_ref() == "integer",
+        ScalarTypeForm::Rational => form.as_ref() == "rational",
+        ScalarTypeForm::Decimal => form.as_ref() == "decimal",
+        ScalarTypeForm::Float32 => form.as_ref() == "float32",
+        ScalarTypeForm::Float64 => form.as_ref() == "float64",
+        ScalarTypeForm::Text => form.as_ref() == "text",
+        _ => false,
+    }
+}
+
+fn require_view_type<Body: super::model_members::EmptyAggregateBody>(
     owner: Owner<'_>,
     member_type: Option<&MemberType>,
     view: Option<&ValueView>,
+    graph: &StepGraph<'_, '_, Body>,
     at: &Path<'static>,
     locus: &CheckedNodeId,
     meter: &mut WorkMeter,
@@ -962,7 +987,13 @@ fn require_view_type(
         (None, None) => Ok(()),
         (Some(member_type), Some(view)) => {
             let expected = member_type_id(owner, member_type, meter)?;
-            if expected.as_ref() == Some(&view.type_id) {
+            let actual = graph
+                .node(&view.type_id)
+                .map(|(declaration, _)| &declaration.semantic_type);
+            let scalar_matches = graph
+                .node(&view.type_id)
+                .is_some_and(|(_, kind)| expected.as_ref().is_some_and(|id| matches_scalar_type(id, kind)));
+            if expected.as_ref() == actual || expected.as_ref() == Some(&view.type_id) || scalar_matches {
                 Ok(())
             } else {
                 Err(model_refusal(ModelRefusal::malformed(), *at, locus, meter))
@@ -1161,6 +1192,7 @@ fn check_object<Body: super::model_members::EmptyAggregateBody>(
                     owner,
                     member_type.as_ref(),
                     Some(&field.view),
+                    graph,
                     &fields_at.index(index).key("view"),
                     &entry.type_id,
                     meter,
@@ -1240,6 +1272,7 @@ fn check_frame<Body: super::model_members::EmptyAggregateBody>(
                         owner,
                         member_type.as_ref(),
                         Some(&parameter.view),
+                        graph,
                         &parameters_at.index(index).key("view"),
                         &entry.context,
                         meter,
@@ -1261,6 +1294,7 @@ fn check_frame<Body: super::model_members::EmptyAggregateBody>(
                     owner,
                     result_type.as_ref(),
                     entry.result_view.as_ref(),
+                    graph,
                     &at.key("result_view"),
                     &entry.context,
                     meter,

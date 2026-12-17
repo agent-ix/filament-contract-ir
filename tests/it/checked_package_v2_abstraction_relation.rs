@@ -45,9 +45,6 @@ const POPULATION_B: &str = "ix://acme/config/PopulationB";
 /// selected package and the declared model form. Other fixture keys remain
 /// local to the synthetic checked package.
 fn node_id(label: &str) -> Value {
-    if label == INTEGER {
-        return structural_id(IDENTITY, vec![json!("scalar_type"), json!("integer")], 0);
-    }
     for identity in [IDENTITY, OTHER_IDENTITY] {
         if let Some(declared) = label.strip_prefix(&format!("model/{identity}/record_value_type/"))
         {
@@ -1153,8 +1150,8 @@ fn tc_225_the_minimal_abstraction_relation_body_admits_with_its_structural_id() 
     assert_eq!(
         node.dependencies,
         vec![
-            typed_id(&node_id(INTEGER)),
-            typed_node_id(&config_version())
+            typed_node_id(&config_version()),
+            typed_id(&node_id(INTEGER))
         ],
         "body and value-view targets are unique and node-ID ordered"
     );
@@ -1940,7 +1937,11 @@ fn tc_225_identity_members_that_do_not_hold_refuse_at_the_node() {
         (
             "dependencies holding a target the body does not",
             Box::new(|node| {
-                let mut dependencies = vec![node_id(&config_version()), node_id(INTEGER)];
+                let mut dependencies = vec![
+                    node_id(&config_version()),
+                    node_id(INTEGER),
+                    node_id(&text_key()),
+                ];
                 dependencies.sort_by_key(|id| {
                     serde_json::from_value::<filament_contract_model::CheckedNodeId>(id.clone())
                         .expect("structural id")
