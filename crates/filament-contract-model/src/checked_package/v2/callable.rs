@@ -7,6 +7,7 @@ use super::{
     CheckedTerm, FunctionForm, LiteralKind, SelectedOperationIdentity,
     SelectedOperationMemberErrorCode, SelectedOperationMembers, StateForm, ValueForm,
 };
+use ix_trace_rs::implements;
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
@@ -162,6 +163,7 @@ impl Budget {
         }
     }
 
+    #[implements("FR-354-AC-12")]
     pub(super) fn charge(&mut self, locus: &CheckedNodeId) -> Result<(), CheckedCallableReadError> {
         let next = self
             .work

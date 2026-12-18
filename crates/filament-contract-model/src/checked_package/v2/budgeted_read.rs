@@ -394,6 +394,7 @@ impl CheckedPackageV2 {
         Self::unbudgeted_result(outcome)
     }
 
+    #[implements("FR-038-AC-495", "FR-038-AC-510")]
     fn unbudgeted_result(
         outcome: CheckedPackageV2BudgetedReadResult,
     ) -> CheckedPackageV2ReadResult {
@@ -495,6 +496,7 @@ fn budgeted_outcome(
 
 /// Charges the owned diagnostic of a refusal or `incomplete` outcome before it
 /// is returned; `Some` is the `Exhausted` outcome when the budget cannot pay.
+#[implements("FR-038-AC-510")]
 fn charge_outcome_diagnostic(
     bytes: u128,
     pending: CheckedPackagePendingOutcome,
@@ -532,6 +534,7 @@ fn charge_outcome_diagnostic(
     ))
 }
 
+#[implements("FR-038-AC-510")]
 fn budget_denial(
     stop: BudgetStop,
     budget: &mut NativeJoinBudget,

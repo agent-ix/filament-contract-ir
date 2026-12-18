@@ -1561,7 +1561,7 @@ pub fn encode_checked_package_v2_with_type_invariant_forms<Body: filament_canoni
 /// requirement occurrences. An omitted carrier differs from a present empty
 /// array. The writer preserves the producer's row order and occurrence keys.
 #[allow(clippy::too_many_arguments)] // Optional carriers remain independent.
-#[implements("FSpec-FR-464-AC-28")]
+#[implements("FR-051-AC-1", "FSpec-FR-322-AC-684", "FSpec-FR-464-AC-28")]
 pub fn encode_checked_package_v2_with_protocol_requirement_occurrences<
     Body: filament_canonical::Encode,
 >(
@@ -2315,7 +2315,7 @@ impl CheckedPackageV2 {
         admitted
     }
 
-    #[implements("FR-378-AC-4")]
+    #[implements("FR-038-AC-1", "FSpec-FR-322-AC-684", "FR-378-AC-4")]
     fn admit_named_document(
         catalog: operation_catalog::CatalogRef,
         document: filament_canonical::Document,
@@ -3008,6 +3008,7 @@ impl CheckedPackageV2 {
 }
 
 /// Checks the fixed package bindings and nonempty package name.
+#[implements("FR-038-AC-1", "FSpec-FR-322-AC-684")]
 fn check_package_header(
     wire: &RawCheckedPackageWireV2,
     meter: &mut WorkMeter,
