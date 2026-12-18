@@ -20,7 +20,7 @@ lower ends as refused, unsupported or incomplete.
 ## Reading
 
 A `filament.checked-package/v3` is one canonical JSON object with eight required
-members (`accounting_policy`, `contract_version`, `name`, `lock`, `semantic_graph`, `source_map`,
+members (`accounting_identity`, `contract_version`, `name`, `lock`, `semantic_graph`, `source_map`,
 `capability_report` and `diagnostics`) and thirteen optional ones
 (`refinement_step_rows`, `checked_term_data`, `temporal_bindings`,
 `temporal_clause_names`, `claim_names`, `protocol_correlation_occurrences`, `protocol_requirement_occurrences`,
@@ -35,7 +35,7 @@ fetch anything.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/inside-package-dark.svg">
-  <img alt="A filament.checked-package/v3 has eight required members (accounting_policy, contract_version, name, lock, semantic_graph, source_map, capability_report and diagnostics) and thirteen optional members (refinement_step_rows, checked_term_data, temporal_bindings, temporal_clause_names, claim_names, protocol_correlation_occurrences, protocol_requirement_occurrences, schedulability_claims, requirement_items, path_condition_frames, operation_effects, operation_bodies and type_invariant_forms). The reader checks the package members, and lowering works on the semantic graph, whose nodes come in thirteen families: scalar_type, composite_type, bounded_domain, value, expression, function, model, relation, state, temporal, protocol, claim and correspondence." src="docs/images/inside-package-light.svg">
+  <img alt="A filament.checked-package/v3 has eight required members (accounting_identity, contract_version, name, lock, semantic_graph, source_map, capability_report and diagnostics) and thirteen optional members (refinement_step_rows, checked_term_data, temporal_bindings, temporal_clause_names, claim_names, protocol_correlation_occurrences, protocol_requirement_occurrences, schedulability_claims, requirement_items, path_condition_frames, operation_effects, operation_bodies and type_invariant_forms). The reader checks the package members, and lowering works on the semantic graph, whose nodes come in thirteen families: scalar_type, composite_type, bounded_domain, value, expression, function, model, relation, state, temporal, protocol, claim and correspondence." src="docs/images/inside-package-light.svg">
 </picture>
 
 Reading has five outcomes. A read under a caller budget reports the same outcomes with `Admitted` named `AdmittedV2` and two more, `BudgetIncomplete` (the budget ran out, and the diagnostic was affordable) and `Exhausted` (the budget ran out and could not pay for the diagnostic), seven in all.

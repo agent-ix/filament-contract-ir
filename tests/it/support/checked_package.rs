@@ -3622,7 +3622,7 @@ fn nominal_skeleton() -> Value {
     lock["sources"] = json!([fixture_source(), fixture_secondary_source()]);
     lock["definition_selections"] = json!([fixture_definition_selection()]);
     json!({
-        "accounting_policy": "filament.value.accounting/v2",
+        "accounting_identity": "filament.value.accounting/v2",
         "contract_version": "filament.checked-package/v3",
         "name": FIXTURE_PACKAGE,
         "lock": lock,
@@ -4013,7 +4013,7 @@ fn build_v2_all_families() -> Value {
     let source = fixture_source();
     let profile_selections = vec![temporal_profile_law(), protocol_profile_law()];
     let mut package = json!({
-        "accounting_policy": "filament.value.accounting/v2",
+        "accounting_identity": "filament.value.accounting/v2",
         "contract_version": "filament.checked-package/v3",
         "name": FIXTURE_PACKAGE,
         "lock": fixture_lock(profile_selections),
@@ -4116,7 +4116,7 @@ fn build_operation_identities() -> Value {
     ];
     let source = fixture_source();
     let mut package = json!({
-        "accounting_policy": "filament.value.accounting/v2",
+        "accounting_identity": "filament.value.accounting/v2",
         "contract_version": "filament.checked-package/v3",
         "name": FIXTURE_PACKAGE,
         "lock": fixture_lock(Vec::new()),

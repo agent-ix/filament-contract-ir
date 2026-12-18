@@ -11,7 +11,7 @@ use ix_trace_rs::implements;
 /// The sole admitted checked-package wire version.
 pub const CHECKED_PACKAGE: &str = "filament.checked-package/v3";
 /// The accounting identity required by the admitted package format.
-pub const ACCOUNTING_POLICY: &str = "filament.value.accounting/v2";
+pub const ACCOUNTING_IDENTITY: &str = "filament.value.accounting/v2";
 
 /// Check the binding before any retained identity or graph authority is built.
 #[implements("FR-038-AC-688")]
@@ -19,11 +19,11 @@ pub(super) fn check_wire_binding(
     root: TermNode<'_>,
     budget: &mut NativeJoinBudget,
 ) -> Result<(), ValidationFailure> {
-    let at = Path::root().key("accounting_policy");
-    let cause = match root.get("accounting_policy") {
+    let at = Path::root().key("accounting_identity");
+    let cause = match root.get("accounting_identity") {
         None => Cause::MissingMember,
         Some(value) => match value.as_str() {
-            Some(ACCOUNTING_POLICY) => return Ok(()),
+            Some(ACCOUNTING_IDENTITY) => return Ok(()),
             Some(_) => Cause::InvalidValue,
             None => Cause::WrongValueKind,
         },

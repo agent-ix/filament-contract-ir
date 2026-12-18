@@ -775,7 +775,7 @@ mod tests {
             .map(|feature| json!({"feature": feature, "disposition": "available"}))
             .collect();
         serde_json::from_value(json!({
-            "accounting_policy": "filament.value.accounting/v2",
+            "accounting_identity": "filament.value.accounting/v2",
             "contract_version": super::super::CHECKED_PACKAGE_V2,
             "name": "test/stage",
             "lock": {"sources": [], "edition": {"role": "edition", "definition": definition},

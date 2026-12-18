@@ -430,7 +430,7 @@ where
 }
 
 mod accounting_binding;
-pub use accounting_binding::{ACCOUNTING_POLICY, CHECKED_PACKAGE};
+pub use accounting_binding::{ACCOUNTING_IDENTITY, CHECKED_PACKAGE};
 // The dependency cohort still imports this name. It denotes the sole current format.
 pub use CHECKED_PACKAGE as CHECKED_PACKAGE_V2;
 const GRAPH_V2: &str = "filament.checked-semantic-graph/v2";
@@ -1397,7 +1397,7 @@ macro_rules! checked_package_envelope {
 }
 
 checked_package_envelope! {
-    accounting_policy: C => fixed,
+    accounting_identity: C => fixed,
     contract_version: C => fixed,
     name: N => fixed,
     lock: L => fixed,
@@ -1597,7 +1597,7 @@ pub fn encode_checked_package_with_protocol_requirement_occurrences<
         });
     }
     let envelope = CheckedPackageEnvelope {
-        accounting_policy: ACCOUNTING_POLICY,
+        accounting_identity: ACCOUNTING_IDENTITY,
         contract_version: CHECKED_PACKAGE,
         name,
         lock,
@@ -2448,7 +2448,7 @@ impl CheckedPackageV2 {
         }
         let closure_index = ClosureIndex::from_direct(&direct_dependencies, budget)?;
         let CheckedPackageEnvelope {
-            accounting_policy,
+            accounting_identity,
             contract_version,
             name,
             lock,
@@ -2491,7 +2491,7 @@ impl CheckedPackageV2 {
             operand_rows: semantic_graph.operand_rows,
         };
         let wire = CheckedPackageEnvelope {
-            accounting_policy,
+            accounting_identity,
             contract_version,
             name,
             lock,
@@ -2607,8 +2607,8 @@ impl CheckedPackageV2 {
     }
 
     /// The fixed accounting identity authenticated by the admitted package and its lock.
-    pub fn accounting_policy(&self) -> &'static str {
-        ACCOUNTING_POLICY
+    pub fn accounting_identity(&self) -> &'static str {
+        ACCOUNTING_IDENTITY
     }
 
     /// Selected domain package identities in ascending identity order.
@@ -7270,7 +7270,7 @@ mod tests {
         let edition =
             json!({"role": "edition", "definition": {"authority": "test", "identity": "edition"}});
         serde_json::from_value(json!({
-            "accounting_policy": "filament.value.accounting/v2",
+            "accounting_identity": "filament.value.accounting/v2",
             "contract_version": super::CHECKED_PACKAGE_V2,
             "name": "test",
             "lock": {
@@ -8230,7 +8230,7 @@ mod namespace_fault_storage_tests {
         // No selected dependency owns this otherwise well-formed foreign ID.
         // The namespace fault precedes this node's graph visit and body checks.
         let mut wire: RawCheckedPackageWireV2 = serde_json::from_value(json!({
-            "accounting_policy": "filament.value.accounting/v2",
+            "accounting_identity": "filament.value.accounting/v2",
             "contract_version": CHECKED_PACKAGE_V2, "name":"local",
             "lock":{"sources":[],"edition":{"role":"edition","definition":definition},
                 "profile_selections":[],"definition_selections":[],

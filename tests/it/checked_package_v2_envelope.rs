@@ -178,15 +178,15 @@ fn typed_envelope_has_exact_members_and_canonical_boundaries() {
     let members = encoded.as_object().expect("envelope object");
     assert_eq!(members.len(), 11);
     assert_eq!(
-        members["accounting_policy"],
-        filament_contract_model::ACCOUNTING_POLICY
+        members["accounting_identity"],
+        filament_contract_model::ACCOUNTING_IDENTITY
     );
     assert_eq!(members["contract_version"], CHECKED_PACKAGE);
     assert_eq!(members["name"], value["name"]);
     assert_eq!(
         members.keys().map(String::as_str).collect::<Vec<_>>(),
         [
-            "accounting_policy",
+            "accounting_identity",
             "capability_report",
             "checked_term_data",
             "contract_version",

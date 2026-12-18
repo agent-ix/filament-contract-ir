@@ -4938,7 +4938,7 @@ mod tests {
             )
         };
         let wire: CheckedPackageWireV2 = super::super::test_support::private_wire(json!({
-            "accounting_policy": "filament.value.accounting/v2",
+            "accounting_identity": "filament.value.accounting/v2",
             "contract_version":"filament.checked-package/v3","name":"exact-test",
             "lock":{"sources":[],"edition":{"role":"edition","definition":{"authority":"test","identity":"edition"}},
                 "profile_selections":[],"definition_selections":[],"required_features":[],"dependency_selections":[]},

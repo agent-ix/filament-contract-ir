@@ -8,7 +8,7 @@ use filament_contract_model::{
     CheckedPackageReadResult, CheckedPackageRefusalCause as Cause,
     CheckedPackageRefusalCode as Code, CheckedPackageSidecarsRef,
     CheckedPackageSourceCorrespondenceRef, DefinitionCatalog, NativeJoinBudget,
-    PackageReadResource, ACCOUNTING_POLICY, CHECKED_PACKAGE,
+    PackageReadResource, ACCOUNTING_IDENTITY, CHECKED_PACKAGE,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -17,7 +17,7 @@ fn fixture(name: &str) -> Value {
     let id = json!({"package": name, "path": ["scalar_type", "boolean"], "ordinal": 0});
     let source = json!({"authority": "test", "identity": name});
     json!({
-        "accounting_policy": ACCOUNTING_POLICY,
+        "accounting_identity": ACCOUNTING_IDENTITY,
         "contract_version": CHECKED_PACKAGE,
         "name": name,
         "lock": {
@@ -95,7 +95,7 @@ fn codec_writes_the_complete_canonical_package_at_the_exact_byte_limit() {
     let evidence = CheckedPackageEvidence::new();
     let wire = fixture("test/lib");
     let package = admitted(read(&wire, &evidence));
-    assert_eq!(package.accounting_policy(), ACCOUNTING_POLICY);
+    assert_eq!(package.accounting_identity(), ACCOUNTING_IDENTITY);
     assert_eq!(package.contract_version(), CHECKED_PACKAGE);
     let graph = package.graph().to_owned_wire();
     let sources = CheckedPackageSourceCorrespondenceRef {
@@ -152,38 +152,38 @@ fn accounting_binding_refuses_malformed_names() {
     let valid = fixture("test/lib");
 
     let mut failure = valid.clone();
-    failure.as_object_mut().unwrap().remove("accounting_policy");
+    failure.as_object_mut().unwrap().remove("accounting_identity");
     assert_refusal(
         read(&failure, &evidence),
         Code::MalformedWire,
         Some(Cause::MissingMember),
-        "/accounting_policy",
+        "/accounting_identity",
     );
     for malformed in [
         json!(""),
         json!("filament.value.accounting/v9"),
         json!("filament.value.accounting/v1"),
     ] {
-        failure["accounting_policy"] = malformed;
+        failure["accounting_identity"] = malformed;
         assert_refusal(
             read(&failure, &evidence),
             Code::MalformedWire,
             Some(Cause::InvalidValue),
-            "/accounting_policy",
+            "/accounting_identity",
         );
     }
-    failure["accounting_policy"] = json!(1);
+    failure["accounting_identity"] = json!(1);
     assert_refusal(
         read(&failure, &evidence),
         Code::MalformedWire,
         Some(Cause::WrongValueKind),
-        "/accounting_policy",
+        "/accounting_identity",
     );
 
     let mut failure = valid.clone();
     failure["lock"]["profile_selections"] = json!([{
         "role": "execution_accounting",
-        "definition": {"authority": "agent-ix", "identity": ACCOUNTING_POLICY}
+        "definition": {"authority": "agent-ix", "identity": ACCOUNTING_IDENTITY}
     }]);
     let CheckedPackageReadResult::Refused(refusal) = read(&failure, &evidence) else {
         panic!("the retired selection role must refuse");
@@ -192,6 +192,15 @@ fn accounting_binding_refuses_malformed_names() {
     assert_eq!(
         refusal.loci[0].path.as_ref().unwrap().as_str(),
         "/lock/profile_selections/0/role"
+    );
+
+    let mut retired_binding = valid.clone();
+    retired_binding["accounting_policy"] = json!(ACCOUNTING_IDENTITY);
+    assert_refusal(
+        read(&retired_binding, &evidence),
+        Code::UnknownMember,
+        None,
+        "/accounting_policy",
     );
 }
 

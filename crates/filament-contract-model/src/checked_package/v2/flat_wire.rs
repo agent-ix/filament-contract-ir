@@ -1141,7 +1141,7 @@ mod tests {
 
     fn header_wire(nodes: Vec<Value>) -> RawCheckedPackageWireV2 {
         serde_json::from_value(json!({
-            "accounting_policy": "filament.value.accounting/v2",
+            "accounting_identity": "filament.value.accounting/v2",
             "contract_version": "filament.checked-package/v3",
             "name": "test/header",
             "lock": {

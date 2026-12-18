@@ -474,7 +474,7 @@ pub(super) mod tests {
             })
             .collect();
         let wire = json!({
-            "accounting_policy": "filament.value.accounting/v2",
+            "accounting_identity": "filament.value.accounting/v2",
             "contract_version": "filament.checked-package/v3", "name": "relationship-end",
             "lock": {"sources": [source], "edition": edition, "profile_selections": [],
                 "definition_selections": [], "required_features": [], "dependency_selections": []},

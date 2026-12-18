@@ -1406,7 +1406,7 @@ pub(super) mod tests {
         let mut rows = vec![json!([]); 70_000];
         rows.push(json!(vec![7_u64; 140_000]));
         let package = json!({
-            "accounting_policy": "filament.value.accounting/v2",
+            "accounting_identity": "filament.value.accounting/v2",
             "contract_version": "filament.checked-package/v3",
             "name": "p",
             "lock": {
@@ -1474,7 +1474,7 @@ pub(super) mod tests {
     ) {
         let artifact = json!({"authority": "a", "identity": "i"});
         let mut package = json!({
-            "accounting_policy": "filament.value.accounting/v2",
+            "accounting_identity": "filament.value.accounting/v2",
             "contract_version": "filament.checked-package/v3",
             "name": "p",
             "lock": {

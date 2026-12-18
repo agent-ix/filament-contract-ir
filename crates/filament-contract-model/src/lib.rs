@@ -326,7 +326,7 @@ pub use checked_package::{
     encode_checked_package_with_requirement_items,
     encode_checked_package_with_type_invariant_forms, CheckedPackage,
     CheckedPackageBudgetedReadResult, CheckedPackageLock, CheckedPackageReadResult,
-    ACCOUNTING_POLICY, CHECKED_PACKAGE,
+    ACCOUNTING_IDENTITY, CHECKED_PACKAGE,
 };
 pub use checked_package::{
     encode_checked_package_v2_with_protocol_correlation_occurrences,

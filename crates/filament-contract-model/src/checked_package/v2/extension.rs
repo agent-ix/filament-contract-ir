@@ -597,7 +597,7 @@ mod tests {
             let definition = json!({"authority": "test", "identity": "open-extension"});
             let edition = json!({"role": "edition", "definition": definition});
             let mut wire: CheckedPackageWireV2 = serde_json::from_value(json!({
-                "accounting_policy": "filament.value.accounting/v2",
+                "accounting_identity": "filament.value.accounting/v2",
                 "contract_version": super::super::CHECKED_PACKAGE_V2,
                 "name": "test/extension",
                 "lock": {"sources": [], "edition": edition, "profile_selections": [],

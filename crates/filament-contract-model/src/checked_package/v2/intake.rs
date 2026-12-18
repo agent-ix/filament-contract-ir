@@ -86,7 +86,7 @@ macro_rules! borrowed_package_wire {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct BorrowedWire {
-            accounting_policy: Box<str>,
+            accounting_identity: Box<str>,
             lock: CheckedPackageLock,
             $( $(#[$attribute])* $name: $field, )*
         }
@@ -351,7 +351,7 @@ pub(super) fn decode_borrowed_wire(
         });
     }
     let envelope = CheckedPackageEnvelope {
-        accounting_policy: wire.accounting_policy,
+        accounting_identity: wire.accounting_identity,
         contract_version: wire.contract_version,
         name: wire.name,
         lock: wire.lock,
@@ -767,8 +767,8 @@ pub(super) fn check_lossless_source(
     let root_at = super::stage_storage::Path::root();
     compare_root(
         root,
-        "accounting_policy",
-        &wire.accounting_policy,
+        "accounting_identity",
+        &wire.accounting_identity,
         &[],
         meter,
     )?;
