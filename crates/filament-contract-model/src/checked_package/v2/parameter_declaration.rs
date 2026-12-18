@@ -108,7 +108,7 @@ mod tests {
         let empty = || json!({"term": "aggregate", "members": []});
         let wire: CheckedPackageWireV2 = crate::checked_package::v2::test_support::private_wire(
             json!({
-                "accounting_identity": "filament.value.accounting/v2", "contract_version": "filament.checked-package/v3",
+                "accounting_policy": "filament.value.accounting/v2", "contract_version": "filament.checked-package/v3",
                 "name": "test",
                 "lock": {
                     "sources": [],

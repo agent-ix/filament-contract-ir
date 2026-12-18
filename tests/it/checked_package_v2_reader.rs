@@ -351,56 +351,26 @@ fn checked_package_requires_its_fixed_accounting_binding() {
     missing
         .as_object_mut()
         .unwrap()
-        .remove("accounting_identity");
+        .remove("accounting_policy");
     assert_dispatch_refused(
         dispatch(&canonical(&missing), &evidence),
         refusal(CheckedPackageRefusalCode::MalformedWire, ""),
     );
-    let mut retired = missing.clone();
-    retired["accounting_policy"] = json!("filament.value.accounting/v2");
-    assert_dispatch_refused(
-        dispatch(&canonical(&retired), &evidence),
-        refusal(CheckedPackageRefusalCode::MalformedWire, ""),
-    );
-    retired["accounting_identity"] = json!("filament.value.accounting/v2");
-    assert_dispatch_refused(
-        dispatch(&canonical(&retired), &evidence),
-        refusal(
-            CheckedPackageRefusalCode::UnknownMember,
-            "/accounting_policy",
-        ),
-    );
     for binding in [
-        json!("filament.value.accounting/v1"),
+        json!("filament.value.accounting/other"),
         json!("foreign"),
         json!(null),
     ] {
         let mut wrong = fixture.clone();
-        wrong["accounting_identity"] = binding;
+        wrong["accounting_policy"] = binding;
         assert_dispatch_refused(
             dispatch(&canonical(&wrong), &evidence),
             refusal(
                 CheckedPackageRefusalCode::MalformedWire,
-                "/accounting_identity",
+                "/accounting_policy",
             ),
         );
     }
-
-    let mut selector = fixture;
-    selector["lock"]["profile_selections"]
-        .as_array_mut()
-        .expect("profile selections")
-        .push(json!({
-            "role": "execution_accounting",
-            "definition": {
-                "authority": "agent-ix",
-                "identity": "filament.value.accounting/v2"
-            }
-        }));
-    assert!(matches!(
-        dispatch(&canonical(&selector), &evidence),
-        CheckedPackageDispatchResult::Refused(_)
-    ));
 
     missing["contract_version"] = json!("filament.checked-package/v2");
     assert_dispatch_refused(

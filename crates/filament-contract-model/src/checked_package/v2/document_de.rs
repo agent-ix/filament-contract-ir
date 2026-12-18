@@ -257,7 +257,7 @@ enum Segment<'d> {
 /// The wire paths (arrays and members, without indices) whose decoded
 /// containers name their static `form` in the stage table.
 const FORMS: &[(&[&str], &str)] = &[
-    (&["accounting_identity"], "accounting_identity"),
+    (&["accounting_policy"], "accounting_policy"),
     (&["name"], "name"),
     (&["contract_version"], "contract_version"),
     (&["lock", "sources"], "lock.sources"),
@@ -1407,7 +1407,7 @@ pub(super) mod tests {
         let mut rows = vec![json!([]); 70_000];
         rows.push(json!(vec![7_u64; 140_000]));
         let package = json!({
-            "accounting_identity": "filament.value.accounting/v2", "contract_version": "filament.checked-package/v3",
+            "accounting_policy": "filament.value.accounting/v2", "contract_version": "filament.checked-package/v3",
             "name": "p",
             "lock": {
                 "sources": [],
@@ -1474,7 +1474,7 @@ pub(super) mod tests {
     ) {
         let artifact = json!({"authority": "a", "identity": "i"});
         let mut package = json!({
-            "accounting_identity": "filament.value.accounting/v2", "contract_version": "filament.checked-package/v3",
+            "accounting_policy": "filament.value.accounting/v2", "contract_version": "filament.checked-package/v3",
             "name": "p",
             "lock": {
                 "sources": [],
