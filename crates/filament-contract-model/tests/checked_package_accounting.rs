@@ -198,8 +198,8 @@ fn accounting_binding_refuses_malformed_names() {
     retired_binding["accounting_policy"] = json!(ACCOUNTING_IDENTITY);
     assert_refusal(
         read(&retired_binding, &evidence),
-        Code::UnknownMember,
-        None,
+        Code::MalformedWire,
+        Some(Cause::InvalidValue),
         "/accounting_policy",
     );
 
@@ -213,9 +213,70 @@ fn accounting_binding_refuses_malformed_names() {
             read(&duplicate_identity, &evidence),
             Code::MalformedWire,
             Some(Cause::InvalidValue),
-            "/lock/definition_selections/0",
+            "/lock/definition_selections/0/identity",
         );
     }
+
+    for (role, identity, path) in [
+        (
+            "profile",
+            "filament.value.accounting/v1",
+            "/lock/profile_selections/0/definition/identity",
+        ),
+        (
+            "assurance_profile",
+            "filament.value.accounting/v2",
+            "/lock/profile_selections/0/definition/identity",
+        ),
+    ] {
+        let mut duplicate_identity = valid.clone();
+        duplicate_identity["lock"]["profile_selections"] = json!([{
+            "role": role,
+            "definition": {"authority": "agent-ix", "identity": identity}
+        }]);
+        assert_refusal(
+            read(&duplicate_identity, &evidence),
+            Code::MalformedWire,
+            Some(Cause::InvalidValue),
+            path,
+        );
+    }
+
+    let mut duplicate_edition = valid.clone();
+    duplicate_edition["lock"]["edition"]["definition"] = json!({
+        "authority": "agent-ix",
+        "identity": "filament.value.accounting/v1"
+    });
+    assert_refusal(
+        read(&duplicate_edition, &evidence),
+        Code::MalformedWire,
+        Some(Cause::InvalidValue),
+        "/lock/edition/definition/identity",
+    );
+
+    let mut ordinary_references = valid.clone();
+    ordinary_references["lock"]["edition"]["definition"] = json!({
+        "authority": "agent-ix",
+        "identity": "filament.language/edition/v1"
+    });
+    ordinary_references["lock"]["profile_selections"] = json!([
+        {
+            "role": "profile",
+            "definition": {"authority": "agent-ix", "identity": "filament.profile/value/v1"}
+        },
+        {
+            "role": "assurance_profile",
+            "definition": {"authority": "agent-ix", "identity": "filament.profile/assurance/v1"}
+        }
+    ]);
+    ordinary_references["lock"]["definition_selections"] = json!([{
+        "authority": "agent-ix",
+        "identity": "filament.value.complete/v1"
+    }]);
+    assert!(matches!(
+        read(&ordinary_references, &evidence),
+        CheckedPackageReadResult::Admitted(_)
+    ));
 }
 
 #[test]

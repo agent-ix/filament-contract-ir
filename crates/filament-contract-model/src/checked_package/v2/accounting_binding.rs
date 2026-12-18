@@ -23,7 +23,17 @@ pub(super) fn check_wire_binding(
     let cause = match root.get("accounting_identity") {
         None => Cause::MissingMember,
         Some(value) => match value.as_str() {
-            Some(ACCOUNTING_IDENTITY) => return Ok(()),
+            Some(ACCOUNTING_IDENTITY) => {
+                if root.get("accounting_policy").is_some() {
+                    return Err(refuse_binding(
+                        budget,
+                        Path::root().key("accounting_policy"),
+                        Code::MalformedWire,
+                        Cause::InvalidValue,
+                    ));
+                }
+                return Ok(());
+            }
             Some(_) => Cause::InvalidValue,
             None => Cause::WrongValueKind,
         },

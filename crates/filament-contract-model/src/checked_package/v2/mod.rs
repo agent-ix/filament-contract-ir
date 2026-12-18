@@ -3306,6 +3306,25 @@ struct LockAdmission<'a> {
     dependencies: SuppliedDependencies<'a>,
 }
 
+/// Validates one lock definition reference and keeps accounting bound only at
+/// the checked-package root.
+fn validate_lock_definition_identity(
+    definition: &CheckedArtifactRef,
+    at: JsonPointer,
+) -> Result<(), ValidationFailure> {
+    if definition
+        .identity
+        .starts_with("filament.value.accounting/")
+    {
+        return Err(ValidationFailure::refused_because(
+            CheckedPackageRefusalCode::MalformedWire,
+            at.key("identity"),
+            CheckedPackageRefusalCause::InvalidValue,
+        ));
+    }
+    validate_definition_ref(definition, &|| at.clone())
+}
+
 /// Checks the lock and returns what it admits.
 #[implements("FR-038-AC-688")]
 fn validate_lock<'a>(
@@ -3326,15 +3345,17 @@ fn validate_lock<'a>(
             member_pointer(&["lock", "sources"]).index(index)
         })?;
     }
-    validate_definition_ref(&lock.edition.definition, &|| {
-        member_pointer(&["lock", "edition", "definition"])
-    })?;
+    validate_lock_definition_identity(
+        &lock.edition.definition,
+        member_pointer(&["lock", "edition", "definition"]),
+    )?;
     for (index, selection) in lock.profile_selections.iter().enumerate() {
-        validate_definition_ref(&selection.definition, &|| {
+        validate_lock_definition_identity(
+            &selection.definition,
             member_pointer(&["lock", "profile_selections"])
                 .index(index)
-                .key("definition")
-        })?;
+                .key("definition"),
+        )?;
     }
     validate_dependency_selections(&lock.dependency_selections, meter)?;
     validate_refinement_internals(lock.refinement_internals.as_deref(), meter)?;
@@ -3345,18 +3366,7 @@ fn validate_lock<'a>(
     )?;
     for (index, definition) in lock.definition_selections.iter().enumerate() {
         let at = member_pointer(&["lock", "definition_selections"]).index(index);
-        // The fixed root binding is the sole accounting identity in v3.
-        if definition
-            .identity
-            .starts_with("filament.value.accounting/")
-        {
-            return Err(ValidationFailure::refused_because(
-                CheckedPackageRefusalCode::MalformedWire,
-                at,
-                CheckedPackageRefusalCause::InvalidValue,
-            ));
-        }
-        validate_definition_ref(definition, &|| at.clone())?;
+        validate_lock_definition_identity(definition, at)?;
     }
     let roots = selected_model_roots(&wire.semantic_graph.nodes, meter)?;
     let unit_refs = if roots.is_empty() {
