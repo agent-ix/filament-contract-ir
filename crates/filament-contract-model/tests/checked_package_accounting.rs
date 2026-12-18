@@ -196,11 +196,14 @@ fn accounting_binding_refuses_malformed_names() {
 
     let mut retired_binding = valid.clone();
     retired_binding["accounting_policy"] = json!(ACCOUNTING_IDENTITY);
-    assert_refusal(
-        read(&retired_binding, &evidence),
-        Code::MalformedWire,
-        Some(Cause::InvalidValue),
-        "/accounting_policy",
+    let CheckedPackageReadResult::Refused(refusal) = read(&retired_binding, &evidence) else {
+        panic!("the retired accounting_policy member must refuse");
+    };
+    assert_eq!(refusal.code, Code::UnknownMember);
+    assert_eq!(refusal.cause, None);
+    assert_eq!(
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
+        "/accounting_policy"
     );
 
     for identity in ["filament.value.accounting/v1", ACCOUNTING_IDENTITY] {

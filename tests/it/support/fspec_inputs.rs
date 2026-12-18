@@ -362,6 +362,15 @@ pub(crate) fn apply_vector_patch(package: &mut Value, patch: &Value) {
     let target = package.pointer_mut(parent).expect("published patch parent");
     match (patch["op"].as_str().expect("published operation"), target) {
         ("add", Value::Array(items)) if member == "-" => items.push(patch["value"].clone()),
+        ("add", Value::Array(items)) => {
+            let index = member.parse::<usize>().expect("array insertion index");
+            assert!(
+                index <= items.len(),
+                "array insertion index {index} exceeds length {} at {path}",
+                items.len()
+            );
+            items.insert(index, patch["value"].clone());
+        }
         ("add", Value::Object(map)) => {
             map.insert(member.to_owned(), patch["value"].clone());
         }
@@ -378,6 +387,44 @@ pub(crate) fn apply_vector_patch(package: &mut Value, patch: &Value) {
             map.remove(member).expect("removed member");
         }
         (operation, _) => panic!("unsupported published patch {operation}: {path}"),
+    }
+}
+
+#[cfg(test)]
+mod vector_patch_tests {
+    use super::apply_vector_patch;
+    use serde_json::json;
+
+    #[test]
+    fn add_array_index_inserts_before_and_at_end() {
+        let mut value = json!({"items": [1, 2, 3]});
+        apply_vector_patch(
+            &mut value,
+            &json!({"op": "add", "path": "/items/1", "value": 8}),
+        );
+        assert_eq!(value["items"], json!([1, 8, 2, 3]));
+
+        apply_vector_patch(
+            &mut value,
+            &json!({"op": "add", "path": "/items/4", "value": 9}),
+        );
+        assert_eq!(value["items"], json!([1, 8, 2, 3, 9]));
+
+        apply_vector_patch(
+            &mut value,
+            &json!({"op": "add", "path": "/items/-", "value": 10}),
+        );
+        assert_eq!(value["items"], json!([1, 8, 2, 3, 9, 10]));
+    }
+
+    #[test]
+    #[should_panic(expected = "array insertion index 2 exceeds length 1 at /items/2")]
+    fn add_array_index_rejects_index_past_end() {
+        let mut value = json!({"items": [1]});
+        apply_vector_patch(
+            &mut value,
+            &json!({"op": "add", "path": "/items/2", "value": 2}),
+        );
     }
 }
 
