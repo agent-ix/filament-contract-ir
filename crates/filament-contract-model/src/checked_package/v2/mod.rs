@@ -355,7 +355,11 @@ pub use source_object::{
     SelectedSourceObjectMember, SelectedSourceObjectOperation, SelectedSourceObjectRow,
     SelectedSourceObjects, SelectedSourcePopulation,
 };
-pub use source_operation::{SelectedSourceOperationRow, SelectedSourceOperations};
+pub use source_operation::{
+    CheckedSourceOperation, CheckedSourceOperationReadError,
+    CheckedSourceOperationReadErrorCode, CheckedSourceOperations, SelectedSourceOperationRow,
+    SelectedSourceOperations,
+};
 pub use step_read::StepReadSet;
 pub use step_relation::{
     CheckedStepExecution, CheckedStepRelationBody, CheckedStepRelationCapability,

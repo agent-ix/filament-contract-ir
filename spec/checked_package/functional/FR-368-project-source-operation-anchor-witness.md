@@ -74,6 +74,7 @@ model operation member by name.
 | FR-368-AC-4 | A source row for a model anchor and a model row for a source anchor each return that outcome. | Test |
 | FR-368-AC-5 | Model-owned operation-member rows read unchanged in a package that also holds a source type. | Test |
 | FR-368-AC-6 | With `operation_effects` present, a valid row for an operation with no effects row refuses; with `operation_effects` absent, the same row joins and effects stay unavailable. | Test |
+| FR-368-AC-7 | Given the selected source-object signature witness and selected source-operation anchor witnesses for one admitted source context, the public reader returns every operation in signature declaration order, joined to exactly one matching anchor, with ordered parameter signatures and query/result presence, even when operation bodies are `NoBody`. It reads no body. The caller meter charges the complete census; a refused charge or incomplete, duplicate or mismatched witness returns a typed refusal and no partial census. | Test |
 
 ## Dependencies
 
