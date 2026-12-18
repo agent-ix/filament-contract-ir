@@ -120,7 +120,7 @@ fn codec_writes_the_complete_canonical_package_at_the_exact_byte_limit() {
     lock.profile_selections.clear();
     let input = bytes(&wire);
     let sufficient = u64::try_from(input.len()).unwrap();
-    let write = |lock, bound| {
+    let write = |lock: &filament_contract_model::CheckedPackageLock, bound| {
         encode_checked_package_with_protocol_requirement_occurrences(
             package.name(),
             lock,
@@ -281,7 +281,7 @@ fn catalog_budget_covers_association_and_refusal() {
     let work = plain.consumed().work + 1;
     let storage = plain.read_storage_consumed();
     let mut exact = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
-    assert!(matches!(read(&known, &mut exact), Budgeted::Admitted(_)));
+    assert!(matches!(read(&known, &mut exact), Budgeted::AdmittedV2(_)));
     assert_eq!(exact.last_success_delta().unwrap().work, work);
     assert_eq!(exact.last_success_read_storage_delta(), Some(storage));
 
