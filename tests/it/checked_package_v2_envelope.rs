@@ -321,3 +321,45 @@ fn structural_package_round_trips_and_closed_envelope_refuses_mutations() {
         CheckedPackageV2ReadResult::Refused(refusal) if refusal.code == CheckedPackageRefusalCode::DuplicateMember
     ));
 }
+
+/// Trace: FR-038-AC-688, TC-048.
+#[trace("FR-038-AC-688", "TC-048")]
+#[test]
+fn retired_accounting_policy_is_unknown_member_at_its_root_pointer() {
+    let mut retired_accounting_member = v2_all_families();
+    retired_accounting_member["accounting_policy"] = json!("filament.value.accounting/v2");
+    let retired_evidence = evidence_for(&retired_accounting_member);
+    let retired_result = crate::read_and_account(
+        &canonical(&retired_accounting_member),
+        CheckedPackageReadLimits::bounded(),
+        &retired_evidence,
+    );
+    let CheckedPackageV2ReadResult::Refused(retired_refusal) = retired_result else {
+        panic!("retired accounting_policy member must be refused");
+    };
+    assert_eq!(
+        retired_refusal.code,
+        CheckedPackageRefusalCode::UnknownMember
+    );
+    assert_eq!(
+        retired_refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some("/accounting_policy")
+    );
+
+    let mut missing_identity = v2_all_families();
+    missing_identity
+        .as_object_mut()
+        .expect("package object")
+        .remove("accounting_identity");
+    assert_eq!(
+        refused(&missing_identity),
+        CheckedPackageRefusalCode::MalformedWire
+    );
+
+    let mut foreign_identity = v2_all_families();
+    foreign_identity["accounting_identity"] = json!("filament.value.accounting/v1");
+    assert_eq!(
+        refused(&foreign_identity),
+        CheckedPackageRefusalCode::MalformedWire
+    );
+}

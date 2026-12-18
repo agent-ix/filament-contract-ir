@@ -24,14 +24,6 @@ pub(super) fn check_wire_binding(
         None => Cause::MissingMember,
         Some(value) => match value.as_str() {
             Some(ACCOUNTING_IDENTITY) => {
-                if root.get("accounting_policy").is_some() {
-                    return Err(refuse_binding(
-                        budget,
-                        Path::root().key("accounting_policy"),
-                        Code::MalformedWire,
-                        Cause::InvalidValue,
-                    ));
-                }
                 return Ok(());
             }
             Some(_) => Cause::InvalidValue,
