@@ -6,6 +6,7 @@ use super::model_members::{
 };
 use super::{CheckedMemberType, CheckedNodeId, CheckedPackageV2, WorkMeter};
 use crate::{CheckedPackageRefusalCode, JsonPointer};
+use ix_trace_rs::implements;
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -158,6 +159,7 @@ impl CheckedPackageV2 {
     ///
     /// Returns a typed context, ambiguity, declaring-node, parameter-name or work refusal
     /// before exposing any partial census.
+    #[implements("FR-355-AC-4")]
     pub fn model_operations(
         &self,
         context: &CheckedNodeId,
@@ -178,6 +180,7 @@ impl CheckedPackageV2 {
     /// Returns the same typed refusal as [`Self::model_operations`]. On a work
     /// refusal, `meter` retains every successful charge and the original first
     /// denied charge.
+    #[implements("FR-355-AC-4")]
     pub fn model_operations_with_meter(
         &self,
         context: &CheckedNodeId,
