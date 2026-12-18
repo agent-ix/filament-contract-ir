@@ -44,6 +44,7 @@ const BOTH: &str = "ix://acme/config/Both";
 const NATIVE_INTEGER: &str = "ix://filament/native/Integer";
 const POPULATION_A: &str = "ix://acme/config/PopulationA";
 const POPULATION_B: &str = "ix://acme/config/PopulationB";
+const RELATIONSHIP: &str = "ix://acme/config/relationship/ConfigVersion-links-ConfigVersion";
 
 /// Model-owned fixtures use the current declaration key, including the
 /// selected package and the declared model form. Other fixture keys remain
@@ -79,6 +80,13 @@ fn node_id(label: &str) -> Value {
         return structural_id(
             IDENTITY,
             vec![json!("relation"), json!("population"), json!(declared)],
+            0,
+        );
+    }
+    if let Some(declared) = label.strip_prefix("relationship/") {
+        return structural_id(
+            IDENTITY,
+            vec![json!("relation"), json!("relationship"), json!(declared)],
             0,
         );
     }
@@ -287,6 +295,20 @@ pub(crate) fn domain_document() -> Value {
             ]
         }),
     ]);
+    document["types"][0]["relationships"] = json!([{
+        "identity": RELATIONSHIP,
+        "category": "structural", "composite": false, "direction": "bidirectional",
+        "sourceEnd": {
+            "type": CONFIG_VERSION, "role": "links",
+            "multiplicity": {"lower": 0, "upper": 3, "ordered": true, "unique": false}
+        },
+        "targetEnd": {
+            "type": CONFIG_VERSION, "role": "linkedBy",
+            "multiplicity": {"lower": 0, "upper": 3, "ordered": false, "unique": true}
+        },
+        "origin": {"source": {"sourceIdentity": CONFIG_VERSION, "path": "config/relationships.md",
+            "startLine": 1, "startColumn": 1}}
+    }]);
     document
 }
 
@@ -450,6 +472,12 @@ fn id_label(id: &Value) -> String {
             path[2].as_str().expect("population declaration")
         );
     }
+    if path.len() == 3 && path[0] == "relation" && path[1] == "relationship" {
+        return format!(
+            "relationship/{}",
+            path[2].as_str().expect("relationship declaration")
+        );
+    }
     let parts = path
         .iter()
         .map(|part| part.as_str().expect("path segment"))
@@ -526,6 +554,22 @@ fn body(objects: Vec<Value>, populations: Vec<Value>, frames: Vec<Value>) -> Val
     })
 }
 
+fn relationship_binding(
+    relationship: &str,
+    collection: &[&str],
+    source_position: Option<&str>,
+    target_position: Option<&str>,
+) -> Value {
+    json!({
+        "relationship": node_id(relationship),
+        "collection": collection,
+        "source": "from",
+        "target": "to",
+        "source_position": source_position,
+        "target_position": target_position,
+    })
+}
+
 /// `body` with every array in its canonical order.
 fn ordered(mut body: Value) -> Value {
     let id = |value: &Value, member: &str| typed_id(&value[member]);
@@ -550,6 +594,9 @@ fn ordered(mut body: Value) -> Value {
         .as_array_mut()
         .expect("populations")
         .sort_by_key(|entry| id(entry, "population"));
+    if let Some(relationships) = body["relationships"].as_array_mut() {
+        relationships.sort_by_key(|entry| id(entry, "relationship"));
+    }
     body["frames"]
         .as_array_mut()
         .expect("frames")
@@ -612,6 +659,7 @@ fn targets(body: &Value) -> Vec<Value> {
         ("objects", "type"),
         ("populations", "population"),
         ("frames", "context"),
+        ("relationships", "relationship"),
     ] {
         for entry in body[array].as_array().into_iter().flatten() {
             if let Ok(id) = serde_json::from_value::<CheckedNodeId>(entry[member].clone()) {
@@ -665,6 +713,42 @@ fn relation_node_named(body: &Value, id: &str) -> Value {
 
 fn relation_node(body: &Value) -> Value {
     relation_node_at(body, 0)
+}
+
+fn relationship_key() -> String {
+    format!("relationship/{RELATIONSHIP}")
+}
+
+fn relationship_body(source_position: Option<&str>, target_position: Option<&str>) -> Value {
+    let mut body = rich();
+    body["objects"][0]["identity"] = json!({"field": "key"});
+    body["relationships"] = json!([relationship_binding(
+        &relationship_key(),
+        &["config_store", "links"],
+        source_position,
+        target_position,
+    )]);
+    ordered(body)
+}
+
+fn relationship_package(body: &Value) -> Value {
+    let mut package = relations(std::slice::from_ref(body));
+    let key = relationship_key();
+    let mut node = plain(
+        &key,
+        "relation",
+        "relationship",
+        &key,
+        &[],
+        "declaration",
+        empty(),
+    );
+    node["owner"] = json!({"kind": "model", "identity": IDENTITY, "node": RELATIONSHIP});
+    package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("semantic graph nodes")
+        .push(node);
+    settled(package)
 }
 
 /// `base()` holding one relation node per body.
@@ -1259,6 +1343,7 @@ fn tc_225_the_minimal_abstraction_relation_body_admits_with_its_structural_id() 
         objects,
         populations,
         frames,
+        ..
     }) = package.term(&node.node_id)
     else {
         panic!("admitted relation must have a typed relation body");
@@ -1282,6 +1367,91 @@ fn tc_225_the_minimal_abstraction_relation_body_admits_with_its_structural_id() 
             typed_id(&node_id(INTEGER))
         ],
         "body and value-view targets are unique and node-ID ordered"
+    );
+}
+
+/// ACs: FR-451-AC-11, FR-451-AC-12
+#[trace("TC-412", "FR-451-AC-11", "FR-451-AC-12")]
+#[test]
+fn tc_412_abstraction_relation_retains_identity_and_relationship_extent_projection() {
+    let body = relationship_body(Some("from_position"), None);
+    let value = relationship_package(&body);
+    let package = admitted("identity and ordered relationship projection", &value);
+    let node = &nodes(&value)[at(&value, &body)];
+    let Some(CheckedTerm::AbstractionRelation {
+        objects,
+        relationships,
+        ..
+    }) = package.term(&typed_id(&node["node_id"]))
+    else {
+        panic!("admitted relation has typed object and relationship projections");
+    };
+    assert_eq!(
+        objects[0]
+            .identity
+            .as_ref()
+            .map(|identity| identity.field.as_ref()),
+        Some("key")
+    );
+    assert_eq!(relationships.len(), 1);
+    assert_eq!(
+        relationships[0].relationship,
+        typed_id(&node_id(&relationship_key()))
+    );
+    assert_eq!(
+        relationships[0]
+            .collection
+            .iter()
+            .map(|segment| segment.as_ref())
+            .collect::<Vec<_>>(),
+        ["config_store", "links"]
+    );
+    assert_eq!(relationships[0].source.as_ref(), "from");
+    assert_eq!(relationships[0].target.as_ref(), "to");
+    assert_eq!(
+        relationships[0].source_position.as_deref(),
+        Some("from_position")
+    );
+    assert_eq!(relationships[0].target_position, None);
+    assert_eq!(
+        serde_json::to_value(package.term(&typed_id(&node["node_id"])))
+            .expect("typed relation serializes"),
+        body
+    );
+}
+
+/// ACs: FR-451-AC-12
+#[trace("TC-412", "FR-451-AC-12")]
+#[test]
+fn tc_412_ordered_relationship_end_requires_its_position_projection() {
+    let body = relationship_body(None, None);
+    let value = relationship_package(&body);
+    let body_position = at(&value, &body);
+    expect(
+        "missing ordered source position",
+        &value,
+        Code::InvalidModelBinding,
+        Some(Cause::MalformedDeclaration),
+        &at_node(body_position, "/body/relationships/0/source_position"),
+        Some(&relationship_key()),
+    );
+}
+
+/// ACs: FR-451-AC-12
+#[trace("TC-412", "FR-451-AC-12")]
+#[test]
+fn tc_412_relationship_binding_rejects_a_population_target() {
+    let mut body = relationship_body(Some("from_position"), None);
+    body["relationships"][0]["relationship"] = node_id(population_a());
+    let value = relations(std::slice::from_ref(&body));
+    let body_position = at(&value, &body);
+    expect(
+        "population as a relationship target",
+        &value,
+        Code::InvalidModelBinding,
+        Some(Cause::MalformedDeclaration),
+        &at_node(body_position, "/body/relationships/0"),
+        Some(population_a()),
     );
 }
 

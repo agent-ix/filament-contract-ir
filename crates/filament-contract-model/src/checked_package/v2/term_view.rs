@@ -1620,6 +1620,10 @@ fn decode_term<'d>(
             objects: decode_vec_field(context, term, TermField::Objects)?,
             populations: decode_vec_field(context, term, TermField::Populations)?,
             frames: decode_vec_field(context, term, TermField::Frames)?,
+            relationships: match term.field(TermField::Relationships) {
+                Some(_) => decode_vec_field(context, term, TermField::Relationships)?,
+                None => Vec::new(),
+            },
         }),
         TermTag::Known(BodyTerm::ModelCorrespondence) => Ok(CheckedTerm::ModelCorrespondence {
             literal_types: decode_vec_field(context, term, TermField::LiteralTypes)?,

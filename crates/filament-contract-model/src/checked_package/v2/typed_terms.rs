@@ -2388,6 +2388,14 @@ pub enum CheckedTerm {
         populations: Vec<CheckedAbstractionPopulation>,
         /// Frame mappings.
         frames: Vec<CheckedAbstractionFrame>,
+        /// Relationship extent mappings. Empty for packages written before
+        /// this optional checked-package/v2 member was introduced.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "super::document_de::exact_vec"
+        )]
+        relationships: Vec<CheckedAbstractionRelationship>,
     },
     /// The closed model correspondence body with a shared literal type table.
     ModelCorrespondence {
@@ -3143,6 +3151,7 @@ impl CheckedTerm {
                 objects,
                 populations,
                 frames,
+                relationships,
             } => {
                 for object in objects {
                     for field in &mut object.fields {
@@ -3165,6 +3174,9 @@ impl CheckedTerm {
                         map_value_view_ids(view, &mut |id| (id == old).then(|| new.clone()));
                     }
                     replace(&mut frame.context, old, new);
+                }
+                for relationship in relationships {
+                    replace(&mut relationship.relationship, old, new);
                 }
             }
             Self::ModelCorrespondence { literal_types, .. } => {
@@ -3255,6 +3267,7 @@ impl CheckedTerm {
                         objects,
                         populations,
                         frames,
+                        relationships,
                     } => {
                         for frame in frames.iter_mut().rev() {
                             if let Some(view) = &mut frame.result_view {
@@ -3273,6 +3286,9 @@ impl CheckedTerm {
                                 map_value_view_ids(&mut field.view, &mut map);
                             }
                             work.push(NodeMapWork::Id(&mut object.type_id));
+                        }
+                        for relationship in relationships.iter_mut().rev() {
+                            work.push(NodeMapWork::Id(&mut relationship.relationship));
                         }
                     }
                     Self::ModelCorrespondence { literal_types, .. } => {
@@ -3607,6 +3623,11 @@ impl CheckedTerm {
                 objects: field(wire, TermField::Objects)?,
                 populations: field(wire, TermField::Populations)?,
                 frames: field(wire, TermField::Frames)?,
+                relationships: wire
+                    .field(TermField::Relationships)
+                    .map(|_| field(wire, TermField::Relationships))
+                    .transpose()?
+                    .unwrap_or_default(),
             }),
             TermTag::Known(BodyTerm::ModelCorrespondence) => Ok(Self::ModelCorrespondence {
                 literal_types: field(wire, TermField::LiteralTypes)?,
@@ -3847,6 +3868,7 @@ impl Encode for CheckedTerm {
                             objects,
                             populations,
                             frames,
+                            relationships,
                         } => {
                             writer.name("term")?;
                             writer.string("abstraction_relation")?;
@@ -3856,6 +3878,10 @@ impl Encode for CheckedTerm {
                             super::refinement::encode_rows(populations, writer)?;
                             writer.name("frames")?;
                             super::refinement::encode_rows(frames, writer)?;
+                            if !relationships.is_empty() {
+                                writer.name("relationships")?;
+                                super::refinement::encode_rows(relationships, writer)?;
+                            }
                         }
                         Self::ModelCorrespondence {
                             literal_types,
@@ -4225,9 +4251,20 @@ pub struct CheckedAbstractionObject {
     #[serde(rename = "rust_type")]
     #[serde(deserialize_with = "super::document_de::exact_vec")]
     pub type_path: Vec<Box<str>>,
+    /// Authored stable object identity field, when the source binding has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<CheckedAbstractionIdentity>,
     /// Field mappings.
     #[serde(deserialize_with = "super::document_de::exact_vec")]
     pub fields: Vec<CheckedAbstractionField>,
+}
+
+/// The direct Rust field that supplies the FR-204 object key.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedAbstractionIdentity {
+    /// Authored Rust field spelling.
+    pub field: Box<str>,
 }
 
 /// One abstraction field mapping.
@@ -4287,6 +4324,27 @@ pub struct CheckedAbstractionPopulation {
     /// Rust collection path.
     #[serde(deserialize_with = "super::document_de::exact_vec")]
     pub collection: Vec<Box<str>>,
+}
+
+/// One checked relationship extent mapping.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedAbstractionRelationship {
+    /// Selected FR-322 relationship declaration node.
+    pub relationship: CheckedNodeId,
+    /// Rust collection path from the implementation state root.
+    #[serde(deserialize_with = "super::document_de::exact_vec")]
+    pub collection: Vec<Box<str>>,
+    /// Direct Rust field containing the source endpoint reference.
+    pub source: Box<str>,
+    /// Direct Rust field containing the target endpoint reference.
+    pub target: Box<str>,
+    /// Direct Rust position field for an ordered source end, otherwise null.
+    #[serde(deserialize_with = "super::required_nullable")]
+    pub source_position: Option<Box<str>>,
+    /// Direct Rust position field for an ordered target end, otherwise null.
+    #[serde(deserialize_with = "super::required_nullable")]
+    pub target_position: Option<Box<str>>,
 }
 
 /// One abstraction frame mapping.
@@ -4363,10 +4421,23 @@ impl Encode for CheckedAbstractionObject {
             field.encode_into(writer)?;
         }
         writer.end_array()?;
+        if let Some(identity) = &self.identity {
+            writer.name("identity")?;
+            identity.encode_into(writer)?;
+        }
         writer.name("rust_type")?;
         writer.serialize(&self.type_path)?;
         writer.name("type")?;
         self.type_id.encode_into(writer)?;
+        writer.end_object()
+    }
+}
+
+impl Encode for CheckedAbstractionIdentity {
+    fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
+        writer.begin_object()?;
+        writer.name("field")?;
+        writer.serialize(&self.field)?;
         writer.end_object()
     }
 }
@@ -4421,6 +4492,33 @@ impl Encode for CheckedAbstractionPopulation {
         writer.serialize(&self.collection)?;
         writer.name("population")?;
         self.population.encode_into(writer)?;
+        writer.end_object()
+    }
+}
+
+impl Encode for CheckedAbstractionRelationship {
+    fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
+        writer.begin_object()?;
+        writer.name("collection")?;
+        writer.serialize(&self.collection)?;
+        writer.name("relationship")?;
+        self.relationship.encode_into(writer)?;
+        writer.name("source")?;
+        writer.serialize(&self.source)?;
+        writer.name("source_position")?;
+        if let Some(field) = &self.source_position {
+            writer.serialize(field)?;
+        } else {
+            writer.null()?;
+        }
+        writer.name("target")?;
+        writer.serialize(&self.target)?;
+        writer.name("target_position")?;
+        if let Some(field) = &self.target_position {
+            writer.serialize(field)?;
+        } else {
+            writer.null()?;
+        }
         writer.end_object()
     }
 }
