@@ -143,7 +143,8 @@ where
         }
     }
     ELEMENT_BYTES.with(|bytes| bytes.set(std::mem::size_of::<T>()));
-    deserializer.deserialize_newtype_struct(SEQUENCE_TOKEN, Exact(std::marker::PhantomData))
+    deserializer
+        .deserialize_newtype_struct(SEQUENCE_TOKEN, Exact::<T, Wire>(std::marker::PhantomData))
 }
 
 /// The graph's operand rows: an exact vector of exact rows, so neither level
