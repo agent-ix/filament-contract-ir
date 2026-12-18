@@ -281,6 +281,33 @@ fn composed_reads_stop_the_second_at_its_first_unpaid_charge() {
     assert!(budget.first_unpaid_read_storage().is_some());
 }
 
+/// A document cut short refuses as malformed wire; a budget that already paid
+/// for an earlier read keeps those charges and gains the refused read's own
+/// admitted charges, with no unpaid amount recorded.
+#[trace("TC-472", "FR-038-AC-510")]
+#[test]
+fn a_truncated_document_refuses_and_keeps_the_paid_prefix() {
+    use filament_contract_model::CheckedPackageRefusalCode as Code;
+
+    let full = bytes();
+    let mut budget = NativeJoinBudget::unlimited();
+    assert!(matches!(
+        read_with(&mut budget),
+        CheckedPackageV2BudgetedReadResult::Admitted(_)
+    ));
+    let paid_work = budget.consumed().work;
+    let paid_storage = budget.read_storage_consumed();
+    let CheckedPackageV2BudgetedReadResult::Refused(refusal) =
+        read_bytes(&full[..full.len() / 2], &mut budget)
+    else {
+        panic!("a truncated document refuses");
+    };
+    assert_eq!(refusal.code, Code::MalformedWire);
+    assert!(budget.consumed().work >= paid_work);
+    assert!(budget.read_storage_consumed() > paid_storage);
+    assert_eq!(budget.first_unpaid_read_storage(), None);
+}
+
 fn small_package() -> Value {
     let id = json!({"package":"complete-native", "path":["scalar_type","boolean"], "ordinal":0});
     let source = json!({"authority":"test","identity":"complete-native"});
@@ -530,6 +557,8 @@ fn an_unaffordable_refusal_diagnostic_is_exhausted_with_the_pending_refusal() {
     assert_eq!(exhausted.denied.amount, u128::from(diagnostic));
     assert_eq!(exhausted.configured_bound, paid + diagnostic - 1);
     assert_eq!(exhausted.consumed, short.read_storage_consumed());
+    assert_eq!(short.read_storage_consumed(), paid);
+    assert_eq!(short.first_unpaid_read_storage(), Some(u128::from(diagnostic)));
     assert_eq!(
         exhausted.locus,
         NativeJoinLocus {
