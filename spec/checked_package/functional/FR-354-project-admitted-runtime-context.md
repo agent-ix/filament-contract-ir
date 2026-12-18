@@ -157,6 +157,10 @@ selected entry and its referenced terms, without scanning unrelated graph nodes
 or requiring operation-member rows. It SHALL return charged work on success and
 report charged exhaustion one unit below the exact successful limit, without a
 partial callable. These handles do not assert complete type closure.
+Each projection visit is admitted against the private reader work limit before
+it occurs. When the next visit would exceed that limit, the callable refusal
+shall report the already admitted work and the locus of the unpaid visit.
+Projection of a callable does not charge its subsequent checked application.
 
 When the consumer requests dispatch, Contract IR SHALL expose the admitted
 candidate set, its order and selection keys, and each candidate's effective

@@ -1,6 +1,6 @@
 ---
 id: AD-004
-title: "FSpec to IR seam: the filament.checked-package/v2 reader and lowering"
+title: "FSpec to IR seam: the filament.checked-package/v3 reader and lowering"
 type: ArchitectureDescription
 status: accepted
 owner: kreneskyp
@@ -31,7 +31,7 @@ the seam in full and does not restate AD-001. It is one of the seam descriptions
 
 ## System Boundary
 
-IR is the strict reader of a wire it does not own. FSpec owns `filament.checked-package/v2`; FSL
+IR is the strict reader of a wire it does not own. FSpec owns `filament.checked-package/v3`; FSL
 produces packages; IR admits or refuses bytes and lowers admitted nodes for backends. This AD
 states what the reader takes, what it asserts about identity, what it refuses, who answers when
 the producer and the contract disagree, and which disagreements are open.
@@ -54,7 +54,7 @@ The seam is described as what crosses it, how identity is asserted, which way de
 
 | Item | Direction | Owner | Notes |
 | --- | --- | --- | --- |
-| `filament.checked-package/v2` bytes: `contract_version`, `name`, `lock`, `semantic_graph`, `source_map`, `capability_report`, `diagnostics` (and optional `refinement_step_rows`) | FSL (producer) to IR | FSpec FR-322 and FR-340 to FR-342 define the wire | IR holds no copy of FSpec files; it states the shape it admits in its own reader (`crates/filament-contract-model/src/checked_package/`) |
+| `filament.checked-package/v3` bytes: `contract_version`, `name`, `lock`, `semantic_graph`, `source_map`, `capability_report`, `diagnostics` (and optional `refinement_step_rows`) | FSL (producer) to IR | FSpec FR-322 and FR-340 to FR-342 define the wire | IR holds no copy of FSpec files; it states the shape it admits in its own reader (`crates/filament-contract-model/src/checked_package/`) |
 | `CheckedPackageEvidence`: selected domain package documents (supplied under their identity), dependency packages (already admitted), supported features | caller to IR | IR defines the type | The implemented reader joins two-member source references by `{authority, identity}` and receives no source bytes. IR-1273's proposed source-byte check was canceled; FSpec owns correction of its published source-reference rule. Definition references remain two-member pairs. |
 | `filament.checked-operation-catalog/v1`: the closed catalog every V2 `application` term's `operation` is validated against | `filament-verification-contracts` (owner) to IR | `filament-verification-contracts` | IR depends on that crate and owns only the reader; it holds no copy of the catalog (`v2/operation_catalog.rs`) |
 | `CheckedPackageReadLimits` (`bounded()` default: 1048576 bytes, 10000 nodes, 100000 edges, 100000 occurrences, 10000 diagnostics, 1000000 validation visits; no depth member, and no `CheckedPackageLimit::Depth` or `CheckedPackageReadLimits::MAXIMUM_DEPTH`, FR-038-AC-117 having removed them, a breaking change for a consumer across this seam that builds any of them) | caller to IR | IR | every member finite |
@@ -81,7 +81,7 @@ codegen consumer adoption remains IR-744.
 
 - `contract_version` is read exactly once, before any version-specific decode (`dispatch.rs`:
   `read_checked_package` and `dispatch_value`). The strict parse, the duplicate-member check and
-  the canonical-bytes check run first, over the whole document (`common.rs`, `read_value`). It admits `filament.checked-package/v2` only; every
+  the canonical-bytes check run first, over the whole document (`common.rs`, `read_value`). It admits `filament.checked-package/v3` only; every
   other version refuses `unknown_contract_version` carrying the version read, and a missing or
   non-string `contract_version` refuses `malformed_wire`. This is a refusal control: IR never
   relabels or widens the input to fit.
@@ -166,7 +166,7 @@ no backing test was measured here) or gap (not true today).
 - Q-1. Every byte string yields exactly one of admitted, refused or incomplete; never a panic
   (property test over mutated packages). Gap: IR has no property-test or fuzz dependency, so no
   such test exists.
-- Q-2. A byte string whose `contract_version` is not `filament.checked-package/v2` refuses
+- Q-2. A byte string whose `contract_version` is not `filament.checked-package/v3` refuses
   `unknown_contract_version` before any version-specific decode. Current: FR-038 Description.
 - Q-3. An admitted package exposes its exact required `name`; a diamond over one identity admits only structurally equal complete JSON packages and refuses unequal ones with both lock paths. Planned: FR-038-AC-363 and AC-366. No admitted package's dependency closure holds its own `name`; such a package is refused `invalid_package`/`definition-cycle`. Planned: FR-038-AC-637.
 - Q-4. A domain package document whose own identity differs from the identity it is supplied under is refused `invalid_model_binding`/`wrong-model-selection`. Stated: `CheckedPackageEvidence` doc; FR-038-AC-27.

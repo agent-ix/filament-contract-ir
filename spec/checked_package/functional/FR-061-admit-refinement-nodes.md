@@ -27,7 +27,7 @@ interpret an unknown term as a refinement.
 
 ## Inputs
 
-The untrusted `filament.checked-package/v2` bytes, directly selected dependency
+The untrusted `filament.checked-package/v3` bytes, directly selected dependency
 packages, definition selections, model evidence and limits of
 [FR-038](./FR-038-consume-checked-package-v2.md). The normative shapes are
 `ix://agent-ix/filament-specification/FR-375` and

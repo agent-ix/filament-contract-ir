@@ -26,7 +26,7 @@ relationships:
 
 ## Description
 
-When the `filament.checked-package/v2` reader ([FR-038](./FR-038-consume-checked-package-v2.md))
+When the `filament.checked-package/v3` reader ([FR-038](./FR-038-consume-checked-package-v2.md))
 reads a `correspondence` node of `semantic_form` `abstraction_relation`, the
 reader shall admit that node's body exactly as FSpec FR-451 defines it. The
 reader shall refuse a body whose joins do not hold with the refusal FR-451

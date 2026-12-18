@@ -13,7 +13,7 @@ relationships:
 
 ## Statement
 
-When a producer encodes a `filament.checked-package/v2` artifact, the Contract IR
+When a producer encodes a `filament.checked-package/v3` artifact, the Contract IR
 identity-projection encoding path SHALL permit it to borrow each semantic graph
 node body without retaining a second owned `serde_json::Value` body per node.
 When FSL emits with that view, the integrated producer SHALL reduce the median

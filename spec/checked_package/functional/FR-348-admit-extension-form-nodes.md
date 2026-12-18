@@ -18,7 +18,7 @@ relationships:
 
 ## Description
 
-When the `filament.checked-package/v2` reader of [FR-038](./FR-038-consume-checked-package-v2.md)
+When the `filament.checked-package/v3` reader of [FR-038](./FR-038-consume-checked-package-v2.md)
 reads an `extension`/`extension_form` node, the reader SHALL admit the node only when its
 published FSpec FR-469 shape, structural key and five reader joins hold. The reader SHALL
 return FR-469's first applicable refusal, in FR-322's reader order, without partially

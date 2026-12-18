@@ -30,7 +30,7 @@ the admitted package and never re-walks the graph.
 
 ## Inputs
 
-The untrusted `filament.checked-package/v2` bytes, evidence and limits of
+The untrusted `filament.checked-package/v3` bytes, evidence and limits of
 [FR-038](./FR-038-consume-checked-package-v2.md). The rows, the node form and
 the reader rules are specified by
 `ix://agent-ix/filament-specification/FR-825`, and the identity, graph, check

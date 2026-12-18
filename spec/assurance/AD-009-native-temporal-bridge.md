@@ -54,7 +54,7 @@ or derived identity: it retains owner values and compares them.
 ## Views
 
 ```text
-FSL source --FSL emitter--> checked-package/v2 bytes --IR reader--> CheckedPackageV2
+FSL source --FSL emitter--> checked-package/v3 bytes --IR reader--> CheckedPackageV2
 CheckedPackageV2 --temporal_subject--> TemporalSubjectView --mapping_support--> Classification
 caller: EvidenceRequest (shared and selected-trigger instance valuation maps) + ClauseOccurrence
 caller: AdmittedObservationRevision + clock::View + ObservationInputs + bridge definition

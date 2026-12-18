@@ -20,7 +20,7 @@ relationships:
 
 ## Description
 
-When the `filament.checked-package/v2` reader ([FR-038](./FR-038-consume-checked-package-v2.md))
+When the `filament.checked-package/v3` reader ([FR-038](./FR-038-consume-checked-package-v2.md))
 checks a model-owned `operation` member call, the reader SHALL admit an
 argument whose type is a record value type that conforms to the record value
 type its parameter declares, and SHALL keep every other argument exact.

@@ -34,7 +34,7 @@ are described in AD-004; this AD does not restate them.
 ## System Boundary
 
 IR owns the model crate's public items. FSL owns the compiler that builds values of those types
-and emits `filament.checked-package/v2` bytes, and the `fsl-replay` crate. The arrow is one way: FSL
+and emits `filament.checked-package/v3` bytes, and the `fsl-replay` crate. The arrow is one way: FSL
 depends on IR, IR depends on no FSL crate.
 
 Out of scope: the reader's own behaviour (AD-004), the Kani and replay crossing between codegen
@@ -53,7 +53,7 @@ Measured at the commits of FSL and IR this AD was written against.
 | --- | --- | --- | --- |
 | The `read_checked_package` reader, `CheckedPackageEvidence`, `CheckedPackageReadLimits`, `CheckedPackageDispatchResult`, `CheckedPackageV2`, the refusal and limit types | IR to FSL | IR (the wire is FSpec's) | the I2 byte reader, the `use` of the model crate's reader in `fsl-package/src/checked_v2.rs`, and its tests |
 | The typed lock, structural node-id and wire-envelope Rust types of the V2 package | IR to FSL | IR types, FSpec wire | FSL supplies the package name, lock, graph, source correspondence, capabilities and diagnostics to the IR encoder; IR performs strict admission of the resulting bytes |
-| `filament.checked-package/v2` bytes | FSL to IR | FSpec | AD-004 |
+| `filament.checked-package/v3` bytes | FSL to IR | FSpec | AD-004 |
 | The authored-contract and expression model: `ValueType`, `Expression` and `ExpressionKind`, `StateObservation`, `RequirementRef`, `ExecutionPoint`, `TypeDeclaration`, `Diagnostic`, `SourceSpan`, `DeclarationEnvironment` and its `check_expression`, among others | IR to FSL | IR | FSL's root crate and `fsl-package` consume the model package directly; the exact symbol inventory remains FSL-owned as its layer extraction proceeds. |
 
 What does not cross, as a target: no replay, witness, envelope, terminal-record or obligation-identity

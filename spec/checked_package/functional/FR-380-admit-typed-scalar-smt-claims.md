@@ -38,7 +38,7 @@ SMT encoding, solver verdict, native evaluation or proof certificate.
 
 ## Inputs
 
-One reader-admitted checked-package/v2 and its admitted dependency closure;
+One reader-admitted checked-package/v3 and its admitted dependency closure;
 the exact requirement item/occurrence and claim selection; caller limits and
 cancellation; and, when the consumer uses contract-package lowering, the
 selected lowering profile and exact context roots/occurrences supplied by

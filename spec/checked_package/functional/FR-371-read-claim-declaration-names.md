@@ -37,7 +37,7 @@ claim row.
 
 ## Inputs
 
-A `filament.checked-package/v2` document, supplied to the reader of
+A `filament.checked-package/v3` document, supplied to the reader of
 [FR-038](./FR-038-consume-checked-package-v2.md), and the optional typed rows
 supplied to the canonical writer.
 

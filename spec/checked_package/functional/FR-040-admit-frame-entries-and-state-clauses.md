@@ -20,7 +20,7 @@ relationships:
 
 ## Description
 
-When the `filament.checked-package/v2` reader ([FR-038](./FR-038-consume-checked-package-v2.md))
+When the `filament.checked-package/v3` reader ([FR-038](./FR-038-consume-checked-package-v2.md))
 reads a `state`/`frame`, `state`/`operation_anchor`, `state`/`state_clause`
 or `value`/`parameter` node, the reader shall admit that node's body exactly
 as FSpec FR-340, FR-342 and FR-341 define it, and shall refuse every other

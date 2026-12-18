@@ -29,7 +29,7 @@ specified under Behavior.
 
 ## Inputs
 
-The untrusted `filament.checked-package/v2` bytes, evidence and limits of
+The untrusted `filament.checked-package/v3` bytes, evidence and limits of
 [FR-038](./FR-038-consume-checked-package-v2.md), and the caller's native join
 budget. The row form, the joins and the coverage rule are specified by
 `ix://agent-ix/filament-specification/FR-831`; the enclosing package and the

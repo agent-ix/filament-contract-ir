@@ -25,7 +25,7 @@ reader obtains the model's terminal declaration from this node alone.
 
 ## Inputs
 
-The untrusted `filament.checked-package/v2` bytes, evidence and limits of
+The untrusted `filament.checked-package/v3` bytes, evidence and limits of
 [FR-038](./FR-038-consume-checked-package-v2.md). The form and body are
 specified by `ix://agent-ix/filament-specification/FR-476` and the identity,
 graph and refusal ordering by `ix://agent-ix/filament-specification/FR-322`.
