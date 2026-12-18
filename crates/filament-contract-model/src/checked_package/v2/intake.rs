@@ -267,7 +267,9 @@ pub(super) fn decode_borrowed_wire(
     budget: &mut NativeJoinBudget,
     version: PackageVersion,
 ) -> Result<(RawCheckedPackageWireV2, Vec<CheckedJson>), ValidationFailure> {
-    let classify = |code, steps, meter| classify_wire_fault(document, code, steps, meter);
+    let classify = |code, steps: &[Step<'_>], meter: &mut super::WorkMeter<'_>| {
+        classify_wire_fault(document, code, steps, meter)
+    };
     let wire: BorrowedWire = match version {
         PackageVersion::V2 => decode_closed_document_with_classifier(document, budget, classify)?,
         PackageVersion::V3 => {

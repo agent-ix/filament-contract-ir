@@ -83,7 +83,15 @@ impl PackageVersion {
                             Cause::UnsupportedSelection,
                         ));
                     }
-                    _ => {
+                    Some(_) => {
+                        return Err(refuse_binding(
+                            budget,
+                            policy_at,
+                            Code::MalformedWire,
+                            Cause::InvalidValue,
+                        ));
+                    }
+                    None => {
                         return Err(refuse_binding(
                             budget,
                             policy_at,
@@ -125,7 +133,11 @@ impl PackageVersion {
     fn refuse_role(self, budget: &mut NativeJoinBudget, at: Path<'_>) -> ValidationFailure {
         match self {
             // An unrecognized enum value in the legacy role is malformed wire.
-            Self::V2 => refuse_binding(budget, at, Code::MalformedWire, Cause::WrongValueKind),
+            Self::V2 => stage_storage::refuse(
+                &mut WorkMeter::over(budget),
+                &Site::new(PackageReadStage::WireDecode, 0, "wire", at),
+                Refusal::new(Code::MalformedWire, at),
+            ),
             Self::V3 => refuse_binding(budget, at, Code::InvalidPackage, Cause::WrongSelectionRole),
         }
     }
@@ -227,15 +239,14 @@ pub(super) fn has_accounting_selection(lock: &CheckedPackageLockV2) -> bool {
 pub fn bind_checked_package_v3_lock(
     lock: &mut CheckedPackageLockV2,
 ) -> Result<(), filament_canonical::Error> {
-    match v3_lock_needs_selection(lock)? {
-        true => lock.profile_selections.push(CheckedSelection {
+    if v3_lock_needs_selection(lock)? {
+        lock.profile_selections.push(CheckedSelection {
             role: CheckedSelectionRole::ExecutionAccounting,
             definition: CheckedArtifactRef {
                 authority: ACCOUNTING_AUTHORITY.into(),
                 identity: PACKAGE_ACCOUNTING_V2.into(),
             },
-        }),
-        false => {}
+        });
     }
     Ok(())
 }
