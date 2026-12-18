@@ -2619,6 +2619,7 @@ mod document_storage_tests {
         let entry = ObjectEntry {
             type_id: nodes[0].node_id.clone(),
             rust_type: vec!["Widget".into()],
+            identity_field: None,
             fields: vec![Binding {
                 name: "absent".into(),
                 rust: "field".into(),

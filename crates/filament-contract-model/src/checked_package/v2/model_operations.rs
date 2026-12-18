@@ -2,12 +2,26 @@
 //! Bounded effective-operation declaration reads from admitted model evidence.
 
 use super::model_members::{
-    Budget, DeclarationForm, MemberKind, ModelFailure, OperationDecl, Resolved, member_name,
+    member_name, Budget, DeclarationForm, MemberKind, ModelFailure, OperationDecl, Resolved,
 };
 use super::{CheckedMemberType, CheckedNodeId, CheckedPackageV2, WorkMeter};
 use crate::{CheckedPackageRefusalCode, JsonPointer};
+use ix_trace_rs::implements;
 use std::collections::BTreeMap;
 use thiserror::Error;
+
+/// Caller-owned work account for a checked model-operation census.
+///
+/// The reader forwards each original unit or chunk charge before doing the
+/// corresponding work. Implementations must account the charge in the same
+/// finite allowance used by their surrounding operation.
+pub trait CheckedModelOperationMeter {
+    /// Work units still available when the census starts.
+    fn remaining_work(&self) -> u64;
+
+    /// Admit one original census charge, returning `false` when it is denied.
+    fn charge_work(&mut self, work: u64) -> bool;
+}
 
 /// Stable reason a complete model-operation census is unavailable.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -145,13 +159,45 @@ impl CheckedPackageV2 {
     ///
     /// Returns a typed context, ambiguity, declaring-node, parameter-name or work refusal
     /// before exposing any partial census.
+    #[implements("FR-355-AC-4")]
     pub fn model_operations(
         &self,
         context: &CheckedNodeId,
         work_limit: u64,
     ) -> Result<CheckedModelOperations<'_>, CheckedOperationReadError> {
-        use CheckedOperationReadErrorCode as Code;
         let mut meter = WorkMeter::new(work_limit);
+        self.model_operations_with_work_meter(context, &mut meter)
+    }
+
+    /// Read the complete effective operation declarations using a caller-owned meter.
+    ///
+    /// Every original work charge, including chunked charges, is sent to `meter` at
+    /// its existing boundary. This lets callers preserve the paid prefix and the
+    /// first denied amount in their own budget.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same typed refusal as [`Self::model_operations`]. On a work
+    /// refusal, `meter` retains every successful charge and the original first
+    /// denied charge.
+    #[implements("FR-355-AC-4")]
+    pub fn model_operations_with_meter(
+        &self,
+        context: &CheckedNodeId,
+        meter: &mut dyn CheckedModelOperationMeter,
+    ) -> Result<CheckedModelOperations<'_>, CheckedOperationReadError> {
+        let mut work_meter = WorkMeter::caller(meter);
+        self.model_operations_with_work_meter(context, &mut work_meter)
+    }
+
+    #[implements("FR-355-AC-4")]
+    fn model_operations_with_work_meter(
+        &self,
+        context: &CheckedNodeId,
+        meter: &mut WorkMeter<'_>,
+    ) -> Result<CheckedModelOperations<'_>, CheckedOperationReadError> {
+        use CheckedOperationReadErrorCode as Code;
+        let work_limit = meter.limit();
         let failure = |code, work| CheckedOperationReadError {
             code,
             context: context.clone(),
@@ -199,7 +245,7 @@ impl CheckedPackageV2 {
                     .or_insert(Some(key));
             }
         }
-        let mut budget = Budget::new(&mut meter, model.root, model.bytes);
+        let mut budget = Budget::new(meter, model.root, model.bytes);
         let persistence = model.persistence_operations.get(owner.node);
         let names = if let Some(declared) = persistence {
             budget
