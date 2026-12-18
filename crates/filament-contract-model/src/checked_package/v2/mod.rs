@@ -3307,6 +3307,7 @@ struct LockAdmission<'a> {
 }
 
 /// Checks the lock and returns what it admits.
+#[implements("FR-038-AC-688")]
 fn validate_lock<'a>(
     wire: &'a RawCheckedPackageWireV2,
     evidence: &'a CheckedPackageEvidence,
@@ -3343,9 +3344,19 @@ fn validate_lock<'a>(
         meter,
     )?;
     for (index, definition) in lock.definition_selections.iter().enumerate() {
-        validate_definition_ref(definition, &|| {
-            member_pointer(&["lock", "definition_selections"]).index(index)
-        })?;
+        let at = member_pointer(&["lock", "definition_selections"]).index(index);
+        // The fixed root binding is the sole accounting identity in v3.
+        if definition
+            .identity
+            .starts_with("filament.value.accounting/")
+        {
+            return Err(ValidationFailure::refused_because(
+                CheckedPackageRefusalCode::MalformedWire,
+                at,
+                CheckedPackageRefusalCause::InvalidValue,
+            ));
+        }
+        validate_definition_ref(definition, &|| at.clone())?;
     }
     let roots = selected_model_roots(&wire.semantic_graph.nodes, meter)?;
     let unit_refs = if roots.is_empty() {

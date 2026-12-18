@@ -202,6 +202,20 @@ fn accounting_binding_refuses_malformed_names() {
         None,
         "/accounting_policy",
     );
+
+    for identity in ["filament.value.accounting/v1", ACCOUNTING_IDENTITY] {
+        let mut duplicate_identity = valid.clone();
+        duplicate_identity["lock"]["definition_selections"] = json!([{
+            "authority": "agent-ix",
+            "identity": identity
+        }]);
+        assert_refusal(
+            read(&duplicate_identity, &evidence),
+            Code::MalformedWire,
+            Some(Cause::InvalidValue),
+            "/lock/definition_selections/0",
+        );
+    }
 }
 
 #[test]
