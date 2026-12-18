@@ -558,7 +558,10 @@ fn an_unaffordable_refusal_diagnostic_is_exhausted_with_the_pending_refusal() {
     assert_eq!(exhausted.configured_bound, paid + diagnostic - 1);
     assert_eq!(exhausted.consumed, short.read_storage_consumed());
     assert_eq!(short.read_storage_consumed(), paid);
-    assert_eq!(short.first_unpaid_read_storage(), Some(u128::from(diagnostic)));
+    assert_eq!(
+        short.first_unpaid_read_storage(),
+        Some(u128::from(diagnostic))
+    );
     assert_eq!(
         exhausted.locus,
         NativeJoinLocus {
