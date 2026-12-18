@@ -78,10 +78,9 @@ pub fn read_checked_package_with_catalog(
     evidence: &CheckedPackageEvidence,
     catalog: &DefinitionCatalog,
 ) -> CheckedPackageDispatchResult {
-    let mut budget = NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
-    let outcome =
-        CheckedPackage::read_catalog_with_budget(bytes, limits, evidence, catalog, &mut budget);
-    to_dispatch(CheckedPackage::unbudgeted_result(outcome, limits, &budget))
+    to_dispatch(CheckedPackage::read_with_catalog(
+        bytes, limits, evidence, catalog,
+    ))
 }
 
 /// Reads a strict checked package against the caller's definition catalog

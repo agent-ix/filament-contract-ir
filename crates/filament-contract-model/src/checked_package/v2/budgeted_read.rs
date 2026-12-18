@@ -216,15 +216,31 @@ impl CheckedPackageV2 {
         )
     }
 
-    #[implements("FR-038-AC-689")]
-    pub(in crate::checked_package) fn read_catalog_with_budget(
+    /// Reads the current format and validates its selections against a supplied
+    /// definition catalog under the structural work limit.
+    pub fn read_with_catalog(
+        bytes: &[u8],
+        limits: CheckedPackageReadLimits,
+        evidence: &CheckedPackageEvidence,
+        catalog: &DefinitionCatalog,
+    ) -> super::CheckedPackageReadResult {
+        let mut budget =
+            NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
+        let outcome = Self::read_catalog_with_budget(bytes, limits, evidence, catalog, &mut budget);
+        Self::unbudgeted_result(outcome, limits, &budget)
+    }
+
+    /// Reads the current format against the supplied definition catalog,
+    /// charging validation and diagnostics to the caller-owned budget.
+    #[implements("FR-038-AC-689", "FR-038-AC-495")]
+    pub fn read_catalog_with_budget(
         bytes: &[u8],
         limits: CheckedPackageReadLimits,
         evidence: &CheckedPackageEvidence,
         catalog: &DefinitionCatalog,
         budget: &mut NativeJoinBudget,
-    ) -> CheckedPackageV2BudgetedReadResult {
-        use CheckedPackageV2BudgetedReadResult::{Admitted, Refused};
+    ) -> CheckedPackageBudgetedReadResult {
+        use CheckedPackageBudgetedReadResult::{Admitted, Refused};
 
         let initial_work = budget.consumed();
         let initial_storage = budget.read_storage_mark();

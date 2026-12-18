@@ -3,11 +3,9 @@
 use filament_canonical::Limits;
 use filament_contract_model::{
     bind_checked_package_lock, encode_checked_package_with_protocol_requirement_occurrences,
-    read_checked_package_with_catalog_and_budget, CheckedArtifactRef, CheckedPackage,
-    CheckedPackageBudgetedDispatchResult as Budgeted,
-    CheckedPackageBudgetedReadResult as DirectBudgeted, CheckedPackageEvidence,
-    CheckedPackageLimit, CheckedPackagePendingOutcome, CheckedPackageReadLimits,
-    CheckedPackageReadResult, CheckedPackageRefusalCause as Cause,
+    CheckedArtifactRef, CheckedPackage, CheckedPackageBudgetedReadResult as Budgeted,
+    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackagePendingOutcome,
+    CheckedPackageReadLimits, CheckedPackageReadResult, CheckedPackageRefusalCause as Cause,
     CheckedPackageRefusalCode as Code, CheckedPackageSidecarsRef,
     CheckedPackageSourceCorrespondenceRef, DefinitionCatalog, NativeJoinBudget,
     PackageReadResource, ACCOUNTING_POLICY, CHECKED_PACKAGE,
@@ -270,18 +268,22 @@ fn catalog_budget_covers_association_and_refusal() {
     known.insert_selection(definition);
     let empty = DefinitionCatalog::new();
     let read = |catalog, budget: &mut NativeJoinBudget| {
-        read_checked_package_with_catalog_and_budget(&input, limits, &evidence, catalog, budget)
+        CheckedPackage::read_catalog_with_budget(&input, limits, &evidence, catalog, budget)
     };
     let mut plain = NativeJoinBudget::unlimited();
     assert!(matches!(
         CheckedPackage::read_with_budget(&input, limits, &evidence, &mut plain),
-        DirectBudgeted::Admitted(_)
+        Budgeted::Admitted(_)
     ));
 
     let work = plain.consumed().work + 1;
     let storage = plain.read_storage_consumed();
     let mut exact = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
-    assert!(matches!(read(&known, &mut exact), Budgeted::AdmittedV2(_)));
+    assert!(matches!(read(&known, &mut exact), Budgeted::Admitted(_)));
+    assert!(matches!(
+        CheckedPackage::read_with_catalog(&input, limits, &evidence, &known),
+        CheckedPackageReadResult::Admitted(_)
+    ));
     assert_eq!(exact.last_success_delta().unwrap().work, work);
     assert_eq!(exact.last_success_read_storage_delta(), Some(storage));
 
