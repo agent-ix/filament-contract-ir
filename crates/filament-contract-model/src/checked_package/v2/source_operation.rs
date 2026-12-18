@@ -11,9 +11,11 @@ use super::callable::{
 use super::source_object::is_source_declared_object_type;
 use super::structural::typed_anchor_body;
 use super::{
-    CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedTerm,
-    SelectedOperationMemberError, SelectedOperationMemberErrorCode as Code, StateForm,
+    CheckedModelOperationMeter, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2,
+    CheckedTerm, SelectedOperationMemberError, SelectedOperationMemberErrorCode as Code,
+    SelectedSourceObjectOperation, SelectedSourceObjects, StateForm,
 };
+use ix_trace_rs::implements;
 use std::collections::BTreeMap;
 
 /// One FSL-stage source-operation identity row for an admitted
@@ -44,6 +46,91 @@ pub struct SelectedSourceOperations<'a> {
     rows: BTreeMap<CheckedNodeId, SelectedSourceOperationRow>,
 }
 
+/// One selected source operation and its checked source declaration signature.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckedSourceOperation<'a> {
+    witness: &'a SelectedSourceOperationRow,
+    declaration: &'a SelectedSourceObjectOperation,
+}
+
+impl CheckedSourceOperation<'_> {
+    /// The producer-stated `<type>::<operation>` identity.
+    pub fn identity(&self) -> &str {
+        &self.declaration.identity
+    }
+
+    /// Whether the operation is a query and therefore has a result.
+    pub const fn has_result(&self) -> bool {
+        self.declaration.query
+    }
+
+    /// The operation's parameters in declaration order.
+    pub fn parameters(&self) -> &[super::SelectedSourceObjectMember] {
+        &self.declaration.parameters
+    }
+
+    /// The admitted operation anchor selected for this signature.
+    pub fn anchor(&self) -> &CheckedNodeId {
+        &self.witness.anchor_id
+    }
+}
+
+/// A complete source-operation census for one checked source context.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckedSourceOperations<'a> {
+    operations: Vec<CheckedSourceOperation<'a>>,
+    work: u64,
+}
+
+impl CheckedSourceOperations<'_> {
+    /// Every selected operation in source declaration order.
+    pub fn operations(&self) -> &[CheckedSourceOperation<'_>] {
+        &self.operations
+    }
+
+    /// Work attempted by this complete read, including a denied charge.
+    pub const fn work(&self) -> u64 {
+        self.work
+    }
+}
+
+/// Stable reason a complete source-operation census is unavailable.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum CheckedSourceOperationReadErrorCode {
+    /// A witness belongs to another checked package instance.
+    #[error("foreign package witness")]
+    ForeignPackage,
+    /// The requested node is not an admitted source object context.
+    #[error("unknown source context")]
+    UnknownContext,
+    /// An operation anchor is malformed or belongs to another context.
+    #[error("malformed operation anchor")]
+    MalformedAnchor,
+    /// A selected source operation has no corresponding signature row.
+    #[error("operation signature is unavailable")]
+    UnavailableSignature,
+    /// A signature has no unique corresponding selected operation anchor.
+    #[error("operation witness and signature do not match")]
+    MismatchedWitness,
+    /// The caller's work provision was exhausted.
+    #[error("caller work provision exhausted")]
+    WorkLimit,
+}
+
+/// Refusal to produce any part of a source-operation census.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("source operation census refused: {code:?} at {context:?} (work {work}, limit {limit})")]
+pub struct CheckedSourceOperationReadError {
+    /// Stable refusal reason.
+    pub code: CheckedSourceOperationReadErrorCode,
+    /// Requested source context.
+    pub context: CheckedNodeId,
+    /// Work attempted, including a denied charge.
+    pub work: u64,
+    /// Work provision available when the read started.
+    pub limit: u64,
+}
+
 fn refusal(code: Code, anchor: &CheckedNodeId, consumed_work: u64) -> SelectedOperationMemberError {
     SelectedOperationMemberError {
         code,
@@ -68,6 +155,25 @@ fn charge(
     }
     *consumed += 1;
     Ok(())
+}
+
+fn meter_charge(
+    meter: &mut dyn CheckedModelOperationMeter,
+    work: &mut u64,
+    limit: u64,
+    context: &CheckedNodeId,
+) -> Result<(), CheckedSourceOperationReadError> {
+    *work = work.saturating_add(1);
+    if meter.charge_work(1) {
+        Ok(())
+    } else {
+        Err(CheckedSourceOperationReadError {
+            code: CheckedSourceOperationReadErrorCode::WorkLimit,
+            context: context.clone(),
+            work: *work,
+            limit,
+        })
+    }
 }
 
 impl<'a> SelectedSourceOperations<'a> {
@@ -169,6 +275,115 @@ impl<'a> SelectedSourceOperations<'a> {
         self.rows
             .get(anchor)
             .ok_or_else(|| refusal(Code::UnavailableWitness, anchor, 0))
+    }
+}
+
+impl CheckedPackageV2 {
+    /// Read the complete operation signature census for a checked source
+    /// context, joined to the selected operation-anchor witnesses.
+    ///
+    /// The source-object witness supplies each operation's ordered parameters
+    /// and query/result presence. The source-operation witness joins those
+    /// signatures to admitted anchors. No body is read or required.
+    ///
+    /// Every visit is charged to `meter` before it is performed. The read
+    /// returns no partial census if a witness is missing, inconsistent, or
+    /// the caller's work provision is exhausted.
+    #[implements("FR-367-AC-5", "FR-367-AC-8", "FR-368-AC-1")]
+    pub fn source_operations_with_meter<'a>(
+        &'a self,
+        source_objects: &'a SelectedSourceObjects<'a>,
+        source_operations: &'a SelectedSourceOperations<'a>,
+        context: &CheckedNodeId,
+        meter: &mut dyn CheckedModelOperationMeter,
+    ) -> Result<CheckedSourceOperations<'a>, CheckedSourceOperationReadError> {
+        use CheckedSourceOperationReadErrorCode as ErrorCode;
+
+        let limit = meter.remaining_work();
+        let mut work = 0_u64;
+        meter_charge(meter, &mut work, limit, context)?;
+        if !std::ptr::eq(source_objects.package(), self)
+            || !std::ptr::eq(source_operations.package, self)
+        {
+            return Err(CheckedSourceOperationReadError {
+                code: ErrorCode::ForeignPackage,
+                context: context.clone(),
+                work,
+                limit,
+            });
+        }
+        let source =
+            source_objects
+                .read(self, context)
+                .ok_or_else(|| CheckedSourceOperationReadError {
+                    code: ErrorCode::UnknownContext,
+                    context: context.clone(),
+                    work,
+                    limit,
+                })?;
+
+        let mut anchors = BTreeMap::new();
+        for witness in source_operations.rows.values() {
+            meter_charge(meter, &mut work, limit, context)?;
+            if self.node(&witness.anchor_id).is_none() {
+                return Err(CheckedSourceOperationReadError {
+                    code: ErrorCode::MalformedAnchor,
+                    context: context.clone(),
+                    work,
+                    limit,
+                });
+            }
+            meter_charge(meter, &mut work, limit, context)?;
+            let Some(anchor) = self.term(&witness.anchor_id).and_then(typed_anchor_body) else {
+                return Err(CheckedSourceOperationReadError {
+                    code: ErrorCode::MalformedAnchor,
+                    context: context.clone(),
+                    work,
+                    limit,
+                });
+            };
+            meter_charge(meter, &mut work, limit, context)?;
+            if anchor.context == context {
+                if anchors
+                    .insert(witness.source_identity.as_ref(), witness)
+                    .is_some()
+                {
+                    return Err(CheckedSourceOperationReadError {
+                        code: ErrorCode::MismatchedWitness,
+                        context: context.clone(),
+                        work,
+                        limit,
+                    });
+                }
+            }
+        }
+
+        let mut operations = Vec::with_capacity(source.operations.len());
+        for declaration in &source.operations {
+            meter_charge(meter, &mut work, limit, context)?;
+            let Some(witness) = anchors.remove(declaration.identity.as_ref()) else {
+                return Err(CheckedSourceOperationReadError {
+                    code: ErrorCode::UnavailableSignature,
+                    context: context.clone(),
+                    work,
+                    limit,
+                });
+            };
+            operations.push(CheckedSourceOperation {
+                witness,
+                declaration,
+            });
+        }
+        if !anchors.is_empty() {
+            return Err(CheckedSourceOperationReadError {
+                code: ErrorCode::MismatchedWitness,
+                context: context.clone(),
+                work,
+                limit,
+            });
+        }
+
+        Ok(CheckedSourceOperations { operations, work })
     }
 }
 
