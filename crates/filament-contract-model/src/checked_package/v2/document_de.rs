@@ -1433,7 +1433,7 @@ pub(super) mod tests {
         document: &Arc<filament_canonical::Document>,
         budget: &mut NativeJoinBudget,
     ) -> Result<(), ValidationFailure> {
-        decode_borrowed_wire(document, budget).map(drop)
+        decode_borrowed_wire(document, budget, super::super::PackageVersion::V2).map(drop)
     }
 
     /// The bytes the decode allocates equal the bytes it charged, including a

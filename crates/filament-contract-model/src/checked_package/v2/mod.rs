@@ -7744,6 +7744,7 @@ mod tests {
                 let (decoded, _) = super::intake::decode_borrowed_wire(
                     &document,
                     &mut super::NativeJoinBudget::unlimited(),
+                    super::PackageVersion::V2,
                 )
                 .expect("closed intake");
                 assert_eq!(decoded.schedulability_claims, wire.schedulability_claims);
@@ -8455,7 +8456,8 @@ mod header_fault_storage_tests {
         let bytes = fixture::canonical(&value);
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
         let mut setup = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-        let (mut wire, _) = intake::decode_borrowed_wire(&document, &mut setup).unwrap();
+        let (mut wire, _) =
+            intake::decode_borrowed_wire(&document, &mut setup, PackageVersion::V2).unwrap();
 
         let version = std::mem::replace(&mut wire.contract_version, "unknown".into());
         let mut priority = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
