@@ -37,33 +37,39 @@ fn admitted() -> CheckedPackageV2 {
 fn complete_witness_public_default_feature_consumer_uses_the_shared_budget() {
     let package = admitted();
     let mut budget = NativeJoinBudget::new(10_000, 10_000);
-    let stage = SelectedExactIdentities::from_stage_rows(&package, [], [], &mut budget).unwrap();
+    let mut account = filament_contract_model::test_support::read_account_with_work(u64::MAX);
+    let mut cursor = account.cursor();
+    let stage =
+        SelectedExactIdentities::from_stage_rows(&package, [], [], &mut budget, &mut cursor)
+            .unwrap();
     assert_eq!(budget.consumed().storage, 24,
         "nine owned containers plus nine Arc handles, five uniqueness containers, one binding handle");
     let selected = stage
-        .with_admitted_type_rows(&package, &[], &[], &mut budget)
+        .with_admitted_type_rows(&package, &[], &[], &mut budget, &mut cursor)
         .unwrap()
-        .with_source_union_rows(&package, [], &mut budget)
+        .with_source_union_rows(&package, [], &mut budget, &mut cursor)
         .unwrap()
-        .with_source_record_rows(&package, [], &mut budget)
+        .with_source_record_rows(&package, [], &mut budget, &mut cursor)
         .unwrap()
-        .with_source_tuple_rows(&package, [], &mut budget)
+        .with_source_tuple_rows(&package, [], &mut budget, &mut cursor)
         .unwrap()
-        .with_source_enum_rows(&package, [], &mut budget)
+        .with_source_enum_rows(&package, [], &mut budget, &mut cursor)
         .unwrap()
-        .with_source_collection_rows(&package, [], &mut budget)
+        .with_source_collection_rows(&package, [], &mut budget, &mut cursor)
         .unwrap();
     let before = budget.consumed();
-    let rebound = selected.validate_and_rebind(&package, &mut budget).unwrap();
+    let rebound = selected
+        .validate_and_rebind(&package, &mut budget, &mut cursor)
+        .unwrap();
     assert_eq!(rebound, selected);
     assert!(budget.consumed().work > before.work && budget.consumed().storage > before.storage);
     assert_eq!(
-        selected.validate_and_rebind(&package.clone(), &mut budget),
+        selected.validate_and_rebind(&package.clone(), &mut budget, &mut cursor),
         Ok(selected.clone())
     );
     assert_eq!(
         selected
-            .validate_and_rebind(&admitted(), &mut budget)
+            .validate_and_rebind(&admitted(), &mut budget, &mut cursor)
             .unwrap_err()
             .code,
         ExactTypeProjectionErrorCode::ForeignNode

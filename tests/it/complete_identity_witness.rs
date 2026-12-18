@@ -296,8 +296,11 @@ fn complete_identity_witness_binding_precedes_content_and_missing_families() {
     macro_rules! refuses_empty_join {
         ($method:ident) => {{
             let mut budget = ample();
+            let mut account =
+                filament_contract_model::test_support::read_account_with_work(u64::MAX);
+            let mut cursor = account.cursor();
             let error = subset
-                .$method(&foreign.package, [], &mut budget)
+                .$method(&foreign.package, [], &mut budget, &mut cursor)
                 .unwrap_err();
             assert_eq!(error.code, Code::ForeignNode);
             assert_eq!(
