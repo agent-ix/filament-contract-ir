@@ -227,7 +227,7 @@ mod tests {
         let wire: CheckedPackageWireV2<serde_json::Value> = serde_json::from_value(json!({
             "accounting_policy": "filament.value.accounting/v2",
             "contract_version":"filament.checked-package/v3","name":"test",
-            "lock":{"sources":[source],"edition":{"role":"edition","definition":definition},"profile_selections":[{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],"definition_selections":[],"required_features":[],"dependency_selections":[]},
+            "lock":{"sources":[source],"edition":{"role":"edition","definition":definition},"profile_selections":[],"definition_selections":[],"required_features":[],"dependency_selections":[]},
             "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2","nodes":[],"operand_rows":[]},"source_map":entries,"capability_report":[],"diagnostics":{"catalog":definition,"entries":[]}
         })).unwrap();
         for allowance in 0..=8 {

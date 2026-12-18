@@ -1402,7 +1402,7 @@ fn build_fixture(document: &Value, declared: &[(&str, DeclarationForm)]) -> Fixt
         "lock": {
             "sources": [],
             "edition": edition,
-            "profile_selections": [{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],
+            "profile_selections": [],
             "definition_selections": [],
             "required_features": [],
             "dependency_selections": [],

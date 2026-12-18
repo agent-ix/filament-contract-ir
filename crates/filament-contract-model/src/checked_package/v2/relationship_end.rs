@@ -476,7 +476,7 @@ pub(super) mod tests {
         let wire = json!({
             "accounting_policy": "filament.value.accounting/v2",
             "contract_version": "filament.checked-package/v3", "name": "relationship-end",
-            "lock": {"sources": [source], "edition": edition, "profile_selections": [{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],
+            "lock": {"sources": [source], "edition": edition, "profile_selections": [],
                 "definition_selections": [], "required_features": [], "dependency_selections": []},
             "semantic_graph": {"graph_version": "filament.checked-semantic-graph/v2", "nodes": nodes},
             "source_map": source_map, "capability_report": [],

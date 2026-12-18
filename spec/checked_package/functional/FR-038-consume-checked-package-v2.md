@@ -403,23 +403,18 @@ it admits in its own reader — `crates/filament-contract-model/src/checked_pack
 ### Accounting-bound package admission
 
 The checked-package codec admits `filament.checked-package/v3` with a required root
-`accounting_policy` of `filament.value.accounting/v2` and exactly one
-`execution_accounting` selection in `lock.profile_selections`. The selection's
-`definition` is the closed reference with authority `agent-ix` and identity
-`filament.value.accounting/v2`.
+`accounting_policy` of `filament.value.accounting/v2`.
 
 Missing or malformed binding is refused at its member. An absent root
 `accounting_policy` names `/accounting_policy` even though that pointer cannot
 resolve in the input: the fixed binding is mandatory at that exact root member.
 This is the fixed-binding exception to the ordinary missing-member location
-rule in AC-24. An absent accounting selection in the lock names the supplied
-`/lock/profile_selections` array. Any other accounting identity is a malformed
-binding, and a duplicate lock selection is refused at the repeated selection.
+rule in AC-24. Any other accounting identity is a malformed binding.
 The accounting name is a fixed part of the admitted format. Every supplied
 executable dependency has already passed the same reader.
 
-The writer emits the sole package format with the fixed accounting name and
-lock binding. The admitted package exposes its authenticated format and
+The writer emits the sole package format with the fixed accounting name.
+The admitted package exposes its authenticated format and
 accounting identity. The format and selected lock remain part of package
 content equality. Input bytes, validation work and retained storage remain
 independently bounded.
@@ -7955,7 +7950,7 @@ the minimum the read uses.
 | FR-038-AC-684 | For one admitted package, `find_handle_using` compares each candidate as a borrowed `&CheckedNodeId` through the caller-supplied comparator and propagates its typed error immediately; the caller funds each comparison before inspecting the row. A present identity returns a package-local opaque handle, equal independently built structural identities in that package return the same handle, distinct identities return distinct handles, and an absent identity returns `Ok(None)`. Handles from independent package admissions do not alias even when the packages contain equal identities; a `NodeIdMap` lookup with a foreign handle returns no value rather than another package's value. The map stores and looks up by handles only and does not use structural identity map operations. Clones retaining the same admission share the handle domain. Each admitted index receives a disjoint numeric handle range using checked reservation; if the range cannot be reserved, the read returns a typed refusal without wrapping or reusing handles. The checked-node wire DTO and `{package,path,ordinal}` serialization remain unchanged. | Test (TC-498) |
 | FR-038-AC-685 | For clause population bounds (FSpec FR-322-AC-676), a local precondition or postcondition uses the checked own-node decision for its exact Claim row (FR-371-AC-10). Each authored occurrence retains its required bounds group and operation-contract authority, including when its node also carries a contributing occurrence. A contributing occurrence on a derived conjunction has no bounds group. Removing a required authored group, including the contributor's group on its own node, refuses at `/checked_term_data/clause_population_bounds` with the missing node and occurrence. Supplying a group for the contributing occurrence refuses at that row's `clause` or `occurrence` member. These refusals are `invalid_package` with `invalid_value`. The join uses the original read allowance. | Test (TC-048) |
 | FR-038-AC-687 | The reader admits the independently authored canonical `filament.checked-package/v3` control package with accounting identity `filament.value.accounting/v2`. The typed canonical writer reproduces its bytes. A retired or unknown format refuses at `/contract_version`. | Test (TC-048) |
-| FR-038-AC-688 | An absent root accounting name is refused as `malformed_wire` with `missing-member` at `/accounting_policy`, the fixed-binding pointer exception defined by AC-24. A malformed root name or lock binding is refused at the affected member, including an empty or wrong authority or identity. An absent accounting selection in the supplied lock array is refused at `/lock/profile_selections`; a repeated accounting lock selection refuses at the repeated selection. A dependency admitted by the same reader joins at its selected identity. | Test (TC-048) |
+| FR-038-AC-688 | An absent root accounting name is refused as `malformed_wire` with `missing-member` at `/accounting_policy`, the fixed-binding pointer exception defined by AC-24. Any other accounting name or a wrong JSON kind is refused at the same member. A dependency admitted by the same reader joins at its selected identity. | Test (TC-048) |
 | FR-038-AC-689 | The format admits at the exact input-byte ceiling and refuses one byte short. A catalog read charges validation and diagnostics to the caller's work and read-storage allowances, admits with exact sufficient allowances, and stops one unit or byte short. A catalog rejection, including after a structural fallback, keeps the paid charges and exposes no success delta. | Test (TC-048, TC-472) |
 
 FR-038-AC-66 is retired and its ID is not reused (ADR-0056). It required that every

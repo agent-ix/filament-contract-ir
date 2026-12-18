@@ -2340,11 +2340,7 @@ fn fixture_capability_report() -> Value {
     json!([{"feature": COMPLETE_VALUE_FEATURE, "disposition": "available"}])
 }
 
-fn fixture_lock(mut profile_selections: Vec<Value>) -> Value {
-    profile_selections.push(json!({
-        "role": "execution_accounting",
-        "definition": {"authority": "agent-ix", "identity": "filament.value.accounting/v2"}
-    }));
+fn fixture_lock(profile_selections: Vec<Value>) -> Value {
     json!({
         "sources": [fixture_source()],
         "edition": {"role": "edition", "definition": fixture_edition_definition()},

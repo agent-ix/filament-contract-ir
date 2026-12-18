@@ -173,15 +173,7 @@
    },
    "role": "edition"
   },
-  "profile_selections": [
-   {
-    "definition": {
-     "authority": "agent-ix",
-     "identity": "filament.value.accounting/v2"
-    },
-    "role": "execution_accounting"
-   }
-  ],
+  "profile_selections": [],
   "required_features": [
    "filament.value.complete/v1"
   ],

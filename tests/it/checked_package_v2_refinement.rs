@@ -927,7 +927,7 @@ pub(super) fn row_empty_refinement(package: &mut Value) {
     let profile = json!({"authority": "test", "identity": "filament.temporal.infinite-trace/v1"});
     package["lock"]["profile_selections"] = json!([{
         "role": "temporal_profile", "definition": profile
-    }, {"role": "execution_accounting", "definition": {"authority": "agent-ix", "identity": "filament.value.accounting/v2"}}]);
+    }]);
     let body = json!({
         "term": "refinement", "abstract": model_root, "profile": profile,
         "populations": [], "objects": [], "steps": [], "histories": [],

@@ -1414,7 +1414,7 @@ pub(in crate::checked_package::v2) mod tests {
             "contract_version":"filament.checked-package/v3",
             "name":"composite",
             "lock":{"sources":[],"edition":{"role":"edition","definition":{"authority":"test","identity":"edition"}},
-                "profile_selections":[{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],"definition_selections":[],"required_features":[],"dependency_selections":[]},
+                "profile_selections":[],"definition_selections":[],"required_features":[],"dependency_selections":[]},
             "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2","nodes":[
                 node('1',"scalar_type","boolean",'1',empty.clone()),
                 node('2',"scalar_type","integer",'2',empty.clone()),

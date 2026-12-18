@@ -943,7 +943,7 @@ mod anonymous_lookup_tests {
             "accounting_policy": "filament.value.accounting/v2",
             "contract_version":"filament.checked-package/v3", "name":"test/owners",
             "lock":{"sources":[], "edition":{"role":"edition", "definition":{"authority":"test", "identity":"edition"}},
-                "profile_selections":[{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}], "definition_selections":[], "required_features":[], "dependency_selections":[]},
+                "profile_selections":[], "definition_selections":[], "required_features":[], "dependency_selections":[]},
             "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2", "nodes": nodes, "operand_rows": vec![Vec::<u64>::new(); nodes.len()]},
             "source_map":[], "capability_report":[],
             "diagnostics":{"catalog":{"authority":"test", "identity":"diagnostics"}, "entries":[]}

@@ -1086,7 +1086,6 @@ fn apply_finite_hyper_mutation(package: &mut Value, mutation: &Value, definition
                     .expect("selections")
                     .iter()
                     .map(|name| definitions[name.as_str().expect("selection key")].clone())
-                    .chain(std::iter::once(json!({"role": "execution_accounting", "definition": {"authority": "agent-ix", "identity": "filament.value.accounting/v2"}})))
                     .collect(),
             );
         }

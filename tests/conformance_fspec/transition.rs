@@ -570,7 +570,7 @@ fn transition_member_and_profile_mutations_refuse() {
     );
 
     let mut profile = published();
-    profile["lock"]["profile_selections"] = json!([{"role": "execution_accounting", "definition": {"authority": "agent-ix", "identity": "filament.value.accounting/v2"}}]);
+    profile["lock"]["profile_selections"] = json!([]);
     fixture_support::settle(&mut profile);
     let CheckedPackageV2ReadResult::Refused(refusal) =
         read_package(&profile).expect("selected FSpec evidence")

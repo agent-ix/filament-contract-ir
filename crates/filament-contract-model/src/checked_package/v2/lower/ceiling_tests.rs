@@ -126,7 +126,7 @@ fn package(bytes: u64) -> CheckedPackageV2 {
         "lock": {
             "sources": [source],
             "edition": edition,
-            "profile_selections": [{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],
+            "profile_selections": [],
             "definition_selections": [],
             "required_features": [],
             "dependency_selections": [],

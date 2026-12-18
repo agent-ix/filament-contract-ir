@@ -319,7 +319,7 @@ pub use checked_package::{
 pub use checked_package::CheckedFieldReadForm;
 pub use checked_package::CheckedImportedOperationClause;
 pub use checked_package::{
-    bind_checked_package_lock, encode_checked_package,
+    encode_checked_package,
     encode_checked_package_with_path_condition_frames,
     encode_checked_package_with_protocol_correlation_occurrences,
     encode_checked_package_with_protocol_requirement_occurrences,

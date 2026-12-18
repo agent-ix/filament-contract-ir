@@ -680,7 +680,7 @@ mod metadata_tests {
             "contract_version":super::super::CHECKED_PACKAGE_V2, "name":"test/sidecar",
             "lock":{"sources":[source], "edition":{"role":"edition", "definition":definition},
                 "dependency_selections":[], "definition_selections":[],
-                "profile_selections":[{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}], "required_features":[]},
+                "profile_selections":[], "required_features":[]},
             "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2", "operand_rows":[[]], "nodes":[{
                 "node_id":id, "schema_version":"filament.checked-semantic-graph/v2",
                 "node_tag":"claim", "semantic_form":"probabilistic_claim", "semantic_type":id,

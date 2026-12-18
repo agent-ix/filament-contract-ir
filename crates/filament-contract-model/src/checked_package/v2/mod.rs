@@ -430,7 +430,7 @@ where
 }
 
 mod accounting_binding;
-pub use accounting_binding::{bind_checked_package_lock, ACCOUNTING_POLICY, CHECKED_PACKAGE};
+pub use accounting_binding::{ACCOUNTING_POLICY, CHECKED_PACKAGE};
 // The dependency cohort still imports this name. It denotes the sole current format.
 pub use CHECKED_PACKAGE as CHECKED_PACKAGE_V2;
 const GRAPH_V2: &str = "filament.checked-semantic-graph/v2";
@@ -787,7 +787,7 @@ pub struct CheckedPackageLock {
     pub sources: Vec<CheckedSourceRef>,
     /// Selected edition.
     pub edition: CheckedSelection,
-    /// Selected profiles, including the required execution accounting selection.
+    /// Selected profiles.
     #[serde(deserialize_with = "document_de::exact_vec")]
     pub profile_selections: Vec<CheckedSelection>,
     /// Selected definitions.
@@ -1582,11 +1582,6 @@ pub fn encode_checked_package_with_protocol_requirement_occurrences<
     diagnostics: &CheckedDiagnosticsV2,
     limits: filament_canonical::Limits,
 ) -> Result<Vec<u8>, filament_canonical::Error> {
-    if accounting_binding::lock_needs_selection(lock)? {
-        return Err(filament_canonical::Error::Internal {
-            invariant: "checked-package requires an execution accounting selection",
-        });
-    }
     if semantic_graph.nodes.iter().any(|node| {
         [&node.node_id, &node.semantic_type]
             .into_iter()
@@ -2397,7 +2392,6 @@ impl CheckedPackageV2 {
         let (mut wire, bodies) = intake::decode_borrowed_wire(&document, budget)
             .map_err(|failure| classify_dependency_entry_shape(failure, &document))?;
         intake::check_lossless_source(&document, &wire, budget)?;
-        accounting_binding::check_lock(&wire.lock, budget)?;
         // Every later stage compares operands by graph index, so each node-held
         // slot is read through its row once here.
         node_index::resolve_slots(&mut wire, &bodies, budget)?;
@@ -7280,7 +7274,7 @@ mod tests {
             "contract_version": super::CHECKED_PACKAGE_V2,
             "name": "test",
             "lock": {
-                "sources": [], "edition": edition, "profile_selections": [{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],
+                "sources": [], "edition": edition, "profile_selections": [],
                 "definition_selections": [],
                 "required_features": [], "dependency_selections": []
             },
@@ -8239,7 +8233,7 @@ mod namespace_fault_storage_tests {
             "accounting_policy": "filament.value.accounting/v2",
             "contract_version": CHECKED_PACKAGE_V2, "name":"local",
             "lock":{"sources":[],"edition":{"role":"edition","definition":definition},
-                "profile_selections":[{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],"definition_selections":[],
+                "profile_selections":[],"definition_selections":[],
                 "required_features":[],"dependency_selections":[]},
             "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2",
                 "operand_rows":[[]],"nodes":[{"node_id":id,

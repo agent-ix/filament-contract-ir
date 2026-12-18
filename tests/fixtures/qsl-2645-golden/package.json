@@ -200,13 +200,6 @@
           "identity": "filament.protocol.finite-global/v1"
         },
         "role": "protocol_profile"
-      },
-      {
-        "definition": {
-          "authority": "agent-ix",
-          "identity": "filament.value.accounting/v2"
-        },
-        "role": "execution_accounting"
       }
     ],
     "required_features": [

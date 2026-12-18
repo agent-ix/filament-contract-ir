@@ -2,10 +2,10 @@
 
 use filament_canonical::Limits;
 use filament_contract_model::{
-    bind_checked_package_lock, encode_checked_package_with_protocol_requirement_occurrences,
-    CheckedArtifactRef, CheckedPackage, CheckedPackageBudgetedReadResult as Budgeted,
-    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackagePendingOutcome,
-    CheckedPackageReadLimits, CheckedPackageReadResult, CheckedPackageRefusalCause as Cause,
+    encode_checked_package_with_protocol_requirement_occurrences, CheckedArtifactRef,
+    CheckedPackage, CheckedPackageBudgetedReadResult as Budgeted, CheckedPackageEvidence,
+    CheckedPackageLimit, CheckedPackagePendingOutcome, CheckedPackageReadLimits,
+    CheckedPackageReadResult, CheckedPackageRefusalCause as Cause,
     CheckedPackageRefusalCode as Code, CheckedPackageSidecarsRef,
     CheckedPackageSourceCorrespondenceRef, DefinitionCatalog, NativeJoinBudget,
     PackageReadResource, ACCOUNTING_POLICY, CHECKED_PACKAGE,
@@ -23,10 +23,7 @@ fn fixture(name: &str) -> Value {
         "lock": {
             "sources": [source],
             "edition": {"role": "edition", "definition": {"authority": "test", "identity": "edition"}},
-            "profile_selections": [{
-                "role": "execution_accounting",
-                "definition": {"authority": "agent-ix", "identity": ACCOUNTING_POLICY}
-            }],
+            "profile_selections": [],
             "definition_selections": [],
             "required_features": [],
             "dependency_selections": []
@@ -114,8 +111,7 @@ fn codec_writes_the_complete_canonical_package_at_the_exact_byte_limit() {
         operation_effects: None,
         operation_bodies: None,
     };
-    let mut lock = package.lock().clone();
-    lock.profile_selections.clear();
+    let lock = package.lock();
     let input = bytes(&wire);
     let sufficient = u64::try_from(input.len()).unwrap();
     let write = |lock: &filament_contract_model::CheckedPackageLock, bound| {
@@ -135,12 +131,9 @@ fn codec_writes_the_complete_canonical_package_at_the_exact_byte_limit() {
             Limits::new(bound),
         )
     };
-    assert!(write(&lock, sufficient).is_err());
-    bind_checked_package_lock(&mut lock).expect("bind accounting");
-    bind_checked_package_lock(&mut lock).expect("retain existing binding");
-    assert_eq!(&lock, package.lock());
-    assert_eq!(write(&lock, sufficient).unwrap(), input);
-    assert!(write(&lock, sufficient - 1).is_err());
+    assert!(lock.profile_selections.is_empty());
+    assert_eq!(write(lock, sufficient).unwrap(), input);
+    assert!(write(lock, sufficient - 1).is_err());
 
     let mut wrong_format = wire.clone();
     wrong_format["contract_version"] = json!("filament.checked-package/v2");
@@ -154,7 +147,7 @@ fn codec_writes_the_complete_canonical_package_at_the_exact_byte_limit() {
 
 #[test]
 #[trace("FR-038-AC-2", "FR-038-AC-688")]
-fn accounting_binding_refuses_malformed_names_and_lock_selections() {
+fn accounting_binding_refuses_malformed_names() {
     let evidence = CheckedPackageEvidence::new();
     let valid = fixture("test/lib");
 
@@ -188,38 +181,18 @@ fn accounting_binding_refuses_malformed_names_and_lock_selections() {
     );
 
     let mut failure = valid.clone();
-    failure["lock"]["profile_selections"] = json!([]);
-    assert_refusal(
-        read(&failure, &evidence),
-        Code::MalformedWire,
-        Some(Cause::MissingMember),
-        "/lock/profile_selections",
+    failure["lock"]["profile_selections"] = json!([{
+        "role": "execution_accounting",
+        "definition": {"authority": "agent-ix", "identity": ACCOUNTING_POLICY}
+    }]);
+    let CheckedPackageReadResult::Refused(refusal) = read(&failure, &evidence) else {
+        panic!("the retired selection role must refuse");
+    };
+    assert_eq!(refusal.code, Code::MalformedWire);
+    assert_eq!(
+        refusal.loci[0].path.as_ref().unwrap().as_str(),
+        "/lock/profile_selections/0/role"
     );
-    let selection = valid["lock"]["profile_selections"][0].clone();
-    failure["lock"]["profile_selections"] = json!([selection.clone(), selection]);
-    assert_refusal(
-        read(&failure, &evidence),
-        Code::InvalidPackage,
-        Some(Cause::ConflictingDefinition),
-        "/lock/profile_selections/1",
-    );
-
-    for (member, invalid) in [
-        ("authority", ""),
-        ("authority", "test"),
-        ("identity", ""),
-        ("identity", "filament.value.accounting/v9"),
-        ("identity", "filament.value.accounting/v1"),
-    ] {
-        let mut failure = valid.clone();
-        failure["lock"]["profile_selections"][0]["definition"][member] = json!(invalid);
-        assert_refusal(
-            read(&failure, &evidence),
-            Code::MalformedWire,
-            Some(Cause::InvalidValue),
-            &format!("/lock/profile_selections/0/definition/{member}"),
-        );
-    }
 }
 
 #[test]

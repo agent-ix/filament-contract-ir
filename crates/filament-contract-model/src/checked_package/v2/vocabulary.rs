@@ -369,7 +369,7 @@ closed_vocabulary! {
 }
 
 closed_vocabulary! {
-    /// A checked lock selection role. Execution accounting is V3-only.
+    /// A checked lock selection role.
     pub CheckedSelectionRole {
         Language => "language",
         Edition => "edition",
@@ -379,7 +379,6 @@ closed_vocabulary! {
         ProtocolProfile => "protocol_profile",
         AssuranceProfile => "assurance_profile",
         CompositionProfile => "composition_profile",
-        ExecutionAccounting => "execution_accounting",
     }
 }
 

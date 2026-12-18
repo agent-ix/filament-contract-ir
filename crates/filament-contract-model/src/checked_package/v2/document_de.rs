@@ -1412,7 +1412,7 @@ pub(super) mod tests {
             "lock": {
                 "sources": [],
                 "edition": selection,
-                "profile_selections": [{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],
+                "profile_selections": [],
                 "definition_selections": [],
                 "required_features": [],
                 "dependency_selections": [],
@@ -1480,7 +1480,7 @@ pub(super) mod tests {
             "lock": {
                 "sources": [],
                 "edition": {"role": "protocol_profile", "definition": artifact},
-                "profile_selections": [{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],
+                "profile_selections": [],
                 "definition_selections": [],
                 "required_features": [],
                 "dependency_selections": [],
