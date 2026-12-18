@@ -118,9 +118,9 @@ classification and joins the FSL FR-052 native report with the filament-mltl
 mapped result. [TC-461](temporal/matrix/TC-461-native-temporal-tl-correspondence.md)
 is its test case, executed in `agent-ix/filament-integration`;
 [AD-009](assurance/AD-009-native-temporal-bridge.md) describes its components.
-FR-038 consumes the FSpec I04 `filament.checked-package/v2` contract through a
+FR-038 consumes the FSpec I04 `filament.checked-package/v3` contract through a
 strict reader that parses `contract_version` once, admits only
-`filament.checked-package/v2`, re-derives every package and nominal node
+`filament.checked-package/v3`, re-derives every package and nominal node
 identity, and lowers admitted items independently per request. Its strict literal
 admission requires literal-only `value`/`literal` bodies with empty dependencies;
 nonliteral bodies refuse before bounds-required lowering. FR-040 admits
@@ -225,7 +225,7 @@ coverage target is specified before it is measured and reviewed.
 | Core | `spec/core/` | Stakeholder needs, package, anchor, clause and dependency identity, resource limits, the diagnostic code registry, proof-coverage accounting, and the determinism, portability and diagnostic-integrity properties every subsystem shares | `filament-contract-model::identity`, `filament-contract-model::limits`; proof-coverage implementation planned | AD-001, AD-008, ADR-0056 | Contract IR lane |
 | Model | `spec/model/` | The type system, expression semantics, definedness, canonical encoding and digests, version and orphan handling, executable-projection binding, the model crate's public interface and the cycle-free model/root package split | `filament-contract-model::expression`, `filament-contract-model::canonical`, `filament-contract-model::wire`, `filament-contract-model::coverage`, `filament-contract-model::binding` | AD-001, AD-005, ADR-0053, ADR-0054 | Contract IR lane |
 | Conformance | `spec/conformance/` | The conformance corpus and the JSON conformance interface | `filament-contract-model::conformance`, `filament-contract-ir` binary `filament-contract-conformance` | AD-001 | Contract IR lane |
-| Checked package | `spec/checked_package/` | The strict `filament.checked-package/v2` reader, its frame, anchor and state-clause admission, the refusal of unadmitted ADR-002 members, and complete-V1 ContractPackage lowering from that input | `filament-contract-model::checked_package` | AD-001, AD-003, AD-004 | Contract IR lane |
+| Checked package | `spec/checked_package/` | The strict `filament.checked-package/v3` reader, its frame, anchor and state-clause admission, the refusal of unadmitted ADR-002 members, and complete-V1 ContractPackage lowering from that input | `filament-contract-model::checked_package` | AD-001, AD-003, AD-004 | Contract IR lane |
 | Output mapping | `spec/output_mapping/` | The target-neutral output-mapping request, per-obligation record, mapper seam, atomic package assembly and the refusal code registry | `filament-contract-model::output_mapping` | AD-001 | Contract IR lane |
 | Kani | `spec/kani/` | The versioned bounded-Kani profile, finite input and outcome firewall, dispatch index and typed outcomes, provider-side exact backend negotiation, the root crate's public interface and the rule that Contract IR defines no replay type | `filament-contract-ir` root crate (`lib.rs` and `kani`) excluding the conformance binary | AD-001, AD-002, AD-003, AD-006 | Contract IR lane |
 | Temporal | `spec/temporal/` | The cross-repository contract for native-to-TL projection, correspondence and result joining | none in this repository; implemented by `agent-ix/filament-integration` (`temporal`) | AD-001, AD-009, ADR-0056 | Contract IR lane (contract) |

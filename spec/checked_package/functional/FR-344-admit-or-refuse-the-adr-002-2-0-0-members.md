@@ -29,7 +29,7 @@ list, an abstractness flag, a subsets edge, a redefines edge, an operation
 frame, a population node and an embedded meaning vocabulary. FCD is the
 producing side ADR-002 names to define each member;
 this repository is the producer-neutral consumer of the resulting
-`filament.checked-package/v2` wire ([FR-038](./FR-038-consume-checked-package-v2.md)'s
+`filament.checked-package/v3` wire ([FR-038](./FR-038-consume-checked-package-v2.md)'s
 Inputs).
 
 Measured against the current reader
@@ -58,7 +58,7 @@ wire (FR-322, FR-340), the seven members are not uniformly missing:
   FR-142) introduces no new meaning id.
 - The remaining five — **supertype list, abstractness flag, subsets edge,
   redefines edge** and **population node** — have no admission or
-  lowering disposition on the `filament.checked-package/v2` wire today. Four
+  lowering disposition on the `filament.checked-package/v3` wire today. Four
   of the five (every member but population) have no `(node_tag,
   semantic_form)` slot in `CheckedNodeKind` at all, so any
   wire content attempting to carry one refuses at the tag or form gate
@@ -87,11 +87,11 @@ comprehensive refusal, not a silent one.
 
 ## Inputs
 
-The same untrusted `filament.checked-package/v2` wire bytes and reader limits
+The same untrusted `filament.checked-package/v3` wire bytes and reader limits
 as FR-038's Inputs. For the five members this FR specifies, no additional
 input is defined: each member's FCD-side (domain-package/document) shape
 is published by FCD (cited per member below), but no FSpec-owned
-`filament.checked-package/v2` wire-carrier requirement — the FR-340
+`filament.checked-package/v3` wire-carrier requirement — the FR-340
 counterpart for these five — is published. This FR
 accordingly states no admission or lowering criterion for those five: a
 criterion whose subject shape is unpublished cannot be written without
@@ -157,14 +157,14 @@ recorded in Dependencies and Status instead.
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-344-AC-1 | A `filament.checked-package/v2` document whose semantic graph carries a node attempting to represent a supertype list, an abstractness flag, a subsets edge or a redefines edge, via any `node_tag` outside `CheckedNodeTag::ALL` or any `semantic_form` outside that tag's closed form enum, refuses `unsupported_node_tag` at `semantic_graph.nodes.node_tag` or `invalid_semantic_graph` at `semantic_graph.nodes.semantic_form`, before any declaration is built and with the document never admitted with the offending node dropped. | Test (TC-222) |
+| FR-344-AC-1 | A `filament.checked-package/v3` document whose semantic graph carries a node attempting to represent a supertype list, an abstractness flag, a subsets edge or a redefines edge, via any `node_tag` outside `CheckedNodeTag::ALL` or any `semantic_form` outside that tag's closed form enum, refuses `unsupported_node_tag` at `semantic_graph.nodes.node_tag` or `invalid_semantic_graph` at `semantic_graph.nodes.semantic_form`, before any declaration is built and with the document never admitted with the offending node dropped. | Test (TC-222) |
 | FR-344-AC-2 | A `relation`/`population` node whose `body` carries content satisfying no branch of the closed `SemanticTerm` grammar refuses `invalid_semantic_graph`, never admitted as an ordinary `relation` term, at `/semantic_graph/nodes/{n}/body` (FR-038's pointer of the node body) in both of its shapes: when the body carries no `term` member at all — the case of FCD's published population shape — the refusal points at the body object that lacks it, and when it carries a `term` value that matches no arm's own closed member set, at that same body term. | Test (TC-222) |
-| FR-344-AC-3 | A `filament.checked-package/v2` document carrying a subsets or redefines edge as an extra top-level member of an already-admitted node — FCD's published `field.subsets` and `field.redefines` shapes, which a producer would attach to the `model`/`object_type` node declaring the field, since the V2 wire has no node of its own for a field, rather than introducing a new `node_tag` or `semantic_form` — refuses `unknown_member` at the pointer of the extra member, in the strict closed-schema decode of the whole wire and therefore before any node tag, form or body of any node is validated, with the document never admitted with the extra member dropped. | Test (TC-222) |
+| FR-344-AC-3 | A `filament.checked-package/v3` document carrying a subsets or redefines edge as an extra top-level member of an already-admitted node — FCD's published `field.subsets` and `field.redefines` shapes, which a producer would attach to the `model`/`object_type` node declaring the field, since the V2 wire has no node of its own for a field, rather than introducing a new `node_tag` or `semantic_form` — refuses `unknown_member` at the pointer of the extra member, in the strict closed-schema decode of the whole wire and therefore before any node tag, form or body of any node is validated, with the document never admitted with the extra member dropped. | Test (TC-222) |
 
 ## Dependencies
 
 - [FR-038](./FR-038-consume-checked-package-v2.md) owns the
-  `filament.checked-package/v2` reader and lowerer this FR extends. Operation
+  `filament.checked-package/v3` reader and lowerer this FR extends. Operation
   frame (FR-038-AC-12 through FR-038-AC-15, TC-053) and embedded meaning
   vocabulary (FR-038-AC-2, FR-038-AC-17, TC-048) are fully discharged
   there; this FR adds no criterion for either.
@@ -183,7 +183,7 @@ recorded in Dependencies and Status instead.
   is the nearest-miss artifact: it is the one published FSpec requirement
   that names supertypes, subsets, redefines and population together with
   refusal codes, but it governs FSL's intake of a *domain package model* —
-  a different artifact from the `filament.checked-package/v2` wire this
+  a different artifact from the `filament.checked-package/v3` wire this
   repository reads. It is therefore not the wire-carrier requirement these
   five members wait on, and none of its refusal codes or loci transfers to
   this reader; it is cited here so a future reader does not have to
@@ -192,7 +192,7 @@ recorded in Dependencies and Status instead.
 ### Blocked admission and lowering work
 
 Admission, refusal-cause and lowering for the five members below are not
-criteria of this FR. Each waits on a FSpec `filament.checked-package/v2`
+criteria of this FR. Each waits on a FSpec `filament.checked-package/v3`
 wire-carrier requirement — the FR-340 counterpart for that member — fixing
 its `(node_tag, semantic_form, body)` encoding; none is published. The FCD-side shape each will have to carry is already
 published, and is recorded here so the future requirement has a starting
@@ -216,7 +216,7 @@ grammars; TC-222 pins them as a named regression in
 `tests/it/checked_package_v2_adr002_members.rs`.
 
 Admission and lowering for the five members remains blocked, per
-Dependencies above, on a FSpec-published `filament.checked-package/v2`
+Dependencies above, on a FSpec-published `filament.checked-package/v3`
 wire-carrier requirement per member, none of which exists. That work is not a criterion of this FR and carries no test
 case here; when the first wire carrier publishes, it is specified by a new
 FR of its own, with its own testable criteria and its own test case.

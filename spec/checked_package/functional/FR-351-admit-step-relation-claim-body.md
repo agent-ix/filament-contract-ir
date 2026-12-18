@@ -28,7 +28,7 @@ relationships:
 
 ## Description
 
-When the Contract IR V2 reader receives a `filament.checked-package/v2` package
+When the Contract IR V2 reader receives a `filament.checked-package/v3` package
 containing a `claim` node with `semantic_form: "step_relation"`, it shall admit
 the node only when its body and joins satisfy FSpec FR-477, and retain the
 admitted claim as a closed `ClaimForm::StepRelation` with a typed body. The

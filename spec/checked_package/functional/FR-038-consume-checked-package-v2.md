@@ -1,6 +1,6 @@
 ---
 id: FR-038
-title: "Consume versioned checked packages and refuse unsupported versions"
+title: "Consume accounting-bound checked packages and refuse unknown versions"
 type: FR
 relationships:
   - target: ix://agent-ix/filament-specification/FR-322-AC-662
@@ -236,18 +236,16 @@ relationships:
   - target: ix://agent-ix/filament-specification/TC-187
     type: references
 ---
-# FR-038: Consume versioned checked packages and refuse unsupported versions
+# FR-038: Consume accounting-bound checked packages and refuse unknown versions
 
 ## Description
 
 When Contract IR receives checked-package bytes, the consumer shall read
-`contract_version` before version-specific decoding. Legacy entry points
-admit `filament.checked-package/v2` and refuse every other version with a
-typed `unknown_contract_version` code. The additive version-aware entry
-points admit V2 and `filament.checked-package/v3` under their respective closed
-schemas and refuse any other version with the same typed code. Both entries
-validate the package name, structural node identities, selected evidence,
-lock and graph before exposing the package for independent per-item lowering.
+`contract_version` before decoding the closed `filament.checked-package/v3`
+schema. Every other version is refused with a typed `unknown_contract_version`
+code. All entry points validate the package name, fixed accounting binding,
+structural node identities, selected evidence, lock and graph before exposing
+the package for independent per-item lowering.
 
 ## Inputs
 
@@ -404,27 +402,22 @@ it admits in its own reader — `crates/filament-contract-model/src/checked_pack
 
 ### Accounting-bound package admission
 
-The V2 codec admits `filament.checked-package/v2` under its existing closed
-shape and binds it to `filament.value.accounting/v1`. The version-aware reader
-checks the exact contract version before choosing the closed package shape.
-It also admits `filament.checked-package/v3` with a required root
+The checked-package codec admits `filament.checked-package/v3` with a required root
 `accounting_policy` of `filament.value.accounting/v2` and exactly one
 `execution_accounting` selection in `lock.profile_selections`. The selection's
 `definition` is the closed reference with authority `agent-ix` and identity
 `filament.value.accounting/v2`.
 
-Missing or malformed binding is refused at its member. An unsupported policy
-is refused before association and a conflicting binding or duplicate lock
-selection is refused at the conflicting member or selection. The version-aware
-reader checks admitted executable dependencies against the root's bound policy
-before returning runtime authority. V2 readers continue to refuse the V3
-discriminator and the successor members and roles are absent from the V2 shape.
+Missing or malformed binding is refused at its member. Any other accounting
+identity is a malformed binding, and a duplicate lock selection is refused at
+the repeated selection. The accounting name is a fixed part of the admitted
+format. Every supplied executable dependency has already passed the same reader.
 
-Each writer emits its own version, with the existing canonical bytes for V2.
-The admitted package exposes its authenticated format and policy. The format
-and selected lock remain part of package content equality. Input bytes,
-validation work and retained storage remain independently bounded for both
-versions.
+The writer emits the sole package format with the fixed accounting name and
+lock binding. The admitted package exposes its authenticated format and
+accounting identity. The format and selected lock remain part of package
+content equality. Input bytes, validation work and retained storage remain
+independently bounded.
 
 ### Locating refusals and limits
 
@@ -665,7 +658,7 @@ Every value an admitted package holds nests to a depth the grammar fixes, so its
 clone, comparison, `Debug` rendering, lowering and drop
 need no stack that follows the package's size, and the V2 reader has no `stacker`,
 `serde_stacker` or `on_stack_for`. It shall
-admit only `filament.checked-package/v2`; any other version, or a missing or
+admit only `filament.checked-package/v3`; any other version, or a missing or
 malformed `contract_version`, refuses before any version-specific decoding
 begins. This is a refusal control, not a compatibility layer: it never
 relabels, converts or widens the input to fit the current contract.
@@ -7956,9 +7949,9 @@ the minimum the read uses.
 | FR-038-AC-683 | The strict reader and public typed view admit FSpec FR-322-AC-667 induction relations with exactly the four ordered property, base, step and order function references. It checks the canonical identity, member kinds, arity, common parameter domain and integer order result using the original read allowance; a malformed body, identity or signature refuses invalid_semantic_graph at the induction body, and budget exhaustion publishes no package. The typed writer and reader share one body definition; induction names have a namespace separate from functions. | Test (TC-048) |
 | FR-038-AC-684 | For one admitted package, `find_handle_using` compares each candidate as a borrowed `&CheckedNodeId` through the caller-supplied comparator and propagates its typed error immediately; the caller funds each comparison before inspecting the row. A present identity returns a package-local opaque handle, equal independently built structural identities in that package return the same handle, distinct identities return distinct handles, and an absent identity returns `Ok(None)`. Handles from independent package admissions do not alias even when the packages contain equal identities; a `NodeIdMap` lookup with a foreign handle returns no value rather than another package's value. The map stores and looks up by handles only and does not use structural identity map operations. Clones retaining the same admission share the handle domain. Each admitted index receives a disjoint numeric handle range using checked reservation; if the range cannot be reserved, the read returns a typed refusal without wrapping or reusing handles. The checked-node wire DTO and `{package,path,ordinal}` serialization remain unchanged. | Test (TC-498) |
 | FR-038-AC-685 | For clause population bounds (FSpec FR-322-AC-676), a local precondition or postcondition uses the checked own-node decision for its exact Claim row (FR-371-AC-10). Each authored occurrence retains its required bounds group and operation-contract authority, including when its node also carries a contributing occurrence. A contributing occurrence on a derived conjunction has no bounds group. Removing a required authored group, including the contributor's group on its own node, refuses at `/checked_term_data/clause_population_bounds` with the missing node and occurrence. Supplying a group for the contributing occurrence refuses at that row's `clause` or `occurrence` member. These refusals are `invalid_package` with `invalid_value`. The join uses the original read allowance. | Test (TC-048) |
-| FR-038-AC-687 | The version-aware reader admits the independently authored canonical V2 and V3 control packages under accounting V1 and V2 respectively. The corresponding typed writers reproduce each fixture's bytes. A legacy entry refuses V3 at the discriminator. In a V2 package with an earlier unknown root member and a later V3-only lock role, both entries report the unknown member first. | Test (TC-048) |
-| FR-038-AC-688 | The V3 reader refuses an absent or malformed root policy or lock binding at the affected member, including an empty authority or identity. It distinguishes a well-formed unsupported identity from a conflicting or repeated binding. It refuses mixed executable dependency policies at the dependency row and admits a matching dependency. | Test (TC-048) |
-| FR-038-AC-689 | Both format arms admit at the exact input-byte ceiling and refuse one byte short. A version-aware catalog read charges validation and diagnostics to the caller's work and read-storage allowances, admits with exact sufficient allowances, and stops one unit or byte short. A catalog rejection, including after a structural fallback, keeps the paid charges and exposes no success delta. | Test (TC-048, TC-472) |
+| FR-038-AC-687 | The reader admits the independently authored canonical `filament.checked-package/v3` control package with accounting identity `filament.value.accounting/v2`. The typed canonical writer reproduces its bytes. A retired or unknown format refuses at `/contract_version`. | Test (TC-048) |
+| FR-038-AC-688 | The reader refuses an absent or malformed root accounting name or lock binding at the affected member, including an empty or wrong authority or identity. A repeated accounting lock selection refuses at the repeated selection. A dependency admitted by the same reader joins at its selected identity. | Test (TC-048) |
+| FR-038-AC-689 | The format admits at the exact input-byte ceiling and refuses one byte short. A catalog read charges validation and diagnostics to the caller's work and read-storage allowances, admits with exact sufficient allowances, and stops one unit or byte short. A catalog rejection, including after a structural fallback, keeps the paid charges and exposes no success delta. | Test (TC-048, TC-472) |
 
 FR-038-AC-66 is retired and its ID is not reused (ADR-0056). It required that every
 application of operator class `case`, `temporal_formula` or `temporal_fairness` be

@@ -47,7 +47,7 @@ its malformed or ineligible variants.
 
 ## Inputs
 
-A `filament.checked-package/v2` document with protocol nodes, supplied with
+A `filament.checked-package/v3` document with protocol nodes, supplied with
 its selections, evidence and limits to the strict reader of
 [FR-038](./FR-038-consume-checked-package-v2.md).
 

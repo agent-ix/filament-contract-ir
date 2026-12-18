@@ -30,7 +30,7 @@ in the closed record and ordered body bindings FR-640 states.
 
 ## Inputs
 
-A `filament.checked-package/v2` document with `probabilistic` nodes, supplied to
+A `filament.checked-package/v3` document with `probabilistic` nodes, supplied to
 the reader of [FR-038](./FR-038-consume-checked-package-v2.md).
 
 ## Outputs
