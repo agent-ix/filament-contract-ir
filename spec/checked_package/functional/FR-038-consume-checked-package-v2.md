@@ -1,6 +1,6 @@
 ---
 id: FR-038
-title: "Consume the CheckedPackage V2 contract and refuse every other version"
+title: "Consume versioned checked packages and refuse unsupported versions"
 type: FR
 relationships:
   - target: ix://agent-ix/filament-specification/FR-322-AC-662
@@ -236,16 +236,18 @@ relationships:
   - target: ix://agent-ix/filament-specification/TC-187
     type: references
 ---
-# FR-038: Consume the CheckedPackage V2 contract and refuse every other version
+# FR-038: Consume versioned checked packages and refuse unsupported versions
 
 ## Description
 
-When Contract IR receives checked-package bytes, the consumer shall parse
-`contract_version` exactly once before any further decoding, admit a
-`filament.checked-package/v2` package only after validating its required package
-name, structural node identities, selected evidence and graph, and lower admitted
-items independently. Any other
-contract version is refused with a typed `unknown_contract_version` code.
+When Contract IR receives checked-package bytes, the consumer shall read
+`contract_version` before version-specific decoding. Legacy entry points
+admit `filament.checked-package/v2` and refuse every other version with a
+typed `unknown_contract_version` code. The additive version-aware entry
+points admit V2 and `filament.checked-package/v3` under their respective closed
+schemas and refuse any other version with the same typed code. Both entries
+validate the package name, structural node identities, selected evidence,
+lock and graph before exposing the package for independent per-item lowering.
 
 ## Inputs
 
@@ -7967,6 +7969,14 @@ The timed-slot criteria FR-038-AC-335 through FR-038-AC-340 consume FSpec [FR-32
 
 
 
+
+### Version-aware admission acceptance criteria
+
+| ID | Criterion | Verification |
+| --- | --- | --- |
+| FR-038-AC-687 | The version-aware reader admits the independently authored canonical V2 and V3 control packages under accounting V1 and V2 respectively. The corresponding typed writers reproduce each fixture's bytes. A legacy entry refuses V3 at the discriminator. In a V2 package with an earlier unknown root member and a later V3-only lock role, both entries report the unknown member first. | Test (TC-048) |
+| FR-038-AC-688 | The V3 reader refuses an absent or malformed root policy or lock binding at the affected member, including an empty authority or identity. It distinguishes a well-formed unsupported identity from a conflicting or repeated binding. It refuses mixed executable dependency policies at the dependency row and admits a matching dependency. | Test (TC-048) |
+| FR-038-AC-689 | Both format arms admit at the exact input-byte ceiling and refuse one byte short. A version-aware catalog read charges validation and diagnostics to the caller's work and read-storage allowances, admits with exact sufficient allowances, and stops one unit or byte short. A catalog rejection, including after a structural fallback, keeps the paid charges and exposes no success delta. | Test (TC-048, TC-472) |
 
 ## Dependencies
 
