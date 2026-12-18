@@ -18,8 +18,8 @@ use super::TermNode;
 use super::{
     CheckedDeclaration, CheckedDiagnosticCause, CheckedDiagnosticCode, CheckedDiagnosticStage,
     CheckedDiagnosticV2, CheckedDiagnosticsV2, CheckedJson, CheckedNodeOwner,
-    CheckedPackageEnvelope, CheckedPackageLockV2, RawCheckedPackageWireV2, RawSemanticGraphV2,
-    RawSemanticNodeV2, ValidationFailure,
+    CheckedPackageEnvelope, CheckedPackageLockV2, LegacyPackageLock, RawCheckedPackageWireV2,
+    RawSemanticGraphV2, RawSemanticNodeV2, ValidationFailure,
 };
 use crate::checked_package::common::{
     decode_closed_document_with_classifier, node_pointer, Step, Trail,
@@ -86,7 +86,9 @@ macro_rules! borrowed_package_wire {
     ($( $(#[$attribute:meta])* $name:ident: $field:ty, )*) => {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct BorrowedWire {
+        #[serde(bound(deserialize = "Lock: Deserialize<'de>"))]
+        struct BorrowedWire<Lock = CheckedPackageLockV2> {
+            lock: Lock,
             $( $(#[$attribute])* $name: $field, )*
         }
 
@@ -95,12 +97,19 @@ macro_rules! borrowed_package_wire {
         struct BorrowedWireV3 {
             #[serde(rename = "accounting_policy")]
             _accounting_policy: serde::de::IgnoredAny,
+            lock: CheckedPackageLockV2,
             $( $(#[$attribute])* $name: $field, )*
         }
 
         impl From<BorrowedWireV3> for BorrowedWire {
             fn from(wire: BorrowedWireV3) -> Self {
-                Self { $( $name: wire.$name, )* }
+                Self { lock: wire.lock, $( $name: wire.$name, )* }
+            }
+        }
+
+        impl From<BorrowedWire<LegacyPackageLock>> for BorrowedWire {
+            fn from(wire: BorrowedWire<LegacyPackageLock>) -> Self {
+                Self { lock: wire.lock.into(), $( $name: wire.$name, )* }
             }
         }
     };
@@ -109,7 +118,6 @@ macro_rules! borrowed_package_wire {
 borrowed_package_wire! {
     contract_version: Box<str>,
     name: Box<str>,
-    lock: CheckedPackageLockV2,
     semantic_graph: BorrowedGraph,
     #[serde(deserialize_with = "super::document_de::exact_vec")]
     source_map: Vec<CheckedSourceMapEntry>,
@@ -271,7 +279,10 @@ pub(super) fn decode_borrowed_wire(
         classify_wire_fault(document, code, steps, meter)
     };
     let wire: BorrowedWire = match version {
-        PackageVersion::V2 => decode_closed_document_with_classifier(document, budget, classify)?,
+        PackageVersion::V2 => decode_closed_document_with_classifier::<
+            BorrowedWire<LegacyPackageLock>,
+        >(document, budget, classify)?
+        .into(),
         PackageVersion::V3 => {
             decode_closed_document_with_classifier::<BorrowedWireV3>(document, budget, classify)?
                 .into()

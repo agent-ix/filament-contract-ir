@@ -3,11 +3,15 @@
 use filament_canonical::Limits;
 use filament_contract_model::{
     bind_checked_package_v3_lock, encode_checked_package_v2_with_protocol_requirement_occurrences,
-    encode_checked_package_v3_with_protocol_requirement_occurrences, CheckedPackageEvidence,
-    CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
+    encode_checked_package_v3_with_protocol_requirement_occurrences,
+    read_versioned_checked_package_with_catalog_and_budget, CheckedArtifactRef,
+    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackagePendingOutcome,
+    CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
     CheckedPackageRefusalCode as Code, CheckedPackageSidecarsRef,
-    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
-    CHECKED_PACKAGE_V2, CHECKED_PACKAGE_V3, PACKAGE_ACCOUNTING_V1, PACKAGE_ACCOUNTING_V2,
+    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
+    CheckedPackageV2BudgetedReadResult as Budgeted, CheckedPackageV2ReadResult, DefinitionCatalog,
+    NativeJoinBudget, PackageReadResource, CHECKED_PACKAGE_V2, CHECKED_PACKAGE_V3,
+    PACKAGE_ACCOUNTING_V1, PACKAGE_ACCOUNTING_V2,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -96,7 +100,7 @@ fn assert_refusal(result: CheckedPackageV2ReadResult, code: Code, cause: Option<
 }
 
 #[test]
-#[trace("FR-038-AC-1", "FR-038-AC-4", "FR-038-AC-25")]
+#[trace("FR-038-AC-1", "FR-038-AC-4", "FR-038-AC-25", "FR-038-AC-687")]
 fn both_codecs_write_their_own_complete_canonical_package() {
     let evidence = CheckedPackageEvidence::new();
     let legacy_wire = fixture("test/lib", CHECKED_PACKAGE_V2);
@@ -178,7 +182,7 @@ fn both_codecs_write_their_own_complete_canonical_package() {
 }
 
 #[test]
-#[trace("FR-038-AC-1", "FR-038-AC-2")]
+#[trace("FR-038-AC-1", "FR-038-AC-2", "FR-038-AC-687", "FR-038-AC-688")]
 fn accounting_binding_uses_the_discriminator_and_refuses_bad_bindings() {
     let evidence = CheckedPackageEvidence::new();
     let mut legacy = fixture("test/lib", CHECKED_PACKAGE_V2);
@@ -198,6 +202,19 @@ fn accounting_binding_uses_the_discriminator_and_refuses_bad_bindings() {
         None,
         "/lock/profile_selections/0/role",
     );
+    legacy["a_unknown"] = json!(true);
+    for reader in [CheckedPackageV2::read, CheckedPackageV2::read_versioned] {
+        assert_refusal(
+            reader(
+                &bytes(&legacy),
+                CheckedPackageReadLimits::bounded(),
+                &evidence,
+            ),
+            Code::UnknownMember,
+            None,
+            "/a_unknown",
+        );
+    }
 
     let mut failure = successor.clone();
     failure.as_object_mut().unwrap().remove("accounting_policy");
@@ -238,6 +255,24 @@ fn accounting_binding_uses_the_discriminator_and_refuses_bad_bindings() {
         Some(Cause::ConflictingDefinition),
         "/lock/profile_selections/1",
     );
+    for member in ["authority", "identity"] {
+        let mut failure = successor.clone();
+        failure["lock"]["profile_selections"][0]["definition"][member] = json!("");
+        assert_refusal(
+            read(&failure, &evidence),
+            Code::MalformedWire,
+            Some(Cause::InvalidValue),
+            &format!("/lock/profile_selections/0/definition/{member}"),
+        );
+    }
+    let mut foreign = successor.clone();
+    foreign["lock"]["profile_selections"][0]["definition"]["authority"] = json!("test");
+    assert_refusal(
+        read(&foreign, &evidence),
+        Code::InvalidPackage,
+        Some(Cause::UnsupportedSelection),
+        "/lock/profile_selections/0/definition/authority",
+    );
     let mut failure = successor;
     failure["lock"]["profile_selections"][0]["definition"]["identity"] =
         json!(PACKAGE_ACCOUNTING_V1);
@@ -250,7 +285,7 @@ fn accounting_binding_uses_the_discriminator_and_refuses_bad_bindings() {
 }
 
 #[test]
-#[trace("FR-038-AC-3", "FR-038-AC-31")]
+#[trace("FR-038-AC-3", "FR-038-AC-31", "FR-038-AC-688", "FR-038-AC-689")]
 fn package_versions_reject_mixed_dependencies_and_keep_the_input_ceiling() {
     for (importer_version, dependency_version) in [
         (CHECKED_PACKAGE_V3, CHECKED_PACKAGE_V2),
@@ -294,5 +329,97 @@ fn package_versions_reject_mixed_dependencies_and_keep_the_input_ceiling() {
         assert_eq!(stop.limit, ceiling - 1);
         limits.bytes = ceiling;
         admitted(CheckedPackageV2::read_versioned(&input, limits, &evidence));
+    }
+}
+
+#[test]
+#[trace("FR-038-AC-496", "FR-038-AC-689")]
+fn versioned_catalog_budget_covers_association_and_refusal() {
+    let definition = CheckedArtifactRef {
+        authority: "test".into(),
+        identity: "catalog-selection".into(),
+    };
+    let mut package = fixture("test/lib", CHECKED_PACKAGE_V3);
+    package["lock"]["definition_selections"] = json!([&definition]);
+    let input = bytes(&package);
+    let limits = CheckedPackageReadLimits::bounded();
+    let evidence = CheckedPackageEvidence::new();
+    let mut known = DefinitionCatalog::new();
+    known.insert_selection(definition);
+    let empty = DefinitionCatalog::new();
+    let read = |catalog, budget: &mut NativeJoinBudget| {
+        read_versioned_checked_package_with_catalog_and_budget(
+            &input, limits, &evidence, catalog, budget,
+        )
+    };
+    let mut plain = NativeJoinBudget::unlimited();
+    assert!(matches!(
+        CheckedPackageV2::read_versioned_with_budget(&input, limits, &evidence, &mut plain),
+        Budgeted::Admitted(_)
+    ));
+
+    let work = plain.consumed().work + 1;
+    let storage = plain.read_storage_consumed();
+    let mut exact = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
+    assert!(matches!(read(&known, &mut exact), Budgeted::Admitted(_)));
+    assert_eq!(exact.last_success_delta().unwrap().work, work);
+    assert_eq!(exact.last_success_read_storage_delta(), Some(storage));
+
+    let mut rejected = NativeJoinBudget::unlimited();
+    let expected_rejection = read(&empty, &mut rejected);
+    assert!(matches!(
+        &expected_rejection,
+        Budgeted::Refused(refusal)
+            if refusal.code == Code::UnknownProfile
+                && refusal.cause == Some(Cause::UnsupportedSelection)
+                && refusal.loci[0].path.as_ref().unwrap().as_str() == "/lock/definition_selections/0"
+    ));
+    assert!(rejected.consumed().work > work);
+    assert!(rejected.read_storage_consumed() > storage);
+    let reject_work = rejected.consumed().work;
+    let reject_storage = rejected.read_storage_consumed();
+    let mut exact_rejection =
+        NativeJoinBudget::new(reject_work, 0).with_read_storage_limit(reject_storage);
+    assert_eq!(read(&empty, &mut exact_rejection), expected_rejection);
+
+    for (catalog, work, storage, pending_refusal) in [
+        (&known, work, storage, None),
+        (
+            &empty,
+            reject_work,
+            reject_storage,
+            Some(CheckedPackagePendingOutcome::Refused(Code::UnknownProfile)),
+        ),
+    ] {
+        let mut short_work = NativeJoinBudget::new(work - 1, 0).with_read_storage_limit(u64::MAX);
+        assert!(matches!(
+            read(catalog, &mut short_work),
+            Budgeted::BudgetIncomplete(stop)
+                if stop.denied.resource == PackageReadResource::Work
+                    && stop.path.as_ref().unwrap().as_str() == "/lock/definition_selections/0"
+        ));
+        let mut short_storage = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage - 1);
+        match read(catalog, &mut short_storage) {
+            Budgeted::Exhausted(stop) => {
+                assert_eq!(stop.denied.resource, PackageReadResource::ReadStorage);
+                assert_eq!(stop.pending, pending_refusal);
+            }
+            Budgeted::BudgetIncomplete(stop) if pending_refusal.is_none() => {
+                assert_eq!(stop.denied.resource, PackageReadResource::ReadStorage);
+            }
+            other => panic!("expected denied read storage, got {other:?}"),
+        }
+        for budget in [short_work, short_storage] {
+            assert_eq!(budget.last_success_delta(), None);
+            assert_eq!(budget.last_success_read_storage_delta(), None);
+            assert!(budget.consumed().work <= budget.work_limit());
+            assert!(budget.read_storage_consumed() <= budget.read_storage_limit());
+        }
+    }
+    for budget in [rejected, exact_rejection] {
+        assert_eq!(budget.last_success_delta(), None);
+        assert_eq!(budget.last_success_read_storage_delta(), None);
+        assert_eq!(budget.consumed().work, reject_work);
+        assert_eq!(budget.read_storage_consumed(), reject_storage);
     }
 }

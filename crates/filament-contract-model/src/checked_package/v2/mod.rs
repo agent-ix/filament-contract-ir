@@ -780,35 +780,66 @@ pub struct CheckedRefinementInternal {
     pub internal: Vec<Box<str>>,
 }
 
-/// The exact immutable V2 package lock.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, FixedShape)]
-#[serde(deny_unknown_fields)]
-pub struct CheckedPackageLockV2 {
-    /// Locked raw source documents.
-    #[serde(deserialize_with = "document_de::exact_vec")]
-    pub sources: Vec<CheckedSourceRef>,
-    /// Selected edition.
-    pub edition: CheckedSelection,
-    /// Selected profiles.
-    #[serde(deserialize_with = "document_de::exact_vec")]
-    pub profile_selections: Vec<CheckedSelection>,
+macro_rules! checked_package_lock {
+    ($( $(#[$attribute:meta])* $name:ident: $field:ty, )*) => {
+        /// The immutable lock shared by the checked-package graph formats.
+        #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, FixedShape)]
+        #[serde(deny_unknown_fields)]
+        pub struct CheckedPackageLockV2 {
+            /// Locked raw source documents.
+            #[serde(deserialize_with = "document_de::exact_vec")]
+            pub sources: Vec<CheckedSourceRef>,
+            /// Selected edition.
+            pub edition: CheckedSelection,
+            /// Selected profiles.
+            #[serde(deserialize_with = "document_de::exact_vec")]
+            pub profile_selections: Vec<CheckedSelection>,
+            $( $(#[$attribute])* pub $name: $field, )*
+        }
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct LegacyPackageLock {
+            #[serde(deserialize_with = "document_de::exact_vec")]
+            sources: Vec<CheckedSourceRef>,
+            #[serde(deserialize_with = "package_version::legacy_edition")]
+            edition: CheckedSelection,
+            #[serde(deserialize_with = "package_version::legacy_profile_selections")]
+            profile_selections: Vec<CheckedSelection>,
+            $( $(#[$attribute])* $name: $field, )*
+        }
+
+        impl From<LegacyPackageLock> for CheckedPackageLockV2 {
+            fn from(lock: LegacyPackageLock) -> Self {
+                Self {
+                    sources: lock.sources,
+                    edition: lock.edition,
+                    profile_selections: lock.profile_selections,
+                    $( $name: lock.$name, )*
+                }
+            }
+        }
+    };
+}
+
+checked_package_lock! {
     /// Selected definitions.
     #[serde(deserialize_with = "document_de::exact_vec")]
-    pub definition_selections: Vec<CheckedArtifactRef>,
+    definition_selections: Vec<CheckedArtifactRef>,
     /// Required features.
     #[serde(deserialize_with = "document_de::exact_vec")]
-    pub required_features: Vec<Box<str>>,
+    required_features: Vec<Box<str>>,
     /// Dependency selections: one per library identity, ascending.
     #[serde(deserialize_with = "document_de::exact_vec")]
-    pub dependency_selections: Vec<CheckedDependencySelection>,
+    dependency_selections: Vec<CheckedDependencySelection>,
     /// Nonempty refinement internal lists, omitted when no list is present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(deserialize_with = "document_de::exact_optional_vec")]
-    pub refinement_internals: Option<Vec<CheckedRefinementInternal>>,
+    refinement_internals: Option<Vec<CheckedRefinementInternal>>,
     /// Nonempty dependency clock selections, omitted when none are required.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(deserialize_with = "document_de::exact_nonnull_optional_vec")]
-    pub dependency_clock_selections: Option<Vec<CheckedDependencyClockSelection>>,
+    dependency_clock_selections: Option<Vec<CheckedDependencyClockSelection>>,
 }
 
 /// A checked V2 graph.

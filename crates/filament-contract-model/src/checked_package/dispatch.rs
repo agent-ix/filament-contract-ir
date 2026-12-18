@@ -189,33 +189,7 @@ pub fn read_versioned_checked_package_with_catalog_and_budget(
     catalog: &DefinitionCatalog,
     budget: &mut NativeJoinBudget,
 ) -> CheckedPackageV2BudgetedReadResult {
-    match CheckedPackageV2::read_versioned_with_budget(bytes, limits, evidence, budget) {
-        CheckedPackageV2BudgetedReadResult::Admitted(package) => catalog_refusal(&package, catalog)
-            .map_or(
-                CheckedPackageV2BudgetedReadResult::Admitted(package),
-                CheckedPackageV2BudgetedReadResult::Refused,
-            ),
-        CheckedPackageV2BudgetedReadResult::Refused(refusal)
-            if refusal.cause == Some(CheckedPackageRefusalCause::OperationLawUnselected) =>
-        {
-            // Only the strict result may grant authority. The fallback exists
-            // to refine the selection refusal under the same admitted format.
-            match CheckedPackageV2::read_versioned_catalog_bound_structural_with_budget(
-                bytes, limits, evidence, budget,
-            ) {
-                CheckedPackageV2BudgetedReadResult::Admitted(package) => {
-                    CheckedPackageV2BudgetedReadResult::Refused(
-                        catalog_refusal(&package, catalog).unwrap_or(refusal),
-                    )
-                }
-                CheckedPackageV2BudgetedReadResult::Refused(_) => {
-                    CheckedPackageV2BudgetedReadResult::Refused(refusal)
-                }
-                stop => stop,
-            }
-        }
-        outcome => outcome,
-    }
+    CheckedPackageV2::read_versioned_catalog_with_budget(bytes, limits, evidence, catalog, budget)
 }
 
 fn catalog_refusal(

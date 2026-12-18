@@ -15,8 +15,9 @@ use crate::checked_package::common::{
 };
 use crate::checked_package::shared::{
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
-    CheckedPackageRefusalCode, JsonPointer,
+    CheckedPackageRefusalCause, CheckedPackageRefusalCode, JsonPointer,
 };
+use crate::checked_package::DefinitionCatalog;
 use filament_canonical::{Document, ReadError, Reservation, ReservationDenied};
 use ix_trace_rs::{implements, trace};
 
@@ -47,6 +48,7 @@ pub(super) struct ReadMode {
     pub(super) versioned: bool,
     pub(super) opaque_law_definitions: bool,
     pub(super) allow_unselected_law_definitions: bool,
+    defer_success: bool,
 }
 
 /// The budget counter a strict read ran out of.
@@ -270,23 +272,71 @@ impl CheckedPackageV2 {
         )
     }
 
-    pub(in crate::checked_package) fn read_versioned_catalog_bound_structural_with_budget(
+    #[implements("FR-038-AC-689")]
+    pub(in crate::checked_package) fn read_versioned_catalog_with_budget(
         bytes: &[u8],
         limits: CheckedPackageReadLimits,
         evidence: &CheckedPackageEvidence,
+        catalog: &DefinitionCatalog,
         budget: &mut NativeJoinBudget,
     ) -> CheckedPackageV2BudgetedReadResult {
-        Self::read_with_budget_mode(
+        use CheckedPackageV2BudgetedReadResult::{Admitted, Refused};
+
+        let initial_work = budget.consumed();
+        let initial_storage = budget.read_storage_mark();
+        let strict = Self::read_with_budget_mode(
             bytes,
             limits,
             evidence,
             budget,
             ReadMode {
                 versioned: true,
-                opaque_law_definitions: true,
-                allow_unselected_law_definitions: true,
+                defer_success: true,
+                ..ReadMode::default()
             },
-        )
+        );
+        let (package, original_refusal) = match strict {
+            Admitted(package) => (package, None),
+            Refused(refusal)
+                if refusal.cause == Some(CheckedPackageRefusalCause::OperationLawUnselected) =>
+            {
+                // An opaque read can refine a definition refusal but cannot
+                // supply admission authority.
+                match Self::read_with_budget_mode(
+                    bytes,
+                    limits,
+                    evidence,
+                    budget,
+                    ReadMode {
+                        versioned: true,
+                        opaque_law_definitions: true,
+                        allow_unselected_law_definitions: true,
+                        defer_success: true,
+                    },
+                ) {
+                    Admitted(package) => (package, Some(refusal)),
+                    Refused(_) => return Refused(refusal),
+                    stop => return stop,
+                }
+            }
+            stop => return stop,
+        };
+        match check_definition_catalog(&package, catalog, &mut super::WorkMeter::over(budget)) {
+            Ok(()) => match original_refusal {
+                Some(refusal) => {
+                    budget.abort();
+                    Refused(refusal)
+                }
+                None => {
+                    budget.finish_read(initial_work, initial_storage);
+                    Admitted(package)
+                }
+            },
+            Err(stop) => {
+                budget.abort();
+                budgeted_outcome(stop, budget)
+            }
+        }
     }
 
     fn read_with_budget_mode(
@@ -385,7 +435,9 @@ impl CheckedPackageV2 {
         };
         match Self::admit_document(catalog, document, limits, evidence, budget, mode) {
             Ok(package) => {
-                budget.finish_read(work_before, storage_before);
+                if !mode.defer_success {
+                    budget.finish_read(work_before, storage_before);
+                }
                 CheckedPackageV2BudgetedReadResult::Admitted(package)
             }
             Err(stop) => {
@@ -534,6 +586,73 @@ impl CheckedPackageV2 {
             }
         }
     }
+}
+
+fn check_definition_catalog(
+    package: &CheckedPackageV2,
+    catalog: &DefinitionCatalog,
+    meter: &mut super::WorkMeter<'_>,
+) -> Result<(), ValidationFailure> {
+    use super::stage_storage::{self, Path, Refusal, Site};
+    use CheckedPackageRefusalCause::{UnsupportedSelection, WrongSelectionRole};
+
+    let definitions = &package.lock().definition_selections;
+    let base = Path::root().key("lock").key("definition_selections");
+    for (index, definition) in definitions.iter().enumerate() {
+        let at = base.index(index);
+        let site = Site::new(PackageReadStage::Lock, index, "definition_catalog", at);
+        stage_storage::work(meter, &site, 1)?;
+        let cause = if catalog.is_selection(definition) {
+            let mut duplicate = false;
+            for preceding in &definitions[..index] {
+                stage_storage::work(meter, &site, 1)?;
+                if preceding == definition {
+                    duplicate = true;
+                    break;
+                }
+            }
+            duplicate.then_some(WrongSelectionRole)
+        } else if catalog.is_profile(definition) {
+            Some(WrongSelectionRole)
+        } else {
+            let lawful = is_operation_law(package, definition, meter, &site)?;
+            match (lawful, catalog.is_extension(definition)) {
+                (true, true) => Some(WrongSelectionRole),
+                (false, false) => Some(UnsupportedSelection),
+                _ => None,
+            }
+        };
+        if let Some(cause) = cause {
+            return Err(stage_storage::refuse(
+                meter,
+                &site,
+                Refusal::new(CheckedPackageRefusalCode::UnknownProfile, at).because(cause),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn is_operation_law(
+    package: &CheckedPackageV2,
+    definition: &super::CheckedArtifactRef,
+    meter: &mut super::WorkMeter<'_>,
+    site: &super::stage_storage::Site<'_>,
+) -> Result<bool, ValidationFailure> {
+    for node in package.graph().nodes() {
+        super::stage_storage::work(meter, site, 1)?;
+        if let super::CheckedTerm::Application { operation, .. } = node.resolved_body() {
+            if let Ok(laws) = operation.law_definitions() {
+                for law in laws {
+                    super::stage_storage::work(meter, site, 1)?;
+                    if law == definition {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Builds the budgeted outcome of a stopped read, charging an owned

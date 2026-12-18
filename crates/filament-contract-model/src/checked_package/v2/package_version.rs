@@ -7,6 +7,7 @@ use super::{
     CheckedPackageRefusalCode as Code, CheckedSelection, CheckedSelectionRole, NativeJoinBudget,
     PackageReadStage, TermNode, ValidationFailure, WorkMeter, CHECKED_PACKAGE_V2,
 };
+use serde::{Deserialize, Deserializer};
 
 /// The package wire version that binds execution to accounting V2.
 pub const CHECKED_PACKAGE_V3: &str = "filament.checked-package/v3";
@@ -16,7 +17,47 @@ pub const PACKAGE_ACCOUNTING_V1: &str = "filament.value.accounting/v1";
 pub const PACKAGE_ACCOUNTING_V2: &str = "filament.value.accounting/v2";
 
 const ACCOUNTING_AUTHORITY: &str = "agent-ix";
-const ACCOUNTING_ROLE: &str = "execution_accounting";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacySelection {
+    #[serde(deserialize_with = "legacy_role")]
+    role: CheckedSelectionRole,
+    definition: CheckedArtifactRef,
+}
+
+impl From<LegacySelection> for CheckedSelection {
+    fn from(selection: LegacySelection) -> Self {
+        Self {
+            role: selection.role,
+            definition: selection.definition,
+        }
+    }
+}
+
+fn legacy_role<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<CheckedSelectionRole, D::Error> {
+    let role = CheckedSelectionRole::deserialize(deserializer)?;
+    if role == CheckedSelectionRole::ExecutionAccounting {
+        return Err(serde::de::Error::custom(
+            "execution accounting is a V3 selection role",
+        ));
+    }
+    Ok(role)
+}
+
+pub(super) fn legacy_edition<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<CheckedSelection, D::Error> {
+    LegacySelection::deserialize(deserializer).map(Into::into)
+}
+
+pub(super) fn legacy_profile_selections<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<CheckedSelection>, D::Error> {
+    super::document_de::exact_vec_from::<D, CheckedSelection, LegacySelection>(deserializer)
+}
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum PackageVersion {
@@ -103,43 +144,7 @@ impl PackageVersion {
             }
         }
 
-        // The role belongs to one row of the successor profile selections.
-        // The independently typed lock is shared by both formats, so enforce
-        // the selected format's role vocabulary before decoding that lock.
-        let Some(lock) = root.get("lock") else {
-            return Ok(());
-        };
-        let lock_at = Path::root().key("lock");
-        let has_accounting_role = |selection: TermNode<'_>| {
-            selection.get("role").and_then(TermNode::as_str) == Some(ACCOUNTING_ROLE)
-        };
-        if lock.get("edition").is_some_and(has_accounting_role) {
-            let at = lock_at.key("edition").key("role");
-            return Err(self.refuse_role(budget, at));
-        }
-        if self == Self::V2 {
-            if let Some(rows) = lock.get("profile_selections").and_then(TermNode::items) {
-                let at = lock_at.key("profile_selections");
-                for (index, row) in rows.enumerate() {
-                    if has_accounting_role(row) {
-                        return Err(self.refuse_role(budget, at.index(index).key("role")));
-                    }
-                }
-            }
-        }
         Ok(())
-    }
-
-    fn refuse_role(self, budget: &mut NativeJoinBudget, at: Path<'_>) -> ValidationFailure {
-        match self {
-            // An unrecognized enum value in the legacy role is malformed wire.
-            Self::V2 => stage_storage::refuse(
-                &mut WorkMeter::over(budget),
-                &Site::new(PackageReadStage::WireDecode, 0, "wire", at),
-                Refusal::new(Code::MalformedWire, at),
-            ),
-            Self::V3 => refuse_binding(budget, at, Code::InvalidPackage, Cause::WrongSelectionRole),
-        }
     }
 
     pub(super) fn check_lock(
@@ -150,7 +155,16 @@ impl PackageVersion {
         if self == Self::V2 {
             return Ok(());
         }
-        let at = Path::root().key("lock").key("profile_selections");
+        let lock_at = Path::root().key("lock");
+        if lock.edition.role == CheckedSelectionRole::ExecutionAccounting {
+            return Err(refuse_binding(
+                budget,
+                lock_at.key("edition").key("role"),
+                Code::InvalidPackage,
+                Cause::WrongSelectionRole,
+            ));
+        }
+        let at = lock_at.key("profile_selections");
         let mut selected = false;
         for (index, definition) in accounting_selections(lock) {
             let row_at = at.index(index);
@@ -163,6 +177,19 @@ impl PackageVersion {
                 ));
             }
             selected = true;
+            for (member, value) in [
+                ("authority", definition.authority.as_ref()),
+                ("identity", definition.identity.as_ref()),
+            ] {
+                if value.is_empty() {
+                    return Err(refuse_binding(
+                        budget,
+                        row_at.key("definition").key(member),
+                        Code::MalformedWire,
+                        Cause::InvalidValue,
+                    ));
+                }
+            }
             if definition.authority.as_ref() != ACCOUNTING_AUTHORITY {
                 return Err(refuse_binding(
                     budget,

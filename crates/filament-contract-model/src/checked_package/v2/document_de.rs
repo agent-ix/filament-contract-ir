@@ -109,8 +109,16 @@ where
     D: de::Deserializer<'de>,
     T: serde::Deserialize<'de>,
 {
-    struct Exact<T>(std::marker::PhantomData<T>);
-    impl<'de, T: serde::Deserialize<'de>> Visitor<'de> for Exact<T> {
+    exact_vec_from::<D, T, T>(deserializer)
+}
+
+pub(super) fn exact_vec_from<'de, D, T, Wire>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: de::Deserializer<'de>,
+    Wire: Deserialize<'de> + Into<T>,
+{
+    struct Exact<T, Wire>(std::marker::PhantomData<(T, Wire)>);
+    impl<'de, T, Wire: Deserialize<'de> + Into<T>> Visitor<'de> for Exact<T, Wire> {
         type Value = Vec<T>;
 
         fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -119,8 +127,8 @@ where
 
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
             let mut elements = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-            while let Some(element) = seq.next_element()? {
-                elements.push(element);
+            while let Some(element) = seq.next_element::<Wire>()? {
+                elements.push(element.into());
             }
             Ok(elements)
         }
