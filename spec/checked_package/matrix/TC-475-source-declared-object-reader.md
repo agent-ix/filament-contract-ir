@@ -22,7 +22,7 @@ relationships:
 
 ## Description
 
-Verify every AC of FR-362 through FR-368, FR-365-AC-6, FR-367-AC-6 and FR-368-AC-6 included at the public V2 reader boundary over
+Verify every AC of FR-362 through FR-368, including the complete body-independent source-operation signature census of FR-368-AC-7, FR-365-AC-6, FR-367-AC-6 and FR-368-AC-6 included at the public V2 reader boundary over
 in-repo packages that declare a source object type with a field, an operation,
 a query, a population and a subtype. Build every package in the test; copy no
 fixture from FSL or FSpec.
