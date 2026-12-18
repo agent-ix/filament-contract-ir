@@ -2593,7 +2593,7 @@ impl CheckedModelOperationMeter for SourceOperationMeter {
 
 /// The body-independent source census reads the signature witness, in source
 /// order, and joins every operation to its selected anchor.
-#[trace("FR-367-AC-5", "FR-367-AC-8", "FR-368-AC-1")]
+#[trace("FR-367-AC-5", "FR-367-AC-8", "FR-368-AC-7")]
 #[test]
 fn source_operation_signature_census_does_not_require_a_body() {
     let mut package_wire = source_package();
@@ -2669,10 +2669,10 @@ fn source_operation_signature_census_does_not_require_a_body() {
     .expect("the selected source operation");
     let mut source = row("Order", vec![], &[]);
     source.operations[0].query = false;
-    source.operations[0].clock_parameters.clear();
+    source.operations[0].clock_parameters = vec!["t".into()];
     source.operations[0].parameters = vec![
+        SelectedSourceObjectMember::clock("t", "ix://filament/native/Clock"),
         SelectedSourceObjectMember::data("amount", id(&family_key("a3a3")), false),
-        SelectedSourceObjectMember::data("limit", id(&family_key("aaaa")), false),
     ];
     source.operations.push(SelectedSourceObjectOperation {
         identity: "Order::quote".into(),
@@ -2696,7 +2696,8 @@ fn source_operation_signature_census_does_not_require_a_body() {
             &mut meter,
         )
         .expect("a complete body-independent census");
-    assert_eq!(census.work(), meter.consumed);
+    assert_eq!(census.work(), 9);
+    assert_eq!(meter.consumed, 9);
     assert_eq!(census.operations().len(), 2);
     let operation = &census.operations()[0];
     assert_eq!(operation.identity(), "Order::deposit");
@@ -2708,15 +2709,25 @@ fn source_operation_signature_census_does_not_require_a_body() {
             .iter()
             .map(|parameter| parameter.name.as_ref())
             .collect::<Vec<_>>(),
-        ["amount", "limit"]
+        ["t", "amount"]
     );
+    let clock = &operation.parameters()[0];
+    assert_eq!(clock.name.as_ref(), "t");
+    assert_eq!(clock.type_node, None);
+    assert_eq!(clock.member_type.as_deref(), Some("ix://filament/native/Clock"));
+    assert!(clock.collections.is_empty());
+    let amount = &operation.parameters()[1];
+    assert_eq!(amount.name.as_ref(), "amount");
+    assert_eq!(amount.type_node.as_ref(), Some(&id(&family_key("a3a3"))));
+    assert_eq!(amount.member_type, None);
+    assert!(amount.collections.is_empty());
     let query = &census.operations()[1];
     assert_eq!(query.identity(), "Order::quote");
     assert!(query.has_result());
     assert_eq!(query.anchor(), &quote_anchor);
     assert!(query.parameters().is_empty());
 
-    let mut short = SourceOperationMeter::new(census.work() - 1);
+    let mut short = SourceOperationMeter::new(8);
     let error = package
         .source_operations_with_meter(
             &selected_objects,
@@ -2726,7 +2737,8 @@ fn source_operation_signature_census_does_not_require_a_body() {
         )
         .expect_err("the denied signature charge returns no partial census");
     assert_eq!(error.code, CheckedSourceOperationReadErrorCode::WorkLimit);
-    assert_eq!(error.work, short.limit + 1);
+    assert_eq!(short.consumed, 8);
+    assert_eq!(error.work, 9);
     assert_eq!(short.first_denied, Some(1));
 
     let missing = SelectedSourceOperations::from_stage_rows(&package, [], 0)

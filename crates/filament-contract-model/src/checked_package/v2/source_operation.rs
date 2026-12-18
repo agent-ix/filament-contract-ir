@@ -289,7 +289,7 @@ impl CheckedPackageV2 {
     /// Every visit is charged to `meter` before it is performed. The read
     /// returns no partial census if a witness is missing, inconsistent, or
     /// the caller's work provision is exhausted.
-    #[implements("FR-367-AC-5", "FR-367-AC-8", "FR-368-AC-1")]
+    #[implements("FR-367-AC-5", "FR-367-AC-8", "FR-368-AC-7")]
     pub fn source_operations_with_meter<'a>(
         &'a self,
         source_objects: &'a SelectedSourceObjects<'a>,
