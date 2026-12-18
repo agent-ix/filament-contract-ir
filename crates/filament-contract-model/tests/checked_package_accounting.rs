@@ -13,19 +13,37 @@ use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
 fn fixture(name: &str, version: &str) -> Value {
+    let id = json!({"package": name, "path": ["scalar_type", "boolean"], "ordinal": 0});
+    let source = json!({"authority": "test", "identity": name});
     let mut package = json!({
         "contract_version": version,
         "name": name,
         "lock": {
-            "sources": [{"authority": "test", "identity": "source"}],
+            "sources": [source],
             "edition": {"role": "edition", "definition": {"authority": "test", "identity": "edition"}},
             "profile_selections": [],
             "definition_selections": [],
             "required_features": [],
             "dependency_selections": []
         },
-        "semantic_graph": {"graph_version": "filament.checked-semantic-graph/v2", "nodes": [], "operand_rows": []},
-        "source_map": [],
+        "semantic_graph": {
+            "graph_version": "filament.checked-semantic-graph/v2",
+            "nodes": [{
+                "node_id": id,
+                "schema_version": "filament.checked-semantic-graph/v2",
+                "node_tag": "scalar_type",
+                "semantic_form": "boolean",
+                "semantic_type": id,
+                "dependencies": [],
+                "occurrences": [{"role": "type", "ordinal": 0}],
+                "body": {"term": "aggregate", "members": []}
+            }],
+            "operand_rows": [[]]
+        },
+        "source_map": [{
+            "node_id": id, "role": "type", "ordinal": 0,
+            "regions": [{"source": source, "start": 0, "end": 1}]
+        }],
         "capability_report": [],
         "diagnostics": {"catalog": {"authority": "test", "identity": "diagnostics"}, "entries": []}
     });
@@ -233,22 +251,36 @@ fn accounting_binding_uses_the_discriminator_and_refuses_bad_bindings() {
 
 #[test]
 #[trace("FR-038-AC-3", "FR-038-AC-31")]
-fn successor_cannot_bind_a_legacy_dependency_and_keeps_the_input_ceiling() {
-    let mut evidence = CheckedPackageEvidence::new();
-    let legacy = fixture("test/lib", CHECKED_PACKAGE_V2);
-    let package = admitted(read(&legacy, &evidence));
-    evidence
-        .insert_dependency_package("test/lib", std::sync::Arc::from(package))
-        .unwrap();
-    let mut importer = fixture("test/app", CHECKED_PACKAGE_V3);
-    importer["lock"]["dependency_selections"] = json!([{"identity":"test/lib"}]);
-    assert_refusal(
-        read(&importer, &evidence),
-        Code::InvalidPackage,
-        Some(Cause::ConflictingDefinition),
-        "/lock/dependency_selections/0",
-    );
+fn package_versions_reject_mixed_dependencies_and_keep_the_input_ceiling() {
+    for (importer_version, dependency_version) in [
+        (CHECKED_PACKAGE_V3, CHECKED_PACKAGE_V2),
+        (CHECKED_PACKAGE_V2, CHECKED_PACKAGE_V3),
+    ] {
+        let mut evidence = CheckedPackageEvidence::new();
+        let dependency = fixture("test/lib", dependency_version);
+        let package = admitted(read(&dependency, &evidence));
+        evidence
+            .insert_dependency_package("test/lib", std::sync::Arc::from(package))
+            .unwrap();
+        let mut importer = fixture("test/app", importer_version);
+        importer["lock"]["dependency_selections"] = json!([{"identity":"test/lib"}]);
+        assert_refusal(
+            read(&importer, &evidence),
+            Code::InvalidPackage,
+            Some(Cause::ConflictingDefinition),
+            "/lock/dependency_selections/0",
+        );
+        let mut matched = fixture("test/app", dependency_version);
+        matched["lock"]["dependency_selections"] = json!([{"identity":"test/lib"}]);
+        assert_eq!(
+            admitted(read(&matched, &evidence))
+                .direct_dependencies()
+                .len(),
+            1
+        );
+    }
 
+    let evidence = CheckedPackageEvidence::new();
     for version in [CHECKED_PACKAGE_V2, CHECKED_PACKAGE_V3] {
         let input = bytes(&fixture("test/lib", version));
         let ceiling = u64::try_from(input.len()).unwrap();
