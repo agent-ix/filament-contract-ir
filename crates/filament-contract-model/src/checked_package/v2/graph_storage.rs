@@ -296,7 +296,7 @@ impl<'b> WorkMeter<'b> {
                 budget,
                 super::read_charge::Site::new(PackageReadStage::Graph, index, form),
             )),
-            super::WorkSource::Own { .. } => None,
+            super::WorkSource::Own { .. } | super::WorkSource::Caller { .. } => None,
         }
     }
 

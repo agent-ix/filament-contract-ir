@@ -295,7 +295,7 @@ impl<'a> Site<'a> {
 fn budget<'m>(meter: &'m mut WorkMeter<'_>) -> Option<&'m mut NativeJoinBudget> {
     match &mut meter.source {
         WorkSource::Budget(budget) => Some(&mut **budget),
-        WorkSource::Own { .. } => None,
+        WorkSource::Own { .. } | WorkSource::Caller { .. } => None,
     }
 }
 

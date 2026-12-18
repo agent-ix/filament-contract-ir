@@ -2,7 +2,48 @@
 //! Complete operation declarations read through the admitted public facade.
 
 use super::*;
-use filament_contract_model::CheckedOperationReadErrorCode as Code;
+use filament_contract_model::{CheckedModelOperationMeter, CheckedOperationReadErrorCode as Code};
+
+struct RecordingMeter {
+    limit: u64,
+    consumed: u64,
+    charges: Vec<u64>,
+    first_denied: Option<u64>,
+}
+
+impl RecordingMeter {
+    fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            consumed: 0,
+            charges: Vec::new(),
+            first_denied: None,
+        }
+    }
+}
+
+impl CheckedModelOperationMeter for RecordingMeter {
+    fn remaining_work(&self) -> u64 {
+        self.limit - self.consumed
+    }
+
+    fn charge_work(&mut self, work: u64) -> bool {
+        self.charges.push(work);
+        if self.first_denied.is_some() {
+            return false;
+        }
+        match self.consumed.checked_add(work) {
+            Some(next) if next <= self.limit => {
+                self.consumed = next;
+                true
+            }
+            _ => {
+                self.first_denied = Some(work);
+                false
+            }
+        }
+    }
+}
 
 fn operation(owner: &str, name: &str) -> Value {
     json!({"identity":format!("{}/{name}",orders(owner)),"name":name,
@@ -581,6 +622,45 @@ fn context_refusals_and_exact_work_boundary_do_not_expose_partial_tables() {
             .code,
         Code::WrongContextKind
     );
+}
+
+#[trace("TC-464", "FR-355-AC-4")]
+#[test]
+fn caller_meter_keeps_paid_prefix_before_a_denied_chunk() {
+    let doc = document(vec![with_operations(
+        "Node",
+        &[],
+        vec![operation("Node", "step"), operation("Node", "tick")],
+    )]);
+    let admitted = admit(&doc, &[("Node", OBJECT)], &[]);
+    let id = declaration_id("Node");
+
+    let mut complete = RecordingMeter::new(u64::MAX);
+    admitted
+        .model_operations_with_meter(&id, &mut complete)
+        .expect("complete caller-metered census");
+    let (denied_index, denied_amount) = complete
+        .charges
+        .iter()
+        .copied()
+        .enumerate()
+        .find(|(_, amount)| *amount > 1)
+        .expect("the operation candidate list has a chunked charge");
+    assert!(denied_index > 0, "the denial must follow paid work");
+    let paid_prefix: u64 = complete.charges[..denied_index].iter().sum();
+    let limit = paid_prefix + denied_amount - 1;
+
+    let mut short = RecordingMeter::new(limit);
+    let refusal = admitted
+        .model_operations_with_meter(&id, &mut short)
+        .expect_err("the later chunk exceeds the caller's remaining work");
+
+    assert_eq!(refusal.code, Code::WorkLimit);
+    assert_eq!(refusal.limit, limit);
+    assert_eq!(refusal.work, paid_prefix + denied_amount);
+    assert_eq!(short.consumed, paid_prefix);
+    assert_eq!(short.first_denied, Some(denied_amount));
+    assert_eq!(short.charges.last(), Some(&denied_amount));
 }
 
 #[trace("TC-464", "FR-355-AC-1", "FR-355-AC-4")]

@@ -24,8 +24,8 @@ pub use checked_json::{CheckedJson, CheckedJsonError};
 pub(in crate::checked_package) use document_de::{exact_vec, DecodeContext};
 mod model_operations;
 pub use model_operations::{
-    CheckedModelOperation, CheckedModelOperations, CheckedOperationParameter,
-    CheckedOperationReadError, CheckedOperationReadErrorCode,
+    CheckedModelOperation, CheckedModelOperationMeter, CheckedModelOperations,
+    CheckedOperationParameter, CheckedOperationReadError, CheckedOperationReadErrorCode,
 };
 mod checked_term_data;
 mod clause_populations;
@@ -1900,9 +1900,8 @@ impl PartialEq for CheckedPackageV2 {
 
 impl Eq for CheckedPackageV2 {}
 
-/// Cumulative validation work, charged either to the caller's budget (the
-/// strict read) or against one limit of its own (lowering and unit tests).
-#[derive(Debug)]
+/// Cumulative validation work, charged to a caller meter, a native budget, or
+/// one limit of its own (lowering and unit tests).
 pub(super) struct WorkMeter<'b> {
     source: WorkSource<'b>,
     /// Where the graph stage's heap requests are charged.
@@ -1912,24 +1911,28 @@ pub(super) struct WorkMeter<'b> {
     bodies: Option<graph_storage::BodyTable<'b>>,
 }
 
-#[derive(Debug)]
 enum WorkSource<'b> {
     Own { consumed: u64, limit: u64 },
     Budget(&'b mut NativeJoinBudget),
+    Caller {
+        consumed: u64,
+        limit: u64,
+        meter: &'b mut dyn model_operations::CheckedModelOperationMeter,
+    },
 }
 
 impl read_charge::ReadStorage for WorkMeter<'_> {
     #[implements("FSpec-FR-330-AC-17")]
     fn read_storage_consumed(&self) -> u64 {
         match &self.source {
-            WorkSource::Own { .. } => 0,
+            WorkSource::Own { .. } | WorkSource::Caller { .. } => 0,
             WorkSource::Budget(budget) => budget.read_storage_consumed(),
         }
     }
 
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
         match &self.source {
-            WorkSource::Own { .. } => None,
+            WorkSource::Own { .. } | WorkSource::Caller { .. } => None,
             WorkSource::Budget(budget) => budget.known_name(text),
         }
     }
@@ -1938,7 +1941,7 @@ impl read_charge::ReadStorage for WorkMeter<'_> {
     /// own (lowering, unit tests) holds no read-storage account.
     fn reserve(&mut self, bytes: u128, site: read_charge::Site) -> Result<(), read_charge::Denied> {
         match &mut self.source {
-            WorkSource::Own { .. } => Ok(()),
+            WorkSource::Own { .. } | WorkSource::Caller { .. } => Ok(()),
             WorkSource::Budget(budget) => budget.reserve(bytes, site),
         }
     }
@@ -1951,7 +1954,7 @@ impl read_charge::ReadStorage for WorkMeter<'_> {
         at: &mut dyn FnMut() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
         match &mut self.source {
-            WorkSource::Own { .. } => self.charge(work, at),
+            WorkSource::Own { .. } | WorkSource::Caller { .. } => self.charge(work, at),
             WorkSource::Budget(budget) => budget.charge_work(work, site, at),
         }
     }
@@ -1963,18 +1966,20 @@ impl read_charge::ReadStorage for WorkMeter<'_> {
         pending: CheckedPackagePendingOutcome,
     ) -> Result<(), read_charge::Denied> {
         match &mut self.source {
-            WorkSource::Own { .. } => Ok(()),
+            WorkSource::Own { .. } | WorkSource::Caller { .. } => Ok(()),
             WorkSource::Budget(budget) => budget.reserve_diagnostic(bytes, site, pending),
         }
     }
 
     fn denial(&self) -> ValidationFailure {
         match &self.source {
-            WorkSource::Own { .. } => ValidationFailure::Budget(BudgetStop {
-                resource: PackageReadResource::ReadStorage,
-                amount: 0,
-                path: None,
-            }),
+            WorkSource::Own { .. } | WorkSource::Caller { .. } => {
+                ValidationFailure::Budget(BudgetStop {
+                    resource: PackageReadResource::ReadStorage,
+                    amount: 0,
+                    path: None,
+                })
+            }
             WorkSource::Budget(budget) => budgeted_read::denial(budget),
         }
     }
@@ -1994,7 +1999,7 @@ impl<'b> WorkMeter<'b> {
     /// with a work limit of its own.
     pub(super) fn budget_mut(&mut self) -> Option<&mut NativeJoinBudget> {
         match &mut self.source {
-            WorkSource::Own { .. } => None,
+            WorkSource::Own { .. } | WorkSource::Caller { .. } => None,
             WorkSource::Budget(budget) => Some(&mut **budget),
         }
     }
@@ -2008,10 +2013,32 @@ impl<'b> WorkMeter<'b> {
         }
     }
 
+    pub(super) fn caller(
+        meter: &'b mut dyn model_operations::CheckedModelOperationMeter,
+    ) -> Self {
+        let limit = meter.remaining_work();
+        Self {
+            source: WorkSource::Caller {
+                consumed: 0,
+                limit,
+                meter,
+            },
+            site: None,
+            bodies: None,
+        }
+    }
+
     pub(super) fn consumed(&self) -> u64 {
         match &self.source {
-            WorkSource::Own { consumed, .. } => *consumed,
+            WorkSource::Own { consumed, .. } | WorkSource::Caller { consumed, .. } => *consumed,
             WorkSource::Budget(budget) => budget.consumed().work,
+        }
+    }
+
+    pub(super) fn limit(&self) -> u64 {
+        match &self.source {
+            WorkSource::Own { limit, .. } | WorkSource::Caller { limit, .. } => *limit,
+            WorkSource::Budget(budget) => budget.work_limit().saturating_sub(budget.consumed().work),
         }
     }
 
@@ -2026,6 +2053,25 @@ impl<'b> WorkMeter<'b> {
             WorkSource::Own { consumed, limit } => {
                 *consumed = consumed.saturating_add(work);
                 if exceeds(*consumed, *limit) {
+                    #[cfg(test)]
+                    work_probe::charge_denied();
+                    Err(ValidationFailure::incomplete(
+                        CheckedPackageLimit::Work,
+                        *limit,
+                        *consumed,
+                        Some(at()),
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+            WorkSource::Caller {
+                consumed,
+                limit,
+                meter,
+            } => {
+                *consumed = consumed.saturating_add(work);
+                if !meter.charge_work(work) {
                     #[cfg(test)]
                     work_probe::charge_denied();
                     Err(ValidationFailure::incomplete(
