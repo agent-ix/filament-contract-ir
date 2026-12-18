@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 //! FR-340 frame-body semantics: entry eligibility, canonical member order,
-//! and cross-defect refusal precedence for `filament.checked-package/v2`'s
+//! and cross-defect refusal precedence for `filament.checked-package/v3`'s
 //! `state`/`frame` nodes.
 
 use crate::support::checked_package::{

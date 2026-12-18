@@ -103,8 +103,9 @@ fn lowered(record: &CompleteLoweringRecordV2) -> &filament_contract_model::Compl
     }
 }
 
-fn selected_nominal(rows: Vec<Value>) -> (Value, CheckedPackageV2, CheckedNodeId) {
+fn selected_nominal(mut rows: Vec<Value>) -> (Value, CheckedPackageV2, CheckedNodeId) {
     let mut value = v2_nominal();
+    rows.push(json!({"role": "execution_accounting", "definition": {"authority": "agent-ix", "identity": "filament.value.accounting/v2"}}));
     value["lock"]["profile_selections"] = Value::Array(rows);
     let package = admit(&value);
     let request = serde_json::from_value(value["semantic_graph"]["nodes"][0]["node_id"].clone())

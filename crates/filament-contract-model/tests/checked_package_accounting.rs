@@ -2,30 +2,33 @@
 
 use filament_canonical::Limits;
 use filament_contract_model::{
-    bind_checked_package_v3_lock, encode_checked_package_v2_with_protocol_requirement_occurrences,
-    encode_checked_package_v3_with_protocol_requirement_occurrences,
-    read_versioned_checked_package_with_catalog_and_budget, CheckedArtifactRef,
-    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackagePendingOutcome,
-    CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
+    bind_checked_package_lock, encode_checked_package_with_protocol_requirement_occurrences,
+    read_checked_package_with_catalog_and_budget, CheckedArtifactRef, CheckedPackage,
+    CheckedPackageBudgetedDispatchResult as Budgeted,
+    CheckedPackageBudgetedReadResult as DirectBudgeted, CheckedPackageEvidence,
+    CheckedPackageLimit, CheckedPackagePendingOutcome, CheckedPackageReadLimits,
+    CheckedPackageReadResult, CheckedPackageRefusalCause as Cause,
     CheckedPackageRefusalCode as Code, CheckedPackageSidecarsRef,
-    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
-    CheckedPackageV2BudgetedReadResult as Budgeted, CheckedPackageV2ReadResult, DefinitionCatalog,
-    NativeJoinBudget, PackageReadResource, CHECKED_PACKAGE_V2, CHECKED_PACKAGE_V3,
-    PACKAGE_ACCOUNTING_V1, PACKAGE_ACCOUNTING_V2,
+    CheckedPackageSourceCorrespondenceRef, DefinitionCatalog, NativeJoinBudget,
+    PackageReadResource, ACCOUNTING_POLICY, CHECKED_PACKAGE,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
-fn fixture(name: &str, version: &str) -> Value {
+fn fixture(name: &str) -> Value {
     let id = json!({"package": name, "path": ["scalar_type", "boolean"], "ordinal": 0});
     let source = json!({"authority": "test", "identity": name});
-    let mut package = json!({
-        "contract_version": version,
+    json!({
+        "accounting_policy": ACCOUNTING_POLICY,
+        "contract_version": CHECKED_PACKAGE,
         "name": name,
         "lock": {
             "sources": [source],
             "edition": {"role": "edition", "definition": {"authority": "test", "identity": "edition"}},
-            "profile_selections": [],
+            "profile_selections": [{
+                "role": "execution_accounting",
+                "definition": {"authority": "agent-ix", "identity": ACCOUNTING_POLICY}
+            }],
             "definition_selections": [],
             "required_features": [],
             "dependency_selections": []
@@ -50,38 +53,30 @@ fn fixture(name: &str, version: &str) -> Value {
         }],
         "capability_report": [],
         "diagnostics": {"catalog": {"authority": "test", "identity": "diagnostics"}, "entries": []}
-    });
-    if version == CHECKED_PACKAGE_V3 {
-        package["accounting_policy"] = json!(PACKAGE_ACCOUNTING_V2);
-        package["lock"]["profile_selections"] = json!([{
-            "role": "execution_accounting",
-            "definition": {"authority": "agent-ix", "identity": PACKAGE_ACCOUNTING_V2}
-        }]);
-    }
-    package
+    })
 }
 
 fn bytes(package: &Value) -> Vec<u8> {
     serde_json::to_vec(package).expect("independent canonical fixture")
 }
 
-fn read(package: &Value, evidence: &CheckedPackageEvidence) -> CheckedPackageV2ReadResult {
-    CheckedPackageV2::read_versioned(
+fn read(package: &Value, evidence: &CheckedPackageEvidence) -> CheckedPackageReadResult {
+    CheckedPackage::read(
         &bytes(package),
         CheckedPackageReadLimits::bounded(),
         evidence,
     )
 }
 
-fn admitted(result: CheckedPackageV2ReadResult) -> Box<CheckedPackageV2> {
-    let CheckedPackageV2ReadResult::Admitted(graph) = result else {
+fn admitted(result: CheckedPackageReadResult) -> Box<CheckedPackage> {
+    let CheckedPackageReadResult::Admitted(graph) = result else {
         panic!("expected complete package, got {result:?}");
     };
     graph
 }
 
-fn assert_refusal(result: CheckedPackageV2ReadResult, code: Code, cause: Option<Cause>, at: &str) {
-    let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+fn assert_refusal(result: CheckedPackageReadResult, code: Code, cause: Option<Cause>, at: &str) {
+    let CheckedPackageReadResult::Refused(refusal) = result else {
         panic!("expected refusal at {at}, got {result:?}");
     };
     assert_eq!(refusal.code, code, "{refusal:?}");
@@ -101,21 +96,15 @@ fn assert_refusal(result: CheckedPackageV2ReadResult, code: Code, cause: Option<
 
 #[test]
 #[trace("FR-038-AC-1", "FR-038-AC-4", "FR-038-AC-25", "FR-038-AC-687")]
-fn both_codecs_write_their_own_complete_canonical_package() {
+fn codec_writes_the_complete_canonical_package_at_the_exact_byte_limit() {
     let evidence = CheckedPackageEvidence::new();
-    let legacy_wire = fixture("test/lib", CHECKED_PACKAGE_V2);
-    let successor_wire = fixture("test/lib", CHECKED_PACKAGE_V3);
-    let legacy = admitted(read(&legacy_wire, &evidence));
-    let successor = admitted(read(&successor_wire, &evidence));
-    assert_eq!(legacy.accounting_policy(), PACKAGE_ACCOUNTING_V1);
-    assert_eq!(legacy.contract_version(), CHECKED_PACKAGE_V2);
-    assert_eq!(successor.accounting_policy(), PACKAGE_ACCOUNTING_V2);
-    assert_eq!(successor.contract_version(), CHECKED_PACKAGE_V3);
-    assert_eq!(legacy.name(), successor.name());
-    assert_ne!(legacy, successor);
-    let graph = legacy.graph().to_owned_wire();
+    let wire = fixture("test/lib");
+    let package = admitted(read(&wire, &evidence));
+    assert_eq!(package.accounting_policy(), ACCOUNTING_POLICY);
+    assert_eq!(package.contract_version(), CHECKED_PACKAGE);
+    let graph = package.graph().to_owned_wire();
     let sources = CheckedPackageSourceCorrespondenceRef {
-        source_map: legacy.source_map(),
+        source_map: package.source_map(),
         refinement_step_rows: None,
     };
     let sidecars = CheckedPackageSidecarsRef {
@@ -127,31 +116,14 @@ fn both_codecs_write_their_own_complete_canonical_package() {
         operation_effects: None,
         operation_bodies: None,
     };
-    let legacy_bytes = encode_checked_package_v2_with_protocol_requirement_occurrences(
-        legacy.name(),
-        legacy.lock(),
-        &graph,
-        sources,
-        sidecars,
-        None,
-        None,
-        None,
-        None,
-        None,
-        legacy.capability_report(),
-        legacy.diagnostics(),
-        Limits::new(u64::MAX),
-    )
-    .expect("write legacy");
-    assert_eq!(legacy_bytes, bytes(&legacy_wire));
-    let mut successor_lock = legacy.lock().clone();
-    bind_checked_package_v3_lock(&mut successor_lock).expect("bind successor lock");
-    bind_checked_package_v3_lock(&mut successor_lock).expect("retain existing binding");
-    assert_eq!(&successor_lock, successor.lock());
-    let write_successor = |bound| {
-        encode_checked_package_v3_with_protocol_requirement_occurrences(
-            legacy.name(),
-            &successor_lock,
+    let mut lock = package.lock().clone();
+    lock.profile_selections.clear();
+    let input = bytes(&wire);
+    let sufficient = u64::try_from(input.len()).unwrap();
+    let write = |lock, bound| {
+        encode_checked_package_with_protocol_requirement_occurrences(
+            package.name(),
+            lock,
             &graph,
             sources,
             sidecars,
@@ -160,21 +132,22 @@ fn both_codecs_write_their_own_complete_canonical_package() {
             None,
             None,
             None,
-            legacy.capability_report(),
-            legacy.diagnostics(),
+            package.capability_report(),
+            package.diagnostics(),
             Limits::new(bound),
         )
     };
-    let successor_bytes = bytes(&successor_wire);
-    let sufficient = u64::try_from(successor_bytes.len()).unwrap();
-    assert_eq!(write_successor(sufficient).unwrap(), successor_bytes);
-    assert!(write_successor(sufficient - 1).is_err());
+    assert!(write(&lock, sufficient).is_err());
+    bind_checked_package_lock(&mut lock).expect("bind accounting");
+    bind_checked_package_lock(&mut lock).expect("retain existing binding");
+    assert_eq!(&lock, package.lock());
+    assert_eq!(write(&lock, sufficient).unwrap(), input);
+    assert!(write(&lock, sufficient - 1).is_err());
+
+    let mut wrong_format = wire.clone();
+    wrong_format["contract_version"] = json!("filament.checked-package/v2");
     assert_refusal(
-        CheckedPackageV2::read(
-            &successor_bytes,
-            CheckedPackageReadLimits::bounded(),
-            &evidence,
-        ),
+        read(&wrong_format, &evidence),
         Code::UnknownContractVersion,
         None,
         "/contract_version",
@@ -182,41 +155,12 @@ fn both_codecs_write_their_own_complete_canonical_package() {
 }
 
 #[test]
-#[trace("FR-038-AC-1", "FR-038-AC-2", "FR-038-AC-687", "FR-038-AC-688")]
-fn accounting_binding_uses_the_discriminator_and_refuses_bad_bindings() {
+#[trace("FR-038-AC-2", "FR-038-AC-688")]
+fn accounting_binding_refuses_malformed_names_and_lock_selections() {
     let evidence = CheckedPackageEvidence::new();
-    let mut legacy = fixture("test/lib", CHECKED_PACKAGE_V2);
-    let successor = fixture("test/lib", CHECKED_PACKAGE_V3);
-    legacy["accounting_policy"] = json!(PACKAGE_ACCOUNTING_V2);
-    assert_refusal(
-        read(&legacy, &evidence),
-        Code::UnknownMember,
-        None,
-        "/accounting_policy",
-    );
-    legacy.as_object_mut().unwrap().remove("accounting_policy");
-    legacy["lock"]["profile_selections"] = successor["lock"]["profile_selections"].clone();
-    assert_refusal(
-        read(&legacy, &evidence),
-        Code::MalformedWire,
-        None,
-        "/lock/profile_selections/0/role",
-    );
-    legacy["a_unknown"] = json!(true);
-    for reader in [CheckedPackageV2::read, CheckedPackageV2::read_versioned] {
-        assert_refusal(
-            reader(
-                &bytes(&legacy),
-                CheckedPackageReadLimits::bounded(),
-                &evidence,
-            ),
-            Code::UnknownMember,
-            None,
-            "/a_unknown",
-        );
-    }
+    let valid = fixture("test/lib");
 
-    let mut failure = successor.clone();
+    let mut failure = valid.clone();
     failure.as_object_mut().unwrap().remove("accounting_policy");
     assert_refusal(
         read(&failure, &evidence),
@@ -224,22 +168,28 @@ fn accounting_binding_uses_the_discriminator_and_refuses_bad_bindings() {
         Some(Cause::MissingMember),
         "/accounting_policy",
     );
-    failure["accounting_policy"] = json!("filament.value.accounting/v9");
+    for malformed in [
+        json!(""),
+        json!("filament.value.accounting/v9"),
+        json!("filament.value.accounting/v1"),
+    ] {
+        failure["accounting_policy"] = malformed;
+        assert_refusal(
+            read(&failure, &evidence),
+            Code::MalformedWire,
+            Some(Cause::InvalidValue),
+            "/accounting_policy",
+        );
+    }
+    failure["accounting_policy"] = json!(1);
     assert_refusal(
         read(&failure, &evidence),
-        Code::InvalidPackage,
-        Some(Cause::UnsupportedSelection),
-        "/accounting_policy",
-    );
-    failure["accounting_policy"] = json!(PACKAGE_ACCOUNTING_V1);
-    assert_refusal(
-        read(&failure, &evidence),
-        Code::InvalidPackage,
-        Some(Cause::InvalidValue),
+        Code::MalformedWire,
+        Some(Cause::WrongValueKind),
         "/accounting_policy",
     );
 
-    let mut failure = successor.clone();
+    let mut failure = valid.clone();
     failure["lock"]["profile_selections"] = json!([]);
     assert_refusal(
         read(&failure, &evidence),
@@ -247,7 +197,7 @@ fn accounting_binding_uses_the_discriminator_and_refuses_bad_bindings() {
         Some(Cause::MissingMember),
         "/lock/profile_selections",
     );
-    let selection = successor["lock"]["profile_selections"][0].clone();
+    let selection = valid["lock"]["profile_selections"][0].clone();
     failure["lock"]["profile_selections"] = json!([selection.clone(), selection]);
     assert_refusal(
         read(&failure, &evidence),
@@ -255,9 +205,16 @@ fn accounting_binding_uses_the_discriminator_and_refuses_bad_bindings() {
         Some(Cause::ConflictingDefinition),
         "/lock/profile_selections/1",
     );
-    for member in ["authority", "identity"] {
-        let mut failure = successor.clone();
-        failure["lock"]["profile_selections"][0]["definition"][member] = json!("");
+
+    for (member, invalid) in [
+        ("authority", ""),
+        ("authority", "test"),
+        ("identity", ""),
+        ("identity", "filament.value.accounting/v9"),
+        ("identity", "filament.value.accounting/v1"),
+    ] {
+        let mut failure = valid.clone();
+        failure["lock"]["profile_selections"][0]["definition"][member] = json!(invalid);
         assert_refusal(
             read(&failure, &evidence),
             Code::MalformedWire,
@@ -265,81 +222,46 @@ fn accounting_binding_uses_the_discriminator_and_refuses_bad_bindings() {
             &format!("/lock/profile_selections/0/definition/{member}"),
         );
     }
-    let mut foreign = successor.clone();
-    foreign["lock"]["profile_selections"][0]["definition"]["authority"] = json!("test");
-    assert_refusal(
-        read(&foreign, &evidence),
-        Code::InvalidPackage,
-        Some(Cause::UnsupportedSelection),
-        "/lock/profile_selections/0/definition/authority",
-    );
-    let mut failure = successor;
-    failure["lock"]["profile_selections"][0]["definition"]["identity"] =
-        json!(PACKAGE_ACCOUNTING_V1);
-    assert_refusal(
-        read(&failure, &evidence),
-        Code::InvalidPackage,
-        Some(Cause::ConflictingDefinition),
-        "/lock/profile_selections/0/definition/identity",
-    );
 }
 
 #[test]
 #[trace("FR-038-AC-3", "FR-038-AC-31", "FR-038-AC-688", "FR-038-AC-689")]
-fn package_versions_reject_mixed_dependencies_and_keep_the_input_ceiling() {
-    for (importer_version, dependency_version) in [
-        (CHECKED_PACKAGE_V3, CHECKED_PACKAGE_V2),
-        (CHECKED_PACKAGE_V2, CHECKED_PACKAGE_V3),
-    ] {
-        let mut evidence = CheckedPackageEvidence::new();
-        let dependency = fixture("test/lib", dependency_version);
-        let package = admitted(read(&dependency, &evidence));
-        evidence
-            .insert_dependency_package("test/lib", std::sync::Arc::from(package))
-            .unwrap();
-        let mut importer = fixture("test/app", importer_version);
-        importer["lock"]["dependency_selections"] = json!([{"identity":"test/lib"}]);
-        assert_refusal(
-            read(&importer, &evidence),
-            Code::InvalidPackage,
-            Some(Cause::ConflictingDefinition),
-            "/lock/dependency_selections/0",
-        );
-        let mut matched = fixture("test/app", dependency_version);
-        matched["lock"]["dependency_selections"] = json!([{"identity":"test/lib"}]);
-        assert_eq!(
-            admitted(read(&matched, &evidence))
-                .direct_dependencies()
-                .len(),
-            1
-        );
-    }
-
-    let evidence = CheckedPackageEvidence::new();
-    for version in [CHECKED_PACKAGE_V2, CHECKED_PACKAGE_V3] {
-        let input = bytes(&fixture("test/lib", version));
-        let ceiling = u64::try_from(input.len()).unwrap();
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.bytes = ceiling - 1;
-        let short = CheckedPackageV2::read_versioned(&input, limits, &evidence);
-        let CheckedPackageV2ReadResult::Incomplete(stop) = short else {
-            panic!("expected input-byte incomplete, got {short:?}");
-        };
-        assert_eq!(stop.limit_kind, CheckedPackageLimit::Bytes);
-        assert_eq!(stop.limit, ceiling - 1);
-        limits.bytes = ceiling;
-        admitted(CheckedPackageV2::read_versioned(&input, limits, &evidence));
-    }
+fn checked_packages_join_admitted_dependencies_and_keep_the_input_ceiling() {
+    let mut evidence = CheckedPackageEvidence::new();
+    let dependency = fixture("test/lib");
+    let package = admitted(read(&dependency, &evidence));
+    evidence
+        .insert_dependency_package("test/lib", std::sync::Arc::from(package))
+        .unwrap();
+    let mut importer = fixture("test/app");
+    importer["lock"]["dependency_selections"] = json!([{"identity":"test/lib"}]);
+    let input = bytes(&importer);
+    let ceiling = u64::try_from(input.len()).unwrap();
+    let mut limits = CheckedPackageReadLimits::bounded();
+    limits.bytes = ceiling - 1;
+    let short = CheckedPackage::read(&input, limits, &evidence);
+    let CheckedPackageReadResult::Incomplete(stop) = short else {
+        panic!("expected input-byte incomplete, got {short:?}");
+    };
+    assert_eq!(stop.limit_kind, CheckedPackageLimit::Bytes);
+    assert_eq!(stop.limit, ceiling - 1);
+    limits.bytes = ceiling;
+    assert_eq!(
+        admitted(CheckedPackage::read(&input, limits, &evidence))
+            .direct_dependencies()
+            .len(),
+        1
+    );
 }
 
 #[test]
 #[trace("FR-038-AC-496", "FR-038-AC-689")]
-fn versioned_catalog_budget_covers_association_and_refusal() {
+fn catalog_budget_covers_association_and_refusal() {
     let definition = CheckedArtifactRef {
         authority: "test".into(),
         identity: "catalog-selection".into(),
     };
-    let mut package = fixture("test/lib", CHECKED_PACKAGE_V3);
+    let mut package = fixture("test/lib");
     package["lock"]["definition_selections"] = json!([&definition]);
     let input = bytes(&package);
     let limits = CheckedPackageReadLimits::bounded();
@@ -348,14 +270,12 @@ fn versioned_catalog_budget_covers_association_and_refusal() {
     known.insert_selection(definition);
     let empty = DefinitionCatalog::new();
     let read = |catalog, budget: &mut NativeJoinBudget| {
-        read_versioned_checked_package_with_catalog_and_budget(
-            &input, limits, &evidence, catalog, budget,
-        )
+        read_checked_package_with_catalog_and_budget(&input, limits, &evidence, catalog, budget)
     };
     let mut plain = NativeJoinBudget::unlimited();
     assert!(matches!(
-        CheckedPackageV2::read_versioned_with_budget(&input, limits, &evidence, &mut plain),
-        Budgeted::Admitted(_)
+        CheckedPackage::read_with_budget(&input, limits, &evidence, &mut plain),
+        DirectBudgeted::Admitted(_)
     ));
 
     let work = plain.consumed().work + 1;

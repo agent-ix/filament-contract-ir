@@ -12,14 +12,13 @@
 //! structural node identities.
 
 use super::checked_json::RootBodyHandle;
-use super::package_version::PackageVersion;
 use super::NativeJoinBudget;
 use super::TermNode;
 use super::{
     CheckedDeclaration, CheckedDiagnosticCause, CheckedDiagnosticCode, CheckedDiagnosticStage,
     CheckedDiagnosticV2, CheckedDiagnosticsV2, CheckedJson, CheckedNodeOwner,
-    CheckedPackageEnvelope, CheckedPackageLockV2, LegacyPackageLock, RawCheckedPackageWireV2,
-    RawSemanticGraphV2, RawSemanticNodeV2, ValidationFailure,
+    CheckedPackageEnvelope, CheckedPackageLock, RawCheckedPackageWireV2, RawSemanticGraphV2,
+    RawSemanticNodeV2, ValidationFailure,
 };
 use crate::checked_package::common::{
     decode_closed_document_with_classifier, node_pointer, Step, Trail,
@@ -86,31 +85,10 @@ macro_rules! borrowed_package_wire {
     ($( $(#[$attribute:meta])* $name:ident: $field:ty, )*) => {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        #[serde(bound(deserialize = "Lock: Deserialize<'de>"))]
-        struct BorrowedWire<Lock = CheckedPackageLockV2> {
-            lock: Lock,
+        struct BorrowedWire {
+            accounting_policy: Box<str>,
+            lock: CheckedPackageLock,
             $( $(#[$attribute])* $name: $field, )*
-        }
-
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct BorrowedWireV3 {
-            #[serde(rename = "accounting_policy")]
-            _accounting_policy: serde::de::IgnoredAny,
-            lock: CheckedPackageLockV2,
-            $( $(#[$attribute])* $name: $field, )*
-        }
-
-        impl From<BorrowedWireV3> for BorrowedWire {
-            fn from(wire: BorrowedWireV3) -> Self {
-                Self { lock: wire.lock, $( $name: wire.$name, )* }
-            }
-        }
-
-        impl From<BorrowedWire<LegacyPackageLock>> for BorrowedWire {
-            fn from(wire: BorrowedWire<LegacyPackageLock>) -> Self {
-                Self { lock: wire.lock.into(), $( $name: wire.$name, )* }
-            }
         }
     };
 }
@@ -273,21 +251,11 @@ struct BorrowedDiagnostic {
 pub(super) fn decode_borrowed_wire(
     document: &Arc<Document>,
     budget: &mut NativeJoinBudget,
-    version: PackageVersion,
 ) -> Result<(RawCheckedPackageWireV2, Vec<CheckedJson>), ValidationFailure> {
     let classify = |code, steps: &[Step<'_>], meter: &mut super::WorkMeter<'_>| {
         classify_wire_fault(document, code, steps, meter)
     };
-    let wire: BorrowedWire = match version {
-        PackageVersion::V2 => decode_closed_document_with_classifier::<
-            BorrowedWire<LegacyPackageLock>,
-        >(document, budget, classify)?
-        .into(),
-        PackageVersion::V3 => {
-            decode_closed_document_with_classifier::<BorrowedWireV3>(document, budget, classify)?
-                .into()
-        }
-    };
+    let wire: BorrowedWire = decode_closed_document_with_classifier(document, budget, classify)?;
     if wire
         .schedulability_claims
         .as_ref()
@@ -383,6 +351,7 @@ pub(super) fn decode_borrowed_wire(
         });
     }
     let envelope = CheckedPackageEnvelope {
+        accounting_policy: wire.accounting_policy,
         contract_version: wire.contract_version,
         name: wire.name,
         lock: wire.lock,
@@ -798,6 +767,13 @@ pub(super) fn check_lossless_source(
     let root_at = super::stage_storage::Path::root();
     compare_root(
         root,
+        "accounting_policy",
+        &wire.accounting_policy,
+        &[],
+        meter,
+    )?;
+    compare_root(
+        root,
         "capability_report",
         &wire.capability_report,
         &[],
@@ -1113,8 +1089,7 @@ mod lossless_budget_tests {
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
         let mut decode_budget =
             NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-        let (mut wire, _bodies) =
-            decode_borrowed_wire(&document, &mut decode_budget, PackageVersion::V2).unwrap();
+        let (mut wire, _bodies) = decode_borrowed_wire(&document, &mut decode_budget).unwrap();
         let run = |wire: &RawCheckedPackageWireV2, limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
             let mut result = None;
@@ -1442,11 +1417,7 @@ mod schema_policy_tests {
         let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
         let mut result = None;
         let measured = allocation_counter::measure(|| {
-            result = Some(decode_borrowed_wire(
-                &document,
-                &mut budget,
-                PackageVersion::V2,
-            ));
+            result = Some(decode_borrowed_wire(&document, &mut budget));
         });
         let ValidationFailure::Refused(refusal) = result.unwrap().unwrap_err() else {
             panic!("temporal row schema refusal")

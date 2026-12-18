@@ -6,7 +6,7 @@
 use crate::support::checked_package::{
     add_family_reference_target, canonical, evidence_for, family_key, index_fixture_node_ids,
     node_id, nominal_fixture_members, nominal_package, refresh_identity, settle,
-    structural_fixture_id, v2_all_families, wire_form,
+    structural_fixture_id, v2_all_families,
 };
 use filament_contract_model::{
     read_checked_package, read_checked_package_structural, read_checked_package_with_catalog,
@@ -358,7 +358,14 @@ fn read_with_evidence(
 
 /// TC-3217 / FR-110-AC-16: the catalog-free strict entry retains a paired
 /// opaque value-law row, while the catalog-bound entry keeps FR-038-AC-56.
-#[trace("TC-3217", "FR-110-AC-16", "FR-038-AC-56", "FR-038-AC-495", "FR-038-AC-496", "FR-038-AC-689")]
+#[trace(
+    "TC-3217",
+    "FR-110-AC-16",
+    "FR-038-AC-56",
+    "FR-038-AC-495",
+    "FR-038-AC-496",
+    "FR-038-AC-689"
+)]
 #[test]
 fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
     let mut f = fixture();
@@ -543,7 +550,7 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
             | filament_contract_model::CheckedPackageBudgetedDispatchResult::Exhausted(_)
     ));
 
-    check_versioned_catalog_fallback(lock_only, &catalog, law_row);
+    check_catalog_fallback(lock_only, &catalog, law_row);
 
     let mut wrong_role = wire;
     let profile = json!({
@@ -584,54 +591,43 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
     );
 }
 
-fn check_versioned_catalog_fallback(package: Value, catalog: &DefinitionCatalog, law_row: usize) {
+fn check_catalog_fallback(package: Value, catalog: &DefinitionCatalog, law_row: usize) {
     use filament_contract_model::{
-        read_versioned_checked_package_with_catalog_and_budget, CheckedPackagePendingOutcome,
-        CheckedPackageV2BudgetedReadResult as Budgeted, NativeJoinBudget, PackageReadResource,
-        CHECKED_PACKAGE_V3, PACKAGE_ACCOUNTING_V2,
+        read_checked_package_with_catalog_and_budget,
+        CheckedPackageBudgetedDispatchResult as Budgeted,
+        CheckedPackageBudgetedReadResult as DirectBudgeted, CheckedPackagePendingOutcome,
+        NativeJoinBudget, PackageReadResource,
     };
 
-    // Both envelopes share the graph wire. The test helper materializes that
-    // wire while the authored fixture still carries its V2 discriminator.
-    let mut package = wire_form(&package);
-    package["contract_version"] = json!(CHECKED_PACKAGE_V3);
-    package["accounting_policy"] = json!(PACKAGE_ACCOUNTING_V2);
-    package["lock"]["profile_selections"]
-        .as_array_mut()
-        .expect("profile selections")
-        .push(json!({
-            "role": "execution_accounting",
-            "definition": {"authority": "agent-ix", "identity": PACKAGE_ACCOUNTING_V2}
-        }));
     let input = canonical(&package);
     let limits = CheckedPackageReadLimits::bounded();
     let evidence = evidence_for(&package);
     let mut strict = NativeJoinBudget::unlimited();
-    let strict_outcome =
-        CheckedPackageV2::read_versioned_with_budget(&input, limits, &evidence, &mut strict);
+    let strict_outcome = CheckedPackageV2::read_with_budget(&input, limits, &evidence, &mut strict);
     assert!(
         matches!(
             &strict_outcome,
-            Budgeted::Refused(refusal)
+            DirectBudgeted::Refused(refusal)
                 if refusal.cause == Some(CheckedPackageRefusalCause::OperationLawUnselected)
         ),
-        "unexpected strict V3 outcome: {strict_outcome:?}"
+        "unexpected strict outcome: {strict_outcome:?}"
     );
     let read = |budget: &mut NativeJoinBudget| {
-        read_versioned_checked_package_with_catalog_and_budget(
-            &input, limits, &evidence, catalog, budget,
-        )
+        read_checked_package_with_catalog_and_budget(&input, limits, &evidence, catalog, budget)
     };
     let mut measured = NativeJoinBudget::unlimited();
     let expected = read(&mut measured);
-    assert!(matches!(
-        &expected,
-        Budgeted::Refused(refusal)
-            if refusal.code == CheckedPackageRefusalCode::UnknownProfile
-                && refusal.cause == Some(CheckedPackageRefusalCause::UnsupportedSelection)
-                && refusal.loci[0].path.as_ref().unwrap().as_str()
-                    == format!("/lock/definition_selections/{law_row}")
-    ), "unexpected fallback outcome: {expected:?}");
+    assert!(
+        matches!(
+            &expected,
+            Budgeted::Refused(refusal)
+                if refusal.code == CheckedPackageRefusalCode::UnknownProfile
+                    && refusal.cause == Some(CheckedPackageRefusalCause::UnsupportedSelection)
+                    && refusal.loci[0].path.as_ref().unwrap().as_str()
+                        == format!("/lock/definition_selections/{law_row}")
+        ),
+        "unexpected fallback outcome: {expected:?}"
+    );
     let work = measured.consumed().work;
     let storage = measured.read_storage_consumed();
     assert!(work > strict.consumed().work);

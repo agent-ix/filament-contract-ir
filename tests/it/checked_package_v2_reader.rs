@@ -278,7 +278,7 @@ fn tc_048_reader_refuses_unknown_absent_and_malformed_versions() {
     for malformed in [
         json!(2),
         json!(null),
-        json!(["filament.checked-package/v2"]),
+        json!(["filament.checked-package/v3"]),
     ] {
         assert_dispatch_refused(
             dispatch(&with_version(malformed), &evidence),
@@ -399,7 +399,7 @@ fn tc_048_refusal_pointers_escape_member_names_and_resolve() {
 }
 
 /// Five structural mutations against document-level members every
-/// `filament.checked-package/v2` document shares, each named by JSON pointer and
+/// `filament.checked-package/v3` document shares, each named by JSON pointer and
 /// its expected refusal code. Authored here rather than vendored: unlike the
 /// node-identity vectors, this is not an independent conformance oracle —
 /// each entry asserts the reader's own documented structural rule
@@ -486,7 +486,7 @@ fn tc_048_v2_reader_refuses_injected_wire_evidence_and_graph_faults() {
     assert_eq!(
         refused_bytes(
             format!(
-                "{{\"contract_version\":\"filament.checked-package/v2\",{}",
+                "{{\"contract_version\":\"filament.checked-package/v3\",{}",
                 &text[1..]
             )
             .as_bytes(),

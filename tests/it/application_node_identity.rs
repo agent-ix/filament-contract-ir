@@ -35,7 +35,7 @@ fn envelope() -> (
     let lock = serde_json::from_value(json!({
         "sources": [source],
         "edition": {"role": "edition", "definition": {"authority": "agent-ix", "identity": "edition"}},
-        "profile_selections": [],
+        "profile_selections": [{"role": "execution_accounting", "definition": {"authority": "agent-ix", "identity": "filament.value.accounting/v2"}}],
         "definition_selections": [],
         "required_features": [],
         "dependency_selections": [],

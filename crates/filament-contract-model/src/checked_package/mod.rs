@@ -7,8 +7,8 @@
 //!   `filament-walk` crate's heap stack: every walk of the reader over a term enters
 //!   it in document pre-order and never recurses on the call stack; the V2
 //!   reader separately refuses JSON nesting at its fixed 128-container cap.
-//! - [`v2`] owns the legacy V2 codec and the V3 accounting-bound envelope
-//!   over the same checked graph, identity validation and per-item lowering.
+//! - [`v2`] owns the accounting-bound checked-package codec, checked graph,
+//!   identity validation and per-item lowering.
 //! - [`dispatch`] reads untrusted bytes by exact `contract_version` and
 //!   refuses an unsupported version with a
 //!   typed [`CheckedPackageRefusalCode::UnknownContractVersion`] code.

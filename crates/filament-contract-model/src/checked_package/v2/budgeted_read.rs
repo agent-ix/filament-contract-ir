@@ -45,7 +45,6 @@ struct AdmitWithCatalogArgs<'a> {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct ReadMode {
-    pub(super) versioned: bool,
     pub(super) opaque_law_definitions: bool,
     pub(super) allow_unselected_law_definitions: bool,
     defer_success: bool,
@@ -113,7 +112,7 @@ pub struct CheckedPackageReadExhausted {
 // would change the unbudgeted result's shape this one mirrors.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CheckedPackageV2BudgetedReadResult {
+pub enum CheckedPackageBudgetedReadResult {
     /// A complete checked package in the selected format is safe for lowering.
     Admitted(Box<CheckedPackageV2>),
     /// The input is invalid for the selected format.
@@ -131,11 +130,13 @@ pub enum CheckedPackageV2BudgetedReadResult {
     HostAllocationFailed(CheckedPackageHostAllocationFailed),
 }
 
+pub use CheckedPackageBudgetedReadResult as CheckedPackageV2BudgetedReadResult;
+
 /// The closed result of dispatching bytes through the budgeted read.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckedPackageBudgetedDispatchResult {
-    /// A `filament.checked-package/v2` package admitted by the V2 reader.
+    /// A `filament.checked-package/v3` package admitted by the V2 reader.
     AdmittedV2(Box<CheckedPackageV2>),
     /// The input is invalid for its selected version, or selects none.
     Refused(CheckedPackageRefusal),
@@ -196,26 +197,6 @@ impl CheckedPackageV2 {
         Self::read_with_budget_mode(bytes, limits, evidence, budget, ReadMode::default())
     }
 
-    /// Selects the strict V2 or V3 codec by the exact wire discriminator.
-    /// This read uses the original byte ceiling and caller-owned read budget.
-    pub fn read_versioned_with_budget(
-        bytes: &[u8],
-        limits: CheckedPackageReadLimits,
-        evidence: &CheckedPackageEvidence,
-        budget: &mut NativeJoinBudget,
-    ) -> CheckedPackageV2BudgetedReadResult {
-        Self::read_with_budget_mode(
-            bytes,
-            limits,
-            evidence,
-            budget,
-            ReadMode {
-                versioned: true,
-                ..ReadMode::default()
-            },
-        )
-    }
-
     /// Reads with law definitions treated as opaque values joined only to lock rows.
     pub fn read_structural_with_budget(
         bytes: &[u8],
@@ -235,45 +216,8 @@ impl CheckedPackageV2 {
         )
     }
 
-    /// Reads an opaque-law package without requiring the lock row to join the
-    /// law. The catalog-bound dispatcher uses this result only to classify the
-    /// missing selection and never returns it as admitted.
-    pub(in crate::checked_package) fn read_catalog_bound_structural(
-        bytes: &[u8],
-        limits: CheckedPackageReadLimits,
-        evidence: &CheckedPackageEvidence,
-    ) -> CheckedPackageV2ReadResult {
-        let mut budget =
-            NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
-        let outcome =
-            Self::read_catalog_bound_structural_with_budget(bytes, limits, evidence, &mut budget);
-        Self::unbudgeted_result(outcome, limits, &budget)
-    }
-
-    /// Reads the catalog-only structural fallback under the caller's budget.
-    /// The result is used only to classify an operation-law refusal and is
-    /// never returned as admitted by the catalog-bound dispatcher.
-    pub(in crate::checked_package) fn read_catalog_bound_structural_with_budget(
-        bytes: &[u8],
-        limits: CheckedPackageReadLimits,
-        evidence: &CheckedPackageEvidence,
-        budget: &mut NativeJoinBudget,
-    ) -> CheckedPackageV2BudgetedReadResult {
-        Self::read_with_budget_mode(
-            bytes,
-            limits,
-            evidence,
-            budget,
-            ReadMode {
-                opaque_law_definitions: true,
-                allow_unselected_law_definitions: true,
-                ..ReadMode::default()
-            },
-        )
-    }
-
     #[implements("FR-038-AC-689")]
-    pub(in crate::checked_package) fn read_versioned_catalog_with_budget(
+    pub(in crate::checked_package) fn read_catalog_with_budget(
         bytes: &[u8],
         limits: CheckedPackageReadLimits,
         evidence: &CheckedPackageEvidence,
@@ -290,7 +234,6 @@ impl CheckedPackageV2 {
             evidence,
             budget,
             ReadMode {
-                versioned: true,
                 defer_success: true,
                 ..ReadMode::default()
             },
@@ -308,7 +251,6 @@ impl CheckedPackageV2 {
                     evidence,
                     budget,
                     ReadMode {
-                        versioned: true,
                         opaque_law_definitions: true,
                         allow_unselected_law_definitions: true,
                         defer_success: true,
@@ -473,40 +415,6 @@ impl CheckedPackageV2 {
         let mut budget =
             NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
         let outcome = Self::read_with_budget(bytes, limits, evidence, &mut budget);
-        Self::unbudgeted_result(outcome, limits, &budget)
-    }
-
-    /// Reads a complete canonical package using its exact V2 or V3 version.
-    pub fn read_versioned(
-        bytes: &[u8],
-        limits: CheckedPackageReadLimits,
-        evidence: &CheckedPackageEvidence,
-    ) -> CheckedPackageV2ReadResult {
-        let mut budget =
-            NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
-        let outcome = Self::read_versioned_with_budget(bytes, limits, evidence, &mut budget);
-        Self::unbudgeted_result(outcome, limits, &budget)
-    }
-
-    /// Reads either exact package version with opaque but lock-bound laws.
-    pub fn read_versioned_structural(
-        bytes: &[u8],
-        limits: CheckedPackageReadLimits,
-        evidence: &CheckedPackageEvidence,
-    ) -> CheckedPackageV2ReadResult {
-        let mut budget =
-            NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
-        let outcome = Self::read_with_budget_mode(
-            bytes,
-            limits,
-            evidence,
-            &mut budget,
-            ReadMode {
-                versioned: true,
-                opaque_law_definitions: true,
-                ..ReadMode::default()
-            },
-        );
         Self::unbudgeted_result(outcome, limits, &budget)
     }
 
@@ -1551,7 +1459,7 @@ mod early_refusal_allocation_tests {
                 Some("future"),
             ),
             (
-                br#"{"contract_version":"filament.checked-package/v2"}"#.as_slice(),
+                br#"{"contract_version":"filament.checked-package/v3"}"#.as_slice(),
                 CheckedPackageRefusalCode::MalformedWire,
                 "",
                 None,

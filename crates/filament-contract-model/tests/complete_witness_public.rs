@@ -12,9 +12,10 @@ fn admitted() -> CheckedPackageV2 {
     let id = json!({"package":"complete-native", "path":["scalar_type","boolean"], "ordinal":0});
     let source = json!({"authority":"test","identity":"complete-native"});
     let wire = json!({
-        "contract_version":"filament.checked-package/v2", "name":"complete-native",
+        "accounting_policy": "filament.value.accounting/v2",
+        "contract_version":"filament.checked-package/v3", "name":"complete-native",
         "lock":{"sources":[source],"edition":{"role":"edition","definition":{"authority":"test","identity":"edition"}},
-            "profile_selections":[],"definition_selections":[],"required_features":[],"dependency_selections":[]},
+            "profile_selections":[{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],"definition_selections":[],"required_features":[],"dependency_selections":[]},
         "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2","nodes":[{
             "node_id":id,"schema_version":"filament.checked-semantic-graph/v2","node_tag":"scalar_type","semantic_form":"boolean",
             "semantic_type":id,"dependencies":[],"occurrences":[{"role":"type","ordinal":0}],"body":{"term":"aggregate","members":[]}

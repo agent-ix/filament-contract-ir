@@ -775,10 +775,11 @@ mod tests {
             .map(|feature| json!({"feature": feature, "disposition": "available"}))
             .collect();
         serde_json::from_value(json!({
+            "accounting_policy": "filament.value.accounting/v2",
             "contract_version": super::super::CHECKED_PACKAGE_V2,
             "name": "test/stage",
             "lock": {"sources": [], "edition": {"role": "edition", "definition": definition},
-                "profile_selections": [], "definition_selections": [definition],
+                "profile_selections": [{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}], "definition_selections": [definition],
                 "required_features": required, "dependency_selections": []},
             "semantic_graph": {"graph_version": "filament.checked-semantic-graph/v2",
                 "nodes": [], "operand_rows": []},

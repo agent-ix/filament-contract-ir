@@ -109,16 +109,8 @@ where
     D: de::Deserializer<'de>,
     T: serde::Deserialize<'de>,
 {
-    exact_vec_from::<D, T, T>(deserializer)
-}
-
-pub(super) fn exact_vec_from<'de, D, T, Wire>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: de::Deserializer<'de>,
-    Wire: Deserialize<'de> + Into<T>,
-{
-    struct Exact<T, Wire>(std::marker::PhantomData<(T, Wire)>);
-    impl<'de, T, Wire: Deserialize<'de> + Into<T>> Visitor<'de> for Exact<T, Wire> {
+    struct Exact<T>(std::marker::PhantomData<T>);
+    impl<'de, T: serde::Deserialize<'de>> Visitor<'de> for Exact<T> {
         type Value = Vec<T>;
 
         fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -127,8 +119,8 @@ where
 
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
             let mut elements = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-            while let Some(element) = seq.next_element::<Wire>()? {
-                elements.push(element.into());
+            while let Some(element) = seq.next_element()? {
+                elements.push(element);
             }
             Ok(elements)
         }
@@ -143,8 +135,7 @@ where
         }
     }
     ELEMENT_BYTES.with(|bytes| bytes.set(std::mem::size_of::<T>()));
-    deserializer
-        .deserialize_newtype_struct(SEQUENCE_TOKEN, Exact::<T, Wire>(std::marker::PhantomData))
+    deserializer.deserialize_newtype_struct(SEQUENCE_TOKEN, Exact(std::marker::PhantomData))
 }
 
 /// The graph's operand rows: an exact vector of exact rows, so neither level
@@ -1415,12 +1406,13 @@ pub(super) mod tests {
         let mut rows = vec![json!([]); 70_000];
         rows.push(json!(vec![7_u64; 140_000]));
         let package = json!({
-            "contract_version": "filament.checked-package/v2",
+            "accounting_policy": "filament.value.accounting/v2",
+            "contract_version": "filament.checked-package/v3",
             "name": "p",
             "lock": {
                 "sources": [],
                 "edition": selection,
-                "profile_selections": [],
+                "profile_selections": [{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],
                 "definition_selections": [],
                 "required_features": [],
                 "dependency_selections": [],
@@ -1442,7 +1434,7 @@ pub(super) mod tests {
         document: &Arc<filament_canonical::Document>,
         budget: &mut NativeJoinBudget,
     ) -> Result<(), ValidationFailure> {
-        decode_borrowed_wire(document, budget, super::super::PackageVersion::V2).map(drop)
+        decode_borrowed_wire(document, budget).map(drop)
     }
 
     /// The bytes the decode allocates equal the bytes it charged, including a
@@ -1482,12 +1474,13 @@ pub(super) mod tests {
     ) {
         let artifact = json!({"authority": "a", "identity": "i"});
         let mut package = json!({
-            "contract_version": "filament.checked-package/v2",
+            "accounting_policy": "filament.value.accounting/v2",
+            "contract_version": "filament.checked-package/v3",
             "name": "p",
             "lock": {
                 "sources": [],
                 "edition": {"role": "protocol_profile", "definition": artifact},
-                "profile_selections": [],
+                "profile_selections": [{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],
                 "definition_selections": [],
                 "required_features": [],
                 "dependency_selections": [],
