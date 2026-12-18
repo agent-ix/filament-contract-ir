@@ -2714,7 +2714,10 @@ fn source_operation_signature_census_does_not_require_a_body() {
     let clock = &operation.parameters()[0];
     assert_eq!(clock.name.as_ref(), "t");
     assert_eq!(clock.type_node, None);
-    assert_eq!(clock.member_type.as_deref(), Some("ix://filament/native/Clock"));
+    assert_eq!(
+        clock.member_type.as_deref(),
+        Some("ix://filament/native/Clock")
+    );
     assert!(clock.collections.is_empty());
     let amount = &operation.parameters()[1];
     assert_eq!(amount.name.as_ref(), "amount");

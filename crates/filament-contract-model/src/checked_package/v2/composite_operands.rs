@@ -2327,7 +2327,11 @@ pub(in crate::checked_package::v2) mod tests {
         ));
         assert_eq!(admitted.left().source(), &expected_type);
         assert_eq!(admitted.right().source(), &expected_type);
-        let measured = account.cursor().snapshot().consumed(filament_exact::LimitKind::WorkUnits).unwrap();
+        let measured = account
+            .cursor()
+            .snapshot()
+            .consumed(filament_exact::LimitKind::WorkUnits)
+            .unwrap();
         assert!(measured > 0);
         let mut exact_budget = super::super::NativeJoinBudget::new(0, u64::MAX);
         let mut exact_account = crate::reader_test_account::read_account_with_work(measured);
@@ -2343,7 +2347,13 @@ pub(in crate::checked_package::v2) mod tests {
             ),
             Ok(admitted)
         );
-        assert_eq!(exact_account.cursor().snapshot().consumed(filament_exact::LimitKind::WorkUnits), Some(measured));
+        assert_eq!(
+            exact_account
+                .cursor()
+                .snapshot()
+                .consumed(filament_exact::LimitKind::WorkUnits),
+            Some(measured)
+        );
         let mut one_less = super::super::NativeJoinBudget::new(0, u64::MAX);
         let refused = package
             .admitted_equality(
@@ -3419,7 +3429,11 @@ pub(in crate::checked_package::v2) mod tests {
         assert_eq!(canonical.offset().numerator().to_string(), "1");
         assert_eq!(canonical.offset().denominator().to_string(), "1");
         let mut low = 0;
-        let mut high = account.cursor().snapshot().consumed(filament_exact::LimitKind::WorkUnits).unwrap();
+        let mut high = account
+            .cursor()
+            .snapshot()
+            .consumed(filament_exact::LimitKind::WorkUnits)
+            .unwrap();
         while low + 1 < high {
             let mid = low + (high - low) / 2;
             match package.admitted_equality(
@@ -3919,7 +3933,11 @@ pub(in crate::checked_package::v2) mod tests {
         );
 
         let measured = ample.consumed();
-        let minimum = account.cursor().snapshot().consumed(filament_exact::LimitKind::WorkUnits).unwrap();
+        let minimum = account
+            .cursor()
+            .snapshot()
+            .consumed(filament_exact::LimitKind::WorkUnits)
+            .unwrap();
         assert!(minimum > 0);
         assert!(measured.storage > 0);
         assert_eq!(measured.work, 0);
@@ -3938,7 +3956,13 @@ pub(in crate::checked_package::v2) mod tests {
             Ok(admitted.clone())
         );
         assert_eq!(exact.consumed(), measured);
-        assert_eq!(exact_account.cursor().snapshot().consumed(filament_exact::LimitKind::WorkUnits), Some(minimum));
+        assert_eq!(
+            exact_account
+                .cursor()
+                .snapshot()
+                .consumed(filament_exact::LimitKind::WorkUnits),
+            Some(minimum)
+        );
         let mut shared = super::super::NativeJoinBudget::new(0, u64::MAX);
         let mut shared_account = crate::reader_test_account::read_account_with_work(
             minimum.saturating_mul(2).saturating_sub(1),
@@ -3953,7 +3977,13 @@ pub(in crate::checked_package::v2) mod tests {
             &mut shared_account.cursor(),
         );
         assert_eq!(first, Ok(admitted.clone()));
-        assert_eq!(shared_account.cursor().snapshot().consumed(filament_exact::LimitKind::WorkUnits), Some(minimum));
+        assert_eq!(
+            shared_account
+                .cursor()
+                .snapshot()
+                .consumed(filament_exact::LimitKind::WorkUnits),
+            Some(minimum)
+        );
         let second = package.admitted_equality(
             &application,
             &occurrence,

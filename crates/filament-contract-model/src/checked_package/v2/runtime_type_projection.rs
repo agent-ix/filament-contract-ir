@@ -3,7 +3,7 @@
 
 //! FR-354: admitted selected type declarations for a sealed evaluator adapter.
 
-use super::exact_projection::{ProjectionRead, project_record_field_type};
+use super::exact_projection::{project_record_field_type, ProjectionRead};
 use super::model_members::{DeclarationForm, MemberType};
 use super::native_join_storage;
 use super::nominal_reads::{NominalDeclarationRow, NominalIdentity, NominalReadCode};

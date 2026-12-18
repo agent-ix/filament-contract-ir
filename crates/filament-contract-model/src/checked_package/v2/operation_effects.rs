@@ -6,7 +6,7 @@
 use super::identity::is_identifier;
 use super::model_fields::RetainedModels;
 use super::model_members::{
-    DeclarationForm, DomainModel, FieldBearingTypeDecl, OperationDecl, Owner, member_name,
+    member_name, DeclarationForm, DomainModel, FieldBearingTypeDecl, OperationDecl, Owner,
 };
 use super::native_join_budget::PackageReadStage;
 use super::source_object::is_source_declared_object_type;

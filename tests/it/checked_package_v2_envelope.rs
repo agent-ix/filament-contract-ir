@@ -177,10 +177,7 @@ fn typed_envelope_has_exact_members_and_canonical_boundaries() {
     let encoded: Value = serde_json::from_slice(&bytes).expect("JSON object");
     let members = encoded.as_object().expect("envelope object");
     assert_eq!(members.len(), 11);
-    assert_eq!(
-        members["accounting_policy"],
-        "filament.value.accounting/v2"
-    );
+    assert_eq!(members["accounting_policy"], "filament.value.accounting/v2");
     assert_eq!(members["contract_version"], CHECKED_PACKAGE_VERSION);
     assert_eq!(members["name"], value["name"]);
     assert_eq!(

@@ -1351,7 +1351,10 @@ fn tc_048_a_semantic_ir_document_reads_inherited_members_and_conformance() {
         panic!("a field");
     };
     assert_eq!(code.identity.as_ref(), "ix://acme/orders/Widget/code");
-    assert_eq!(model.field_type(code.declaration), Some(MemberType::Integer));
+    assert_eq!(
+        model.field_type(code.declaration),
+        Some(MemberType::Integer)
+    );
     let conforms = |a, b| {
         let mut meter = WorkMeter::new(u64::MAX);
         model
@@ -2641,7 +2644,10 @@ fn native_target_object_kind_preserves_reference_and_fields() {
         panic!("field");
     };
     assert!(
-        matches!(model.field_type(g.declaration), Some(MemberType::Reference(_))),
+        matches!(
+            model.field_type(g.declaration),
+            Some(MemberType::Reference(_))
+        ),
         "object reference retained"
     );
     let Resolved::Field(n) =

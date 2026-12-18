@@ -4721,7 +4721,7 @@ mod tests {
     use crate::checked_package::v2::{CheckedPackageWireV2, RetainedModels};
     use crate::reader_test_account::{read_account, read_account_with_work};
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     #[test]
     fn bounded_map_rebuild_forwards_the_key_values_and_bound() {

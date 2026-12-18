@@ -342,10 +342,10 @@ fn funded_json_object_validation_uses_original_reservations() {
         .literal_read_with_budget(&mut measured, locus())
         .unwrap()
         .is_some());
-    assert!(measured.events.iter().any(|event| matches!(
-        event,
-        CheckedTraversalCharge::AllocationReservation { .. }
-    )));
+    assert!(measured
+        .events
+        .iter()
+        .any(|event| matches!(event, CheckedTraversalCharge::AllocationReservation { .. })));
     assert_deny_each_literal_event(&term);
 }
 

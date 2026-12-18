@@ -4,12 +4,12 @@
 //! Genuine FSL emission evidence for direct selected model enum projection.
 
 use super::*;
-use crate::CheckedPackageEvidence;
 use crate::checked_package::v2::{
     CheckedPackageReadLimits, CheckedPackageV2ReadResult, SelectedModelEnumDeclarationRow,
     SelectedModelEnumMemberRow, SelectedModelEnumShapeCaseRow, SelectedModelEnumShapeRow,
 };
 use crate::reader_test_account::read_account_with_work;
+use crate::CheckedPackageEvidence;
 use filament_exact::{PathSegment, VariantId};
 use ix_trace_rs::trace;
 use serde_json::Value;

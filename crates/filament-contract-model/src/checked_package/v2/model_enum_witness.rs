@@ -3,9 +3,9 @@
 
 //! FR-354: join FSL's model-owned enum identities to admitted selected cases.
 
-use super::exact_projection::{ExactTypeProjectionError, ProjectionRead, charge_native_work};
+use super::exact_projection::{charge_native_work, ExactTypeProjectionError, ProjectionRead};
 use super::model_members::DeclarationForm;
-use super::native_join_budget::{NativeReadDenied, read_charge};
+use super::native_join_budget::{read_charge, NativeReadDenied};
 use super::native_join_storage as storage;
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedTerm, LiteralKind,

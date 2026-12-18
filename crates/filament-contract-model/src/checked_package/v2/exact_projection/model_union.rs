@@ -8,7 +8,7 @@
 //! it held the declaration.
 
 use super::super::model_members::{
-    DeclarationForm, MemberType, NativeName, NativeTypeRef, NodeAlloc, node_id_bytes,
+    node_id_bytes, DeclarationForm, MemberType, NativeName, NativeTypeRef, NodeAlloc,
 };
 use super::super::native_join_storage as storage;
 use super::super::{
@@ -16,9 +16,9 @@ use super::super::{
 };
 use super::ProjectionRead;
 use super::{
-    ExactDiagnosticForm, ExactTypeProjectionError, ExactTypeProjectionErrorCode,
-    SelectedExactIdentities, SelectedExactIdentity, SelectedTupleDeclarationRow,
-    charge_native_storage, charge_native_work, exact_diagnostic,
+    charge_native_storage, charge_native_work, exact_diagnostic, ExactDiagnosticForm,
+    ExactTypeProjectionError, ExactTypeProjectionErrorCode, SelectedExactIdentities,
+    SelectedExactIdentity, SelectedTupleDeclarationRow,
 };
 use filament_exact::accounting_v2::Cursor;
 use filament_exact::{NodeKey, OriginalDeclarationKey, UnionMember, UnitId, ValueType};
@@ -1535,8 +1535,8 @@ mod tests {
         CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
     };
     use super::*;
-    use crate::CheckedPackageEvidence;
     use crate::reader_test_account::{read_account, read_account_with_work};
+    use crate::CheckedPackageEvidence;
     use filament_exact::{
         CardinalityBound, CollectionKind, CollectionType, DecimalType, FloatType, IeeeWidth,
         Integer, IntegerInterval, RationalDomain, RoundingMode, TextProfile, TextType,

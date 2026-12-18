@@ -28,6 +28,7 @@ mod fspec_read_proof;
 use fspec_read_proof::read_and_account;
 use read_and_account as fixture_read;
 
+use checked_package::{evidence_for, v2_all_families, v2_reference_chain};
 use filament_contract_model::{
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
     NativeJoinBudget,
@@ -37,7 +38,6 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Mutex;
-use checked_package::{evidence_for, v2_all_families, v2_reference_chain};
 
 /// Net bytes the armed thread allocated: a block allocated before arming and
 /// released while armed counts negative.
