@@ -190,6 +190,7 @@ impl CheckedPackageV2 {
         self.model_operations_with_work_meter(context, &mut work_meter)
     }
 
+    #[implements("FR-355-AC-4")]
     fn model_operations_with_work_meter(
         &self,
         context: &CheckedNodeId,

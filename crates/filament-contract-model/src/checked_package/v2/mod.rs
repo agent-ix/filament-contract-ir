@@ -2013,6 +2013,7 @@ impl<'b> WorkMeter<'b> {
         }
     }
 
+    #[implements("FR-355-AC-4")]
     pub(super) fn caller(
         meter: &'b mut dyn model_operations::CheckedModelOperationMeter,
     ) -> Self {
@@ -2044,6 +2045,7 @@ impl<'b> WorkMeter<'b> {
 
     /// Charges `work` for the value at `at`, which an exhausted budget
     /// reports as the value whose charge failed.
+    #[implements("FR-355-AC-4")]
     pub(super) fn charge(
         &mut self,
         work: u64,
