@@ -266,7 +266,7 @@ fn tc_048_reader_refuses_unknown_absent_and_malformed_versions() {
     // An unknown version is refused at `/contract_version`, naming the
     // version string the reader read there.
     for unknown in [
-        "filament.checked-package/v3",
+        "filament.checked-package/v2",
         "filament.checked-package/v0",
         "",
     ] {
@@ -437,7 +437,7 @@ const STRUCTURAL_MUTATIONS: [(&str, &str, CheckedPackageRefusalCode); 5] = [
 
 fn structural_mutation_replacement(pointer: &str) -> Value {
     match pointer {
-        "/contract_version" => json!("filament.checked-package/v3"),
+        "/contract_version" => json!("filament.checked-package/v2"),
         "/lock/sources" => json!([]),
         "/semantic_graph/graph_version" => json!("filament.checked-semantic-graph/v3"),
         "/lock/sources/0/authority" => json!(""),

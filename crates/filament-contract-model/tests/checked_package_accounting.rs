@@ -95,7 +95,7 @@ fn assert_refusal(result: CheckedPackageReadResult, code: Code, cause: Option<Ca
 }
 
 #[test]
-#[trace("FR-038-AC-1", "FR-038-AC-4", "FR-038-AC-25", "FR-038-AC-687")]
+#[trace("FR-038-AC-687")]
 fn codec_writes_the_complete_canonical_package_at_the_exact_byte_limit() {
     let evidence = CheckedPackageEvidence::new();
     let wire = fixture("test/lib");
@@ -225,7 +225,7 @@ fn accounting_binding_refuses_malformed_names_and_lock_selections() {
 }
 
 #[test]
-#[trace("FR-038-AC-3", "FR-038-AC-31", "FR-038-AC-688", "FR-038-AC-689")]
+#[trace("FR-038-AC-688", "FR-038-AC-689")]
 fn checked_packages_join_admitted_dependencies_and_keep_the_input_ceiling() {
     let mut evidence = CheckedPackageEvidence::new();
     let dependency = fixture("test/lib");
