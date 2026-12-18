@@ -734,6 +734,7 @@ pub(super) fn incomplete(
         limit_kind,
         limit,
         consumed,
+        denied: None,
         path: Some(path.build()),
     })
 }
@@ -772,7 +773,7 @@ mod tests {
             .map(|feature| json!({"feature": feature, "disposition": "available"}))
             .collect();
         serde_json::from_value(json!({
-            "contract_version": super::super::CHECKED_PACKAGE_VERSION,
+            "accounting_policy": "filament.value.accounting/v2", "contract_version": super::super::CHECKED_PACKAGE_VERSION,
             "name": "test/stage",
             "lock": {"sources": [], "edition": {"role": "edition", "definition": definition},
                 "profile_selections": [], "definition_selections": [definition],

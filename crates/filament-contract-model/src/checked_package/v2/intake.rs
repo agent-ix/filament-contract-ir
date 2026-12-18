@@ -84,6 +84,7 @@ fn position_member_shape(body: TermNode<'_>) -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BorrowedWire {
+    accounting_policy: Box<str>,
     contract_version: Box<str>,
     name: Box<str>,
     lock: CheckedPackageLockV2,
@@ -342,6 +343,7 @@ pub(super) fn decode_borrowed_wire(
         });
     }
     let envelope = CheckedPackageEnvelope {
+        accounting_policy: wire.accounting_policy,
         contract_version: wire.contract_version,
         name: wire.name,
         lock: wire.lock,
@@ -755,6 +757,13 @@ pub(super) fn check_lossless_source(
     let meter = &mut meter;
     let root = TermNode::from_ref(document.root());
     let root_at = super::stage_storage::Path::root();
+    compare_root(
+        root,
+        "accounting_policy",
+        &wire.accounting_policy,
+        &[],
+        meter,
+    )?;
     compare_root(
         root,
         "capability_report",

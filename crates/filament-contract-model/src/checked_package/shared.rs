@@ -696,6 +696,24 @@ impl CheckedPackageRefusal {
     }
 }
 
+/// The budget counter a strict read ran out of.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PackageReadResource {
+    /// Validation work units.
+    Work,
+    /// Bytes of heap requested by the read.
+    ReadStorage,
+}
+
+/// A charge the budget could not admit, with its full attempted amount.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PackageReadDeniedCharge {
+    /// The resource that ran out.
+    pub resource: PackageReadResource,
+    /// The full amount that was attempted.
+    pub amount: u128,
+}
+
 /// A typed non-conclusive outcome caused by the first exhausted limit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckedPackageIncomplete {
@@ -703,8 +721,12 @@ pub struct CheckedPackageIncomplete {
     pub limit_kind: CheckedPackageLimit,
     /// Caller-selected ceiling.
     pub limit: u64,
-    /// Counter value at the failed charge.
+    /// Admitted consumption for a reader-budget denial, or the measured
+    /// count that exceeded an independent structural cap.
     pub consumed: u64,
+    /// The first denied reader-budget charge, when a read stopped at its
+    /// allowance. Structural caps have no reader-budget charge.
+    pub denied: Option<PackageReadDeniedCharge>,
     /// The RFC 6901 pointer of the value whose charge failed; present for
     /// every limit except [`CheckedPackageLimit::Bytes`], which is charged
     /// before any value is parsed.

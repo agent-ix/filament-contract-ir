@@ -120,6 +120,7 @@ fn one_below_the_work_requirement_is_a_work_budget_incomplete_matching_the_plain
     assert_eq!(denied.denied.resource, PackageReadResource::Work);
     assert_eq!(denied.limit, work - 1);
     assert_eq!(denied.consumed, plain.consumed);
+    assert_eq!(plain.denied, Some(denied.denied));
     assert_eq!(denied.consumed, budget.consumed().work);
     assert_eq!(denied.path, plain.path);
     assert_eq!(budget.last_success_delta(), None);
@@ -284,7 +285,7 @@ fn small_package() -> Value {
     let id = json!({"package":"complete-native", "path":["scalar_type","boolean"], "ordinal":0});
     let source = json!({"authority":"test","identity":"complete-native"});
     json!({
-        "contract_version":"filament.checked-package/v3", "name":"complete-native",
+        "accounting_policy": "filament.value.accounting/v2", "contract_version":"filament.checked-package/v3", "name":"complete-native",
         "lock":{"sources":[source],"edition":{"role":"edition","definition":{"authority":"test","identity":"edition"}},
             "profile_selections":[],"definition_selections":[],"required_features":[],"dependency_selections":[]},
         "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2","nodes":[{

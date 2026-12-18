@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn a_budget_holds_no_name_table_after_a_refused_read() {
         let bytes = serde_json::to_vec(&serde_json::json!({
-            "contract_version": crate::CHECKED_PACKAGE_VERSION,
+            "accounting_policy": "filament.value.accounting/v2", "contract_version": crate::CHECKED_PACKAGE_VERSION,
             "name": "local",
             "node_tag": "value",
         }))

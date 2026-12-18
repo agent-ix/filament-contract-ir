@@ -2978,6 +2978,25 @@ fn incomplete_work_path(package: &Value, work: u64) -> (u64, Option<String>) {
             );
             assert_eq!(incomplete.limit, work);
             assert_eq!(incomplete.consumed, budget.consumed().work);
+            assert!(
+                incomplete.denied.amount > 1,
+                "a multi-unit unpaid arithmetic charge"
+            );
+            let bytes = canonical(package);
+            let CheckedPackageV2ReadResult::Incomplete(plain) =
+                CheckedPackageV2::read(&bytes, limits, &evidence)
+            else {
+                panic!("plain reader must report the same unpaid charge");
+            };
+            assert_eq!(plain.consumed, incomplete.consumed);
+            assert_eq!(plain.denied, Some(incomplete.denied));
+            assert_eq!(plain.path, incomplete.path);
+            let filament_contract_model::CheckedPackageDispatchResult::Incomplete(dispatched) =
+                filament_contract_model::read_checked_package(&bytes, limits, &evidence)
+            else {
+                panic!("dispatcher must retain the same unpaid charge");
+            };
+            assert_eq!(dispatched, plain);
             (
                 incomplete.consumed
                     + u64::try_from(incomplete.denied.amount).expect("bounded work"),
@@ -2988,7 +3007,7 @@ fn incomplete_work_path(package: &Value, work: u64) -> (u64, Option<String>) {
     }
 }
 
-#[trace("TC-048", "FR-038-AC-121")]
+#[trace("TC-048", "FR-038-AC-121", "FR-038-AC-495", "FR-038-AC-510")]
 #[test]
 fn tc_048_a_bound_not_in_lowest_terms_is_refused_at_the_bound_before_the_temporal_step() {
     let (package, root) = with_root(

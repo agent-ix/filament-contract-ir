@@ -461,7 +461,12 @@ fn assert_incomplete(
 ) {
     match CheckedPackageV2::read(bytes, limits, evidence) {
         CheckedPackageV2ReadResult::Incomplete(actual) => {
-            assert_eq!(actual, incomplete(kind, limit, limit + 1, path), "{kind:?}");
+            let consumed = if kind == CheckedPackageLimit::Work {
+                limit
+            } else {
+                limit + 1
+            };
+            assert_eq!(actual, incomplete(kind, limit, consumed, path), "{kind:?}");
             // The pointer resolves in the package the reader was given.
             if let Some(path) = path {
                 let package: Value = serde_json::from_slice(bytes).expect("fixture JSON");

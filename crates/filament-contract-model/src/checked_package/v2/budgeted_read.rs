@@ -13,9 +13,10 @@ use super::{
 use crate::checked_package::common::{
     exceeds, refuse_bytes_exceeded, Step, Trail, JSON_NESTING_LIMIT,
 };
+pub(super) use crate::checked_package::shared::PackageReadResource;
 use crate::checked_package::shared::{
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
-    CheckedPackageRefusalCode, JsonPointer,
+    CheckedPackageRefusalCode, JsonPointer, PackageReadDeniedCharge,
 };
 use filament_canonical::{Document, ReadError, Reservation, ReservationDenied};
 use ix_trace_rs::{implements, trace};
@@ -41,24 +42,6 @@ struct AdmitWithCatalogArgs<'a> {
     storage_before: u64,
     opaque_law_definitions: bool,
     allow_unselected_law_definitions: bool,
-}
-
-/// The budget counter a strict read ran out of.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PackageReadResource {
-    /// Validation work units.
-    Work,
-    /// Bytes of heap requested by the read.
-    ReadStorage,
-}
-
-/// A charge the budget could not admit: its resource and full attempted amount.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PackageReadDeniedCharge {
-    /// The resource that ran out.
-    pub resource: PackageReadResource,
-    /// The full amount that was attempted.
-    pub amount: u128,
 }
 
 /// A budgeted read that stopped at its first unpaid charge, with the owned
@@ -165,6 +148,10 @@ impl BudgetStop {
             limit_kind: CheckedPackageLimit::Work,
             limit: 0,
             consumed: u64::try_from(self.amount).unwrap_or(u64::MAX),
+            denied: Some(PackageReadDeniedCharge {
+                resource: self.resource,
+                amount: self.amount,
+            }),
             path: self.path,
         }
     }
@@ -211,7 +198,7 @@ impl CheckedPackageV2 {
         let mut budget =
             NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
         let outcome = Self::read_with_budget_mode(bytes, limits, evidence, &mut budget, true, true);
-        Self::unbudgeted_result(outcome, limits, &budget)
+        Self::unbudgeted_result(outcome)
     }
 
     /// Reads the catalog-only structural fallback under the caller's budget.
@@ -370,7 +357,7 @@ impl CheckedPackageV2 {
         let mut budget =
             NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
         let outcome = Self::read_with_budget(bytes, limits, evidence, &mut budget);
-        Self::unbudgeted_result(outcome, limits, &budget)
+        Self::unbudgeted_result(outcome)
     }
 
     /// Reads a structurally consistent V2 package while retaining opaque law
@@ -383,7 +370,7 @@ impl CheckedPackageV2 {
         let mut budget =
             NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
         let outcome = Self::read_structural_with_budget(bytes, limits, evidence, &mut budget);
-        Self::unbudgeted_result(outcome, limits, &budget)
+        Self::unbudgeted_result(outcome)
     }
 
     /// [`Self::read`] against the given result of reading the operation
@@ -404,13 +391,11 @@ impl CheckedPackageV2 {
             evidence,
             budget: &mut budget,
         });
-        Self::unbudgeted_result(outcome, limits, &budget)
+        Self::unbudgeted_result(outcome)
     }
 
     fn unbudgeted_result(
         outcome: CheckedPackageV2BudgetedReadResult,
-        limits: CheckedPackageReadLimits,
-        budget: &NativeJoinBudget,
     ) -> CheckedPackageV2ReadResult {
         match outcome {
             CheckedPackageV2BudgetedReadResult::Admitted(package) => {
@@ -428,19 +413,21 @@ impl CheckedPackageV2 {
             CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) => {
                 CheckedPackageV2ReadResult::Incomplete(CheckedPackageIncomplete {
                     limit_kind: CheckedPackageLimit::Work,
-                    limit: limits.work,
+                    limit: incomplete.limit,
                     consumed: incomplete.consumed,
+                    denied: Some(incomplete.denied),
                     path: incomplete.path,
                 })
             }
-            // The read-storage limit of `u64::MAX` exceeds every possible total
-            // of requested bytes, so the unbudgeted read is never exhausted;
-            // the work counter's own account stands in if it ever were.
-            CheckedPackageV2BudgetedReadResult::Exhausted(_) => {
+            // The plain reader normally has ample storage for the original
+            // work denial's diagnostic. Retain the original denial even if
+            // the diagnostic cannot be constructed.
+            CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) => {
                 CheckedPackageV2ReadResult::Incomplete(CheckedPackageIncomplete {
                     limit_kind: CheckedPackageLimit::Work,
-                    limit: limits.work,
-                    consumed: budget.consumed().work,
+                    limit: exhausted.configured_bound,
+                    consumed: exhausted.consumed,
+                    denied: Some(exhausted.denied),
                     path: None,
                 })
             }

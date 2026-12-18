@@ -676,7 +676,7 @@ mod metadata_tests {
         let definition = json!({"authority":"test", "identity":"sidecar-definition"});
         let source = json!({"authority":"test", "identity":"sidecar-source"});
         let mut wire: CheckedPackageWireV2<CheckedJson> = serde_json::from_value(json!({
-            "contract_version":super::super::CHECKED_PACKAGE_VERSION, "name":"test/sidecar",
+            "accounting_policy": "filament.value.accounting/v2", "contract_version":super::super::CHECKED_PACKAGE_VERSION, "name":"test/sidecar",
             "lock":{"sources":[source], "edition":{"role":"edition", "definition":definition},
                 "dependency_selections":[], "definition_selections":[],
                 "profile_selections":[], "required_features":[]},

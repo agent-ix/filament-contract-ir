@@ -174,6 +174,7 @@ impl ValidationFailure {
             limit_kind,
             limit,
             consumed: consumed.try_into().unwrap_or(u64::MAX),
+            denied: None,
             path,
         })
     }

@@ -337,6 +337,61 @@ fn tc_048_reader_refuses_unknown_absent_and_malformed_versions() {
     ));
 }
 
+#[trace("TC-048", "FR-038-AC-1", "FSpec-FR-322-AC-684")]
+#[test]
+fn checked_package_requires_its_fixed_accounting_binding() {
+    let fixture = v2_all_families();
+    let evidence = evidence_for(&fixture);
+    assert!(matches!(
+        dispatch(&canonical(&fixture), &evidence),
+        CheckedPackageDispatchResult::AdmittedV2(_)
+    ));
+
+    let mut missing = fixture.clone();
+    missing.as_object_mut().unwrap().remove("accounting_policy");
+    assert_dispatch_refused(
+        dispatch(&canonical(&missing), &evidence),
+        refusal(CheckedPackageRefusalCode::MalformedWire, ""),
+    );
+    for binding in [
+        json!("filament.value.accounting/v1"),
+        json!("foreign"),
+        json!(null),
+    ] {
+        let mut wrong = fixture.clone();
+        wrong["accounting_policy"] = binding;
+        assert_dispatch_refused(
+            dispatch(&canonical(&wrong), &evidence),
+            refusal(
+                CheckedPackageRefusalCode::MalformedWire,
+                "/accounting_policy",
+            ),
+        );
+    }
+
+    let mut selector = fixture;
+    selector["lock"]["profile_selections"]
+        .as_array_mut()
+        .expect("profile selections")
+        .push(json!({
+            "role": "execution_accounting",
+            "definition": {
+                "authority": "agent-ix",
+                "identity": "filament.value.accounting/v2"
+            }
+        }));
+    assert!(matches!(
+        dispatch(&canonical(&selector), &evidence),
+        CheckedPackageDispatchResult::Refused(_)
+    ));
+
+    missing["contract_version"] = json!("filament.checked-package/v2");
+    assert_dispatch_refused(
+        dispatch(&canonical(&missing), &evidence),
+        unknown_version("filament.checked-package/v2"),
+    );
+}
+
 /// A refusal's pointer is built from the reader's own position, escaping
 /// `~` as `~0` and `/` as `~1` in every member name and naming array
 /// elements by index, so it resolves to the exact value in the document the

@@ -427,6 +427,7 @@ fn same_public_result(
             assert_eq!(a.limit_kind, CheckedPackageLimit::Work);
             assert_eq!(a.limit, limits.work);
             assert_eq!(a.consumed, b.consumed);
+            assert_eq!(a.denied, Some(b.denied));
             assert_eq!(a.path, b.path);
         }
         (a, b) => panic!("original and measured public reads differ: {a:?} / {b:?}"),

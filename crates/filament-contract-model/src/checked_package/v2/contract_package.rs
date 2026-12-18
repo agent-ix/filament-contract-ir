@@ -580,6 +580,7 @@ impl GuardContextWork {
                 limit_kind: CheckedPackageLimit::Work,
                 limit: self.limit.unwrap_or(u64::MAX),
                 consumed,
+                denied: None,
                 path: None,
             });
         }

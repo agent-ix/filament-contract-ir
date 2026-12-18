@@ -168,7 +168,7 @@ fn typed_writer_round_trips_protocol_clause_owner_model() {
 }
 
 /// Trace: FR-051-AC-1, FR-051-AC-2, TC-451.
-#[trace("TC-451")]
+#[trace("TC-451", "FR-051-AC-1")]
 #[test]
 fn typed_envelope_has_exact_members_and_canonical_boundaries() {
     let value = v2_all_families();
@@ -176,12 +176,14 @@ fn typed_envelope_has_exact_members_and_canonical_boundaries() {
     assert_eq!(bytes, canonical(&value));
     let encoded: Value = serde_json::from_slice(&bytes).expect("JSON object");
     let members = encoded.as_object().expect("envelope object");
-    assert_eq!(members.len(), 10);
+    assert_eq!(members.len(), 11);
+    assert_eq!(members["accounting_policy"], "filament.value.accounting/v2");
     assert_eq!(members["contract_version"], CHECKED_PACKAGE_VERSION);
     assert_eq!(members["name"], value["name"]);
     assert_eq!(
         members.keys().map(String::as_str).collect::<Vec<_>>(),
         [
+            "accounting_policy",
             "capability_report",
             "checked_term_data",
             "contract_version",

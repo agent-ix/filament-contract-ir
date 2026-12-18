@@ -142,6 +142,7 @@ fn a_sufficient_budget_returns_the_unlimited_budgets_outcome_over_the_corpus() {
                 CheckedPackageV2BudgetedReadResult::BudgetIncomplete(right),
             ) => {
                 assert_eq!(left.consumed, right.consumed, "{label}");
+                assert_eq!(left.denied, Some(right.denied), "{label}");
                 assert_eq!(left.path, right.path, "{label}");
             }
             (left, right) => panic!("{label}: mismatched public outcomes: {left:?} / {right:?}"),

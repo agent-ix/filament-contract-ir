@@ -411,7 +411,7 @@ impl NestedLets {
 
     fn wire_node(&self, node: Value) -> (Value, Value) {
         let mut package = json!({
-            "contract_version":"filament.checked-package/v3",
+            "accounting_policy": "filament.value.accounting/v2", "contract_version":"filament.checked-package/v3",
             "semantic_graph":{"nodes":[node]}
         });
         crate::fixture_support::wire_operands(&mut package);

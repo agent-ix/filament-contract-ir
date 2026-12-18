@@ -700,7 +700,7 @@ mod tests {
         Vec<CheckedTerm>,
     ) {
         let wire = super::super::test_support::private_wire(serde_json::json!({
-            "contract_version": "filament.checked-package/v3",
+            "accounting_policy": "filament.value.accounting/v2", "contract_version": "filament.checked-package/v3",
             "name": "test",
             "lock": {
                 "sources": [],

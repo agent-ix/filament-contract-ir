@@ -664,6 +664,7 @@ fn terminal_boundary_preserves_typed_stops_and_rejects_mismatched_rows() {
         limit_kind: CheckedPackageLimit::Nodes,
         limit: 3,
         consumed: 4,
+        denied: None,
         path: Some(
             filament_contract_model::JsonPointer::parse("/semantic_graph/nodes/3")
                 .expect("pointer"),
@@ -1178,6 +1179,7 @@ fn every_owner_position_refuses_missing_and_typed_incomplete_outcomes() {
                     limit_kind: CheckedPackageLimit::Nodes,
                     limit: 3,
                     consumed: 4,
+                    denied: None,
                     path: Some(
                         filament_contract_model::JsonPointer::parse("/semantic_graph/nodes/3")
                             .unwrap(),
