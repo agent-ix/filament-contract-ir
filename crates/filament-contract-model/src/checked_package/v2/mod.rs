@@ -1394,7 +1394,7 @@ macro_rules! checked_package_envelope {
 }
 
 checked_package_envelope! {
-    accounting_policy: C => fixed,
+    accounting_identity: C => fixed,
     contract_version: C => fixed,
     name: N => fixed,
     lock: L => fixed,
@@ -1594,7 +1594,7 @@ pub fn encode_checked_package_v2_with_protocol_requirement_occurrences<
         });
     }
     let envelope = CheckedPackageEnvelope {
-        accounting_policy: CHECKED_PACKAGE_ACCOUNTING,
+        accounting_identity: CHECKED_PACKAGE_ACCOUNTING,
         contract_version: CHECKED_PACKAGE_VERSION,
         name,
         lock,
@@ -2369,10 +2369,10 @@ impl CheckedPackageV2 {
                 ));
             }
         }
-        let accounting = package.get("accounting_policy");
+        let accounting = package.get("accounting_identity");
         if accounting.and_then(TermNode::as_str) != Some(CHECKED_PACKAGE_ACCOUNTING) {
             let path = if accounting.is_some() {
-                stage_storage::Path::root().key("accounting_policy")
+                stage_storage::Path::root().key("accounting_identity")
             } else {
                 stage_storage::Path::root()
             };
@@ -2457,7 +2457,7 @@ impl CheckedPackageV2 {
         }
         let closure_index = ClosureIndex::from_direct(&direct_dependencies, budget)?;
         let CheckedPackageEnvelope {
-            accounting_policy,
+            accounting_identity,
             contract_version,
             name,
             lock,
@@ -2500,7 +2500,7 @@ impl CheckedPackageV2 {
             operand_rows: semantic_graph.operand_rows,
         };
         let wire = CheckedPackageEnvelope {
-            accounting_policy,
+            accounting_identity,
             contract_version,
             name,
             lock,
@@ -3018,8 +3018,8 @@ fn check_package_header(
             &wire.contract_version,
         ));
     }
-    if wire.accounting_policy.as_ref() != CHECKED_PACKAGE_ACCOUNTING {
-        let path = stage_storage::Path::root().key("accounting_policy");
+    if wire.accounting_identity.as_ref() != CHECKED_PACKAGE_ACCOUNTING {
+        let path = stage_storage::Path::root().key("accounting_identity");
         return Err(stage_storage::refuse(
             meter,
             &stage_storage::Site::new(PackageReadStage::WireChecks, 0, "wire", path),
@@ -7278,7 +7278,7 @@ mod tests {
         let edition =
             json!({"role": "edition", "definition": {"authority": "test", "identity": "edition"}});
         serde_json::from_value(json!({
-            "accounting_policy": "filament.value.accounting/v2", "contract_version": super::CHECKED_PACKAGE_VERSION,
+            "accounting_identity": "filament.value.accounting/v2", "contract_version": super::CHECKED_PACKAGE_VERSION,
             "name": "test",
             "lock": {
                 "sources": [], "edition": edition, "profile_selections": [],
@@ -8237,7 +8237,7 @@ mod namespace_fault_storage_tests {
         // No selected dependency owns this otherwise well-formed foreign ID.
         // The namespace fault precedes this node's graph visit and body checks.
         let mut wire: RawCheckedPackageWireV2 = serde_json::from_value(json!({
-            "accounting_policy": "filament.value.accounting/v2", "contract_version": CHECKED_PACKAGE_VERSION, "name":"local",
+            "accounting_identity": "filament.value.accounting/v2", "contract_version": CHECKED_PACKAGE_VERSION, "name":"local",
             "lock":{"sources":[],"edition":{"role":"edition","definition":definition},
                 "profile_selections":[],"definition_selections":[],
                 "required_features":[],"dependency_selections":[]},

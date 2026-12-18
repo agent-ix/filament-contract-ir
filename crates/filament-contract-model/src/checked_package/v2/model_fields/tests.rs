@@ -1396,7 +1396,7 @@ fn build_fixture(document: &Value, declared: &[(&str, DeclarationForm)]) -> Fixt
     let artifact = |identity: &str| json!({"authority": "agent-ix", "identity": identity});
     let edition = json!({"role": "edition", "definition": artifact("edition")});
     let wire_value = json!({
-        "accounting_policy": "filament.value.accounting/v2", "contract_version": "filament.checked-package/v3",
+        "accounting_identity": "filament.value.accounting/v2", "contract_version": "filament.checked-package/v3",
         "name": "checked",
         "lock": {
             "sources": [],
@@ -1443,7 +1443,7 @@ fn build_fixture(document: &Value, declared: &[(&str, DeclarationForm)]) -> Fixt
         operation_effects: None,
         operation_bodies: None,
         type_invariant_forms: None,
-        accounting_policy: raw.accounting_policy,
+        accounting_identity: raw.accounting_identity,
         contract_version: raw.contract_version,
         name: raw.name,
         lock: raw.lock,

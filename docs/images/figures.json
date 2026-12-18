@@ -11,7 +11,7 @@
     "required_members_match_reader": {
       "from": "expect",
       "of": "required_member_names",
-      "equals": "accounting_policy · contract_version · name · lock · semantic_graph · source_map · capability_report · diagnostics"
+      "equals": "accounting_identity · contract_version · name · lock · semantic_graph · source_map · capability_report · diagnostics"
     },
     "optional_envelope_fields": {
       "from": "regex",
@@ -60,11 +60,11 @@
     {
       "id": "inside-package",
       "width": 1060, "height": 470,
-      "label": "A filament.checked-package/v3 has eight required members (accounting_policy, contract_version, name, lock, semantic_graph, source_map, capability_report and diagnostics) and twelve optional members (refinement_step_rows, checked_term_data, temporal_bindings, temporal_clause_names, claim_names, protocol_correlation_occurrences, schedulability_claims, requirement_items, path_condition_frames, operation_effects, operation_bodies and type_invariant_forms). The reader checks the package members, and lowering works on the semantic graph, whose nodes come in thirteen families: scalar_type, composite_type, bounded_domain, value, expression, function, model, relation, state, temporal, protocol, claim and correspondence.",
+      "label": "A filament.checked-package/v3 has eight required members (accounting_identity, contract_version, name, lock, semantic_graph, source_map, capability_report and diagnostics) and twelve optional members (refinement_step_rows, checked_term_data, temporal_bindings, temporal_clause_names, claim_names, protocol_correlation_occurrences, schedulability_claims, requirement_items, path_condition_frames, operation_effects, operation_bodies and type_invariant_forms). The reader checks the package members, and lowering works on the semantic graph, whose nodes come in thirteen families: scalar_type, composite_type, bounded_domain, value, expression, function, model, relation, state, temporal, protocol, claim and correspondence.",
       "items": [
         {"k":"text","at":[0,12],"text":"EIGHT REQUIRED MEMBERS","role":"muted","size":12},
         {"k":"rect","at":[0,24,430,32],"role":"logic"},
-        {"k":"text","at":[12,45],"text":"accounting_policy · contract_version","role":"logic","size":12},
+        {"k":"text","at":[12,45],"text":"accounting_identity · contract_version","role":"logic","size":12},
         {"k":"rect","at":[0,62,430,32],"role":"logic"},
         {"k":"text","at":[12,83],"text":"name","role":"logic","size":12},
         {"k":"rect","at":[0,100,430,32],"role":"logic"},

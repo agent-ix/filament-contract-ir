@@ -225,7 +225,7 @@ mod tests {
         entries[7]["temporal_intervals"] = json!([{"operator_region":region,"region":{"source":source,"start":12,"end":18},"source_ordinal":3}]);
         let definition = json!({"authority":"test","identity":"edition"});
         let wire: CheckedPackageWireV2<serde_json::Value> = serde_json::from_value(json!({
-            "accounting_policy": "filament.value.accounting/v2", "contract_version":"filament.checked-package/v3","name":"test",
+            "accounting_identity": "filament.value.accounting/v2", "contract_version":"filament.checked-package/v3","name":"test",
             "lock":{"sources":[source],"edition":{"role":"edition","definition":definition},"profile_selections":[],"definition_selections":[],"required_features":[],"dependency_selections":[]},
             "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2","nodes":[],"operand_rows":[]},"source_map":entries,"capability_report":[],"diagnostics":{"catalog":definition,"entries":[]}
         })).unwrap();

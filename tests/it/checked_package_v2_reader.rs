@@ -348,10 +348,27 @@ fn checked_package_requires_its_fixed_accounting_binding() {
     ));
 
     let mut missing = fixture.clone();
-    missing.as_object_mut().unwrap().remove("accounting_policy");
+    missing
+        .as_object_mut()
+        .unwrap()
+        .remove("accounting_identity");
     assert_dispatch_refused(
         dispatch(&canonical(&missing), &evidence),
         refusal(CheckedPackageRefusalCode::MalformedWire, ""),
+    );
+    let mut retired = missing.clone();
+    retired["accounting_policy"] = json!("filament.value.accounting/v2");
+    assert_dispatch_refused(
+        dispatch(&canonical(&retired), &evidence),
+        refusal(CheckedPackageRefusalCode::MalformedWire, ""),
+    );
+    retired["accounting_identity"] = json!("filament.value.accounting/v2");
+    assert_dispatch_refused(
+        dispatch(&canonical(&retired), &evidence),
+        refusal(
+            CheckedPackageRefusalCode::UnknownMember,
+            "/accounting_policy",
+        ),
     );
     for binding in [
         json!("filament.value.accounting/v1"),
@@ -359,12 +376,12 @@ fn checked_package_requires_its_fixed_accounting_binding() {
         json!(null),
     ] {
         let mut wrong = fixture.clone();
-        wrong["accounting_policy"] = binding;
+        wrong["accounting_identity"] = binding;
         assert_dispatch_refused(
             dispatch(&canonical(&wrong), &evidence),
             refusal(
                 CheckedPackageRefusalCode::MalformedWire,
-                "/accounting_policy",
+                "/accounting_identity",
             ),
         );
     }

@@ -543,7 +543,7 @@ mod tests {
 
     fn wire(nodes: Vec<Value>) -> Value {
         json!({
-            "accounting_policy": "filament.value.accounting/v2", "contract_version": "filament.checked-package/v3",
+            "accounting_identity": "filament.value.accounting/v2", "contract_version": "filament.checked-package/v3",
             "name": "test/probabilistic",
             "lock": {
                 "sources": [], "edition": {"role": "edition", "definition": {"authority": "test", "identity": "edition"}},
