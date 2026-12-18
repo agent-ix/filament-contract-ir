@@ -4,16 +4,15 @@
 //! Package-private reached-graph prerequisite for selected type closure.
 //! These IDs are not declaration or Exact facts and cannot build an environment.
 
+use super::selected_type_closure::{read_charge, read_node_storage, MonitorReadStop};
 use super::*;
-use crate::checked_package::v2::native_join_budget::{
-    NativeReadDenied, read_charge, read_node_storage,
-};
+use crate::checked_package::v2::exact_projection::ProjectionRead;
+use crate::checked_package::v2::native_join_budget::NativeReadDenied;
 use crate::checked_package::v2::typed_terms::{
     SelectedTermEdge, SelectedTermTraversal, SelectedTermVisit,
 };
-use crate::checked_package::v2::{
-    NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
-};
+use crate::checked_package::v2::{NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource};
+use filament_semantic_value::accounting::GrantStop;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum EdgeRole {
@@ -50,6 +49,7 @@ pub(super) struct SelectedGraphWalkError {
 pub(super) enum RuntimeWalkError {
     Semantic(SelectedGraphWalkError),
     Native(NativeReadDenied),
+    Accounting(GrantStop),
 }
 impl From<NativeReadDenied> for RuntimeWalkError {
     fn from(error: NativeReadDenied) -> Self {
@@ -57,17 +57,26 @@ impl From<NativeReadDenied> for RuntimeWalkError {
     }
 }
 
-struct Walk<'a, 'b> {
+impl From<MonitorReadStop> for RuntimeWalkError {
+    fn from(error: MonitorReadStop) -> Self {
+        match error {
+            MonitorReadStop::Native(error) => Self::Native(error),
+            MonitorReadStop::Accounting(cause) => Self::Accounting(cause),
+        }
+    }
+}
+
+struct Walk<'a, 'b, 'ctx, 'account> {
     package: &'a CheckedPackageV2,
-    budget: &'b mut NativeJoinBudget,
-    work: u64,
+    budget: &'b mut ProjectionRead<'ctx, 'account>,
+    start_work: u64,
     pending: Vec<(CheckedNodeId, NativeJoinLocusSource)>,
     seen_nodes: BTreeSet<CheckedNodeId>,
     seen_edges: BTreeSet<(&'a CheckedNodeId, EdgeRole, &'a CheckedNodeId)>,
     nodes: Vec<CheckedNodeId>,
 }
 
-impl<'a> Walk<'a, '_> {
+impl<'a> Walk<'a, '_, '_, '_> {
     fn error(&mut self, code: SelectedGraphWalkErrorCode, at: &CheckedNodeId) -> RuntimeWalkError {
         if let Err(error) = read_node_storage(self.budget, at) {
             return error.into();
@@ -75,7 +84,7 @@ impl<'a> Walk<'a, '_> {
         RuntimeWalkError::Semantic(SelectedGraphWalkError {
             code,
             at: at.clone(),
-            work: self.work,
+            work: self.budget.current() - self.start_work,
             attempted_work: 0,
         })
     }
@@ -83,7 +92,6 @@ impl<'a> Walk<'a, '_> {
     fn charge(&mut self, _at: &CheckedNodeId) -> Result<(), RuntimeWalkError> {
         self.budget.set_locus_form("monitor_graph_inspection");
         read_charge(self.budget, NativeJoinChargeKind::Work, 1)?;
-        self.work += 1;
         Ok(())
     }
     fn retain_node(&mut self, node: &CheckedNodeId) -> Result<(), RuntimeWalkError> {
@@ -211,7 +219,7 @@ impl CheckedMonitorPlanRef<'_> {
     /// Internal prerequisite only: reached graph IDs are not a type closure.
     pub(super) fn selected_graph_walk(
         &self,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Result<SelectedGraphWalk, RuntimeWalkError> {
         budget.set_active_locus(Some(NativeJoinLocus {
             source: NativeJoinLocusSource::MonitorSeed(0),
@@ -222,7 +230,7 @@ impl CheckedMonitorPlanRef<'_> {
         let mut walk = Walk {
             package: self.package,
             budget,
-            work: 0,
+            start_work: before_work,
             pending: Vec::new(),
             seen_nodes: BTreeSet::new(),
             seen_edges: BTreeSet::new(),
@@ -378,7 +386,10 @@ mod tests {
         let package = admitted_seeded_package(false);
         let plan = package.monitor_plans().next().expect("internal seed plan");
         let complete = plan
-            .selected_graph_walk(&mut NativeJoinBudget::new(u64::MAX, u64::MAX))
+            .selected_graph_walk(&mut ProjectionRead::new(
+                &mut NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
+            ))
             .expect("selected walk");
         let application = plan.init().node_id().clone();
         let frame = id_for(&package, "state", "frame");
@@ -386,20 +397,29 @@ mod tests {
         assert!(!complete.nodes.contains(&frame));
         assert!(complete.work > complete.nodes.len() as u64);
         assert_eq!(
-            plan.selected_graph_walk(&mut NativeJoinBudget::new(complete.work, u64::MAX)),
+            plan.selected_graph_walk(&mut ProjectionRead::new(
+                &mut NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(complete.work).cursor()
+            )),
             Ok(complete.clone())
         );
         let denied = plan
-            .selected_graph_walk(&mut NativeJoinBudget::new(complete.work - 1, u64::MAX))
+            .selected_graph_walk(&mut ProjectionRead::new(
+                &mut NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(complete.work - 1).cursor(),
+            ))
             .unwrap_err();
-        assert!(matches!(denied, RuntimeWalkError::Native(_)));
+        assert!(matches!(denied, RuntimeWalkError::Accounting(_)));
         assert_eq!(
             package
                 .clone()
                 .monitor_plans()
                 .next()
                 .unwrap()
-                .selected_graph_walk(&mut NativeJoinBudget::new(complete.work, u64::MAX)),
+                .selected_graph_walk(&mut ProjectionRead::new(
+                    &mut NativeJoinBudget::new(0, u64::MAX),
+                    &mut crate::reader_test_account::read_account_with_work(complete.work).cursor()
+                )),
             Ok(complete)
         );
         let extra = admitted_seeded_package(true);
@@ -408,12 +428,18 @@ mod tests {
                 .monitor_plans()
                 .next()
                 .unwrap()
-                .selected_graph_walk(&mut NativeJoinBudget::new(u64::MAX, u64::MAX)),
+                .selected_graph_walk(&mut ProjectionRead::new(
+                    &mut NativeJoinBudget::new(0, u64::MAX),
+                    &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor()
+                )),
             package
                 .monitor_plans()
                 .next()
                 .unwrap()
-                .selected_graph_walk(&mut NativeJoinBudget::new(u64::MAX, u64::MAX))
+                .selected_graph_walk(&mut ProjectionRead::new(
+                    &mut NativeJoinBudget::new(0, u64::MAX),
+                    &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor()
+                ))
         );
     }
 
@@ -450,7 +476,10 @@ mod tests {
             .monitor_plans()
             .next()
             .unwrap()
-            .selected_graph_walk(&mut NativeJoinBudget::new(u64::MAX, u64::MAX))
+            .selected_graph_walk(&mut ProjectionRead::new(
+                &mut NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
+            ))
             .unwrap_err();
         let RuntimeWalkError::Semantic(error) = error else {
             panic!("expected semantic refusal")
@@ -493,7 +522,10 @@ mod tests {
             .monitor_plans()
             .next()
             .unwrap()
-            .selected_graph_walk(&mut NativeJoinBudget::new(u64::MAX, u64::MAX))
+            .selected_graph_walk(&mut ProjectionRead::new(
+                &mut NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
+            ))
             .unwrap_err();
         let RuntimeWalkError::Semantic(error) = error else {
             panic!("expected semantic refusal")
@@ -539,13 +571,19 @@ mod tests {
             .monitor_plans()
             .next()
             .unwrap()
-            .selected_graph_walk(&mut NativeJoinBudget::new(u64::MAX, u64::MAX))
+            .selected_graph_walk(&mut ProjectionRead::new(
+                &mut NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
+            ))
             .unwrap();
         let twice = repeated
             .monitor_plans()
             .next()
             .unwrap()
-            .selected_graph_walk(&mut NativeJoinBudget::new(u64::MAX, u64::MAX))
+            .selected_graph_walk(&mut ProjectionRead::new(
+                &mut NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
+            ))
             .unwrap();
         assert_eq!(twice.nodes, once.nodes);
         assert_eq!(twice.work, once.work + 1);

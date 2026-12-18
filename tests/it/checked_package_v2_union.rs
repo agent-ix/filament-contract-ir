@@ -216,6 +216,7 @@ fn source_record_and_union_reject_one_opaque_type_handle_in_either_order() {
             &admitted,
             [record.clone()],
             &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .expect("record structural join");
     let union_after = record_first
@@ -223,6 +224,7 @@ fn source_record_and_union_reject_one_opaque_type_handle_in_either_order() {
             &admitted,
             [union.clone()],
             &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
         )
         .unwrap_err();
     assert_eq!(
@@ -234,6 +236,7 @@ fn source_record_and_union_reject_one_opaque_type_handle_in_either_order() {
             &admitted,
             [union],
             &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
         )
         .expect("union structural join");
     let record_after = union_first
@@ -241,6 +244,7 @@ fn source_record_and_union_reject_one_opaque_type_handle_in_either_order() {
             &admitted,
             [record],
             &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .unwrap_err();
     assert_eq!(
@@ -547,14 +551,20 @@ fn union_witness(
 fn selected_source_union_projects_only_with_complete_member_witness() {
     let package = shape_package();
     let (admitted, id, row) = union_witness(&package);
-    let (budgeted, _) = crate::native_join_budget::assert_exact_join(&id, &id, |budget| {
-        SelectedExactIdentities::empty().with_source_union_rows(&admitted, [row.clone()], budget)
+    let (budgeted, _) = crate::native_join_budget::assert_exact_join(&id, |budget, cursor| {
+        SelectedExactIdentities::empty().with_source_union_rows(
+            &admitted,
+            [row.clone()],
+            budget,
+            cursor,
+        )
     });
     let identities = SelectedExactIdentities::empty()
         .with_source_union_rows(
             &admitted,
             [row.clone()],
             &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
         )
         .expect("complete source union row");
     assert_eq!(identities, budgeted);
@@ -566,6 +576,7 @@ fn selected_source_union_projects_only_with_complete_member_witness() {
             &id,
             &identities,
             &mut filament_contract_model::NativeJoinBudget::new(8, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(8).cursor(),
         )
         .expect("projection");
     assert_eq!(
@@ -577,7 +588,8 @@ fn selected_source_union_projects_only_with_complete_member_witness() {
         admitted.clone().project_exact_type(
             &id,
             &identities,
-            &mut filament_contract_model::NativeJoinBudget::new(8, u64::MAX)
+            &mut filament_contract_model::NativeJoinBudget::new(8, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(8).cursor()
         ),
         Ok(complete)
     );
@@ -586,6 +598,7 @@ fn selected_source_union_projects_only_with_complete_member_witness() {
             &id,
             &identities,
             &mut filament_contract_model::NativeJoinBudget::new(7, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(7).cursor(),
         )
         .unwrap_err();
     assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
@@ -602,6 +615,7 @@ fn selected_source_union_refuses_missing_and_mismatched_rows() {
             &id,
             &SelectedExactIdentities::empty(),
             &mut filament_contract_model::NativeJoinBudget::new(8, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(8).cursor(),
         )
         .unwrap_err();
     assert_eq!(
@@ -677,6 +691,8 @@ fn selected_source_union_refuses_missing_and_mismatched_rows() {
                 &admitted,
                 [mismatch],
                 &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor(),
             )
             .unwrap_err();
         assert_eq!(
@@ -689,6 +705,7 @@ fn selected_source_union_refuses_missing_and_mismatched_rows() {
             &admitted,
             [row.clone(), row.clone()],
             &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
         )
         .unwrap_err();
     assert_eq!(
@@ -702,6 +719,7 @@ fn selected_source_union_refuses_missing_and_mismatched_rows() {
             &admitted,
             [foreign],
             &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
         )
         .unwrap_err();
     assert_eq!(error.code, ExactTypeProjectionErrorCode::ForeignNode);
@@ -711,6 +729,7 @@ fn selected_source_union_refuses_missing_and_mismatched_rows() {
             &admitted,
             [union_witness(&package).2],
             &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
         )
         .unwrap();
     let mut changed_nodes = common();
@@ -728,6 +747,7 @@ fn selected_source_union_refuses_missing_and_mismatched_rows() {
             &id,
             &selected,
             &mut filament_contract_model::NativeJoinBudget::new(8, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(8).cursor(),
         )
         .unwrap_err();
     assert_eq!(

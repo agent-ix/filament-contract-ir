@@ -1349,6 +1349,8 @@ fn identities_without(
 ) -> filament_contract_model::SelectedExactIdentities {
     use filament_contract_model::{NativeJoinBudget, SelectedExactIdentities};
     let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+    let mut budget_account =
+        filament_contract_model::test_support::read_account_with_work(budget.work_limit());
     let declarations: Vec<_> = fixture.identities.declaration_rows().cloned().collect();
     let fields = fixture.identities.field_rows().to_vec();
     let mut selected = SelectedExactIdentities::from_stage_rows(
@@ -1356,6 +1358,7 @@ fn identities_without(
         declarations,
         fields,
         &mut budget,
+        &mut budget_account.cursor(),
     )
     .expect("declarations");
     selected = selected
@@ -1364,6 +1367,7 @@ fn identities_without(
             &fixture.tuples,
             &fixture.units,
             &mut budget,
+            &mut budget_account.cursor(),
         )
         .expect("admitted types");
     if family != 4 {
@@ -1372,6 +1376,7 @@ fn identities_without(
                 &fixture.package,
                 fixture.identities.source_union_rows().cloned(),
                 &mut budget,
+                &mut budget_account.cursor(),
             )
             .expect("unions");
     }
@@ -1381,6 +1386,7 @@ fn identities_without(
                 &fixture.package,
                 fixture.identities.source_record_rows().cloned(),
                 &mut budget,
+                &mut budget_account.cursor(),
             )
             .expect("records");
     }
@@ -1390,6 +1396,7 @@ fn identities_without(
                 &fixture.package,
                 fixture.identities.source_tuple_rows().cloned(),
                 &mut budget,
+                &mut budget_account.cursor(),
             )
             .expect("tuples");
     }
@@ -1415,17 +1422,35 @@ fn record_tuple_and_union_clock_entries_follow_the_fr_367_entry_rules() {
         fixture.identities.source_union_rows().cloned().collect();
     let record_join = |rows: Vec<SelectedSourceRecordRow>| {
         identities_without(&fixture, 5)
-            .with_source_record_rows(&fixture.package, rows, &mut ample())
+            .with_source_record_rows(
+                &fixture.package,
+                rows,
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor(),
+            )
             .map(|_| ())
     };
     let tuple_join = |rows: Vec<SelectedSourceTupleRow>| {
         identities_without(&fixture, 6)
-            .with_source_tuple_rows(&fixture.package, rows, &mut ample())
+            .with_source_tuple_rows(
+                &fixture.package,
+                rows,
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor(),
+            )
             .map(|_| ())
     };
     let union_join = |rows: Vec<SelectedSourceUnionRow>| {
         identities_without(&fixture, 4)
-            .with_source_union_rows(&fixture.package, rows, &mut ample())
+            .with_source_union_rows(
+                &fixture.package,
+                rows,
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor(),
+            )
             .map(|_| ())
     };
     let clock_member = |name: &str, rendering: &str| SelectedSourceRecordMemberRow {
@@ -1562,12 +1587,14 @@ fn a_record_clock_entry_shares_no_name_with_any_of_several_bindings() {
             [],
             [],
             &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
         )
         .expect("identities")
         .with_source_record_rows(
             &admitted_package,
             [row],
             &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
         )
         .map(|_| ())
     };

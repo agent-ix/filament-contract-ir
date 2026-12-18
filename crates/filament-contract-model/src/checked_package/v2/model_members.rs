@@ -96,10 +96,10 @@ mod map_types;
 mod option_types;
 mod view;
 pub(super) use charged::{
-    arc_bytes, arc_str_bytes, checked_member_type_bytes, field_decl_bytes, node_id_bytes,
-    relationship_decl_bytes, SortedMap, SortedSet,
+    SortedMap, SortedSet, arc_bytes, arc_str_bytes, checked_member_type_bytes, field_decl_bytes,
+    node_id_bytes, relationship_decl_bytes,
 };
-use intake_origin::{retained_origin, IntakeDeclarationOrigin, OriginView};
+use intake_origin::{IntakeDeclarationOrigin, OriginView, retained_origin};
 use view::{List, View};
 
 const NATIVE_PREFIX: &str = "ix://filament/native/";
@@ -2975,7 +2975,7 @@ impl DomainModel {
                         )?)));
                     }
                     NativeTypeRef::Rational | NativeTypeRef::Decimal | NativeTypeRef::Text => {
-                        return Ok(None)
+                        return Ok(None);
                     }
                 };
                 cost.storage(1, member_bytes as u128)?;
@@ -3294,20 +3294,25 @@ impl DomainModel {
     fn slot_type_inner(
         &self,
         slot: &TypedSlot,
-        mut budget: Option<&mut NativeJoinBudget>,
+        budget: Option<&mut NativeJoinBudget>,
     ) -> Result<Option<MemberType>, RuntimeTypeBudgetDenied> {
+        self.slot_type_with_cost(slot, &mut NativeMemberTypeCost(budget))
+    }
+
+    pub(super) fn slot_type_with_cost<C: MemberTypeTraversalCost>(
+        &self,
+        slot: &TypedSlot,
+        cost: &mut C,
+    ) -> Result<Option<MemberType>, C::Error> {
         let Some(type_ref) = slot.type_ref.as_ref() else {
             return Ok(None);
         };
         let element = match slot.decimal {
             Some(bounds) => {
-                runtime_storage(&mut budget, 3)?;
+                cost.storage(3, 0)?;
                 Some(MemberType::DecimalRange(bounds))
             }
-            None => self.element_type_with_cost(
-                type_ref,
-                &mut NativeMemberTypeCost(budget.as_deref_mut()),
-            )?,
+            None => self.element_type_with_cost(type_ref, cost)?,
         };
         let Some(element) = element else {
             return Ok(None);
@@ -3322,7 +3327,7 @@ impl DomainModel {
                 (_, None) => return Ok(None),
                 (lower, Some(upper)) => Some((lower, upper)),
             };
-            runtime_storage(&mut budget, 2)?;
+            cost.storage(2, 0)?;
             MemberType::Collection {
                 kind,
                 element: Box::new(element),
@@ -3330,7 +3335,7 @@ impl DomainModel {
             }
         };
         if slot.optional {
-            runtime_storage(&mut budget, 2)?;
+            cost.storage(2, 0)?;
             member = MemberType::Option(Box::new(member));
         }
         Ok(Some(member))
@@ -4546,7 +4551,12 @@ fn rational_value_type(
     let bounds = if read == 0 {
         None
     } else {
-        let [numerator_min, numerator_max, denominator_min, denominator_max] = numbers;
+        let [
+            numerator_min,
+            numerator_max,
+            denominator_min,
+            denominator_max,
+        ] = numbers;
         let bounds = RationalBounds {
             numerator_min,
             numerator_max,
@@ -7936,14 +7946,14 @@ pub(super) mod tests;
 
 #[cfg(test)]
 mod structural_member_type_tests {
-    use super::{declaration_id, CollectionKind, DeclarationForm, IntegerBounds, MemberType};
+    use super::{CollectionKind, DeclarationForm, IntegerBounds, MemberType, declaration_id};
     use serde_json::json;
 
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn member_type_identity_allocates_only_reserved_storage() {
         use super::{Budget, RationalBounds, TextBounds};
-        use crate::checked_package::v2::{native_join_budget::NativeJoinBudget, WorkMeter};
+        use crate::checked_package::v2::{WorkMeter, native_join_budget::NativeJoinBudget};
         let target = declaration_id("model", DeclarationForm::ObjectType, "Thing");
         let bounds = RationalBounds {
             numerator_min: i128::MIN,
@@ -8114,16 +8124,20 @@ mod structural_member_type_tests {
         // No policy, a bound inexact at the scale, and a reversed range keep
         // no type.
         assert!(read(declared(json!(null), json!([]))).is_none());
-        assert!(read(declared(
-            json!({"precision":5,"scale":2}),
-            json!([bound("min", "0.005")])
-        ))
-        .is_none());
-        assert!(read(declared(
-            json!({"precision":5,"scale":2}),
-            json!([bound("min", "2"), bound("max", "1")])
-        ))
-        .is_none());
+        assert!(
+            read(declared(
+                json!({"precision":5,"scale":2}),
+                json!([bound("min", "0.005")])
+            ))
+            .is_none()
+        );
+        assert!(
+            read(declared(
+                json!({"precision":5,"scale":2}),
+                json!([bound("min", "2"), bound("max", "1")])
+            ))
+            .is_none()
+        );
         // The node is the structural `decimal_range` of the equal source form.
         let id = MemberType::DecimalRange(super::DecimalBounds {
             coefficient_min: 0,
@@ -8237,8 +8251,8 @@ mod structural_member_type_tests {
     #[test]
     fn selected_rational_bounds_preserve_canonical_signed_64_values() {
         use super::{
-            document::admit_document, Budget, CheckedPackageRefusalCause, ModelRefusal,
-            RationalValueError, SelectionFailure, UnitRefs, ValueBounds, View, WorkMeter,
+            Budget, CheckedPackageRefusalCause, ModelRefusal, RationalValueError, SelectionFailure,
+            UnitRefs, ValueBounds, View, WorkMeter, document::admit_document,
         };
 
         let selected = |lower: serde_json::Value, upper: serde_json::Value| {
@@ -8415,7 +8429,7 @@ mod model_work_position_tests {
 
 #[cfg(test)]
 mod declaration_id_rows {
-    use super::{declaration_id, DeclarationForm};
+    use super::{DeclarationForm, declaration_id};
     use crate::checked_package::shared::CheckedNodePathSegment;
     use ix_trace_rs::trace;
 

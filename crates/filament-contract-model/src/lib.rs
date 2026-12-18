@@ -134,6 +134,9 @@ mod expression;
 mod identity;
 mod limits;
 mod output_mapping;
+#[cfg(test)]
+#[path = "../tests/support/read_account.rs"]
+mod reader_test_account;
 pub mod selected_population;
 mod shared_reference;
 pub mod source_obligation;

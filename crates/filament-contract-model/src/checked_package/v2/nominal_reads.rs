@@ -2,13 +2,17 @@
 //! Bounded borrowed nominal reads for FR-354. Identity payloads originate in
 //! the FSL stage; a caller-created row alone grants no producer authority.
 
+use super::super::equality_projection::denied_counter;
+use super::super::exact_projection::ProjectionRead;
 use super::super::{
     CheckedDeclaration, CheckedLiteralValue, CheckedNodeId, CheckedNodeOwner,
     CheckedNodePathSegment, CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm, NativeJoinBudget,
-    NativeJoinCharge, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
+    NativeJoinCharge, NativeJoinLocus, NativeJoinLocusSource,
 };
 use super::{CheckedRational, DimensionTerm, NominalBodyKind};
+use filament_exact::accounting_v2::Cursor;
 use filament_exact::{NodeKey, UnitId};
+use filament_semantic_value::accounting::GrantStop;
 use std::collections::BTreeSet;
 
 /// A producer-issued identity with its closed nominal form.
@@ -79,15 +83,17 @@ pub struct NominalReadError<'a> {
     pub work: u64,
     /// Caller-supplied work allowance.
     pub limit: u64,
+    /// Original caller Cursor stop, when a runtime read was refused.
+    pub accounting: Option<GrantStop>,
 }
 
-struct Budget<'b> {
+struct Budget<'b, 'read, 'account> {
     work: u64,
     limit: u64,
-    native: Option<&'b mut NativeJoinBudget>,
+    native: Option<&'b mut ProjectionRead<'read, 'account>>,
     before: NativeJoinCharge,
 }
-impl Budget<'_> {
+impl<'b, 'read, 'account> Budget<'b, 'read, 'account> {
     fn numeric(limit: u64) -> Self {
         Self {
             work: 0,
@@ -97,11 +103,11 @@ impl Budget<'_> {
         }
     }
 
-    fn native(budget: &mut NativeJoinBudget) -> Budget<'_> {
+    fn native(budget: &'b mut ProjectionRead<'read, 'account>) -> Self {
         let before = budget.begin();
         Budget {
             work: 0,
-            limit: budget.remaining_work(),
+            limit: u64::MAX,
             native: Some(budget),
             before,
         }
@@ -123,12 +129,19 @@ impl Budget<'_> {
         amount: u128,
         node: &'a CheckedNodeId,
     ) -> Result<(), NominalReadError<'a>> {
-        if self
-            .native
-            .as_mut()
-            .is_some_and(|budget| !budget.charge(NativeJoinChargeKind::Storage, amount))
-        {
-            return Err(self.error(NominalReadCode::LimitReached, node));
+        if let Some(budget) = self.native.as_mut() {
+            filament_semantic_value::accounting::check_cancellation(budget.cursor).map_err(
+                |cause| NominalReadError {
+                    code: NominalReadCode::LimitReached,
+                    node,
+                    work: budget.current() - self.before.work,
+                    limit: self.limit,
+                    accounting: Some(cause),
+                },
+            )?;
+            if !budget.admit_native_storage(amount) {
+                return Err(self.error(NominalReadCode::LimitReached, node));
+            }
         }
         Ok(())
     }
@@ -143,9 +156,16 @@ impl Budget<'_> {
         NominalReadError {
             code,
             node,
-            work: self.work,
+            work: self.current_work(),
             limit: self.limit,
+            accounting: None,
         }
+    }
+
+    fn current_work(&self) -> u64 {
+        self.native
+            .as_ref()
+            .map_or(self.work, |read| read.current() - self.before.work)
     }
     fn charge<'a>(
         &mut self,
@@ -154,12 +174,15 @@ impl Budget<'_> {
     ) -> Result<(), NominalReadError<'a>> {
         let amount = u64::try_from(amount).unwrap_or(u64::MAX);
         if let Some(budget) = &mut self.native {
-            if !budget.charge(NativeJoinChargeKind::Work, u128::from(amount)) {
-                self.work = budget.consumed().work - self.before.work;
-                return Err(self.error(NominalReadCode::LimitReached, node));
-            }
-            self.work = budget.consumed().work - self.before.work;
-            return Ok(());
+            return budget
+                .grant_work(u128::from(amount))
+                .map_err(|cause| NominalReadError {
+                    code: NominalReadCode::LimitReached,
+                    node,
+                    work: budget.current() - self.before.work,
+                    limit: denied_counter(&cause).map_or(u64::MAX, |denied| denied.limit),
+                    accounting: Some(cause),
+                });
         }
         let Some(work) = self.work.checked_add(amount) else {
             self.work = u64::MAX;
@@ -289,7 +312,7 @@ pub struct EnumRead<'a> {
 fn declaration<'a>(
     package: &'a CheckedPackageV2,
     row: &NominalDeclarationRow<'a>,
-    budget: &mut Budget<'_>,
+    budget: &mut Budget<'_, '_, '_>,
 ) -> Result<&'a CheckedSemanticNodeV2, NominalReadError<'a>> {
     let node = budget.node(package, row.node)?;
     budget.charge(1, row.node)?;
@@ -334,8 +357,15 @@ impl CheckedPackageV2 {
         requested: &'a [CheckedNodeId],
         rows: &'a [NominalDeclarationRow<'a>],
         native_budget: &mut NativeJoinBudget,
+        cursor: &mut Cursor<'_>,
     ) -> Result<UnitDefinitionRead<'a>, NominalReadError<'a>> {
-        self.read_unit_definition_inner(requested, rows, None, None, native_budget)
+        self.read_unit_definition_inner(
+            requested,
+            rows,
+            None,
+            None,
+            &mut ProjectionRead::new(native_budget, cursor),
+        )
     }
 
     pub(crate) fn read_unit_definition_runtime<'a>(
@@ -344,7 +374,7 @@ impl CheckedPackageV2 {
         rows: &'a [NominalDeclarationRow<'a>],
         positions: &[usize],
         dimension_positions: &mut Vec<usize>,
-        native_budget: &mut NativeJoinBudget,
+        native_budget: &mut ProjectionRead<'_, '_>,
     ) -> Result<UnitDefinitionRead<'a>, NominalReadError<'a>> {
         self.read_unit_definition_inner(
             requested,
@@ -361,7 +391,7 @@ impl CheckedPackageV2 {
         rows: &'a [NominalDeclarationRow<'a>],
         positions: Option<&[usize]>,
         mut dimension_positions: Option<&mut Vec<usize>>,
-        native_budget: &mut NativeJoinBudget,
+        native_budget: &mut ProjectionRead<'_, '_>,
     ) -> Result<UnitDefinitionRead<'a>, NominalReadError<'a>> {
         let mut budget = Budget::native(native_budget);
         if let Some(position) = positions.and_then(|positions| positions.first()) {
@@ -522,7 +552,7 @@ impl CheckedPackageV2 {
                 terms,
             });
         }
-        let work = budget.work;
+        let work = budget.current_work();
         budget.finish();
         Ok(UnitDefinitionRead {
             units,

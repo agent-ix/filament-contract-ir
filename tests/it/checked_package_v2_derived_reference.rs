@@ -81,6 +81,7 @@ fn admitted_reference_requires_selected_exact_identity_row() {
         [],
         [],
         &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+        &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
     )
     .expect("empty selected identity rows");
     let refusal = admitted
@@ -88,6 +89,7 @@ fn admitted_reference_requires_selected_exact_identity_row() {
             &id,
             &rows,
             &mut filament_contract_model::NativeJoinBudget::new(3, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(3).cursor(),
         )
         .expect_err("missing object row");
     assert_eq!(

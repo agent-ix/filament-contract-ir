@@ -136,14 +136,20 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
         let package = fixture(ordered);
         let row = source_enum_row(&package, ordered);
         let id = row.declaration.structural_node.clone();
-        let (budgeted, _) = crate::native_join_budget::assert_exact_join(&id, &id, |budget| {
-            SelectedExactIdentities::empty().with_source_enum_rows(&package, [row.clone()], budget)
+        let (budgeted, _) = crate::native_join_budget::assert_exact_join(&id, |budget, cursor| {
+            SelectedExactIdentities::empty().with_source_enum_rows(
+                &package,
+                [row.clone()],
+                budget,
+                cursor,
+            )
         });
         let selected = SelectedExactIdentities::empty()
             .with_source_enum_rows(
                 &package,
                 [row.clone()],
                 &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(1000).cursor(),
             )
             .expect("complete source enum join");
         assert_eq!(selected, budgeted);
@@ -154,6 +160,8 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                         &package,
                         [row.clone()],
                         &mut filament_contract_model::NativeJoinBudget::new(limit, u64::MAX),
+                        &mut filament_contract_model::test_support::read_account_with_work(limit)
+                            .cursor(),
                     )
                     .is_ok()
             })
@@ -164,7 +172,11 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 .with_source_enum_rows(
                     &package,
                     [row.clone()],
-                    &mut filament_contract_model::NativeJoinBudget::new(join_exact - 1, u64::MAX)
+                    &mut filament_contract_model::NativeJoinBudget::new(join_exact - 1, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(
+                        join_exact - 1
+                    )
+                    .cursor()
                 )
                 .unwrap_err()
                 .code,
@@ -176,6 +188,7 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 &id,
                 &selected,
                 &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(1000).cursor(),
             )
             .unwrap();
         assert_eq!(
@@ -193,7 +206,9 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 .project_exact_type(
                     &id,
                     &selected,
-                    &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX)
+                    &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(exact)
+                        .cursor()
                 )
                 .unwrap(),
             projection
@@ -203,7 +218,9 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 .project_exact_type(
                     &id,
                     &selected,
-                    &mut filament_contract_model::NativeJoinBudget::new(exact - 1, u64::MAX)
+                    &mut filament_contract_model::NativeJoinBudget::new(exact - 1, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(exact - 1)
+                        .cursor()
                 )
                 .unwrap_err()
                 .code,
@@ -215,7 +232,9 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 .project_exact_type(
                     &id,
                     &selected,
-                    &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX)
+                    &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(exact)
+                        .cursor()
                 )
                 .unwrap(),
             projection
@@ -227,6 +246,7 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 &minimal,
                 [minimal_row],
                 &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(1000).cursor(),
             )
             .unwrap();
         assert_eq!(
@@ -234,7 +254,9 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 .project_exact_type(
                     &id,
                     &minimal_selected,
-                    &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX)
+                    &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(exact)
+                        .cursor()
                 )
                 .unwrap(),
             projection
@@ -244,7 +266,9 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 .project_exact_type(
                     &id,
                     &SelectedExactIdentities::empty(),
-                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX)
+                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(1000)
+                        .cursor()
                 )
                 .unwrap_err()
                 .code,
@@ -258,6 +282,7 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 &package,
                 [changed_case],
                 &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(1000).cursor(),
             )
             .unwrap_err();
         assert_eq!(
@@ -273,7 +298,9 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 .with_source_enum_rows(
                     &package,
                     [changed_variant],
-                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX)
+                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(1000)
+                        .cursor()
                 )
                 .unwrap_err()
                 .code,
@@ -286,7 +313,9 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 .with_source_enum_rows(
                     &package,
                     [reordered],
-                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX)
+                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(1000)
+                        .cursor()
                 )
                 .unwrap_err()
                 .code,
@@ -299,7 +328,9 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 .with_source_enum_rows(
                     &package,
                     [incomplete],
-                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX)
+                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(1000)
+                        .cursor()
                 )
                 .unwrap_err()
                 .code,
@@ -312,7 +343,9 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 .with_source_enum_rows(
                     &package,
                     [extra],
-                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX)
+                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(1000)
+                        .cursor()
                 )
                 .unwrap_err()
                 .code,
@@ -325,6 +358,7 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 &package,
                 [duplicate_key],
                 &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(1000).cursor(),
             )
             .unwrap_err();
         assert_eq!(
@@ -339,7 +373,9 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 .with_source_enum_rows(
                     &package,
                     [wrong_source],
-                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX)
+                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(1000)
+                        .cursor()
                 )
                 .unwrap_err()
                 .code,
@@ -352,7 +388,9 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 .with_source_enum_rows(
                     &package,
                     [wrong_form],
-                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX)
+                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(1000)
+                        .cursor()
                 )
                 .unwrap_err()
                 .code,
@@ -366,6 +404,7 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 &package,
                 [wrong_member_node],
                 &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(1000).cursor(),
             )
             .unwrap_err();
         assert_eq!(
@@ -384,7 +423,9 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 .with_source_enum_rows(
                     &package,
                     [wrong_ordered],
-                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX)
+                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(1000)
+                        .cursor()
                 )
                 .unwrap_err()
                 .code,
@@ -398,6 +439,7 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 &package,
                 [foreign],
                 &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(1000).cursor(),
             )
             .unwrap_err();
         assert_eq!(refusal.code, ExactTypeProjectionErrorCode::ForeignNode);
@@ -407,7 +449,9 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
                 .with_source_enum_rows(
                     &package,
                     [row.clone(), row],
-                    &mut filament_contract_model::NativeJoinBudget::new(2000, u64::MAX)
+                    &mut filament_contract_model::NativeJoinBudget::new(2000, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(2000)
+                        .cursor()
                 )
                 .unwrap_err()
                 .code,
@@ -427,38 +471,63 @@ fn source_enum_runtime_type_projection_requires_authenticated_row() {
             &package,
             [row],
             &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(1000).cursor(),
         )
         .expect("complete source enum identity row");
 
     let mut measured_budget = filament_contract_model::NativeJoinBudget::new(1000, u64::MAX);
+    let mut measured_budget_account =
+        filament_contract_model::test_support::read_account_with_work(measured_budget.work_limit());
     let view = package
-        .project_selected_type_declarations(&identities, &[], &[], &mut measured_budget)
+        .project_selected_type_declarations(
+            &identities,
+            &[],
+            &[],
+            &mut measured_budget,
+            &mut measured_budget_account.cursor(),
+        )
         .expect("runtime projection admits an authenticated source enum");
-    let measured = measured_budget
-        .last_success_delta()
-        .expect("runtime projection records its budget delta");
+    let measured = crate::native_join_budget::projection_delta(
+        &measured_budget,
+        &mut measured_budget_account,
+        0,
+    );
     assert!(measured.work > 0);
     assert!(measured.storage > 0);
 
     let mut exact_budget =
         filament_contract_model::NativeJoinBudget::new(measured.work, measured.storage);
+    let mut exact_budget_account =
+        filament_contract_model::test_support::read_account_with_work(exact_budget.work_limit());
     assert_eq!(
         package.clone().project_selected_type_declarations(
             &identities,
             &[],
             &[],
             &mut exact_budget,
+            &mut exact_budget_account.cursor(),
         ),
         Ok(view)
     );
-    assert_eq!(exact_budget.last_success_delta(), Some(measured));
+    assert_eq!(
+        crate::native_join_budget::projection_delta(&exact_budget, &mut exact_budget_account, 0),
+        measured
+    );
 
     let mut short_work =
         filament_contract_model::NativeJoinBudget::new(measured.work - 1, measured.storage);
+    let mut short_work_account =
+        filament_contract_model::test_support::read_account_with_work(short_work.work_limit());
     assert_eq!(
         package
             .clone()
-            .project_selected_type_declarations(&identities, &[], &[], &mut short_work)
+            .project_selected_type_declarations(
+                &identities,
+                &[],
+                &[],
+                &mut short_work,
+                &mut short_work_account.cursor()
+            )
             .expect_err("one less work unit refuses before a complete view")
             .code,
         ExactTypeProjectionErrorCode::ExhaustedWork
@@ -467,10 +536,18 @@ fn source_enum_runtime_type_projection_requires_authenticated_row() {
 
     let mut short_storage =
         filament_contract_model::NativeJoinBudget::new(measured.work, measured.storage - 1);
+    let mut short_storage_account =
+        filament_contract_model::test_support::read_account_with_work(short_storage.work_limit());
     assert_eq!(
         package
             .clone()
-            .project_selected_type_declarations(&identities, &[], &[], &mut short_storage)
+            .project_selected_type_declarations(
+                &identities,
+                &[],
+                &[],
+                &mut short_storage,
+                &mut short_storage_account.cursor()
+            )
             .expect_err("one less storage unit refuses before a complete view")
             .code,
         ExactTypeProjectionErrorCode::ExhaustedStorage
@@ -478,12 +555,17 @@ fn source_enum_runtime_type_projection_requires_authenticated_row() {
     assert_eq!(short_storage.last_success_delta(), None);
 
     let mut missing_row_budget = filament_contract_model::NativeJoinBudget::new(1000, u64::MAX);
+    let mut missing_row_budget_account =
+        filament_contract_model::test_support::read_account_with_work(
+            missing_row_budget.work_limit(),
+        );
     let refusal = package
         .project_selected_type_declarations(
             &SelectedExactIdentities::empty(),
             &[],
             &[],
             &mut missing_row_budget,
+            &mut missing_row_budget_account.cursor(),
         )
         .expect_err("a source enum without its identity row is unavailable");
     assert_eq!(
@@ -522,6 +604,7 @@ fn source_enum_member_from_another_selected_source_refuses() {
             &package,
             [row],
             &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(1000).cursor(),
         )
         .unwrap_err();
     assert_eq!(
@@ -659,7 +742,8 @@ fn equality_source_unit_row_joins_before_missing_dimension_key() {
             std::slice::from_ref(&app_row),
             std::slice::from_ref(&fact_row),
             &[],
-            &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+            &mut filament_contract_model::NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account().cursor(),
         )
         .expect_err("source UnitId is required");
     assert_eq!(
@@ -679,7 +763,8 @@ fn equality_source_unit_row_joins_before_missing_dimension_key() {
             std::slice::from_ref(&app_row),
             std::slice::from_ref(&fact_row),
             std::slice::from_ref(&unit_row),
-            &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+            &mut filament_contract_model::NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account().cursor(),
         )
         .expect_err("dimension key is unavailable");
     assert_eq!(
@@ -740,16 +825,35 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
     let rows = [root_row.clone(), converted_row.clone()];
     let identities = SelectedExactIdentities::empty();
     let mut measured_budget = filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX);
+    let mut measured_budget_account =
+        filament_contract_model::test_support::read_account_with_work(measured_budget.work_limit());
     let view = package
-        .project_selected_type_declarations(&identities, &[], &rows, &mut measured_budget)
+        .project_selected_type_declarations(
+            &identities,
+            &[],
+            &rows,
+            &mut measured_budget,
+            &mut measured_budget_account.cursor(),
+        )
         .unwrap();
     assert_eq!(view.units().len(), 2);
-    let measured = measured_budget.consumed();
+    let measured = crate::native_join_budget::projection_charge(
+        &measured_budget,
+        &mut measured_budget_account,
+    );
     let mut saw_first_insertion = false;
     for storage in 0..measured.storage {
         let mut short = filament_contract_model::NativeJoinBudget::new(measured.work, storage);
+        let mut short_account =
+            filament_contract_model::test_support::read_account_with_work(short.work_limit());
         let error = package
-            .project_selected_type_declarations(&identities, &[], &rows, &mut short)
+            .project_selected_type_declarations(
+                &identities,
+                &[],
+                &rows,
+                &mut short,
+                &mut short_account.cursor(),
+            )
             .unwrap_err();
         if error.denied_locus
             == Some(filament_contract_model::NativeJoinLocus {
@@ -762,7 +866,11 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
                 Some(&rows[0].structural_node)
             );
             assert_eq!(error.denied_locus, short.first_unpaid_locus());
-            assert_eq!(error.denied, short.first_unpaid());
+            crate::native_join_budget::assert_projection_stop(
+                &short,
+                error.denied,
+                error.accounting.is_some(),
+            );
             saw_first_insertion = true;
             break;
         }
@@ -792,14 +900,23 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
             &identities,
             &[],
             &rows,
-            &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
+            &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(10_000).cursor()
         ),
         Ok(view.clone())
     );
     let mut last_storage =
         filament_contract_model::NativeJoinBudget::new(measured.work, measured.storage - 1);
+    let mut last_storage_account =
+        filament_contract_model::test_support::read_account_with_work(last_storage.work_limit());
     let late = package
-        .project_selected_type_declarations(&identities, &[], &rows, &mut last_storage)
+        .project_selected_type_declarations(
+            &identities,
+            &[],
+            &rows,
+            &mut last_storage,
+            &mut last_storage_account.cursor(),
+        )
         .unwrap_err();
     let dimension = &view.dimensions()[0].structural_node;
     let position = package
@@ -816,12 +933,26 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
         })
     );
     assert_eq!(late.denied_node(&package, &[], &rows), None);
-    assert_eq!(late.denied, last_storage.first_unpaid());
+    crate::native_join_budget::assert_projection_stop(
+        &last_storage,
+        late.denied,
+        late.accounting.is_some(),
+    );
     // The last output-container header follows the paid dimension copy.
     let mut dimension_storage =
         filament_contract_model::NativeJoinBudget::new(measured.work, measured.storage - 2);
+    let mut dimension_storage_account =
+        filament_contract_model::test_support::read_account_with_work(
+            dimension_storage.work_limit(),
+        );
     let dimension_denied = package
-        .project_selected_type_declarations(&identities, &[], &rows, &mut dimension_storage)
+        .project_selected_type_declarations(
+            &identities,
+            &[],
+            &rows,
+            &mut dimension_storage,
+            &mut dimension_storage_account.cursor(),
+        )
         .unwrap_err();
     assert_eq!(
         dimension_denied.denied_locus,
@@ -834,13 +965,18 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
         dimension_denied.denied_node(&package, &[], &rows),
         Some(dimension)
     );
-    assert_eq!(dimension_denied.denied, dimension_storage.first_unpaid());
+    crate::native_join_budget::assert_projection_stop(
+        &dimension_storage,
+        dimension_denied.denied,
+        dimension_denied.accounting.is_some(),
+    );
     let missing = package
         .project_selected_type_declarations(
             &identities,
             &[],
             std::slice::from_ref(&root_row),
             &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(10_000).cursor(),
         )
         .unwrap_err();
     assert_eq!(
@@ -853,6 +989,7 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
             &[],
             &[root_row.clone(), root_row.clone(), converted_row.clone()],
             &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(10_000).cursor(),
         )
         .unwrap_err();
     assert_eq!(
@@ -872,6 +1009,7 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
             &[],
             &[root_row.clone(), foreign],
             &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(10_000).cursor(),
         )
         .unwrap_err();
     assert_eq!(
@@ -893,6 +1031,7 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
             &[],
             &[root_row.clone(), foreign],
             &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(10_000).cursor(),
         )
         .unwrap_err();
     assert_eq!(refusal.code, ExactTypeProjectionErrorCode::ForeignNode);
@@ -909,6 +1048,7 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
             &[],
             &[root_row, duplicate_key],
             &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(10_000).cursor(),
         )
         .unwrap_err();
     assert_eq!(
@@ -921,6 +1061,8 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
             &[],
             &rows,
             &mut filament_contract_model::NativeJoinBudget::new(view.work() - 1, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(view.work() - 1)
+                .cursor(),
         )
         .unwrap_err();
     assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
@@ -935,6 +1077,7 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
             &[],
             &long_rows,
             &mut filament_contract_model::NativeJoinBudget::new(20_000, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(20_000).cursor(),
         )
         .unwrap();
     assert!(long_view.work() > view.work() + 4000);
@@ -943,7 +1086,9 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
             &identities,
             &[],
             &long_rows,
-            &mut filament_contract_model::NativeJoinBudget::new(long_view.work(), u64::MAX)
+            &mut filament_contract_model::NativeJoinBudget::new(long_view.work(), u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(long_view.work())
+                .cursor()
         )
         .is_ok());
     let one_less = package
@@ -952,6 +1097,10 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
             &[],
             &long_rows,
             &mut filament_contract_model::NativeJoinBudget::new(long_view.work() - 1, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(
+                long_view.work() - 1,
+            )
+            .cursor(),
         )
         .unwrap_err();
     assert_eq!(one_less.code, ExactTypeProjectionErrorCode::ExhaustedWork);
@@ -961,21 +1110,15 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
             &[],
             &long_rows,
             &mut filament_contract_model::NativeJoinBudget::new(view.work() + 100, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(view.work() + 100)
+                .cursor(),
         )
         .unwrap_err();
     assert_eq!(tight.code, ExactTypeProjectionErrorCode::ExhaustedWork);
     assert_eq!(tight.at, None);
     assert_eq!(tight.form, None);
-    assert_eq!(
-        tight.denied_node(&package, &[], &long_rows),
-        Some(&converted.node_id)
-    );
-    assert_eq!(
-        tight.denied_locus.unwrap().source,
-        filament_contract_model::NativeJoinLocusSource::SourceUnitRow(1)
-    );
-    assert_eq!(tight.denied_locus.unwrap().form, "selected_source_unit_row");
-
+    assert!(tight.accounting.is_some());
+    assert_eq!(tight.denied_locus, None);
     assert_eq!(
         tight.denied.unwrap().kind,
         filament_contract_model::NativeJoinChargeKind::Work
@@ -988,6 +1131,8 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
             &[],
             &[rows[0].clone(), long_declaration],
             &mut filament_contract_model::NativeJoinBudget::new(view.work() + 100, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(view.work() + 100)
+                .cursor(),
         )
         .unwrap_err();
     assert_eq!(refusal.code, ExactTypeProjectionErrorCode::ExhaustedWork);
@@ -1064,36 +1209,62 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
     ];
     let requested = [root.node_id.clone(), converted.node_id.clone()];
     let mut measured_budget = filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX);
+    let mut measured_budget_account =
+        filament_contract_model::test_support::read_account_with_work(measured_budget.work_limit());
     let view = package
-        .read_unit_definition(&requested, &rows, &mut measured_budget)
+        .read_unit_definition(
+            &requested,
+            &rows,
+            &mut measured_budget,
+            &mut measured_budget_account.cursor(),
+        )
         .unwrap();
-    let measured = measured_budget.last_success_delta().unwrap();
+    let measured = crate::native_join_budget::projection_delta(
+        &measured_budget,
+        &mut measured_budget_account,
+        0,
+    );
     let mut exact = filament_contract_model::NativeJoinBudget::new(measured.work, measured.storage);
+    let mut exact_account =
+        filament_contract_model::test_support::read_account_with_work(exact.work_limit());
     assert_eq!(
-        package.read_unit_definition(&requested, &rows, &mut exact),
+        package.read_unit_definition(&requested, &rows, &mut exact, &mut exact_account.cursor()),
         Ok(view.clone())
     );
-    assert_eq!(exact.last_success_delta(), Some(measured));
+    assert_eq!(
+        crate::native_join_budget::projection_delta(&exact, &mut exact_account, 0),
+        measured
+    );
     for work in 0..measured.work {
         let mut short = filament_contract_model::NativeJoinBudget::new(work, measured.storage);
+        let mut short_account =
+            filament_contract_model::test_support::read_account_with_work(short.work_limit());
         let denied = package
-            .read_unit_definition(&requested, &rows, &mut short)
+            .read_unit_definition(&requested, &rows, &mut short, &mut short_account.cursor())
             .unwrap_err();
         assert_eq!(denied.code, NominalReadCode::LimitReached);
-        assert_eq!(denied.work, short.consumed().work);
         assert_eq!(
-            short.first_unpaid().unwrap().kind,
-            filament_contract_model::NativeJoinChargeKind::Work
+            denied.work,
+            crate::native_join_budget::projection_charge(&short, &mut short_account).work
         );
-        assert!(short.consumed().work <= work);
+        assert!(denied.accounting.is_some());
+        assert_eq!(short.first_unpaid(), None);
+        assert!(
+            crate::native_join_budget::projection_charge(&short, &mut short_account).work <= work
+        );
         assert_eq!(short.last_success_delta(), None);
     }
     for storage in 0..measured.storage {
         let mut short = filament_contract_model::NativeJoinBudget::new(measured.work, storage);
+        let mut short_account =
+            filament_contract_model::test_support::read_account_with_work(short.work_limit());
         let denied = package
-            .read_unit_definition(&requested, &rows, &mut short)
+            .read_unit_definition(&requested, &rows, &mut short, &mut short_account.cursor())
             .unwrap_err();
-        assert_eq!(denied.work, short.consumed().work);
+        assert_eq!(
+            denied.work,
+            crate::native_join_budget::projection_charge(&short, &mut short_account).work
+        );
         assert_eq!(
             short.first_unpaid().unwrap().kind,
             filament_contract_model::NativeJoinChargeKind::Storage
@@ -1111,15 +1282,20 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
     }
     let mut shared =
         filament_contract_model::NativeJoinBudget::new(measured.work * 2, measured.storage * 2);
+    let mut shared_account =
+        filament_contract_model::test_support::read_account_with_work(shared.work_limit());
     assert_eq!(
-        package.read_unit_definition(&requested, &rows, &mut shared),
+        package.read_unit_definition(&requested, &rows, &mut shared, &mut shared_account.cursor()),
         Ok(view.clone())
     );
     assert_eq!(
-        package.read_unit_definition(&requested, &rows, &mut shared),
+        package.read_unit_definition(&requested, &rows, &mut shared, &mut shared_account.cursor()),
         Ok(view.clone())
     );
-    assert_eq!(shared.consumed().work, measured.work * 2);
+    assert_eq!(
+        crate::native_join_budget::projection_charge(&shared, &mut shared_account).work,
+        measured.work * 2
+    );
     assert_eq!(shared.consumed().storage, measured.storage * 2);
     assert_eq!(view.units.len(), 2);
     assert_eq!(view.dimensions.len(), 1);
@@ -1144,7 +1320,9 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
             .read_unit_definition(
                 &requested,
                 &rows,
-                &mut filament_contract_model::NativeJoinBudget::new(view.work, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(view.work, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(view.work)
+                    .cursor()
             )
             .unwrap(),
         view
@@ -1154,6 +1332,8 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
             &requested,
             &rows,
             &mut filament_contract_model::NativeJoinBudget::new(view.work - 1, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(view.work - 1)
+                .cursor(),
         )
         .unwrap_err();
     assert_eq!(error.code, NominalReadCode::LimitReached);
@@ -1165,7 +1345,8 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
             .read_unit_definition(
                 &requested,
                 &rows,
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(10_000).cursor()
             )
             .unwrap(),
         view
@@ -1190,7 +1371,8 @@ fn unit_read_refuses_missing_foreign_and_competing_selected_rows() {
             .read_unit_definition(
                 &requested,
                 &[],
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(10_000).cursor()
             )
             .unwrap_err()
             .code,
@@ -1201,7 +1383,8 @@ fn unit_read_refuses_missing_foreign_and_competing_selected_rows() {
             .read_unit_definition(
                 &requested[1..],
                 std::slice::from_ref(&converted_row),
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(10_000).cursor()
             )
             .unwrap_err()
             .code,
@@ -1220,7 +1403,8 @@ fn unit_read_refuses_missing_foreign_and_competing_selected_rows() {
             .read_unit_definition(
                 &requested,
                 &[wrong, converted_row.clone()],
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(10_000).cursor()
             )
             .unwrap_err()
             .code,
@@ -1231,7 +1415,8 @@ fn unit_read_refuses_missing_foreign_and_competing_selected_rows() {
             .read_unit_definition(
                 &requested,
                 &[root_row.clone(), root_row.clone()],
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(10_000).cursor()
             )
             .unwrap_err()
             .code,
@@ -1246,7 +1431,8 @@ fn unit_read_refuses_missing_foreign_and_competing_selected_rows() {
             .read_unit_definition(
                 &requested,
                 &[root_row, competing],
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(10_000).cursor()
             )
             .unwrap_err()
             .code,
@@ -1400,7 +1586,8 @@ fn names_do_not_substitute_for_selected_node_or_member_identity() {
             .read_unit_definition(
                 std::slice::from_ref(&missing),
                 &[wrong],
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(10_000).cursor()
             )
             .unwrap_err()
             .code,
@@ -1427,6 +1614,7 @@ fn malformed_rows_cannot_walk_empty_segments_or_copy_a_locus_after_exhaustion() 
             &requested,
             &rows,
             &mut filament_contract_model::NativeJoinBudget::new(500, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(500).cursor(),
         )
         .unwrap_err();
     assert_eq!(error.code, NominalReadCode::LimitReached);
@@ -1437,6 +1625,7 @@ fn malformed_rows_cannot_walk_empty_segments_or_copy_a_locus_after_exhaustion() 
             &requested,
             &rows,
             &mut filament_contract_model::NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(0).cursor(),
         )
         .unwrap_err();
     assert_eq!(error.code, NominalReadCode::LimitReached);
@@ -1458,6 +1647,7 @@ fn derived_dimension_dependencies_are_returned_as_borrowed_canonical_terms() {
             &requested,
             &rows,
             &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(10_000).cursor(),
         )
         .unwrap();
     assert_eq!(view.dimensions.len(), 2);
@@ -1476,7 +1666,7 @@ fn derived_dimension_dependencies_are_returned_as_borrowed_canonical_terms() {
 #[test]
 #[trace("TC-470", "FR-360-AC-2", "FR-360-AC-3")]
 fn dimension_sibling_term_denial_restores_the_paid_parent_coordinate() {
-    use filament_contract_model::{NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocusSource};
+    use filament_contract_model::{NativeJoinBudget, NativeJoinChargeKind};
     let mut members = nominal_fixture_members()
         .into_iter()
         .skip(2)
@@ -1531,10 +1721,17 @@ fn dimension_sibling_term_denial_restores_the_paid_parent_coordinate() {
         .collect();
     let identities = SelectedExactIdentities::empty();
     let parent = &node(&package, "dimension", "CompositeDimension").node_id;
-    let child = &node(&package, "dimension", "Length").node_id;
     let mut ample = NativeJoinBudget::new(10_000, u64::MAX);
+    let mut ample_account =
+        filament_contract_model::test_support::read_account_with_work(ample.work_limit());
     let view = package
-        .project_selected_type_declarations(&identities, &[], &rows, &mut ample)
+        .project_selected_type_declarations(
+            &identities,
+            &[],
+            &rows,
+            &mut ample,
+            &mut ample_account.cursor(),
+        )
         .unwrap();
     let dimension = view
         .dimensions()
@@ -1544,35 +1741,58 @@ fn dimension_sibling_term_denial_restores_the_paid_parent_coordinate() {
     assert_eq!(dimension.terms.len(), 2);
     assert_eq!(dimension.terms[1].exponent.as_ref(), "123456789012345");
     let mut matched_second_term = 0;
-    for work in 0..ample.consumed().work {
-        let mut short = NativeJoinBudget::new(work, u64::MAX);
+    let required = crate::native_join_budget::projection_charge(&ample, &mut ample_account).work;
+    for work in 0..required {
+        let mut short = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut short_account = filament_contract_model::test_support::read_account_with_work(work);
         let error = package
-            .project_selected_type_declarations(&identities, &[], &rows, &mut short)
+            .project_selected_type_declarations(
+                &identities,
+                &[],
+                &rows,
+                &mut short,
+                &mut short_account.cursor(),
+            )
             .unwrap_err();
-        let Some(locus) = error.denied_locus else {
-            panic!("every runtime refusal has a fixed coordinate")
-        };
-        let resolved = error.denied_node(&package, &[], &rows);
-        // This sixteen-unit charge is the long second exponent, following
-        // the paid lookup and pending insertion of the first child.
-        if locus.form == "selected_unit_definition"
-            && error.denied.unwrap().kind == NativeJoinChargeKind::Work
-            && error.denied.unwrap().amount == 16
-            && (resolved == Some(parent) || resolved == Some(child))
-        {
-            assert_eq!(
-                resolved,
-                Some(parent),
-                "a sibling term belongs to its parent, not the prior child"
+        assert!(error.accounting.is_some());
+        let charge = error.denied.unwrap();
+        assert_eq!(charge.kind, NativeJoinChargeKind::Work);
+        // The long exponent is admitted as one bounded increment, so any
+        // insufficient allowance within that increment preserves the prefix.
+        if charge.amount == 16 {
+            assert!(
+                charge.amount
+                    > u128::from(
+                        work - short_account
+                            .cursor()
+                            .snapshot()
+                            .consumed(filament_exact::LimitKind::WorkUnits)
+                            .unwrap()
+                    )
             );
-            assert!(matches!(locus.source, NativeJoinLocusSource::GraphNode(_)));
-            assert_eq!(short.first_unpaid_locus(), Some(locus));
+            let paid = short_account.cursor().snapshot();
+            let pending = short_account.cursor().pending().clone();
+            let mut repeat = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let mut repeat_account =
+                filament_contract_model::test_support::read_account_with_work(work);
+            assert_eq!(
+                package.project_selected_type_declarations(
+                    &identities,
+                    &[],
+                    &rows,
+                    &mut repeat,
+                    &mut repeat_account.cursor()
+                ),
+                Err(error)
+            );
+            assert_eq!(repeat_account.cursor().pending(), &pending);
+            assert_eq!(repeat_account.cursor().snapshot(), paid);
             assert_eq!(short.last_success_delta(), None);
             matched_second_term += 1;
         }
     }
     assert!(
         matched_second_term >= 16,
-        "every work boundary inside the second exponent charge must retain its parent"
+        "each insufficient bound for the long exponent retains the paid prefix"
     );
 }

@@ -87,6 +87,7 @@ fn join_error(
         declarations,
         fields,
         &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+        &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
     )
     .expect_err("invalid producer rows must not yield a projection witness");
     assert_eq!(error.code, code, "{error:?}");
@@ -179,6 +180,7 @@ fn main() {
             &record.structural_node,
             &witnesses,
             &mut filament_contract_model::NativeJoinBudget::new(256, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(256).cursor(),
         )
         .expect("external consumer projects the genuine record");
     assert_eq!(
@@ -238,7 +240,8 @@ fn main() {
             .project_exact_type(
                 &reference.node_id,
                 &witnesses,
-                &mut filament_contract_model::NativeJoinBudget::new(256, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(256, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(256).cursor()
             )
             .expect("external reference consumer")
             .value_type(),
@@ -255,6 +258,7 @@ fn main() {
         absent_object_rows,
         fields.clone(),
         &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+        &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
     )
     .expect("record witnesses still join without the object row");
     let error = admitted
@@ -262,6 +266,7 @@ fn main() {
             &reference.node_id,
             &absent_object,
             &mut filament_contract_model::NativeJoinBudget::new(256, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(256).cursor(),
         )
         .expect_err("reference projection cannot default a missing object identity");
     assert_eq!(error.code, Code::UnavailableIdentityWitness);
@@ -273,6 +278,7 @@ fn main() {
             &record.structural_node,
             &SelectedExactIdentities::empty(),
             &mut filament_contract_model::NativeJoinBudget::new(256, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(256).cursor(),
         )
         .expect_err("no authoritative declaration witness");
     assert_eq!(absent.code, Code::UnavailableIdentityWitness);
@@ -291,6 +297,7 @@ fn main() {
         declarations.clone(),
         missing_fields,
         &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+        &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
     )
     .expect("other genuine producer rows still join");
     let error = admitted
@@ -298,6 +305,7 @@ fn main() {
             &record.structural_node,
             &missing,
             &mut filament_contract_model::NativeJoinBudget::new(256, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(256).cursor(),
         )
         .expect_err("missing inherited field refuses whole projection");
     assert_eq!(error.code, Code::UnavailableIdentityWitness);

@@ -14,17 +14,24 @@ use super::{
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceMapEntry};
+use filament_exact::accounting_v2::{AdmissionResult, Counter, GrantRequest, PreflightStop};
 use filament_exact::{
-    FloatType, IeeeWidth, Integer, IntegerInterval, LimitKind, Location, Meter, NodeKey, Rational,
-    RoundingMode, ScalarLimits, TextProfile, TextType, UnitId, ValueType, VariantId,
+    accounting_v2::{Cursor, EventDescriptor, EventKind},
+    FloatType, IeeeWidth, Integer, IntegerInterval, IntegerSeamV2Error, LimitKind, Location,
+    NodeKey, Outcome, Rational, RationalArithmeticV2Error, RationalV2Error, RoundingMode,
+    TextProfile, TextType, UnitId, V2Funded, ValueCopyV2Error, ValueFundingRequest, ValueType,
+    VariantId,
 };
+use filament_semantic_value::accounting::{grant, GrantStop};
 use filament_semantic_value::declaration::{
-    AdmittedEqualityDecision, EqualityDecisionDescriptor, EqualityEnumDeclarationDescriptor,
-    EqualityEnumMemberDescriptor, EqualityOperand, EqualityOperator, EqualitySchedule,
-    EqualityUnitDescriptor, EqualityUnitEdgeDescriptor, EqualityUnitForm,
+    AdmittedEqualityDecision, CheckedExactError, EqualityDecisionDescriptor,
+    EqualityEnumDeclarationDescriptor, EqualityEnumMemberDescriptor, EqualityOperand,
+    EqualityOperator, EqualitySchedule, EqualityUnitDescriptor, EqualityUnitEdgeDescriptor,
+    EqualityUnitForm,
 };
 use filament_semantic_value::reader_admission::{
-    mint_admitted_equality_decision, EqualityMaterializationCode, EqualityMaterializationError,
+    mint_admitted_equality_decision_with_funding, EqualityMaterializationCode,
+    EqualityMaterializationError, EqualityMaterializationFundingError,
     EqualityMaterializationLocus, ReaderSeal,
 };
 use ix_trace_rs::implements;
@@ -607,10 +614,14 @@ pub struct AdmittedEqualityReadError {
     pub at: Option<Box<CheckedNodeId>>,
     /// Missing witness kind, when a witness is unavailable.
     pub witness: Option<EqualityWitnessKind>,
-    /// Cumulative work admitted by the caller's shared budget.
+    /// Cumulative work admitted by the caller's Cursor.
     pub consumed_work: u64,
     /// First refused work charge; storage denial details live in the budget.
     pub attempted_work: u64,
+    /// First ordered Cursor refusal during the native witness join.
+    pub accounting: Option<GrantStop>,
+    /// Original Exact failure while normalizing a checked unit edge.
+    pub normalization: Option<RationalV2Error>,
     /// FSV's stable typed materialization cause, including compact refusals.
     pub materialization_code: Option<EqualityMaterializationCode>,
     /// FSV's first materialization locus, including compact refusals.
@@ -619,8 +630,56 @@ pub struct AdmittedEqualityReadError {
     pub materialization: Option<Box<EqualityMaterializationError>>,
 }
 
+/// Borrow both caller-owned resources throughout the witness join.
+struct EqualityRead<'a, 'account> {
+    native: &'a mut NativeJoinBudget,
+    cursor: &'a mut Cursor<'account>,
+}
+
+pub(super) fn cursor_work(cursor: &Cursor<'_>) -> u64 {
+    cursor
+        .snapshot()
+        .consumed(LimitKind::WorkUnits)
+        .expect("W is a ledger counter")
+}
+
+/// Preserve the caller's continuation locus throughout a native read.
+pub(super) fn read_event(template: &EventDescriptor, ordinal: u64) -> EventDescriptor {
+    EventDescriptor {
+        stream_ordinal: ordinal,
+        ..template.clone()
+    }
+}
+
+pub(super) fn grant_read_work(cursor: &mut Cursor<'_>, amount: u64) -> Result<(), GrantStop> {
+    filament_semantic_value::accounting::check_cancellation(cursor)?;
+    let mut event = cursor.pending().clone();
+    event.kind = EventKind::CollectionVisit;
+    event.phase_block = None;
+    let next = event
+        .stream_ordinal
+        .checked_add(1)
+        .ok_or_else(|| GrantStop::AmountOverflow {
+            event: event.clone(),
+            pending: cursor.pending().clone(),
+            paid: cursor.snapshot(),
+        })?;
+    let next_pending = read_event(cursor.pending(), next);
+    grant(
+        cursor,
+        GrantRequest {
+            event,
+            next_pending,
+            work: amount,
+            results: 0,
+            projection: 0,
+            sizes: Vec::new(),
+        },
+    )
+}
+
 fn charge_work(
-    budget: &mut NativeJoinBudget,
+    budget: &mut EqualityRead<'_, '_>,
     application: &CheckedNodeId,
     at: &CheckedNodeId,
 ) -> Result<(), AdmittedEqualityReadError> {
@@ -628,31 +687,48 @@ fn charge_work(
 }
 
 fn charge_work_amount(
-    budget: &mut NativeJoinBudget,
+    budget: &mut EqualityRead<'_, '_>,
     application: &CheckedNodeId,
     at: &CheckedNodeId,
     amount: u64,
 ) -> Result<(), AdmittedEqualityReadError> {
-    if budget.charge(NativeJoinChargeKind::Work, u128::from(amount)) {
-        Ok(())
-    } else {
-        Err(read_error(
-            budget,
-            AdmittedEqualityReadErrorCode::WorkLimit,
-            application,
-            at,
-            amount,
-        ))
+    grant_read_work(budget.cursor, amount).map_err(|cause| {
+        let code = if denied_counter(&cause).is_some_and(|denied| denied.counter == Counter::Work) {
+            AdmittedEqualityReadErrorCode::WorkLimit
+        } else {
+            AdmittedEqualityReadErrorCode::Resource
+        };
+        let mut error = read_error(budget, code, application, at, amount);
+        error.accounting = Some(cause);
+        error
+    })
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("native equality allocation denied")]
+struct StorageDenied;
+
+/// Exact's physical work is covered by its ordered bulk grants. Admit
+/// allocator requests separately through the reader's native storage budget.
+fn fund_native(
+    budget: &mut NativeJoinBudget,
+    request: ValueFundingRequest,
+) -> Result<(), StorageDenied> {
+    if let ValueFundingRequest::Reserve { bytes } = request {
+        if !budget.charge(NativeJoinChargeKind::Storage, bytes as u128) {
+            return Err(StorageDenied);
+        }
     }
+    Ok(())
 }
 
 fn charge_storage(
-    budget: &mut NativeJoinBudget,
+    budget: &mut EqualityRead<'_, '_>,
     application: &CheckedNodeId,
     at: &CheckedNodeId,
     amount: u128,
 ) -> Result<(), AdmittedEqualityReadError> {
-    if budget.charge(NativeJoinChargeKind::Storage, amount) {
+    if budget.native.charge(NativeJoinChargeKind::Storage, amount) {
         Ok(())
     } else {
         Err(read_error(
@@ -672,31 +748,25 @@ fn diagnostic_floor(application: &CheckedNodeId, at: &CheckedNodeId) -> u128 {
 }
 
 fn read_error(
-    budget: &mut NativeJoinBudget,
+    budget: &mut EqualityRead<'_, '_>,
     code: AdmittedEqualityReadErrorCode,
     application: &CheckedNodeId,
     at: &CheckedNodeId,
     attempted_work: u64,
 ) -> AdmittedEqualityReadError {
-    let owned = budget.charge(
+    let owned = budget.native.charge(
         NativeJoinChargeKind::Storage,
         diagnostic_floor(application, at),
     );
     AdmittedEqualityReadError {
-        code: if !owned
-            && budget
-                .first_unpaid()
-                .is_some_and(|denied| denied.kind == NativeJoinChargeKind::Storage)
-        {
-            AdmittedEqualityReadErrorCode::StorageLimit
-        } else {
-            code
-        },
+        code,
         application: owned.then(|| Box::new(application.clone())),
         at: owned.then(|| Box::new(at.clone())),
         witness: None,
-        consumed_work: budget.consumed().work,
+        consumed_work: cursor_work(budget.cursor),
         attempted_work,
+        accounting: None,
+        normalization: None,
         materialization_code: None,
         materialization_locus: None,
         materialization: None,
@@ -707,7 +777,7 @@ fn missing_witness(
     application: &CheckedNodeId,
     at: &CheckedNodeId,
     kind: EqualityWitnessKind,
-    budget: &mut NativeJoinBudget,
+    budget: &mut EqualityRead<'_, '_>,
 ) -> AdmittedEqualityReadError {
     let mut error = read_error(
         budget,
@@ -728,7 +798,7 @@ fn selected_fact<'a>(
     at: &CheckedNodeId,
     kind: EqualityWitnessKind,
     predicate: impl Fn(&EqualityFactWitness) -> bool,
-    work: &mut NativeJoinBudget,
+    work: &mut EqualityRead<'_, '_>,
 ) -> Result<&'a SelectedEqualityFactRow, AdmittedEqualityReadError> {
     let mut found = None;
     for row in rows {
@@ -779,7 +849,7 @@ fn exact_type(
     package: &CheckedPackageV2,
     application: &CheckedNodeId,
     type_id: &CheckedNodeId,
-    work: &mut NativeJoinBudget,
+    work: &mut EqualityRead<'_, '_>,
 ) -> Result<ValueType, AdmittedEqualityReadError> {
     charge_work(work, application, type_id)?;
     let kind = package.node_kind(type_id).ok_or_else(|| {
@@ -889,7 +959,7 @@ fn float_value_type(
     package: &CheckedPackageV2,
     application: &CheckedNodeId,
     type_id: &CheckedNodeId,
-    work: &mut NativeJoinBudget,
+    work: &mut EqualityRead<'_, '_>,
 ) -> Result<ValueType, AdmittedEqualityReadError> {
     let mut current = type_id.clone();
     let mut rounding = RoundingMode::Exact;
@@ -975,7 +1045,7 @@ fn operand_type(
     rows: &[SelectedEqualityFactRow],
     type_id: &CheckedNodeId,
     selection: OperandFactSelection,
-    work: &mut NativeJoinBudget,
+    work: &mut EqualityRead<'_, '_>,
 ) -> Result<ValueType, AdmittedEqualityReadError> {
     let witness = match decision.schedule {
         super::CheckedEqualitySchedule::Float => EqualityWitnessKind::FloatType,
@@ -1193,7 +1263,7 @@ fn operand(
     rows: &[SelectedEqualityFactRow],
     selected: &super::CheckedEqualityOperandDecision,
     position: usize,
-    work: &mut NativeJoinBudget,
+    work: &mut EqualityRead<'_, '_>,
 ) -> Result<EqualityOperand, AdmittedEqualityReadError> {
     let source = operand_type(
         package,
@@ -1229,72 +1299,144 @@ fn operand(
     }
 }
 
-#[implements("FR-353-AC-4")]
-fn exact_meter(work_limit: u64) -> Meter {
-    Meter::new(ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: work_limit,
-        result_units: u64::MAX,
-        projection_bytes: 0,
-    })
+#[cfg(test)]
+fn equality_event(ordinal: u64) -> EventDescriptor {
+    EventDescriptor {
+        kind: EventKind::Span,
+        stream_ordinal: ordinal,
+        phase_block: None,
+        locus: filament_exact::accounting_v2::EventLocus::RoutePosition { route: 0, ordinal },
+    }
+}
+
+pub(super) fn denied_counter(
+    cause: &GrantStop,
+) -> Option<filament_exact::accounting_v2::DeniedCounter> {
+    match cause {
+        GrantStop::Preflight {
+            stop: PreflightStop::Denied(record),
+            ..
+        }
+        | GrantStop::Commit {
+            result: AdmissionResult::Denied(record),
+            ..
+        } => Some(record.denied),
+        GrantStop::Preflight { .. }
+        | GrantStop::Commit { .. }
+        | GrantStop::AmountOverflow { .. } => None,
+    }
+}
+
+fn materialization_accounting_stop(
+    cause: &EqualityMaterializationError,
+    cursor: &mut Cursor<'_>,
+) -> Option<GrantStop> {
+    let (cause, pending, paid) = match cause {
+        EqualityMaterializationError::Accounting { cause, .. } => return Some(cause.clone()),
+        EqualityMaterializationError::Exact {
+            cause,
+            pending,
+            paid,
+            ..
+        } => (cause, pending, paid),
+        _ => return None,
+    };
+    match cause {
+        CheckedExactError::IntegerSeam(IntegerSeamV2Error::Admission(result))
+        | CheckedExactError::ValueCopy(ValueCopyV2Error::Admission(result))
+        | CheckedExactError::RationalArithmetic(RationalArithmeticV2Error::Normalization(
+            RationalV2Error::Admission(result),
+        ))
+        | CheckedExactError::RationalOrder(RationalV2Error::Admission(result)) => {
+            Some(GrantStop::Commit {
+                result: result.clone(),
+                pending: pending.clone(),
+                paid: paid.clone(),
+            })
+        }
+        CheckedExactError::IntegerSeam(IntegerSeamV2Error::Preflight(stop))
+        | CheckedExactError::ValueCopy(ValueCopyV2Error::Preflight(stop))
+        | CheckedExactError::RationalArithmetic(RationalArithmeticV2Error::Normalization(
+            RationalV2Error::Preflight(stop),
+        ))
+        | CheckedExactError::RationalOrder(RationalV2Error::Preflight(stop)) => {
+            Some(GrantStop::Preflight {
+                stop: stop.clone(),
+                pending: pending.clone(),
+                paid: paid.clone(),
+            })
+        }
+        CheckedExactError::IntegerSeam(IntegerSeamV2Error::CancellationObserved)
+        | CheckedExactError::ValueCopy(ValueCopyV2Error::CancellationObserved)
+        | CheckedExactError::RationalArithmetic(RationalArithmeticV2Error::Normalization(
+            RationalV2Error::CancellationObserved,
+        ))
+        | CheckedExactError::RationalOrder(RationalV2Error::CancellationObserved) => {
+            filament_semantic_value::accounting::check_cancellation(cursor).err()
+        }
+        _ => None,
+    }
 }
 
 fn materialization_refusal(
-    budget: &mut NativeJoinBudget,
+    budget: &mut EqualityRead<'_, '_>,
     application: &CheckedNodeId,
     cause: EqualityMaterializationError,
 ) -> AdmittedEqualityReadError {
     let materialization_code = cause.code();
     let materialization_locus = match &cause {
         EqualityMaterializationError::IdentityForm { locus }
-        | EqualityMaterializationError::Resource { locus, .. }
+        | EqualityMaterializationError::Accounting { locus, .. }
+        | EqualityMaterializationError::Exact { locus, .. }
         | EqualityMaterializationError::Arithmetic { locus, .. }
         | EqualityMaterializationError::Allocation { locus, .. }
         | EqualityMaterializationError::Capacity { locus, .. } => *locus,
     };
-    let (code, attempted_work) = match &cause {
-        EqualityMaterializationError::Resource { cause, .. } => (
-            if cause.limit_kind == LimitKind::WorkUnits {
-                AdmittedEqualityReadErrorCode::WorkLimit
-            } else {
-                AdmittedEqualityReadErrorCode::Resource
-            },
-            // The nested FSV Incomplete retains the mathematical integer if
-            // a denied charge cannot be represented by this u64 summary.
-            cause.next_charge.to_u64().unwrap_or(u64::MAX),
-        ),
-        _ => (AdmittedEqualityReadErrorCode::Materialization, 0),
-    };
-    if code == AdmittedEqualityReadErrorCode::WorkLimit {
-        budget.charge(NativeJoinChargeKind::Work, u128::from(attempted_work));
-    }
-    let cause_storage = match &cause {
-        EqualityMaterializationError::Resource { cause, .. } => {
-            Some(u128::from(cause.next_charge.magnitude_bits().div_ceil(8)).saturating_add(4))
+    let accounting = materialization_accounting_stop(&cause, budget.cursor);
+    let denied = accounting.as_ref().and_then(denied_counter);
+    let (code, attempted_work) = match denied {
+        Some(denied) if denied.counter == Counter::Work => {
+            (AdmittedEqualityReadErrorCode::WorkLimit, denied.next)
         }
-        // Stop can own nested domain payloads; retain its fixed code and locus.
-        EqualityMaterializationError::Arithmetic { .. } => None,
+        Some(_) => (AdmittedEqualityReadErrorCode::Resource, 0),
+        None if materialization_code == EqualityMaterializationCode::Resource => {
+            (AdmittedEqualityReadErrorCode::Resource, 0)
+        }
+        None => (AdmittedEqualityReadErrorCode::Materialization, 0),
+    };
+    let cause_storage = match &cause {
+        EqualityMaterializationError::Accounting { .. } => Some(
+            denied
+                .map(|record| u128::from(record.next.div_ceil(8)).saturating_add(4))
+                .unwrap_or(2),
+        ),
+        // Typed stops can own nested domain payloads; retain their fixed code and locus.
+        EqualityMaterializationError::Exact { .. }
+            if materialization_code == EqualityMaterializationCode::Resource =>
+        {
+            Some(2)
+        }
+        EqualityMaterializationError::Exact { .. }
+        | EqualityMaterializationError::Arithmetic { .. } => None,
         EqualityMaterializationError::IdentityForm { .. }
         | EqualityMaterializationError::Allocation { .. }
         | EqualityMaterializationError::Capacity { .. } => Some(2),
     };
     if let Some(cause_storage) = cause_storage {
         let full_floor = diagnostic_floor(application, application).saturating_add(cause_storage);
-        if budget.charge(NativeJoinChargeKind::Storage, full_floor) {
+        if budget
+            .native
+            .charge(NativeJoinChargeKind::Storage, full_floor)
+        {
             return AdmittedEqualityReadError {
                 code,
                 application: Some(Box::new(application.clone())),
                 at: Some(Box::new(application.clone())),
                 witness: None,
-                consumed_work: budget.consumed().work,
+                consumed_work: cursor_work(budget.cursor),
                 attempted_work,
+                accounting,
+                normalization: None,
                 materialization_code: Some(materialization_code),
                 materialization_locus: Some(materialization_locus),
                 materialization: Some(Box::new(cause)),
@@ -1302,6 +1444,7 @@ fn materialization_refusal(
         }
     }
     let mut error = read_error(budget, code, application, application, attempted_work);
+    error.accounting = accounting;
     error.materialization_code = Some(materialization_code);
     error.materialization_locus = Some(materialization_locus);
     error
@@ -1313,7 +1456,7 @@ fn join_source_unit(
     unit_node: &CheckedNodeId,
     expected_id: &UnitId,
     rows: &[SelectedSourceUnitRow],
-    work: &mut NativeJoinBudget,
+    work: &mut EqualityRead<'_, '_>,
 ) -> Result<(), AdmittedEqualityReadError> {
     charge_work(work, application, unit_node)?;
     let Some(node) = package.node(unit_node) else {
@@ -1419,7 +1562,7 @@ fn join_compound_root(
     root: &CheckedNodeId,
     key: &NodeKey,
     source_rows: &[SelectedSourceUnitRow],
-    work: &mut NativeJoinBudget,
+    work: &mut EqualityRead<'_, '_>,
 ) -> Result<(), AdmittedEqualityReadError> {
     charge_work(work, application, root)?;
     let owner = package.node(root).and_then(|node| node.owner.as_ref());
@@ -1469,7 +1612,7 @@ fn checked_rational(
     value: &super::CheckedRational,
     application: &CheckedNodeId,
     at: &CheckedNodeId,
-    work: &mut NativeJoinBudget,
+    work: &mut EqualityRead<'_, '_>,
 ) -> Result<Rational, AdmittedEqualityReadError> {
     charge_work_amount(
         work,
@@ -1509,15 +1652,77 @@ fn checked_rational(
             0,
         )
     })?;
-    Rational::new(numerator, denominator).map_err(|_| {
-        read_error(
+    let grants = filament_exact::normalize_rational_unretained_v2_grants(&numerator, &denominator)
+        .map_err(|cause| rational_refusal(work, application, at, cause))?;
+    let ordinal = work.cursor.pending().stream_ordinal;
+    let next = ordinal
+        .checked_add(grants)
+        .ok_or_else(|| rational_refusal(work, application, at, RationalV2Error::SizeOverflow))?;
+    let pending = read_event(work.cursor.pending(), next);
+    let outcome = filament_exact::normalize_rational_unretained_v2_with_funding(
+        &numerator,
+        &denominator,
+        None,
+        work.cursor,
+        pending,
+        &mut |request| fund_native(work.native, request),
+    );
+    match outcome {
+        Ok(Outcome::Completed(value)) => Ok(value),
+        Err(V2Funded::Accounting(cause)) => Err(rational_refusal(work, application, at, cause)),
+        Err(V2Funded::Funding(StorageDenied)) => Err(read_error(
+            work,
+            AdmittedEqualityReadErrorCode::StorageLimit,
+            application,
+            at,
+            0,
+        )),
+        Ok(_) => Err(read_error(
             work,
             AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
             application,
             at,
             0,
-        )
-    })
+        )),
+    }
+}
+
+fn rational_refusal(
+    work: &mut EqualityRead<'_, '_>,
+    application: &CheckedNodeId,
+    at: &CheckedNodeId,
+    cause: RationalV2Error,
+) -> AdmittedEqualityReadError {
+    let pending = work.cursor.pending().clone();
+    let paid = work.cursor.snapshot();
+    let accounting = match &cause {
+        RationalV2Error::Admission(result) => Some(GrantStop::Commit {
+            result: result.clone(),
+            pending,
+            paid,
+        }),
+        RationalV2Error::Preflight(stop) => Some(GrantStop::Preflight {
+            stop: stop.clone(),
+            pending,
+            paid,
+        }),
+        RationalV2Error::CancellationObserved => {
+            filament_semantic_value::accounting::check_cancellation(work.cursor).err()
+        }
+        _ => None,
+    };
+    let denied = accounting.as_ref().and_then(denied_counter);
+    let (code, attempted_work) = match denied {
+        Some(denied) if denied.counter == Counter::Work => {
+            (AdmittedEqualityReadErrorCode::WorkLimit, denied.next)
+        }
+        _ if accounting.is_some() => (AdmittedEqualityReadErrorCode::Resource, 0),
+        _ => (AdmittedEqualityReadErrorCode::Materialization, 0),
+    };
+    let mut error = read_error(work, code, application, at, attempted_work);
+    error.accounting = accounting;
+    error.normalization = Some(cause);
+    error
 }
 
 fn validate_dimension_terms(
@@ -1527,7 +1732,7 @@ fn validate_dimension_terms(
     unit_id: &UnitId,
     operand_position: usize,
     rows: &[SelectedEqualityFactRow],
-    work: &mut NativeJoinBudget,
+    work: &mut EqualityRead<'_, '_>,
 ) -> Result<(), AdmittedEqualityReadError> {
     charge_storage(work, application, application, 1)?;
     let mut seen = BTreeSet::new();
@@ -1664,7 +1869,7 @@ fn quantity_unit(
     unit: &super::CheckedResolvedEqualityUnit,
     rows: &[SelectedEqualityFactRow],
     source_rows: &[SelectedSourceUnitRow],
-    work: &mut NativeJoinBudget,
+    work: &mut EqualityRead<'_, '_>,
 ) -> Result<EqualityUnitDescriptor, AdmittedEqualityReadError> {
     let roles = [
         (0, EqualityUnitRole::Source, &decision.left.source_type),
@@ -1742,7 +1947,7 @@ fn quantity_unit(
     }
     let dimensions = |terms: &[super::CheckedUnitDimensionTerm],
                       role,
-                      work: &mut NativeJoinBudget| {
+                      work: &mut EqualityRead<'_, '_>| {
         charge_storage(work, application, &unit.unit, 1)?;
         terms.iter().map(|term| {
             let fact = selected_fact(package, application, application_row, rows,
@@ -2059,7 +2264,7 @@ fn enum_descriptors(
     decision: &super::CheckedEqualityDecision,
     compared_type: &ValueType,
     rows: &[SelectedEqualityFactRow],
-    work: &mut NativeJoinBudget,
+    work: &mut EqualityRead<'_, '_>,
 ) -> Result<
     (
         Vec<EqualityEnumDeclarationDescriptor>,
@@ -2286,7 +2491,9 @@ impl CheckedPackageV2 {
     /// Types requiring further FSL-stage identities refuse with their missing
     /// structural witness. The read never projects a type from an unrelated
     /// declaration row, reconstructs an Exact key, or selects a schedule.
-    /// All work and logical storage charges use the caller's shared budget.
+    /// All semantic work uses the caller Cursor. Native storage requests
+    /// use the caller's native budget.
+    #[implements("FR-353-AC-4")]
     pub fn admitted_equality(
         &self,
         application: &CheckedNodeId,
@@ -2295,28 +2502,12 @@ impl CheckedPackageV2 {
         fact_rows: &[SelectedEqualityFactRow],
         source_unit_rows: &[SelectedSourceUnitRow],
         budget: &mut NativeJoinBudget,
+        cursor: &mut Cursor<'_>,
     ) -> Result<AdmittedEqualityDecision, AdmittedEqualityReadError> {
-        self.admitted_equality_metered(
-            application,
-            occurrence,
-            application_rows,
-            fact_rows,
-            source_unit_rows,
-            budget,
-        )
-    }
-
-    #[implements("FR-353-AC-4")]
-    pub(super) fn admitted_equality_metered(
-        &self,
-        application: &CheckedNodeId,
-        occurrence: &CheckedOccurrence,
-        application_rows: &[SelectedEqualityApplicationRow],
-        fact_rows: &[SelectedEqualityFactRow],
-        source_unit_rows: &[SelectedSourceUnitRow],
-        work: &mut NativeJoinBudget,
-    ) -> Result<AdmittedEqualityDecision, AdmittedEqualityReadError> {
-        let before = work.begin();
+        let work = &mut EqualityRead {
+            native: budget,
+            cursor,
+        };
         charge_work(work, application, application)?;
         if application.package.as_ref() != self.wire.name.as_ref() {
             return Err(read_error(
@@ -2653,73 +2844,166 @@ impl CheckedPackageV2 {
             enum_members,
         };
         charge_storage(work, application, application, 1)?;
-        let mut meter = exact_meter(work.remaining_work());
-        let result = mint_admitted_equality_decision(ReaderSeal, descriptor, &mut meter);
-        let qsv_work = u128::from(meter.consumed(LimitKind::WorkUnits));
-        if !work.charge(NativeJoinChargeKind::Work, qsv_work) {
-            return Err(read_error(
-                work,
-                AdmittedEqualityReadErrorCode::WorkLimit,
-                application,
-                application,
-                u64::try_from(qsv_work).unwrap_or(u64::MAX),
-            ));
+        let continuation = work.cursor.pending().clone();
+        let result = mint_admitted_equality_decision_with_funding(
+            ReaderSeal,
+            descriptor,
+            work.cursor,
+            &|ordinal| read_event(&continuation, ordinal),
+            &mut |_, request| fund_native(work.native, request),
+        );
+        match result {
+            Ok(decision) => Ok(decision),
+            Err(EqualityMaterializationFundingError::Materialization(cause)) => {
+                Err(materialization_refusal(work, application, cause))
+            }
+            Err(EqualityMaterializationFundingError::Caller {
+                locus,
+                cause: StorageDenied,
+            }) => {
+                let mut error = read_error(
+                    work,
+                    AdmittedEqualityReadErrorCode::StorageLimit,
+                    application,
+                    application,
+                    0,
+                );
+                error.materialization_locus = Some(locus);
+                Err(error)
+            }
         }
-        let decision = result.map_err(|cause| materialization_refusal(work, application, cause))?;
-        work.finish(before);
-        Ok(decision)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filament_exact::{ChargePoint, Incomplete};
+    use filament_exact::{accounting_v2::SelectedAccount, ScalarLimits};
     use filament_semantic_value::reader_admission::EqualityMaterializationLocus;
+
+    fn accounting_denial(
+        counter: Counter,
+        limit: u64,
+        next: u64,
+        prior: u64,
+    ) -> (SelectedAccount, GrantStop) {
+        let mut limits = ScalarLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+            work_units: u64::MAX,
+            result_units: u64::MAX,
+            projection_bytes: 0,
+        };
+        let sizes = match counter {
+            Counter::Size(kind) => {
+                match kind {
+                    LimitKind::IntegerBits => limits.integer_bits = limit,
+                    LimitKind::DecimalDigits => limits.decimal_digits = limit,
+                    LimitKind::ScaleExpansion => limits.scale_expansion = limit,
+                    LimitKind::TextInputBytes => limits.text_input_bytes = limit,
+                    LimitKind::TextScalars => limits.text_scalars = limit,
+                    LimitKind::NormalizedScalars => limits.normalized_scalars = limit,
+                    LimitKind::UnitEdges => limits.unit_edges = limit,
+                    LimitKind::ValueOccurrences => limits.value_occurrences = limit,
+                    LimitKind::WorkUnits
+                    | LimitKind::ResultUnits
+                    | LimitKind::ProjectionBytes
+                    | LimitKind::LiveOccurrences => {
+                        unreachable!("cumulative counters are not semantic-size increments")
+                    }
+                }
+                vec![filament_exact::accounting_v2::SizeIncrement { kind, amount: next }]
+            }
+            Counter::Work => {
+                limits.work_units = limit;
+                Vec::new()
+            }
+            Counter::Results => {
+                limits.result_units = limit;
+                Vec::new()
+            }
+            Counter::Projection => {
+                limits.projection_bytes = limit;
+                Vec::new()
+            }
+        };
+        let mut account = SelectedAccount::new(limits, equality_event(0))
+            .expect("fixture stream begins with a non-bulk event");
+        let mut cursor = account.cursor();
+        if prior != 0 {
+            grant_read_work(&mut cursor, prior).unwrap();
+        }
+        let ordinal = cursor.pending().stream_ordinal;
+        let cause = filament_semantic_value::accounting::grant(
+            &mut cursor,
+            filament_exact::accounting_v2::GrantRequest {
+                event: equality_event(ordinal),
+                next_pending: equality_event(ordinal + 1),
+                work: if counter == Counter::Work { next } else { 0 },
+                results: if counter == Counter::Results { next } else { 0 },
+                projection: if counter == Counter::Projection {
+                    next
+                } else {
+                    0
+                },
+                sizes,
+            },
+        )
+        .expect_err("fixture limits deny the requested counter");
+        (account, cause)
+    }
 
     /// Trace: FR-353-AC-4.
     /// Provenance: IR-1209 FSV resource translation at the admitted boundary.
     #[test]
     fn qsv_work_denial_keeps_exact_charge_and_locus() {
         let application = super::super::test_support::node_id('a');
-        let cause = EqualityMaterializationError::Resource {
+        let (mut account, denied) = accounting_denial(Counter::Work, 8, 2, 8);
+        let cause = EqualityMaterializationError::Accounting {
             locus: EqualityMaterializationLocus::Unit { row: 0 },
-            cause: Incomplete {
-                limit_kind: LimitKind::WorkUnits,
-                limit: 3,
-                consumed: 3,
-                next_charge: Integer::from(2_u64),
-                charge_point: ChargePoint::UnitIdentityRead,
-            },
+            cause: denied,
         };
-        let mut budget = NativeJoinBudget::new(8, u64::MAX);
-        assert!(budget.charge(NativeJoinChargeKind::Work, 8));
-        let refused = materialization_refusal(&mut budget, &application, cause.clone());
+        let mut budget = NativeJoinBudget::new(0, u64::MAX);
+        let mut cursor = account.cursor();
+        let mut read = EqualityRead {
+            native: &mut budget,
+            cursor: &mut cursor,
+        };
+        let refused = materialization_refusal(&mut read, &application, cause.clone());
         assert_eq!(refused.code, AdmittedEqualityReadErrorCode::WorkLimit);
         assert_eq!(refused.consumed_work, 8);
         assert_eq!(refused.attempted_work, 2);
         assert_eq!(refused.materialization.as_deref(), Some(&cause));
         assert_eq!(
-            budget.first_unpaid().expect("FSV denial").kind,
-            NativeJoinChargeKind::Work
+            refused.accounting.as_ref(),
+            match &cause {
+                EqualityMaterializationError::Accounting { cause, .. } => Some(cause),
+                _ => None,
+            }
         );
 
-        let resource = EqualityMaterializationError::Resource {
+        let (mut account, denied) =
+            accounting_denial(Counter::Size(LimitKind::TextInputBytes), 4, 7, 7);
+        let resource = EqualityMaterializationError::Accounting {
             locus: EqualityMaterializationLocus::EnumMember { row: 1 },
-            cause: Incomplete {
-                limit_kind: LimitKind::TextInputBytes,
-                limit: 4,
-                consumed: 4,
-                next_charge: Integer::from(7_u64),
-                charge_point: ChargePoint::EnumIdentityRead,
-            },
+            cause: denied,
         };
-        let mut budget = NativeJoinBudget::new(100, u64::MAX);
-        assert!(budget.charge(NativeJoinChargeKind::Work, 7));
-        let refused = materialization_refusal(&mut budget, &application, resource.clone());
+        let mut budget = NativeJoinBudget::new(0, u64::MAX);
+        let mut cursor = account.cursor();
+        let mut read = EqualityRead {
+            native: &mut budget,
+            cursor: &mut cursor,
+        };
+        let refused = materialization_refusal(&mut read, &application, resource.clone());
         assert_eq!(refused.code, AdmittedEqualityReadErrorCode::Resource);
         assert_eq!(refused.consumed_work, 7);
-        assert_eq!(refused.attempted_work, 7);
+        assert_eq!(refused.attempted_work, 0);
         assert_eq!(refused.materialization.as_deref(), Some(&resource));
     }
 
@@ -2727,30 +3011,35 @@ mod tests {
     #[test]
     fn equality_qsv_owned_refusal_requires_dynamic_storage_before_boxing() {
         let application = super::super::test_support::node_id('a');
-        let amount: Integer = "9".repeat(160).parse().expect("large exact charge");
+        let amount = u64::MAX;
         let locus = EqualityMaterializationLocus::Unit { row: 3 };
-        let cause = EqualityMaterializationError::Resource {
+        let (mut account, denied) =
+            accounting_denial(Counter::Size(LimitKind::TextInputBytes), 0, amount, 0);
+        let cause = EqualityMaterializationError::Accounting {
             locus,
-            cause: Incomplete {
-                limit_kind: LimitKind::TextInputBytes,
-                limit: 0,
-                consumed: 0,
-                next_charge: amount.clone(),
-                charge_point: ChargePoint::UnitIdentityRead,
-            },
+            cause: denied,
         };
         let floor = diagnostic_floor(&application, &application);
-        let owned = u128::from(amount.magnitude_bits().div_ceil(8)).saturating_add(4);
+        let owned = u128::from(amount.div_ceil(8)).saturating_add(4);
         let full = floor.saturating_add(owned);
         assert!(owned > 1);
         let mut exact = NativeJoinBudget::new(10, u64::try_from(full).expect("finite fixture"));
-        let complete = materialization_refusal(&mut exact, &application, cause.clone());
+        let mut cursor = account.cursor();
+        let mut read = EqualityRead {
+            native: &mut exact,
+            cursor: &mut cursor,
+        };
+        let complete = materialization_refusal(&mut read, &application, cause.clone());
         assert_eq!(complete.materialization.as_deref(), Some(&cause));
         assert_eq!(complete.materialization_locus, Some(locus));
         assert_eq!(u128::from(exact.consumed().storage), full);
 
         let mut short = NativeJoinBudget::new(10, u64::try_from(full - 1).expect("finite fixture"));
-        let compact = materialization_refusal(&mut short, &application, cause);
+        let mut read = EqualityRead {
+            native: &mut short,
+            cursor: &mut cursor,
+        };
+        let compact = materialization_refusal(&mut read, &application, cause);
         assert_eq!(compact.code, AdmittedEqualityReadErrorCode::Resource);
         assert_eq!(compact.materialization, None);
         assert_eq!(

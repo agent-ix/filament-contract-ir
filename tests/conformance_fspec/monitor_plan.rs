@@ -8,7 +8,7 @@ use super::*;
 use filament_contract_model::CheckedMonitorPlanRef;
 use filament_contract_model::{
     CheckedMonitorClock, CheckedMonitorClockReadErrorCode, CheckedOccurrence,
-    CheckedOccurrenceRole, ClockConfiguration, NativeJoinBudget, NativeJoinChargeKind,
+    CheckedOccurrenceRole, ClockConfiguration, NativeJoinBudget,
 };
 use std::collections::BTreeSet;
 
@@ -44,7 +44,8 @@ fn monitor_plan_refuses_binding_wrapped_clock_before_public_read() {
         .clock_for_claim(
             control_plan.clause(),
             &occurrence,
-            &mut NativeJoinBudget::new(100, u64::MAX),
+            &mut NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .expect("admitted direct clock read");
     assert_eq!(read.clock_name(), "model-steps");
@@ -128,13 +129,19 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
         ordinal: 1,
     };
     let read0 = plan
-        .clock_for_claim(&selected, &first, &mut NativeJoinBudget::new(100, u64::MAX))
+        .clock_for_claim(
+            &selected,
+            &first,
+            &mut NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
+        )
         .expect("first claim clock");
     let read1 = plan
         .clock_for_claim(
             &selected,
             &second,
-            &mut NativeJoinBudget::new(100, u64::MAX),
+            &mut NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .expect("second claim clock");
     assert_eq!(read0.root(), plan.node_id());
@@ -150,16 +157,27 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     assert!(matches!(read1.clock(), CheckedMonitorClock::Configured(
         ClockConfiguration::EventPosition { sequence_authority }
     ) if sequence_authority.as_ref() == "second-events"));
-    let mut exact_budget = NativeJoinBudget::new(read1.work(), 1);
+    let mut exact_budget = NativeJoinBudget::new(0, 1);
     assert_eq!(
-        plan.clock_for_claim(&selected, &second, &mut exact_budget)
-            .unwrap(),
+        plan.clock_for_claim(
+            &selected,
+            &second,
+            &mut exact_budget,
+            &mut filament_contract_model::test_support::read_account_with_work(read1.work())
+                .cursor()
+        )
+        .unwrap(),
         read1
     );
     assert_eq!(exact_budget.last_success_delta().unwrap().storage, 1);
-    let mut storage_short = NativeJoinBudget::new(100, 0);
+    let mut storage_short = NativeJoinBudget::new(0, 0);
     let storage_error = plan
-        .clock_for_claim(&selected, &second, &mut storage_short)
+        .clock_for_claim(
+            &selected,
+            &second,
+            &mut storage_short,
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
+        )
         .unwrap_err();
     assert_eq!(
         storage_error.code,
@@ -174,7 +192,8 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
         plan.clock_for_claim(
             &selected,
             &second,
-            &mut NativeJoinBudget::new(exact, u64::MAX)
+            &mut NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(exact).cursor()
         )
         .unwrap()
         .work(),
@@ -184,7 +203,8 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
         .clock_for_claim(
             &selected,
             &second,
-            &mut NativeJoinBudget::new(exact - 1, u64::MAX),
+            &mut NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(exact - 1).cursor(),
         )
         .unwrap_err();
     assert_eq!(denied.code, CheckedMonitorClockReadErrorCode::WorkLimit);
@@ -192,20 +212,22 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     assert_eq!(denied.at, None);
     assert_eq!(denied.occurrence, None);
     assert_eq!(denied.attempted_work, 1);
-    assert_eq!(denied.denied.unwrap().kind, NativeJoinChargeKind::Work);
-    let mut zero_storage_work = NativeJoinBudget::new(exact - 1, 0);
+    assert!(denied.accounting.is_some());
+    let mut zero_storage_work = NativeJoinBudget::new(0, 0);
     let compact = plan
-        .clock_for_claim(&selected, &second, &mut zero_storage_work)
+        .clock_for_claim(
+            &selected,
+            &second,
+            &mut zero_storage_work,
+            &mut filament_contract_model::test_support::read_account_with_work(exact - 1).cursor(),
+        )
         .unwrap_err();
     assert_eq!(compact.code, CheckedMonitorClockReadErrorCode::WorkLimit);
     assert_eq!(compact.at, None);
     assert_eq!(compact.occurrence, None);
-    assert_eq!(compact.denied.unwrap().kind, NativeJoinChargeKind::Work);
+    assert!(compact.accounting.is_some());
     assert_eq!(zero_storage_work.consumed().storage, 0);
-    assert_eq!(
-        zero_storage_work.first_unpaid().unwrap().kind,
-        NativeJoinChargeKind::Work
-    );
+    assert!(zero_storage_work.first_unpaid().is_none());
     let cloned = package.clone();
     assert_eq!(
         cloned
@@ -215,14 +237,20 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
             .clock_for_claim(
                 &selected,
                 &second,
-                &mut NativeJoinBudget::new(exact, u64::MAX)
+                &mut NativeJoinBudget::new(0, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(exact).cursor()
             )
             .unwrap(),
         read1
     );
     let foreign = plan.state();
     let wrong_clause = plan
-        .clock_for_claim(foreign, &first, &mut NativeJoinBudget::new(100, u64::MAX))
+        .clock_for_claim(
+            foreign,
+            &first,
+            &mut NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
+        )
         .unwrap_err();
     assert_eq!(
         wrong_clause.code,
@@ -231,21 +259,36 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     assert_eq!(wrong_clause.at.as_deref(), Some(foreign));
     assert_eq!(wrong_clause.occurrence.as_ref(), Some(&first));
     assert_eq!(wrong_clause.attempted_work, 0);
-    let mut semantic_budget = NativeJoinBudget::new(100, u64::MAX);
+    let mut semantic_budget = NativeJoinBudget::new(0, u64::MAX);
     let expected = plan
-        .clock_for_claim(foreign, &first, &mut semantic_budget)
+        .clock_for_claim(
+            foreign,
+            &first,
+            &mut semantic_budget,
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
+        )
         .unwrap_err();
     let diagnostic_storage = semantic_budget.consumed().storage;
     assert!(diagnostic_storage > 1);
-    let mut exact_diagnostic = NativeJoinBudget::new(100, diagnostic_storage);
+    let mut exact_diagnostic = NativeJoinBudget::new(0, diagnostic_storage);
     assert_eq!(
-        plan.clock_for_claim(foreign, &first, &mut exact_diagnostic)
-            .unwrap_err(),
+        plan.clock_for_claim(
+            foreign,
+            &first,
+            &mut exact_diagnostic,
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor()
+        )
+        .unwrap_err(),
         expected
     );
-    let mut short_diagnostic = NativeJoinBudget::new(100, diagnostic_storage - 1);
+    let mut short_diagnostic = NativeJoinBudget::new(0, diagnostic_storage - 1);
     let refused = plan
-        .clock_for_claim(foreign, &first, &mut short_diagnostic)
+        .clock_for_claim(
+            foreign,
+            &first,
+            &mut short_diagnostic,
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
+        )
         .unwrap_err();
     assert_eq!(refused.code, CheckedMonitorClockReadErrorCode::StorageLimit);
     assert_eq!(refused.at, None);
@@ -259,7 +302,8 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
         .clock_for_claim(
             &selected,
             &declaration,
-            &mut NativeJoinBudget::new(100, u64::MAX),
+            &mut NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .unwrap_err();
     assert_eq!(wrong_role.code, CheckedMonitorClockReadErrorCode::WrongRole);
@@ -274,7 +318,8 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
         .clock_for_claim(
             &selected,
             &missing,
-            &mut NativeJoinBudget::new(100, u64::MAX),
+            &mut NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .unwrap_err();
     assert_eq!(
@@ -310,7 +355,8 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
         .clock_for_claim(
             no_clock_plan.clause(),
             &second,
-            &mut NativeJoinBudget::new(100, u64::MAX),
+            &mut NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .unwrap_err();
     assert_eq!(
@@ -342,7 +388,8 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
         .clock_for_claim(
             &selected,
             &second,
-            &mut NativeJoinBudget::new(exact, u64::MAX),
+            &mut NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(exact).cursor(),
         )
         .unwrap();
     assert_eq!(extended_read.work(), exact);
@@ -402,7 +449,8 @@ fn monitor_plan_reads_timed_model_source_and_exact_unit() {
         .clock_for_claim(
             plan.clause(),
             &occurrence,
-            &mut NativeJoinBudget::new(100, u64::MAX),
+            &mut NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .expect("Timed model clock");
     let model_time = package
@@ -429,7 +477,8 @@ fn monitor_plan_reads_timed_model_source_and_exact_unit() {
         plan.clock_for_claim(
             plan.clause(),
             &occurrence,
-            &mut NativeJoinBudget::new(exact, u64::MAX),
+            &mut NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(exact).cursor()
         )
         .unwrap()
         .work(),
@@ -439,7 +488,8 @@ fn monitor_plan_reads_timed_model_source_and_exact_unit() {
         .clock_for_claim(
             plan.clause(),
             &occurrence,
-            &mut NativeJoinBudget::new(exact - 1, u64::MAX),
+            &mut NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(exact - 1).cursor(),
         )
         .unwrap_err();
     assert_eq!(
@@ -1655,7 +1705,8 @@ fn clock_read_of(wire: &Value) -> Result<(), CheckedMonitorClockReadErrorCode> {
     plan.clock_for_claim(
         plan.clause(),
         &occurrence,
-        &mut NativeJoinBudget::new(100, u64::MAX),
+        &mut NativeJoinBudget::new(0, u64::MAX),
+        &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
     )
     .map(|_| ())
     .map_err(|error| error.code)
@@ -1697,7 +1748,8 @@ fn monitor_plan_reads_the_timed_row_of_a_trace_clause() {
         .clock_for_claim(
             plan.clause(),
             &occurrence,
-            &mut NativeJoinBudget::new(100, u64::MAX),
+            &mut NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .expect("Timed trace clock");
     assert_eq!(read.clock_name(), "plant");

@@ -10,11 +10,12 @@
 
 use super::authority::{refusal, SelectedMonitorAuthorityErrorCode};
 use super::selected_type_closure::{
-    native_error, SelectedMonitorClosureRows, SelectedMonitorTypeClosureError,
+    native_error, read_charge, read_error, SelectedMonitorClosureRows,
+    SelectedMonitorTypeClosureError,
 };
 use super::{CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorPlanRef};
 use crate::checked_package::shared::CheckedSelection;
-use crate::checked_package::v2::native_join_budget::read_charge;
+use crate::checked_package::v2::exact_projection::ProjectionRead;
 use crate::checked_package::v2::timed_model::{
     admitted_time_source, anchor_operation_text, tick_source_references, AdmittedTimeSource,
 };
@@ -200,15 +201,16 @@ impl Encode for Binding<'_> {
 }
 
 fn work(
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
     amount: u128,
 ) -> Result<(), SelectedMonitorTypeClosureError> {
-    read_charge(budget, NativeJoinChargeKind::Work, amount).map_err(|_| native_error(budget))
+    read_charge(budget, NativeJoinChargeKind::Work, amount)
+        .map_err(|error| read_error(error, budget))
 }
 
 /// Pay one container plus one unit per byte, then allocate it.
 fn owned_bytes(
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
     length: u64,
 ) -> Result<Vec<u8>, SelectedMonitorTypeClosureError> {
     read_charge(
@@ -216,7 +218,7 @@ fn owned_bytes(
         NativeJoinChargeKind::Storage,
         u128::from(length).saturating_add(1),
     )
-    .map_err(|_| native_error(budget))?;
+    .map_err(|error| read_error(error, budget))?;
     Ok(Vec::with_capacity(
         usize::try_from(length).unwrap_or(usize::MAX),
     ))
@@ -225,14 +227,14 @@ fn owned_bytes(
 /// The canonical encoding of `value`, measured, paid, allocated and written.
 fn encoded<T: Encode + ?Sized>(
     value: &T,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
 ) -> Result<Vec<u8>, SelectedMonitorTypeClosureError> {
     let limits = filament_canonical::Limits::new(u64::MAX);
     let mut count = Count(0);
-    filament_canonical::encode_with_reservation(&mut count, value, limits, &mut Pay(budget))
+    filament_canonical::encode_with_reservation(&mut count, value, limits, &mut Pay(budget.native))
         .map_err(|_| native_error(budget))?;
     let mut bytes = owned_bytes(budget, count.0)?;
-    filament_canonical::encode_with_reservation(&mut bytes, value, limits, &mut Pay(budget))
+    filament_canonical::encode_with_reservation(&mut bytes, value, limits, &mut Pay(budget.native))
         .map_err(|_| native_error(budget))?;
     Ok(bytes)
 }
@@ -270,11 +272,11 @@ impl std::fmt::Write for Prepaid<'_> {
 pub(super) fn hex_text(
     identity: &impl std::fmt::Display,
     at: &CheckedNodeId,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
 ) -> Result<String, SelectedMonitorTypeClosureError> {
     use std::fmt::Write as _;
     let mut measure = Measure(0);
-    let unavailable = |budget: &mut NativeJoinBudget| {
+    let unavailable = |budget: &mut ProjectionRead<'_, '_>| {
         refusal(
             SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable,
             at,
@@ -297,7 +299,7 @@ pub(super) fn hex_text(
 pub(super) fn declared_name<'p>(
     package: &'p crate::CheckedPackageV2,
     node: &CheckedNodeId,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
 ) -> Result<std::borrow::Cow<'p, str>, SelectedMonitorTypeClosureError> {
     work(budget, 1)?;
     let Some(admitted) = package.node(node) else {
@@ -346,13 +348,13 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         rows: &SelectedMonitorClosureRows<'_>,
         clock: &CheckedMonitorClockRead<'a>,
         index: usize,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Result<SelectedMonitorLayoutContext<'a>, SelectedMonitorTypeClosureError> {
         budget.set_active_locus(Some(NativeJoinLocus {
             source: NativeJoinLocusSource::MonitorSeed(index),
             form: FORM,
         }));
-        let unavailable = |at: &CheckedNodeId, budget: &mut NativeJoinBudget| {
+        let unavailable = |at: &CheckedNodeId, budget: &mut ProjectionRead<'_, '_>| {
             refusal(
                 SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable,
                 at,
@@ -627,7 +629,10 @@ mod tests {
         };
         assert_eq!(period.split_once('/'), Some(("2", "1")));
         let (model, operation) = tick_source_references(&package, &source).unwrap();
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut native = NativeJoinBudget::new(0, u64::MAX);
+        let mut account = crate::reader_test_account::read_account();
+        let mut cursor = account.cursor();
+        let mut budget = ProjectionRead::new(&mut native, &mut cursor);
         assert_eq!(
             declared_name(&package, model, &mut budget).unwrap(),
             "ix://example/config-version/ConfigVersion"

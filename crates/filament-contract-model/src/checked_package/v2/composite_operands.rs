@@ -2308,7 +2308,8 @@ pub(in crate::checked_package::v2) mod tests {
             .expect("one equality decision");
         assert_eq!(retained.left.source_type, scalar);
         assert_eq!(retained.right.source_type, rounded);
-        let mut ample = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut ample = super::super::NativeJoinBudget::new(0, u64::MAX);
+        let mut account = crate::reader_test_account::read_account();
         let admitted = package
             .admitted_equality(
                 &application,
@@ -2317,6 +2318,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &[],
                 &[],
                 &mut ample,
+                &mut account.cursor(),
             )
             .expect("float witness is reconstructed from each retained source type");
         assert_eq!(admitted.schedule(), EqualitySchedule::Float);
@@ -2325,9 +2327,10 @@ pub(in crate::checked_package::v2) mod tests {
         ));
         assert_eq!(admitted.left().source(), &expected_type);
         assert_eq!(admitted.right().source(), &expected_type);
-        let measured = ample.consumed().work;
+        let measured = account.cursor().snapshot().consumed(filament_exact::LimitKind::WorkUnits).unwrap();
         assert!(measured > 0);
-        let mut exact_budget = super::super::NativeJoinBudget::new(measured, u64::MAX);
+        let mut exact_budget = super::super::NativeJoinBudget::new(0, u64::MAX);
+        let mut exact_account = crate::reader_test_account::read_account_with_work(measured);
         assert_eq!(
             package.admitted_equality(
                 &application,
@@ -2336,11 +2339,12 @@ pub(in crate::checked_package::v2) mod tests {
                 &[],
                 &[],
                 &mut exact_budget,
+                &mut exact_account.cursor(),
             ),
             Ok(admitted)
         );
-        assert_eq!(exact_budget.consumed().work, measured);
-        let mut one_less = super::super::NativeJoinBudget::new(measured - 1, u64::MAX);
+        assert_eq!(exact_account.cursor().snapshot().consumed(filament_exact::LimitKind::WorkUnits), Some(measured));
+        let mut one_less = super::super::NativeJoinBudget::new(0, u64::MAX);
         let refused = package
             .admitted_equality(
                 &application,
@@ -2349,6 +2353,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &[],
                 &[],
                 &mut one_less,
+                &mut crate::reader_test_account::read_account_with_work(measured - 1).cursor(),
             )
             .expect_err("one less than the charged float witness read refuses");
         assert_eq!(
@@ -2356,7 +2361,9 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::AdmittedEqualityReadErrorCode::WorkLimit
         );
         assert!(refused.attempted_work > 0);
-        assert_eq!(refused.consumed_work, measured - 1);
+        assert!(refused.consumed_work < measured);
+        assert!(refused.consumed_work + refused.attempted_work >= measured);
+        assert!(refused.accounting.is_some());
     }
 
     /// Trace: FR-353-AC-2.
@@ -2449,7 +2456,8 @@ pub(in crate::checked_package::v2) mod tests {
                     std::slice::from_ref(&application_row),
                     &facts,
                     &[],
-                    &mut super::super::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                    &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                    &mut crate::reader_test_account::read_account().cursor(),
                 )
                 .expect_err("a conflicting typed source row must refuse");
             assert_eq!(
@@ -2504,7 +2512,8 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&row),
                 &[],
                 &[],
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect_err("Text identity row remains required");
         assert_eq!(
@@ -2540,8 +2549,8 @@ pub(in crate::checked_package::v2) mod tests {
                     equality_applications: &[row],
                     equality_facts: &[],
                 },
-                100_000,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &mut crate::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(100_000).cursor(),
             )
             .expect_err("selected-fact read preserves the native Text witness refusal");
         assert_eq!(
@@ -2631,7 +2640,8 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &facts,
                 &[],
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect("joined bounded Text decision");
         assert_eq!(admitted.schedule(), EqualitySchedule::Text);
@@ -2656,8 +2666,8 @@ pub(in crate::checked_package::v2) mod tests {
                     equality_applications: std::slice::from_ref(&application_row),
                     equality_facts: fact_rows,
                 },
-                100_000,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &mut crate::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(100_000).cursor(),
             )
         };
         let complete = selected_read(&facts).expect("selected Text facts join");
@@ -2698,7 +2708,8 @@ pub(in crate::checked_package::v2) mod tests {
                 &[application_row],
                 &facts,
                 &[],
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect_err("competing fact rows refuse");
         assert_eq!(
@@ -2797,7 +2808,8 @@ pub(in crate::checked_package::v2) mod tests {
                 &[application_row],
                 &facts,
                 &[],
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect("typed declaration Plan decision");
         assert_eq!(admitted.schedule(), EqualitySchedule::Plan);
@@ -3023,7 +3035,8 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &facts,
                 std::slice::from_ref(&source_row),
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect("joined compound quantity decision");
         assert_eq!(admitted.schedule(), EqualitySchedule::Quantity);
@@ -3044,7 +3057,8 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &facts,
                 &[],
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect_err("source-owned root requires its selected source row");
         assert_eq!(
@@ -3075,7 +3089,8 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &reversed,
                 std::slice::from_ref(&source_row),
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect_err("wrong ordered root identities refuse");
         assert_eq!(
@@ -3366,6 +3381,7 @@ pub(in crate::checked_package::v2) mod tests {
             vec!["fixture".into(), "source".into()],
             unit_id.clone(),
         );
+        let mut account = crate::reader_test_account::read_account();
         let admitted = package
             .admitted_equality(
                 &application,
@@ -3373,7 +3389,8 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &facts,
                 std::slice::from_ref(&source_row),
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut account.cursor(),
             )
             .expect("joined declared quantity decision");
         assert_eq!(admitted.schedule(), EqualitySchedule::Quantity);
@@ -3402,7 +3419,7 @@ pub(in crate::checked_package::v2) mod tests {
         assert_eq!(canonical.offset().numerator().to_string(), "1");
         assert_eq!(canonical.offset().denominator().to_string(), "1");
         let mut low = 0;
-        let mut high = 1000;
+        let mut high = account.cursor().snapshot().consumed(filament_exact::LimitKind::WorkUnits).unwrap();
         while low + 1 < high {
             let mid = low + (high - low) / 2;
             match package.admitted_equality(
@@ -3411,7 +3428,8 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &facts,
                 std::slice::from_ref(&source_row),
-                &mut super::super::NativeJoinBudget::new(mid, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(mid).cursor(),
             ) {
                 Ok(_) => high = mid,
                 Err(error)
@@ -3430,7 +3448,8 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &facts,
                 std::slice::from_ref(&source_row),
-                &mut super::super::NativeJoinBudget::new(high - 1, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(high - 1).cursor(),
             )
             .expect_err("one less than the exact work threshold refuses");
         assert_eq!(
@@ -3438,6 +3457,7 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::AdmittedEqualityReadErrorCode::WorkLimit
         );
         assert!(one_less.attempted_work > 0);
+        assert!(one_less.accounting.is_some());
         let mut changed = facts.clone();
         let edge = changed
             .iter_mut()
@@ -3463,7 +3483,8 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &changed,
                 std::slice::from_ref(&source_row),
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect_err("changed conversion target refuses");
         assert_eq!(
@@ -3487,7 +3508,8 @@ pub(in crate::checked_package::v2) mod tests {
                 &[application_row],
                 &facts,
                 &[source_row],
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect_err("missing dimension witness refuses");
         assert_eq!(
@@ -3643,7 +3665,7 @@ pub(in crate::checked_package::v2) mod tests {
                 ordered: false,
             },
         });
-        let mut ample = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut ample = super::super::NativeJoinBudget::new(0, u64::MAX);
         let admitted = package
             .admitted_equality(
                 &application,
@@ -3652,6 +3674,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &facts,
                 &[],
                 &mut ample,
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect("joined enum decision");
         assert_eq!(admitted.schedule(), EqualitySchedule::Enum);
@@ -3668,11 +3691,12 @@ pub(in crate::checked_package::v2) mod tests {
                 &facts,
                 &[],
                 &mut exact,
+                &mut crate::reader_test_account::read_account().cursor(),
             ),
             Ok(admitted.clone())
         );
         assert_eq!(exact.consumed(), required);
-        let mut short = super::super::NativeJoinBudget::new(u64::MAX, required.storage - 1);
+        let mut short = super::super::NativeJoinBudget::new(0, required.storage - 1);
         let refusal = package
             .admitted_equality(
                 &application,
@@ -3681,6 +3705,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &facts,
                 &[],
                 &mut short,
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect_err("enum row material stops one storage unit below exact");
         assert_eq!(
@@ -3702,7 +3727,8 @@ pub(in crate::checked_package::v2) mod tests {
                 &[application_row],
                 &facts,
                 &[],
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect_err("changed member case refuses at member node");
         assert_eq!(
@@ -3790,7 +3816,8 @@ pub(in crate::checked_package::v2) mod tests {
                 &[row],
                 &[],
                 &[],
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect_err("Decimal bounds need a Plan witness");
         assert_eq!(
@@ -3868,7 +3895,8 @@ pub(in crate::checked_package::v2) mod tests {
             original.clone(),
             Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
         );
-        let mut ample = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut ample = super::super::NativeJoinBudget::new(0, u64::MAX);
+        let mut account = crate::reader_test_account::read_account();
         let admitted = package
             .admitted_equality(
                 &application,
@@ -3877,6 +3905,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &[],
                 &[],
                 &mut ample,
+                &mut account.cursor(),
             )
             .expect("joined Plan decision");
         assert_eq!(admitted.application(), &original);
@@ -3890,11 +3919,12 @@ pub(in crate::checked_package::v2) mod tests {
         );
 
         let measured = ample.consumed();
-        let minimum = measured.work;
+        let minimum = account.cursor().snapshot().consumed(filament_exact::LimitKind::WorkUnits).unwrap();
         assert!(minimum > 0);
         assert!(measured.storage > 0);
-        assert_eq!(ample.last_success_delta(), Some(measured));
-        let mut exact = super::super::NativeJoinBudget::new(measured.work, measured.storage);
+        assert_eq!(measured.work, 0);
+        let mut exact = super::super::NativeJoinBudget::new(0, measured.storage);
+        let mut exact_account = crate::reader_test_account::read_account_with_work(minimum);
         assert_eq!(
             package.admitted_equality(
                 &application,
@@ -3902,14 +3932,16 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&row),
                 &[],
                 &[],
-                &mut exact
+                &mut exact,
+                &mut exact_account.cursor(),
             ),
             Ok(admitted.clone())
         );
         assert_eq!(exact.consumed(), measured);
-        let mut shared = super::super::NativeJoinBudget::new(
-            measured.work.saturating_mul(2).saturating_sub(1),
-            u64::MAX,
+        assert_eq!(exact_account.cursor().snapshot().consumed(filament_exact::LimitKind::WorkUnits), Some(minimum));
+        let mut shared = super::super::NativeJoinBudget::new(0, u64::MAX);
+        let mut shared_account = crate::reader_test_account::read_account_with_work(
+            minimum.saturating_mul(2).saturating_sub(1),
         );
         let first = package.admitted_equality(
             &application,
@@ -3918,9 +3950,10 @@ pub(in crate::checked_package::v2) mod tests {
             &[],
             &[],
             &mut shared,
+            &mut shared_account.cursor(),
         );
         assert_eq!(first, Ok(admitted.clone()));
-        assert_eq!(shared.last_success_delta(), Some(measured));
+        assert_eq!(shared_account.cursor().snapshot().consumed(filament_exact::LimitKind::WorkUnits), Some(minimum));
         let second = package.admitted_equality(
             &application,
             &occurrence,
@@ -3928,19 +3961,18 @@ pub(in crate::checked_package::v2) mod tests {
             &[],
             &[],
             &mut shared,
+            &mut shared_account.cursor(),
         );
+        let second = second.expect_err("second read stops at the shared Cursor ceiling");
         assert_eq!(
-            second.unwrap_err().code,
+            second.code,
             super::super::AdmittedEqualityReadErrorCode::WorkLimit
         );
-        assert_eq!(shared.last_success_delta(), None);
-        assert_eq!(
-            shared.first_unpaid().expect("second read stops").kind,
-            super::super::NativeJoinChargeKind::Work
-        );
-        assert!(shared.first_unpaid().expect("second read stops").amount > 0);
-        assert!(shared.consumed().work >= measured.work);
-        let mut storage_short = super::super::NativeJoinBudget::new(u64::MAX, measured.storage - 1);
+        assert!(second.accounting.is_some());
+        assert!(second.attempted_work > 0);
+        assert!(second.consumed_work >= minimum);
+        assert_eq!(shared.consumed().work, 0);
+        let mut storage_short = super::super::NativeJoinBudget::new(0, measured.storage - 1);
         let storage_error = package
             .admitted_equality(
                 &application,
@@ -3949,6 +3981,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &[],
                 &[],
                 &mut storage_short,
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect_err("one less storage unit refuses");
         assert_eq!(
@@ -3969,7 +4002,7 @@ pub(in crate::checked_package::v2) mod tests {
                 .amount
                 > 0
         );
-        let mut zero_storage = super::super::NativeJoinBudget::new(u64::MAX, 0);
+        let mut zero_storage = super::super::NativeJoinBudget::new(0, 0);
         let zero_error = package
             .admitted_equality(
                 &application,
@@ -3978,6 +4011,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &[],
                 &[],
                 &mut zero_storage,
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect_err("zero storage refuses without owned diagnostic");
         assert_eq!(
@@ -3994,15 +4028,17 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&row),
                 &[],
                 &[],
-                &mut super::super::NativeJoinBudget::new(minimum - 1, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(minimum - 1).cursor(),
             )
             .expect_err("one less work unit refuses");
         assert_eq!(
             short.code,
             super::super::AdmittedEqualityReadErrorCode::WorkLimit
         );
-        assert_eq!(short.attempted_work, 1);
-        assert_eq!(short.at.as_deref(), Some(&id('1')));
+        assert!(short.attempted_work > 0);
+        assert!(short.accounting.is_some());
+        assert!(short.consumed_work < minimum);
         assert_eq!(
             package
                 .admitted_equality(
@@ -4011,7 +4047,8 @@ pub(in crate::checked_package::v2) mod tests {
                     &[],
                     &[],
                     &[],
-                    &mut super::super::NativeJoinBudget::new(100, u64::MAX)
+                    &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                    &mut crate::reader_test_account::read_account().cursor(),
                 )
                 .unwrap_err()
                 .code,
@@ -4024,7 +4061,8 @@ pub(in crate::checked_package::v2) mod tests {
                 &[row.clone(), row.clone()],
                 &[],
                 &[],
-                &mut super::super::NativeJoinBudget::new(100, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect_err("duplicate stage rows refuse");
         assert_eq!(
@@ -4044,7 +4082,8 @@ pub(in crate::checked_package::v2) mod tests {
                 &[changed_location],
                 &[],
                 &[],
-                &mut super::super::NativeJoinBudget::new(100, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect_err("conflicting original location refuses");
         assert_eq!(
@@ -4060,7 +4099,8 @@ pub(in crate::checked_package::v2) mod tests {
                 &[foreign],
                 &[],
                 &[],
-                &mut super::super::NativeJoinBudget::new(100, u64::MAX),
+                &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account().cursor(),
             )
             .expect_err("foreign stage row refuses");
         assert_eq!(
@@ -4079,7 +4119,8 @@ pub(in crate::checked_package::v2) mod tests {
                     &[],
                     &[],
                     &[],
-                    &mut super::super::NativeJoinBudget::new(100, u64::MAX)
+                    &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                    &mut crate::reader_test_account::read_account().cursor(),
                 )
                 .expect_err("wrong occurrence refuses")
                 .code,
@@ -4093,7 +4134,8 @@ pub(in crate::checked_package::v2) mod tests {
                     &[],
                     &[],
                     &[],
-                    &mut super::super::NativeJoinBudget::new(100, u64::MAX)
+                    &mut super::super::NativeJoinBudget::new(0, u64::MAX),
+                    &mut crate::reader_test_account::read_account().cursor(),
                 )
                 .expect_err("application without producer decision refuses")
                 .code,
@@ -4154,8 +4196,8 @@ pub(in crate::checked_package::v2) mod tests {
             .project_selected_facts(
                 ids(),
                 rows(&application_rows),
-                100_000,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &mut crate::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(100_000).cursor(),
             )
             .unwrap();
         assert!(complete.declarations.is_empty());
@@ -4167,8 +4209,8 @@ pub(in crate::checked_package::v2) mod tests {
             package.clone().project_selected_facts(
                 ids(),
                 rows(&application_rows),
-                complete.work,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+                &mut crate::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(complete.work).cursor(),
             ),
             Ok(complete.clone()),
         );
@@ -4176,8 +4218,8 @@ pub(in crate::checked_package::v2) mod tests {
             .project_selected_facts(
                 ids(),
                 rows(&application_rows),
-                complete.work - 1,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &mut crate::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(complete.work - 1).cursor(),
             )
             .expect_err("one below complete allowance refuses");
         assert_eq!(
@@ -4186,13 +4228,14 @@ pub(in crate::checked_package::v2) mod tests {
         );
         assert_eq!(short.at.as_ref(), &application);
         assert!(short.attempted_work > 0);
-        assert_eq!(short.occurrence, None);
+        assert_eq!(short.occurrence.as_ref(), Some(&occurrence));
+        assert!(short.accounting.is_some());
         let missing = package
             .project_selected_facts(
                 ids(),
                 rows(&[]),
-                100_000,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &mut crate::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(100_000).cursor(),
             )
             .unwrap_err();
         assert_eq!(
@@ -4209,8 +4252,8 @@ pub(in crate::checked_package::v2) mod tests {
             .project_selected_facts(
                 ids(),
                 rows(&mismatched_rows),
-                100_000,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &mut crate::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(100_000).cursor(),
             )
             .unwrap_err();
         assert_eq!(
@@ -4228,8 +4271,8 @@ pub(in crate::checked_package::v2) mod tests {
             .project_selected_facts(
                 ids(),
                 rows(&more_rows),
-                100_000,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &mut crate::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(100_000).cursor(),
             )
             .unwrap();
         assert_eq!(more.equalities, complete.equalities);
@@ -4239,8 +4282,8 @@ pub(in crate::checked_package::v2) mod tests {
             .project_selected_facts(
                 ids(),
                 rows(&duplicate_rows),
-                100_000,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &mut crate::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(100_000).cursor(),
             )
             .unwrap_err();
         assert_eq!(
@@ -4257,8 +4300,8 @@ pub(in crate::checked_package::v2) mod tests {
                     equalities: &[foreign.clone()],
                 },
                 rows(&application_rows),
-                100_000,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &mut crate::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(100_000).cursor(),
             )
             .unwrap_err();
         assert_eq!(
@@ -4276,8 +4319,8 @@ pub(in crate::checked_package::v2) mod tests {
                     equalities: &[wrong_occurrence],
                 },
                 rows(&application_rows),
-                100_000,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &mut crate::NativeJoinBudget::new(0, u64::MAX),
+                &mut crate::reader_test_account::read_account_with_work(100_000).cursor(),
             )
             .unwrap_err();
         assert_eq!(

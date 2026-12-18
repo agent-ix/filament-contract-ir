@@ -3,6 +3,9 @@
 
 //! FR-019-AC-23: default-feature external consumer of the borrowed monitor API.
 
+#[path = "support/read_account.rs"]
+mod reader_test_account;
+
 use filament_contract_model::{
     ApplicationOperator, CheckedCallableIdentity, CheckedCallableReadErrorCode,
     CheckedMonitorBufferRef, CheckedMonitorEntryRef, CheckedMonitorPlanRef, CheckedNodeId,
@@ -77,8 +80,12 @@ fn plan<'a>(package: &CheckedPackageV2, plan: CheckedMonitorPlanRef<'a>) {
         equality_facts: &[],
         authority: &authority,
     };
-    let result: Result<SelectedMonitorTypeClosure<'_>, SelectedMonitorTypeClosureError> =
-        plan.project_selected_type_closure(rows, &mut NativeJoinBudget::new(0, 0));
+    let result: Result<SelectedMonitorTypeClosure<'_>, SelectedMonitorTypeClosureError> = plan
+        .project_selected_type_closure(
+            rows,
+            &mut NativeJoinBudget::new(0, 0),
+            &mut crate::reader_test_account::read_account().cursor(),
+        );
     assert_eq!(
         result.expect_err("zero native storage refuses").code,
         SelectedMonitorTypeClosureErrorCode::StorageLimit

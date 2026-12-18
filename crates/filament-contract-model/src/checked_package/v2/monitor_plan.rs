@@ -3,6 +3,8 @@
 
 //! Closed tick-monitor admission and package-borrowed reads (FR-038-AC-421..429).
 
+use super::equality_projection::denied_counter;
+use super::exact_projection::ProjectionRead;
 use super::graph_storage::GraphIndex;
 use super::model_members::DomainModel;
 use super::native_join_budget::PackageReadStage;
@@ -18,6 +20,8 @@ use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
 };
+use filament_exact::accounting_v2::{Counter, Cursor};
+use filament_semantic_value::accounting::GrantStop;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -247,6 +251,8 @@ pub enum CheckedMonitorClockReadErrorCode {
     WorkLimit,
     /// The next owned payload exceeds the caller's storage allowance.
     StorageLimit,
+    /// The caller Cursor stopped the read.
+    Accounting,
 }
 
 /// Typed first refusal, without a partial clock view.
@@ -265,15 +271,17 @@ pub struct CheckedMonitorClockReadError {
     pub attempted_work: u64,
     /// The denied resource and its full attempted amount, if any.
     pub denied: Option<NativeJoinDeniedCharge>,
+    /// Original accounting stop and paid prefix on the caller's Cursor.
+    pub accounting: Option<GrantStop>,
 }
 
-struct ClockBudget<'a> {
+struct ClockBudget<'a, 'account> {
     occurrence: &'a CheckedOccurrence,
-    budget: &'a mut NativeJoinBudget,
+    budget: ProjectionRead<'a, 'account>,
     start_work: u64,
 }
 
-impl ClockBudget<'_> {
+impl ClockBudget<'_, '_> {
     fn error(
         &mut self,
         code: CheckedMonitorClockReadErrorCode,
@@ -281,7 +289,7 @@ impl ClockBudget<'_> {
     ) -> CheckedMonitorClockReadError {
         let work = self.budget.consumed().work - self.start_work;
         let units = storage::node(at).saturating_add(1);
-        if !self.budget.charge(NativeJoinChargeKind::Storage, units) {
+        if !self.budget.admit_native_storage(units) {
             return CheckedMonitorClockReadError {
                 code: CheckedMonitorClockReadErrorCode::StorageLimit,
                 at: None,
@@ -292,6 +300,7 @@ impl ClockBudget<'_> {
                     kind: NativeJoinChargeKind::Storage,
                     amount: units,
                 }),
+                accounting: None,
             };
         }
         CheckedMonitorClockReadError {
@@ -301,28 +310,33 @@ impl ClockBudget<'_> {
             work,
             attempted_work: 0,
             denied: None,
+            accounting: None,
         }
     }
 
     fn charge(&mut self) -> Result<(), CheckedMonitorClockReadError> {
-        if !self.budget.charge(NativeJoinChargeKind::Work, 1) {
+        if let Err(cause) = self.budget.grant_work(1) {
+            let code =
+                if denied_counter(&cause).is_some_and(|denied| denied.counter == Counter::Work) {
+                    CheckedMonitorClockReadErrorCode::WorkLimit
+                } else {
+                    CheckedMonitorClockReadErrorCode::Accounting
+                };
             return Err(CheckedMonitorClockReadError {
-                code: CheckedMonitorClockReadErrorCode::WorkLimit,
+                code,
                 at: None,
                 occurrence: None,
                 work: self.budget.consumed().work - self.start_work,
                 attempted_work: 1,
-                denied: Some(NativeJoinDeniedCharge {
-                    kind: NativeJoinChargeKind::Work,
-                    amount: 1,
-                }),
+                denied: None,
+                accounting: Some(cause),
             });
         }
         Ok(())
     }
 
     fn storage(&mut self, amount: u128) -> Result<(), CheckedMonitorClockReadError> {
-        if self.budget.charge(NativeJoinChargeKind::Storage, amount) {
+        if self.budget.admit_native_storage(amount) {
             Ok(())
         } else {
             Err(CheckedMonitorClockReadError {
@@ -335,6 +349,7 @@ impl ClockBudget<'_> {
                     kind: NativeJoinChargeKind::Storage,
                     amount,
                 }),
+                accounting: None,
             })
         }
     }
@@ -346,7 +361,7 @@ fn selected_row<'a, T>(
     clause: &CheckedNodeId,
     ordinal: u64,
     key: impl Fn(&T) -> (&CheckedNodeId, u64),
-    budget: &mut ClockBudget<'_>,
+    budget: &mut ClockBudget<'_, '_>,
 ) -> Result<Option<&'a T>, CheckedMonitorClockReadError> {
     let selected_key = package
         .structural_key(clause)
@@ -430,12 +445,14 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         clause: &CheckedNodeId,
         occurrence: &CheckedOccurrence,
         native_budget: &mut NativeJoinBudget,
+        cursor: &mut Cursor<'_>,
     ) -> Result<CheckedMonitorClockRead<'a>, CheckedMonitorClockReadError> {
-        let before = native_budget.begin();
+        let mut projection = ProjectionRead::new(native_budget, cursor);
+        let before = projection.begin();
         let mut budget = ClockBudget {
             occurrence,
             start_work: before.work,
-            budget: native_budget,
+            budget: projection,
         };
         budget.charge()?;
         budget.charge()?;
@@ -895,11 +912,8 @@ fn outcome<Body>(
             return Some(false);
         }
         let instance_fields = graph.fields::<3>(*instance)?;
-        let [
-            ("subject", subject),
-            ("subformula", subformula),
-            ("origin", origin),
-        ] = instance_fields.as_slice()
+        let [("subject", subject), ("subformula", subformula), ("origin", origin)] =
+            instance_fields.as_slice()
         else {
             return Some(false);
         };
@@ -989,11 +1003,7 @@ fn activation_type<Body>(
             return Some(false);
         }
         let fields = graph.fields::<3>(*record)?;
-        let [
-            ("subformula", subformula),
-            ("origin", origin),
-            ("status", _),
-        ] = fields.as_slice()
+        let [("subformula", subformula), ("origin", origin), ("status", _)] = fields.as_slice()
         else {
             return Some(false);
         };
@@ -1371,7 +1381,7 @@ pub(super) fn validate_dependencies<Body>(
 
 #[cfg(test)]
 mod admission_storage_tests {
-    use super::super::{CheckedJson, test_support::node_id};
+    use super::super::{test_support::node_id, CheckedJson};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;

@@ -1,12 +1,12 @@
+use super::super::CheckedSemanticNodeV2;
 use super::super::model_members::tests::{
-    differential_document, differential_documents, document, field, multiplicity, object_type,
-    read, BYTES, ORDERS, RECORDED,
+    BYTES, ORDERS, RECORDED, differential_document, differential_documents, document, field,
+    multiplicity, object_type, read,
 };
 use super::super::model_members::{
-    declaration_id, probe, read_semantic_ir, view_of, Budget, DeclarationForm, MemberKind,
-    ModelFailure, ModelOwners,
+    Budget, DeclarationForm, MemberKind, ModelFailure, ModelOwners, declaration_id, probe,
+    read_semantic_ir, view_of,
 };
-use super::super::CheckedSemanticNodeV2;
 use super::*;
 use crate::checked_package::shared::CheckedPackageLimit;
 use crate::checked_package::v2::{CheckedNodeKind, CheckedTraversalCharge, ScalarTypeForm};
@@ -14,7 +14,7 @@ use filament_exact::{
     EffectiveId, MemberId, MemberOwner, NodeKey, OriginalDeclarationKey, PathSegment,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -124,8 +124,13 @@ fn funded_model_tuple_positions_retain_empty_and_unmapped_slots_and_typed_stops(
             _ => None,
         })
         .collect();
-    let [(_, output), (resolve_at, _), (_, _), (_, wrapper), (copy_at, copy)] =
-        reservations.as_slice()
+    let [
+        (_, output),
+        (resolve_at, _),
+        (_, _),
+        (_, wrapper),
+        (copy_at, copy),
+    ] = reservations.as_slice()
     else {
         panic!("expected output, alias and layer vectors, member wrapper, and public wrapper");
     };
@@ -177,11 +182,13 @@ fn funded_model_tuple_positions_retain_empty_and_unmapped_slots_and_typed_stops(
         .get_mut(tuple_key.as_str())
         .expect("selected tuple table")
         .clear();
-    assert!(empty
-        .model_tuple_positions_with_budget(&node, &mut TupleReadBudget::default(), LOCUS)
-        .expect("empty retained tuple")
-        .positions()
-        .is_empty());
+    assert!(
+        empty
+            .model_tuple_positions_with_budget(&node, &mut TupleReadBudget::default(), LOCUS)
+            .expect("empty retained tuple")
+            .positions()
+            .is_empty()
+    );
 
     let unknown = MemberType::Uuid
         .node_id("checked")
@@ -276,6 +283,7 @@ fn exact_stage_rows_join_selected_original_declaration() {
         [row.clone()],
         [],
         &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+        &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
     )
     .expect("matching selected row");
     assert_eq!(selected.declaration_rows().count(), 1);
@@ -287,7 +295,8 @@ fn exact_stage_rows_join_selected_original_declaration() {
             &fixture.package,
             [wrong_document],
             [],
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
         )
         .expect_err("foreign selected document")
         .code,
@@ -300,7 +309,8 @@ fn exact_stage_rows_join_selected_original_declaration() {
             &fixture.package,
             [wrong_form],
             [],
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
         )
         .expect_err("wrong form")
         .code,
@@ -311,7 +321,8 @@ fn exact_stage_rows_join_selected_original_declaration() {
             &fixture.package,
             [row.clone(), row],
             [],
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
         )
         .expect_err("competing rows")
         .code,
@@ -324,7 +335,8 @@ fn exact_stage_rows_join_selected_original_declaration() {
             &fixture.package,
             [foreign],
             [],
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
         )
         .expect_err("foreign structural node")
         .code,
@@ -379,6 +391,7 @@ fn distinct_selected_objects_cannot_claim_one_exact_identity() {
         [first_row.clone(), duplicate],
         [],
         &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+        &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
     )
     .expect_err("one Exact object cannot name two selected declarations");
     assert_eq!(refusal.code, Code::ConflictingIdentityWitness);
@@ -397,7 +410,8 @@ fn distinct_selected_objects_cannot_claim_one_exact_identity() {
             &fixture.package,
             [first_row, distinct],
             [],
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
         )
         .expect("distinct Exact identities")
         .declaration_rows()
@@ -441,6 +455,7 @@ fn exact_reference_uses_the_selected_object_row() {
         [row],
         [],
         &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+        &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
     )
     .expect("matching object row");
 
@@ -476,7 +491,8 @@ fn exact_reference_uses_the_selected_object_row() {
         .project_exact_type(
             &reference,
             &rows,
-            &mut crate::checked_package::v2::NativeJoinBudget::new(39, u64::MAX),
+            &mut crate::checked_package::v2::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut crate::reader_test_account::read_account_with_work(39).cursor(),
         )
         .expect("witnessed reference");
     assert_eq!(projected.value_type(), &ValueType::Reference(effective));
@@ -492,7 +508,8 @@ fn exact_reference_uses_the_selected_object_row() {
         .project_exact_type(
             &reference,
             &rows,
-            &mut crate::checked_package::v2::NativeJoinBudget::new(39, u64::MAX),
+            &mut crate::checked_package::v2::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut crate::reader_test_account::read_account_with_work(39).cursor(),
         )
         .expect_err("witness for old selected declaration");
     assert_eq!(refusal.code, Code::MismatchedIdentityWitness);
@@ -556,6 +573,7 @@ fn exact_field_rows_require_selected_record_and_original_field() {
         [declaration.clone()],
         [field.clone()],
         &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+        &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
     )
     .expect("matching field row");
     assert_eq!(rows.field_rows().len(), 1);
@@ -567,7 +585,8 @@ fn exact_field_rows_require_selected_record_and_original_field() {
             &fixture.package,
             [declaration.clone()],
             [wrong_field],
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
         )
         .expect_err("wrong original field")
         .code,
@@ -578,7 +597,8 @@ fn exact_field_rows_require_selected_record_and_original_field() {
             &fixture.package,
             [],
             [field.clone()],
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
         )
         .expect_err("field has no declaration row")
         .code,
@@ -589,7 +609,8 @@ fn exact_field_rows_require_selected_record_and_original_field() {
             &fixture.package,
             [declaration],
             [field.clone(), field],
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor(),
         )
         .expect_err("competing field rows")
         .code,
@@ -1551,13 +1572,15 @@ fn repeated_model_field_reads_do_not_walk_the_whole_graph() {
         if models == 64 {
             crate::checked_package::shared::checked_node_comparisons::reset();
             for _ in 0..8 {
-                assert!(fixture
-                    .package
-                    .wire
-                    .semantic_graph
-                    .nodes
-                    .iter()
-                    .any(|candidate| candidate.node_id == selected));
+                assert!(
+                    fixture
+                        .package
+                        .wire
+                        .semantic_graph
+                        .nodes
+                        .iter()
+                        .any(|candidate| candidate.node_id == selected)
+                );
             }
             assert!(
                 crate::checked_package::shared::checked_node_comparisons::count() >= 8 * 64,
@@ -1968,8 +1991,8 @@ fn denial_pointer_bytes() -> u64 {
 #[trace("TC-472", "FR-038-AC-502")]
 #[test]
 fn tc_472_field_tables_allocate_exactly_what_they_request() {
-    use crate::checked_package::v2::PackageReadStage;
     use crate::NativeJoinLocusSource;
+    use crate::checked_package::v2::PackageReadStage;
     let diamond = {
         let (top, left, right, bottom) = (
             format!("{ORDERS}Top"),
@@ -2116,8 +2139,8 @@ fn assert_graph_exact<T>(
     prepare: impl Fn() -> T,
     body: impl Fn(T, &mut WorkMeter) -> Result<(), ValidationFailure>,
 ) {
-    use crate::checked_package::v2::PackageReadStage;
     use crate::NativeJoinLocusSource;
+    use crate::checked_package::v2::PackageReadStage;
     let unlimited = run_under(u64::MAX, prepare(), &body);
     assert!(unlimited.ok, "the run succeeds without a limit");
     assert!(unlimited.consumed > 0, "the run requests storage");
@@ -2233,7 +2256,7 @@ fn tc_472_declaration_tables_allocate_exactly_what_they_request() {
 #[trace("TC-472", "FR-038-AC-502")]
 #[test]
 fn tc_472_retained_operations_and_relationships_allocate_exactly_what_they_request() {
-    use crate::checked_package::v2::model_members::tests::{relationship, GADGET, WIDGET};
+    use crate::checked_package::v2::model_members::tests::{GADGET, WIDGET, relationship};
     let parameter = |name: &str, type_ref: &str, lower: u64, upper: Option<u64>| {
         json!({"identity": format!("{WIDGET}/act/{name}"), "name": name, "presence":"required",
             "typeRef": type_ref, "multiplicity": multiplicity(lower, upper)})
@@ -2391,10 +2414,12 @@ fn retained_operation_classes_allocate_exactly_what_they_request() {
             assert_eq!(classes.len(), 1);
             assert_eq!(classes[0].object.as_ref(), "Widget");
             assert_eq!(classes[0].operation.as_ref(), "act");
-            assert!(classes[0]
-                .binder_types
-                .as_ref()
-                .is_some_and(|types| types.len() == 2));
+            assert!(
+                classes[0]
+                    .binder_types
+                    .as_ref()
+                    .is_some_and(|types| types.len() == 2)
+            );
             Ok(())
         },
     );

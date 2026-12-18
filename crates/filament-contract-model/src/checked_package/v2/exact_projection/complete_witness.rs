@@ -7,6 +7,7 @@ use super::super::{
     BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2,
     CheckedTerm, CompositeTypeForm, NativeJoinBudget, NativeJoinLocusSource, ScalarTypeForm,
 };
+use super::ProjectionRead;
 use super::{
     ExactTypeProjectionError, ExactTypeProjectionErrorCode, SelectedExactIdentities,
     SelectedExactIdentity, SelectedSourceUnitRow, SelectedTupleDeclarationRow,
@@ -14,6 +15,7 @@ use super::{
     exact_collection_kind, selected_declaration_error, selected_declaration_error_budgeted,
     witness_error, witness_error_with_budget,
 };
+use filament_exact::accounting_v2::Cursor;
 use filament_exact::{NodeKey, UnitId};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -21,7 +23,7 @@ impl SelectedExactIdentities {
     pub(super) fn check_binding(
         &self,
         package: &CheckedPackageV2,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
         at: &CheckedNodeId,
     ) -> Result<(), ExactTypeProjectionError> {
         check_package_binding(self.binding.as_ref(), package, budget, at)
@@ -53,7 +55,9 @@ impl SelectedExactIdentities {
         tuple_rows: &[SelectedTupleDeclarationRow],
         source_unit_rows: &[SelectedSourceUnitRow],
         budget: &mut NativeJoinBudget,
+        cursor: &mut Cursor<'_>,
     ) -> Result<Self, ExactTypeProjectionError> {
+        let budget = &mut ProjectionRead::new(budget, cursor);
         let Some(at) = tuple_rows
             .first()
             .map(|row| &row.structural_node)
@@ -224,7 +228,9 @@ impl SelectedExactIdentities {
         &self,
         package: &CheckedPackageV2,
         budget: &mut NativeJoinBudget,
+        cursor: &mut Cursor<'_>,
     ) -> Result<Self, ExactTypeProjectionError> {
+        let budget = &mut ProjectionRead::new(budget, cursor);
         let Some(at) = self.join_locus(package) else {
             return self.empty_source_join(package, budget);
         };
@@ -254,7 +260,7 @@ impl SelectedExactIdentities {
         key: &NodeKey,
         at: &CheckedNodeId,
         own: Option<&CheckedNodeId>,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Result<(), ExactTypeProjectionError> {
         let mut compare = |node: &CheckedNodeId, candidate: &NodeKey| {
             charge_native_work(budget, at, node, "identity_handle_owner", 1)?;
@@ -317,7 +323,7 @@ impl SelectedExactIdentities {
         &self,
         key: &NodeKey,
         at: &CheckedNodeId,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Result<(), ExactTypeProjectionError> {
         for (id, row) in self.model_unions.iter() {
             charge_native_work(budget, at, id, "source_admitted_handle_owner", 1)?;
@@ -394,7 +400,7 @@ impl SelectedExactIdentities {
     fn validation_scratch(
         &self,
         at: &CheckedNodeId,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Result<Self, ExactTypeProjectionError> {
         charge_native_storage(
             budget,
@@ -409,7 +415,7 @@ impl SelectedExactIdentities {
     fn validate_contents(
         &self,
         package: &CheckedPackageV2,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
         at: &CheckedNodeId,
     ) -> Result<(), ExactTypeProjectionError> {
         // Existing acquisition paths own the complete native row checks. Only
@@ -455,7 +461,8 @@ impl SelectedExactIdentities {
             package,
             self.declarations.values().cloned(),
             self.fields.iter().cloned(),
-            budget,
+            budget.native,
+            budget.cursor,
         )?;
         for row in self.declarations.values() {
             match &row.exact_identity {
@@ -523,7 +530,8 @@ impl SelectedExactIdentities {
             scratch.with_source_union_rows(
                 package,
                 self.source_unions.values().map(|row| row.as_ref().clone()),
-                budget,
+                budget.native,
+                budget.cursor,
             )?;
         }
         if !self.source_records.is_empty() {
@@ -554,7 +562,8 @@ impl SelectedExactIdentities {
             scratch.with_source_record_rows(
                 package,
                 self.source_records.values().map(|row| row.as_ref().clone()),
-                budget,
+                budget.native,
+                budget.cursor,
             )?;
         }
         if !self.source_tuples.is_empty() {
@@ -585,7 +594,8 @@ impl SelectedExactIdentities {
             scratch.with_source_tuple_rows(
                 package,
                 self.source_tuples.values().map(|row| row.as_ref().clone()),
-                budget,
+                budget.native,
+                budget.cursor,
             )?;
         }
         if !self.source_enums.is_empty() {
@@ -620,7 +630,8 @@ impl SelectedExactIdentities {
             scratch.with_source_enum_rows(
                 package,
                 self.source_enums.values().map(|row| row.as_ref().clone()),
-                budget,
+                budget.native,
+                budget.cursor,
             )?;
         }
         // Model-union rows: every retained row is re-validated against the
@@ -658,7 +669,8 @@ impl SelectedExactIdentities {
                 self.source_collections
                     .values()
                     .map(|row| row.as_ref().clone()),
-                budget,
+                budget.native,
+                budget.cursor,
             )?;
         }
         Ok(())
@@ -667,7 +679,7 @@ impl SelectedExactIdentities {
     fn validate_completeness(
         &self,
         package: &CheckedPackageV2,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Result<(), ExactTypeProjectionError> {
         // Required rows are derived below from admitted tables, never from the
         // number of rows retained by this witness.
@@ -842,7 +854,7 @@ impl SelectedExactIdentities {
     fn complete_selected_documents(
         &self,
         package: &CheckedPackageV2,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Result<(), ExactTypeProjectionError> {
         for (selection, model) in package.models.selected_models().iter().enumerate() {
             let at = package
@@ -971,7 +983,7 @@ fn require(
 fn validate_admitted_tuple(
     package: &CheckedPackageV2,
     row: &SelectedTupleDeclarationRow,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
 ) -> Result<(), ExactTypeProjectionError> {
     let id = &row.structural_node;
     charge_native_work(budget, id, id, "admitted_tuple_row", 1)?;
@@ -1016,7 +1028,7 @@ fn validate_admitted_tuple(
 fn validate_admitted_source_unit(
     package: &CheckedPackageV2,
     row: &SelectedSourceUnitRow,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
 ) -> Result<(), ExactTypeProjectionError> {
     let id = &row.structural_node;
     charge_native_work(budget, id, id, "admitted_source_unit_row", 1)?;
@@ -1129,7 +1141,7 @@ fn is_collection(package: &CheckedPackageV2, id: &CheckedNodeId) -> bool {
 fn helper_collection_base(
     package: &CheckedPackageV2,
     id: &CheckedNodeId,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
 ) -> Result<bool, ExactTypeProjectionError> {
     let mut helper = false;
     for other in package.node_ids_ascending() {
@@ -1176,7 +1188,7 @@ fn helper_collection_base(
 fn term_uses_type(
     term: &CheckedTerm,
     target: &CheckedNodeId,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
     at: &CheckedNodeId,
 ) -> Result<bool, ExactTypeProjectionError> {
     charge_native_storage(budget, at, at, "collection_use_stack", 2)?;
@@ -1257,7 +1269,7 @@ fn term_uses_type(
 fn check_row_key(
     id: &CheckedNodeId,
     supplied: &CheckedNodeId,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
 ) -> Result<(), ExactTypeProjectionError> {
     charge_native_work(budget, id, id, "identity_row_key", 1)?;
     if id != supplied {
@@ -1272,7 +1284,7 @@ fn check_row_key(
 pub(super) fn check_package_binding(
     binding: Option<&super::super::AdmissionBinding>,
     package: &CheckedPackageV2,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
     at: &CheckedNodeId,
 ) -> Result<(), ExactTypeProjectionError> {
     charge_native_work(budget, at, at, "identity_package_binding", 1)?;
@@ -1306,7 +1318,7 @@ fn selected_original_locus<'a>(
     selection: usize,
     root: &CheckedNodeId,
     original: &str,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
 ) -> Result<Option<&'a CheckedNodeId>, ExactTypeProjectionError> {
     let mut found = None;
     for (id, declaration) in package.models.selected_declarations() {
@@ -1328,7 +1340,7 @@ fn selected_original_locus<'a>(
 fn binding_error(
     at: &CheckedNodeId,
     code: ExactTypeProjectionErrorCode,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
 ) -> ExactTypeProjectionError {
     let mut error = witness_error_with_budget(at, code, budget);
     error.work = budget.consumed().work;
@@ -1353,8 +1365,10 @@ impl SelectedExactIdentities {
 #[cfg(test)]
 mod tests {
     use super::super::super::NativeJoinCharge;
+    use super::super::cursor_work;
     use super::super::{SelectedExactDeclarationForm, SelectedExactDeclarationRow};
     use super::*;
+    use crate::reader_test_account::read_account;
     use filament_exact::{EffectiveId, OriginalDeclarationKey};
     use ix_trace_rs::trace;
 
@@ -1378,12 +1392,14 @@ mod tests {
             )],
             [],
             &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut read_account().cursor(),
         )
         .unwrap();
         assert_eq!(
             selected.validate_and_rebind(
                 &package.clone(),
-                &mut NativeJoinBudget::new(u64::MAX, u64::MAX)
+                &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &mut read_account().cursor(),
             ),
             Ok(selected.clone())
         );
@@ -1435,21 +1451,18 @@ mod tests {
             }
             for witness in [&selected, &SelectedExactIdentities::empty()] {
                 let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+                let mut account = read_account();
+                let mut cursor = account.cursor();
                 let error = witness
-                    .validate_and_rebind(&stale, &mut budget)
+                    .validate_and_rebind(&stale, &mut budget, &mut cursor)
                     .unwrap_err();
                 assert_eq!(
                     error.code,
                     ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
                     "buffer {changed}"
                 );
-                assert_eq!(
-                    budget.consumed(),
-                    NativeJoinCharge {
-                        work: 8,
-                        storage: 0
-                    }
-                );
+                assert_eq!(cursor_work(&cursor), 8);
+                assert_eq!(budget.consumed(), NativeJoinCharge::default());
                 assert_eq!(budget.last_success_delta(), None);
                 assert_eq!(
                     witness
@@ -1457,7 +1470,8 @@ mod tests {
                             &stale,
                             &[],
                             &[],
-                            &mut NativeJoinBudget::new(u64::MAX, u64::MAX)
+                            &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+                            &mut read_account().cursor(),
                         )
                         .unwrap_err()
                         .code,
@@ -1487,6 +1501,7 @@ mod tests {
             [row.clone()],
             [],
             &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut read_account().cursor(),
         )
         .unwrap();
         let mut wrong_form = valid.clone();
@@ -1496,7 +1511,11 @@ mod tests {
             .form = SelectedExactDeclarationForm::DeclaredUnit;
         assert_eq!(
             wrong_form
-                .validate_and_rebind(&package, &mut NativeJoinBudget::new(u64::MAX, u64::MAX))
+                .validate_and_rebind(
+                    &package,
+                    &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+                    &mut read_account().cursor()
+                )
                 .unwrap_err()
                 .code,
             ExactTypeProjectionErrorCode::MismatchedIdentityWitness
@@ -1511,7 +1530,7 @@ mod tests {
         let before = two_defects.clone();
         let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let error = two_defects
-            .validate_and_rebind(&package, &mut budget)
+            .validate_and_rebind(&package, &mut budget, &mut read_account().cursor())
             .unwrap_err();
         assert_eq!(
             error.code,

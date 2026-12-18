@@ -182,18 +182,21 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
             },
         ],
     };
-    let (budgeted, _) = crate::native_join_budget::assert_exact_join(
-        &structural_node,
-        &structural_node,
-        |budget| {
-            SelectedExactIdentities::empty().with_source_tuple_rows(&package, [row.clone()], budget)
-        },
-    );
+    let (budgeted, _) =
+        crate::native_join_budget::assert_exact_join(&structural_node, |budget, cursor| {
+            SelectedExactIdentities::empty().with_source_tuple_rows(
+                &package,
+                [row.clone()],
+                budget,
+                cursor,
+            )
+        });
     let identities = SelectedExactIdentities::empty()
         .with_source_tuple_rows(
             &package,
             [row.clone()],
             &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .unwrap();
     assert_eq!(identities, budgeted);
@@ -204,6 +207,8 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
                     &package,
                     [row.clone()],
                     &mut filament_contract_model::NativeJoinBudget::new(limit, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(limit)
+                        .cursor(),
                 )
                 .is_ok()
         })
@@ -214,7 +219,9 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
             .with_source_tuple_rows(
                 &package,
                 [row.clone()],
-                &mut filament_contract_model::NativeJoinBudget::new(join_exact - 1, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(join_exact - 1, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(join_exact - 1)
+                    .cursor()
             )
             .unwrap_err()
             .code,
@@ -226,6 +233,7 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
             &structural_node,
             &identities,
             &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .unwrap();
     assert_eq!(projected.value_type(), &ValueType::Composite(key));
@@ -240,7 +248,8 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
             .project_exact_type(
                 &structural_node,
                 &identities,
-                &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(exact).cursor()
             )
             .unwrap(),
         projected
@@ -250,7 +259,9 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
             .project_exact_type(
                 &structural_node,
                 &identities,
-                &mut filament_contract_model::NativeJoinBudget::new(exact - 1, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(exact - 1, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(exact - 1)
+                    .cursor()
             )
             .unwrap_err()
             .code,
@@ -262,7 +273,8 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
             .project_exact_type(
                 &structural_node,
                 &identities,
-                &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(exact).cursor()
             )
             .unwrap(),
         projected
@@ -272,7 +284,8 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
             .project_exact_type(
                 &structural_node,
                 &SelectedExactIdentities::empty(),
-                &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(100).cursor()
             )
             .unwrap_err()
             .code,
@@ -285,7 +298,8 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
             .with_source_tuple_rows(
                 &package,
                 [changed],
-                &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(100).cursor()
             )
             .unwrap_err()
             .code,
@@ -298,7 +312,8 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
             .with_source_tuple_rows(
                 &package,
                 [reordered],
-                &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(100).cursor()
             )
             .unwrap_err()
             .code,
@@ -311,7 +326,8 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
             .with_source_tuple_rows(
                 &package,
                 [incomplete],
-                &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(100).cursor()
             )
             .unwrap_err()
             .code,
@@ -336,7 +352,9 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
                 .with_source_tuple_rows(
                     &package,
                     [changed],
-                    &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX)
+                    &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(100)
+                        .cursor()
                 )
                 .unwrap_err()
                 .code,
@@ -351,6 +369,7 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
             &package,
             [foreign],
             &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .unwrap_err();
     assert_eq!(refusal.code, ExactTypeProjectionErrorCode::ForeignNode);
@@ -361,7 +380,8 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
             .with_source_tuple_rows(
                 &package,
                 [row.clone(), row],
-                &mut filament_contract_model::NativeJoinBudget::new(200, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(200, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(200).cursor()
             )
             .unwrap_err()
             .code,
@@ -433,11 +453,12 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
         members,
     };
     let (budgeted, base_charge) =
-        crate::native_join_budget::assert_exact_join(&record, &record, |budget| {
+        crate::native_join_budget::assert_exact_join(&record, |budget, cursor| {
             SelectedExactIdentities::empty().with_source_record_rows(
                 &package,
                 [row.clone()],
                 budget,
+                cursor,
             )
         });
     let mut dynamic = row.clone();
@@ -446,17 +467,29 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
         OriginalDeclarationKey::new("p".repeat(64), "n".repeat(64)),
     )));
     let mut dynamic_budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
+    let mut dynamic_budget_account =
+        filament_contract_model::test_support::read_account_with_work(dynamic_budget.work_limit());
     let retained_dynamic = SelectedExactIdentities::empty()
-        .with_source_record_rows(&package, [dynamic.clone()], &mut dynamic_budget)
+        .with_source_record_rows(
+            &package,
+            [dynamic.clone()],
+            &mut dynamic_budget,
+            &mut dynamic_budget_account.cursor(),
+        )
         .expect("opaque dynamic Exact type remains a producer claim");
     assert_eq!(retained_dynamic.source_record_rows().next(), Some(&dynamic));
     assert!(dynamic_budget.consumed().storage >= base_charge.storage + 128);
-    assert!(dynamic_budget.consumed().work > base_charge.work);
+    assert!(
+        crate::native_join_budget::projection_charge(&dynamic_budget, &mut dynamic_budget_account)
+            .work
+            > base_charge.work
+    );
     let identities = SelectedExactIdentities::empty()
         .with_source_record_rows(
             &package,
             [row.clone()],
             &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .expect("complete source row");
     assert_eq!(identities, budgeted);
@@ -467,6 +500,8 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
                     &package,
                     [row.clone()],
                     &mut filament_contract_model::NativeJoinBudget::new(limit, u64::MAX),
+                    &mut filament_contract_model::test_support::read_account_with_work(limit)
+                        .cursor(),
                 )
                 .is_ok()
         })
@@ -476,7 +511,9 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
         .with_source_record_rows(
             &package,
             [row.clone()],
-            &mut filament_contract_model::NativeJoinBudget::new(join_exact - 1, u64::MAX)
+            &mut filament_contract_model::NativeJoinBudget::new(join_exact - 1, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(join_exact - 1)
+                .cursor()
         )
         .is_err_and(|error| error.code == ExactTypeProjectionErrorCode::ExhaustedWork));
     assert_eq!(identities.source_record_rows().next(), Some(&row));
@@ -485,6 +522,7 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
             &record,
             &identities,
             &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .expect("record Exact projection");
     assert_eq!(projected.value_type(), &ValueType::Composite(key));
@@ -500,7 +538,8 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
             .project_exact_type(
                 &record,
                 &identities,
-                &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(exact).cursor()
             )
             .unwrap(),
         projected
@@ -510,6 +549,7 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
             &record,
             &identities,
             &mut filament_contract_model::NativeJoinBudget::new(exact - 1, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(exact - 1).cursor(),
         )
         .unwrap_err();
     assert_eq!(denied.code, ExactTypeProjectionErrorCode::ExhaustedWork);
@@ -525,7 +565,8 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
             .project_exact_type(
                 &record,
                 &identities,
-                &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(exact).cursor()
             )
             .unwrap(),
         projected
@@ -535,7 +576,9 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
             .project_exact_type(
                 &record,
                 &identities,
-                &mut filament_contract_model::NativeJoinBudget::new(exact - 1, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(exact - 1, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(exact - 1)
+                    .cursor()
             )
             .unwrap_err(),
         denied
@@ -547,6 +590,7 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
             &package,
             [opaque.clone()],
             &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .expect("opaque producer type remains a producer claim");
     let opaque_projection = package
@@ -554,6 +598,7 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
             &record,
             &opaque_identities,
             &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .expect("structural join does not invent a different Exact field type");
     assert_eq!(
@@ -569,6 +614,7 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
             &record,
             &SelectedExactIdentities::empty(),
             &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
         )
         .unwrap_err();
     assert_eq!(
@@ -619,6 +665,7 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
                 &package,
                 [variant],
                 &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(100).cursor(),
             )
             .unwrap_err();
         assert_eq!(
@@ -632,6 +679,7 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
             &package,
             [row.clone(), row.clone()],
             &mut filament_contract_model::NativeJoinBudget::new(200, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(200).cursor(),
         )
         .unwrap_err();
     assert_eq!(
@@ -645,7 +693,8 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
             .with_source_record_rows(
                 &package,
                 [foreign],
-                &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(100).cursor()
             )
             .unwrap_err()
             .code,
@@ -2570,7 +2619,7 @@ fn tc_228_model_owner_is_closed_and_required_on_the_graph_node() {
 pub(crate) struct CompleteWitnessFixture {
     pub package: CheckedPackageV2,
     pub identities: SelectedExactIdentities,
-    pub budget: filament_contract_model::NativeJoinBudget,
+    pub paid: filament_contract_model::NativeJoinCharge,
     pub tuples: Vec<filament_contract_model::SelectedTupleDeclarationRow>,
     pub units: Vec<filament_contract_model::SelectedSourceUnitRow>,
 }
@@ -2773,16 +2822,23 @@ fn native_source_family_fixture_with_authority(
     let mut long_source = union.clone();
     long_source.source_authority = "x".repeat(4096).into();
     let mut short_text = NativeJoinBudget::new(128, u64::MAX);
+    let mut short_text_account =
+        filament_contract_model::test_support::read_account_with_work(short_text.work_limit());
     let error = SelectedExactIdentities::empty()
-        .with_source_union_rows(&package, [long_source], &mut short_text)
+        .with_source_union_rows(
+            &package,
+            [long_source],
+            &mut short_text,
+            &mut short_text_account.cursor(),
+        )
         .expect_err("union source text must be charged before comparison");
     assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-    assert_eq!(error.at.as_deref(), Some(&union_id));
+    assert!(error.accounting.is_some());
     assert_eq!(
-        short_text.first_unpaid().unwrap().kind,
+        error.denied.unwrap().kind,
         filament_contract_model::NativeJoinChargeKind::Work
     );
-    assert!(short_text.first_unpaid().unwrap().amount >= 4096);
+    assert!(error.denied.unwrap().amount >= 4096);
     let record = SelectedSourceRecordRow {
         structural_node: record_id.clone(),
         source_authority: source_authority.clone(),
@@ -2852,8 +2908,15 @@ fn native_source_family_fixture_with_authority(
     let mut denied_lookup = false;
     for _ in 0..128 {
         let mut trial = NativeJoinBudget::new(u64::MAX, storage_limit);
+        let mut trial_account =
+            filament_contract_model::test_support::read_account_with_work(trial.work_limit());
         let error = SelectedExactIdentities::empty()
-            .with_source_enum_rows(&package, [source_enum.clone()], &mut trial)
+            .with_source_enum_rows(
+                &package,
+                [source_enum.clone()],
+                &mut trial,
+                &mut trial_account.cursor(),
+            )
             .expect_err("storage bound stops before a complete enum row");
         let denied = trial.first_unpaid().expect("first denied storage charge");
         assert_eq!(
@@ -2890,6 +2953,8 @@ fn native_source_family_fixture_with_authority(
         )),
     };
     let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+    let mut budget_account =
+        filament_contract_model::test_support::read_account_with_work(budget.work_limit());
     let mut deltas = Vec::new();
     let (declarations, fields, tuples) = if include_model {
         crate::checked_package_v2_model_fields::complete_witness_model_rows(&package)
@@ -2928,39 +2993,124 @@ fn native_source_family_fixture_with_authority(
     } else {
         Vec::new()
     };
-    let stage =
-        SelectedExactIdentities::from_stage_rows(&package, declarations, fields, &mut budget)
-            .unwrap();
-    deltas.push(budget.last_success_delta().unwrap());
+    let stage = SelectedExactIdentities::from_stage_rows(
+        &package,
+        declarations,
+        fields,
+        &mut budget,
+        &mut budget_account.cursor(),
+    )
+    .unwrap();
+    deltas.push(crate::native_join_budget::projection_delta(
+        &budget,
+        &mut budget_account,
+        deltas
+            .iter()
+            .map(|delta: &NativeJoinCharge| delta.work)
+            .sum(),
+    ));
     let stage = if include_model {
         let acquired = stage
-            .with_admitted_type_rows(&package, &tuples, &units, &mut budget)
+            .with_admitted_type_rows(
+                &package,
+                &tuples,
+                &units,
+                &mut budget,
+                &mut budget_account.cursor(),
+            )
             .unwrap();
-        deltas.push(budget.last_success_delta().unwrap());
+        deltas.push(crate::native_join_budget::projection_delta(
+            &budget,
+            &mut budget_account,
+            deltas
+                .iter()
+                .map(|delta: &NativeJoinCharge| delta.work)
+                .sum(),
+        ));
         acquired
     } else {
         stage
     };
     let union_selected = stage
-        .with_source_union_rows(&package, [union.clone()], &mut budget)
+        .with_source_union_rows(
+            &package,
+            [union.clone()],
+            &mut budget,
+            &mut budget_account.cursor(),
+        )
         .unwrap();
-    deltas.push(budget.last_success_delta().unwrap());
+    deltas.push(crate::native_join_budget::projection_delta(
+        &budget,
+        &mut budget_account,
+        deltas
+            .iter()
+            .map(|delta: &NativeJoinCharge| delta.work)
+            .sum(),
+    ));
     let record_selected = union_selected
-        .with_source_record_rows(&package, [record.clone()], &mut budget)
+        .with_source_record_rows(
+            &package,
+            [record.clone()],
+            &mut budget,
+            &mut budget_account.cursor(),
+        )
         .unwrap();
-    deltas.push(budget.last_success_delta().unwrap());
+    deltas.push(crate::native_join_budget::projection_delta(
+        &budget,
+        &mut budget_account,
+        deltas
+            .iter()
+            .map(|delta: &NativeJoinCharge| delta.work)
+            .sum(),
+    ));
     let tuple_selected = record_selected
-        .with_source_tuple_rows(&package, [tuple.clone()], &mut budget)
+        .with_source_tuple_rows(
+            &package,
+            [tuple.clone()],
+            &mut budget,
+            &mut budget_account.cursor(),
+        )
         .unwrap();
-    deltas.push(budget.last_success_delta().unwrap());
+    deltas.push(crate::native_join_budget::projection_delta(
+        &budget,
+        &mut budget_account,
+        deltas
+            .iter()
+            .map(|delta: &NativeJoinCharge| delta.work)
+            .sum(),
+    ));
     let enum_selected = tuple_selected
-        .with_source_enum_rows(&package, [source_enum.clone()], &mut budget)
+        .with_source_enum_rows(
+            &package,
+            [source_enum.clone()],
+            &mut budget,
+            &mut budget_account.cursor(),
+        )
         .unwrap();
-    deltas.push(budget.last_success_delta().unwrap());
+    deltas.push(crate::native_join_budget::projection_delta(
+        &budget,
+        &mut budget_account,
+        deltas
+            .iter()
+            .map(|delta: &NativeJoinCharge| delta.work)
+            .sum(),
+    ));
     let complete = enum_selected
-        .with_source_collection_rows(&package, [collection.clone()], &mut budget)
+        .with_source_collection_rows(
+            &package,
+            [collection.clone()],
+            &mut budget,
+            &mut budget_account.cursor(),
+        )
         .unwrap();
-    deltas.push(budget.last_success_delta().unwrap());
+    deltas.push(crate::native_join_budget::projection_delta(
+        &budget,
+        &mut budget_account,
+        deltas
+            .iter()
+            .map(|delta: &NativeJoinCharge| delta.work)
+            .sum(),
+    ));
     assert_eq!(complete.source_union_rows().next(), Some(&union));
     assert_eq!(complete.source_record_rows().next(), Some(&record));
     assert_eq!(complete.source_tuple_rows().next(), Some(&tuple));
@@ -2976,12 +3126,15 @@ fn native_source_family_fixture_with_authority(
             work: sum.work + delta.work,
             storage: sum.storage + delta.storage,
         });
-    assert_eq!(budget.consumed(), sum);
+    assert_eq!(
+        crate::native_join_budget::projection_charge(&budget, &mut budget_account),
+        sum
+    );
     assert_eq!(budget.first_unpaid(), None);
     CompleteWitnessFixture {
         package: *package,
         identities: complete,
-        budget,
+        paid: sum,
         tuples,
         units,
     }

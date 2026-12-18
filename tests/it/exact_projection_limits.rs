@@ -73,14 +73,30 @@ fn original_limits_survive_stage_projection_and_later_shared_exhaustion() {
     let package = admitted(&wire);
     let integer: CheckedNodeId = serde_json::from_value(node_id("integer")).unwrap();
     let mut stage = NativeJoinBudget::new(u64::MAX, u64::MAX);
-    let identities = SelectedExactIdentities::from_stage_rows(&package, [], [], &mut stage)
-        .expect("genuine empty stage joins this admitted package");
+    let mut stage_account =
+        filament_contract_model::test_support::read_account_with_work(stage.work_limit());
+    let identities = SelectedExactIdentities::from_stage_rows(
+        &package,
+        [],
+        [],
+        &mut stage,
+        &mut stage_account.cursor(),
+    )
+    .expect("genuine empty stage joins this admitted package");
     let mut projection = NativeJoinBudget::new(u64::MAX, u64::MAX);
+    let mut projection_account =
+        filament_contract_model::test_support::read_account_with_work(projection.work_limit());
     let expected = package
-        .project_exact_type(&integer, &identities, &mut projection)
+        .project_exact_type(
+            &integer,
+            &identities,
+            &mut projection,
+            &mut projection_account.cursor(),
+        )
         .expect("scalar projection");
-    let stage_charge = stage.consumed();
-    let projection_charge = projection.consumed();
+    let stage_charge = crate::native_join_budget::projection_charge(&stage, &mut stage_account);
+    let projection_charge =
+        crate::native_join_budget::projection_charge(&projection, &mut projection_account);
     assert!(projection_charge.work > 0 && projection_charge.storage > 0);
 
     for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
@@ -95,23 +111,36 @@ fn original_limits_survive_stage_projection_and_later_shared_exhaustion() {
         };
         assert_ne!(work, storage);
         let mut shared = NativeJoinBudget::new(work, storage);
+        let mut shared_account =
+            filament_contract_model::test_support::read_account_with_work(shared.work_limit());
         assert_eq!(
             (shared.work_limit(), shared.storage_limit()),
             (work, storage)
         );
-        let joined = SelectedExactIdentities::from_stage_rows(&package, [], [], &mut shared)
-            .expect("initial stage fits the shared allowance");
+        let joined = SelectedExactIdentities::from_stage_rows(
+            &package,
+            [],
+            [],
+            &mut shared,
+            &mut shared_account.cursor(),
+        )
+        .expect("initial stage fits the shared allowance");
         assert_eq!(joined, identities);
         assert_eq!(
             (shared.work_limit(), shared.storage_limit()),
             (work, storage)
         );
         assert_eq!(
-            package.project_exact_type(&integer, &joined, &mut shared),
+            package.project_exact_type(
+                &integer,
+                &joined,
+                &mut shared,
+                &mut shared_account.cursor()
+            ),
             Ok(expected.clone())
         );
         assert_eq!(
-            shared.consumed().work,
+            crate::native_join_budget::projection_charge(&shared, &mut shared_account).work,
             stage_charge.work + projection_charge.work
         );
         assert_eq!(
@@ -123,21 +152,33 @@ fn original_limits_survive_stage_projection_and_later_shared_exhaustion() {
             (work, storage)
         );
         let error = package
-            .project_exact_type(&integer, &joined, &mut shared)
+            .project_exact_type(&integer, &joined, &mut shared, &mut shared_account.cursor())
             .expect_err("second projection exceeds the cumulative allowance");
         let bound = match kind {
             NativeJoinChargeKind::Work => work,
             NativeJoinChargeKind::Storage => storage,
         };
         assert_eq!(error.configured_bound, Some(bound));
-        assert_eq!(error.denied, shared.first_unpaid());
+        if kind == NativeJoinChargeKind::Work {
+            assert!(error.accounting.is_some());
+            assert_eq!(shared.first_unpaid(), None);
+        } else {
+            crate::native_join_budget::assert_projection_stop(
+                &shared,
+                error.denied,
+                error.accounting.is_some(),
+            );
+        }
         assert_eq!(error.denied.expect("native denial").kind, kind);
         assert_eq!(shared.last_success_delta(), None);
         assert_eq!(
             (shared.work_limit(), shared.storage_limit()),
             (work, storage)
         );
-        assert!(shared.consumed().work <= work && shared.consumed().storage <= storage);
+        assert!(
+            crate::native_join_budget::projection_charge(&shared, &mut shared_account).work <= work
+                && shared.consumed().storage <= storage
+        );
     }
 }
 
@@ -156,52 +197,73 @@ fn external_locus_charges_accumulate_with_the_following_native_read() {
     let package = admitted(&wire);
     let integer: CheckedNodeId = serde_json::from_value(node_id("integer")).unwrap();
     let mut measured = NativeJoinBudget::new(u64::MAX, u64::MAX);
-    let selected =
-        SelectedExactIdentities::from_stage_rows(&package, [], [], &mut measured).unwrap();
+    let mut measured_account =
+        filament_contract_model::test_support::read_account_with_work(measured.work_limit());
+    let selected = SelectedExactIdentities::from_stage_rows(
+        &package,
+        [],
+        [],
+        &mut measured,
+        &mut measured_account.cursor(),
+    )
+    .unwrap();
     let expected = package
-        .project_exact_type(&integer, &selected, &mut measured)
+        .project_exact_type(
+            &integer,
+            &selected,
+            &mut measured,
+            &mut measured_account.cursor(),
+        )
         .unwrap();
-    let native_work = measured.consumed().work;
+    let native_work =
+        crate::native_join_budget::projection_charge(&measured, &mut measured_account).work;
 
-    for source in [
-        NativeJoinLocusSource::AdapterRow(1),
-        NativeJoinLocusSource::AuthorityRow,
-        NativeJoinLocusSource::PreparationSelection(2),
-        NativeJoinLocusSource::PreparationOutput(3),
-        NativeJoinLocusSource::MonitorAuthority,
-    ] {
-        let locus = NativeJoinLocus {
-            source,
-            form: "external form",
-        };
+    {
         let mut exact = NativeJoinBudget::new(native_work + 4, u64::MAX);
-        exact.resume();
+        let mut exact_account =
+            filament_contract_model::test_support::read_account_with_work(exact.work_limit());
+        assert!(matches!(
+            crate::native_join_budget::grant_prefix(&mut exact_account.cursor(), 4),
+            filament_exact::accounting_v2::AdmissionResult::Granted(_)
+        ));
+        let joined = SelectedExactIdentities::from_stage_rows(
+            &package,
+            [],
+            [],
+            &mut exact,
+            &mut exact_account.cursor(),
+        )
+        .unwrap();
         assert_eq!(
-            exact.accounted_charge(NativeJoinChargeKind::Work, 4, locus),
-            Ok(())
-        );
-        let joined =
-            SelectedExactIdentities::from_stage_rows(&package, [], [], &mut exact).unwrap();
-        assert_eq!(
-            package.project_exact_type(&integer, &joined, &mut exact),
+            package.project_exact_type(&integer, &joined, &mut exact, &mut exact_account.cursor()),
             Ok(expected.clone())
         );
-        assert_eq!(exact.consumed().work, native_work + 4);
+        assert_eq!(
+            crate::native_join_budget::projection_charge(&exact, &mut exact_account).work,
+            native_work + 4
+        );
 
         let mut short = NativeJoinBudget::new(native_work + 3, u64::MAX);
-        short.resume();
-        assert_eq!(
-            short.accounted_charge(NativeJoinChargeKind::Work, 4, locus),
-            Ok(())
-        );
-        let joined =
-            SelectedExactIdentities::from_stage_rows(&package, [], [], &mut short).unwrap();
+        let mut short_account =
+            filament_contract_model::test_support::read_account_with_work(short.work_limit());
+        assert!(matches!(
+            crate::native_join_budget::grant_prefix(&mut short_account.cursor(), 4),
+            filament_exact::accounting_v2::AdmissionResult::Granted(_)
+        ));
+        let joined = SelectedExactIdentities::from_stage_rows(
+            &package,
+            [],
+            [],
+            &mut short,
+            &mut short_account.cursor(),
+        )
+        .unwrap();
         let refusal = package
-            .project_exact_type(&integer, &joined, &mut short)
+            .project_exact_type(&integer, &joined, &mut short, &mut short_account.cursor())
             .unwrap_err();
         assert_eq!(refusal.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-        assert_eq!(refusal.denied, short.first_unpaid());
-        assert_ne!(short.first_unpaid_locus(), Some(locus));
+        assert!(refusal.accounting.is_some());
+        assert_eq!(short.first_unpaid(), None);
     }
 }
 
@@ -224,33 +286,58 @@ fn external_charges_compose_with_native_stage_and_projection() {
         form: "driver selection",
     };
     let mut measured = NativeJoinBudget::new(u64::MAX, u64::MAX);
-    let selected =
-        SelectedExactIdentities::from_stage_rows(&package, [], [], &mut measured).unwrap();
-    let stage = measured.consumed();
+    let mut measured_account =
+        filament_contract_model::test_support::read_account_with_work(measured.work_limit());
+    let selected = SelectedExactIdentities::from_stage_rows(
+        &package,
+        [],
+        [],
+        &mut measured,
+        &mut measured_account.cursor(),
+    )
+    .unwrap();
+    let stage = crate::native_join_budget::projection_charge(&measured, &mut measured_account);
     let expected = package
-        .project_exact_type(&integer, &selected, &mut measured)
+        .project_exact_type(
+            &integer,
+            &selected,
+            &mut measured,
+            &mut measured_account.cursor(),
+        )
         .unwrap();
-    let native = measured.consumed();
+    let native = crate::native_join_budget::projection_charge(&measured, &mut measured_account);
     let work_limit = native.work + 2;
     let storage_limit = native.storage + 3;
 
     let mut exact = NativeJoinBudget::new(work_limit, storage_limit);
+    let mut exact_account =
+        filament_contract_model::test_support::read_account_with_work(exact.work_limit());
     exact.resume();
-    assert_eq!(
-        exact.accounted_charge(NativeJoinChargeKind::Work, 2, locus),
-        Ok(())
-    );
+    assert!(matches!(
+        crate::native_join_budget::grant_prefix(&mut exact_account.cursor(), 2),
+        filament_exact::accounting_v2::AdmissionResult::Granted(_)
+    ));
     assert_eq!(
         exact.accounted_charge(NativeJoinChargeKind::Storage, 3, locus),
         Ok(())
     );
-    let joined = SelectedExactIdentities::from_stage_rows(&package, [], [], &mut exact).unwrap();
+    let joined = SelectedExactIdentities::from_stage_rows(
+        &package,
+        [],
+        [],
+        &mut exact,
+        &mut exact_account.cursor(),
+    )
+    .unwrap();
     assert_eq!(joined, selected);
     assert_eq!(
-        package.project_exact_type(&integer, &joined, &mut exact),
+        package.project_exact_type(&integer, &joined, &mut exact, &mut exact_account.cursor()),
         Ok(expected)
     );
-    assert_eq!(exact.consumed().work, work_limit);
+    assert_eq!(
+        crate::native_join_budget::projection_charge(&exact, &mut exact_account).work,
+        work_limit
+    );
     assert_eq!(exact.consumed().storage, storage_limit);
     assert_eq!(
         (exact.work_limit(), exact.storage_limit()),
@@ -258,22 +345,35 @@ fn external_charges_compose_with_native_stage_and_projection() {
     );
 
     let mut short = NativeJoinBudget::new(work_limit - 1, storage_limit);
+    let mut short_account =
+        filament_contract_model::test_support::read_account_with_work(short.work_limit());
     short.resume();
-    assert_eq!(
-        short.accounted_charge(NativeJoinChargeKind::Work, 2, locus),
-        Ok(())
-    );
+    assert!(matches!(
+        crate::native_join_budget::grant_prefix(&mut short_account.cursor(), 2),
+        filament_exact::accounting_v2::AdmissionResult::Granted(_)
+    ));
     assert_eq!(
         short.accounted_charge(NativeJoinChargeKind::Storage, 3, locus),
         Ok(())
     );
-    let joined = SelectedExactIdentities::from_stage_rows(&package, [], [], &mut short).unwrap();
-    assert_eq!(short.consumed().work, stage.work + 2);
+    let joined = SelectedExactIdentities::from_stage_rows(
+        &package,
+        [],
+        [],
+        &mut short,
+        &mut short_account.cursor(),
+    )
+    .unwrap();
+    assert_eq!(
+        crate::native_join_budget::projection_charge(&short, &mut short_account).work,
+        stage.work + 2
+    );
     let refusal = package
-        .project_exact_type(&integer, &joined, &mut short)
+        .project_exact_type(&integer, &joined, &mut short, &mut short_account.cursor())
         .unwrap_err();
     assert_eq!(refusal.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-    assert_eq!(refusal.denied, short.first_unpaid());
+    assert!(refusal.accounting.is_some());
+    assert_eq!(short.first_unpaid(), None);
     assert_eq!(refusal.configured_bound, Some(work_limit - 1));
     assert_eq!(
         (short.work_limit(), short.storage_limit()),
@@ -281,22 +381,39 @@ fn external_charges_compose_with_native_stage_and_projection() {
     );
 
     let mut storage_short = NativeJoinBudget::new(work_limit, storage_limit - 1);
+    let mut storage_short_account =
+        filament_contract_model::test_support::read_account_with_work(storage_short.work_limit());
     storage_short.resume();
-    assert_eq!(
-        storage_short.accounted_charge(NativeJoinChargeKind::Work, 2, locus),
-        Ok(())
-    );
+    assert!(matches!(
+        crate::native_join_budget::grant_prefix(&mut storage_short_account.cursor(), 2),
+        filament_exact::accounting_v2::AdmissionResult::Granted(_)
+    ));
     assert_eq!(
         storage_short.accounted_charge(NativeJoinChargeKind::Storage, 3, locus),
         Ok(())
     );
-    let joined =
-        SelectedExactIdentities::from_stage_rows(&package, [], [], &mut storage_short).unwrap();
+    let joined = SelectedExactIdentities::from_stage_rows(
+        &package,
+        [],
+        [],
+        &mut storage_short,
+        &mut storage_short_account.cursor(),
+    )
+    .unwrap();
     let refusal = package
-        .project_exact_type(&integer, &joined, &mut storage_short)
+        .project_exact_type(
+            &integer,
+            &joined,
+            &mut storage_short,
+            &mut storage_short_account.cursor(),
+        )
         .unwrap_err();
     assert_eq!(refusal.code, ExactTypeProjectionErrorCode::ExhaustedStorage);
-    assert_eq!(refusal.denied, storage_short.first_unpaid());
+    crate::native_join_budget::assert_projection_stop(
+        &storage_short,
+        refusal.denied,
+        refusal.accounting.is_some(),
+    );
     assert_eq!(refusal.configured_bound, Some(storage_limit - 1));
     assert!(storage_short.consumed().storage < storage_limit);
 }
@@ -323,18 +440,35 @@ fn original_zero_and_diagnostic_bounds_are_present_but_semantic_refusals_have_no
         ),
     ]);
     let package = admitted(&wire);
-    for (work, storage, kind, owns_locus) in [
-        (0, 10_000, NativeJoinChargeKind::Work, true),
-        (0, 1, NativeJoinChargeKind::Work, false),
-        (10_000, 0, NativeJoinChargeKind::Storage, false),
+    for (work, storage, kind) in [
+        (0, 10_000, NativeJoinChargeKind::Work),
+        (0, 1, NativeJoinChargeKind::Work),
+        (10_000, 0, NativeJoinChargeKind::Storage),
     ] {
         let mut budget = NativeJoinBudget::new(work, storage);
-        let error = SelectedExactIdentities::from_stage_rows(&package, [], [], &mut budget)
-            .expect_err("stage cannot exceed its original configured bound");
+        let mut budget_account =
+            filament_contract_model::test_support::read_account_with_work(budget.work_limit());
+        let error = SelectedExactIdentities::from_stage_rows(
+            &package,
+            [],
+            [],
+            &mut budget,
+            &mut budget_account.cursor(),
+        )
+        .expect_err("stage cannot exceed its original configured bound");
         assert_eq!(error.configured_bound, Some(0));
-        assert_eq!(error.denied, budget.first_unpaid());
+        if kind == NativeJoinChargeKind::Work {
+            assert!(error.accounting.is_some());
+            assert_eq!(budget.first_unpaid(), None);
+        } else {
+            crate::native_join_budget::assert_projection_stop(
+                &budget,
+                error.denied,
+                error.accounting.is_some(),
+            );
+        }
         assert_eq!(error.denied.expect("first unpaid charge").kind, kind);
-        assert_eq!(error.requested.is_some(), owns_locus);
+        assert_eq!(error.requested, None);
         assert_eq!(
             (budget.work_limit(), budget.storage_limit()),
             (work, storage)
@@ -343,8 +477,10 @@ fn original_zero_and_diagnostic_bounds_are_present_but_semantic_refusals_have_no
     let text: CheckedNodeId = serde_json::from_value(node_id("text")).unwrap();
     let identities = SelectedExactIdentities::empty();
     let mut ample = NativeJoinBudget::new(10_000, 20_000);
+    let mut ample_account =
+        filament_contract_model::test_support::read_account_with_work(ample.work_limit());
     let semantic = package
-        .project_exact_type(&text, &identities, &mut ample)
+        .project_exact_type(&text, &identities, &mut ample, &mut ample_account.cursor())
         .expect_err("unsupported native type is a semantic refusal");
     assert_eq!(
         semantic.code,
@@ -354,12 +490,18 @@ fn original_zero_and_diagnostic_bounds_are_present_but_semantic_refusals_have_no
     assert_eq!(semantic.denied, None);
     let storage = ample.consumed().storage - 1;
     let mut short = NativeJoinBudget::new(10_000, storage);
+    let mut short_account =
+        filament_contract_model::test_support::read_account_with_work(short.work_limit());
     let compact = package
-        .project_exact_type(&text, &identities, &mut short)
+        .project_exact_type(&text, &identities, &mut short, &mut short_account.cursor())
         .expect_err("complete semantic diagnostic is unaffordable");
     assert_eq!(compact.code, ExactTypeProjectionErrorCode::ExhaustedStorage);
     assert_eq!(compact.configured_bound, Some(storage));
-    assert_eq!(compact.denied, short.first_unpaid());
+    crate::native_join_budget::assert_projection_stop(
+        &short,
+        compact.denied,
+        compact.accounting.is_some(),
+    );
     assert_eq!(compact.requested, None);
     assert_eq!(
         (short.work_limit(), short.storage_limit()),
@@ -389,17 +531,34 @@ fn exact_projection_charges_complete_values_and_semantic_diagnostics() {
     let text: CheckedNodeId = serde_json::from_value(node_id("text")).unwrap();
 
     let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
+    let mut ample_account =
+        filament_contract_model::test_support::read_account_with_work(ample.work_limit());
     let expected = admitted
-        .project_exact_type(&integer, &identities, &mut ample)
+        .project_exact_type(
+            &integer,
+            &identities,
+            &mut ample,
+            &mut ample_account.cursor(),
+        )
         .expect("scalar projects");
-    let required = ample.consumed();
+    let required = crate::native_join_budget::projection_charge(&ample, &mut ample_account);
     assert!(required.work > 0 && required.storage > 0);
     let mut exact = NativeJoinBudget::new(required.work, required.storage);
+    let mut exact_account =
+        filament_contract_model::test_support::read_account_with_work(exact.work_limit());
     assert_eq!(
-        admitted.project_exact_type(&integer, &identities, &mut exact),
+        admitted.project_exact_type(
+            &integer,
+            &identities,
+            &mut exact,
+            &mut exact_account.cursor()
+        ),
         Ok(expected.clone())
     );
-    assert_eq!(exact.last_success_delta(), Some(required));
+    assert_eq!(
+        crate::native_join_budget::projection_delta(&exact, &mut exact_account, 0),
+        required
+    );
     for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
         let mut short = match kind {
             NativeJoinChargeKind::Work => {
@@ -409,26 +568,53 @@ fn exact_projection_charges_complete_values_and_semantic_diagnostics() {
                 NativeJoinBudget::new(required.work, required.storage - 1)
             }
         };
+        let mut short_account =
+            filament_contract_model::test_support::read_account_with_work(short.work_limit());
         let error = admitted
-            .project_exact_type(&integer, &identities, &mut short)
+            .project_exact_type(
+                &integer,
+                &identities,
+                &mut short,
+                &mut short_account.cursor(),
+            )
             .unwrap_err();
         assert_eq!(error.denied.unwrap().kind, kind);
         assert_eq!(error.requested, None);
         assert_eq!(error.at, None);
         assert_eq!(error.form, None);
         assert_eq!(short.last_success_delta(), None);
-        assert_eq!(short.first_unpaid().unwrap().kind, kind);
+        crate::native_join_budget::assert_projection_stop(
+            &short,
+            error.denied,
+            error.accounting.is_some(),
+        );
     }
     let mut stage_ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
-    let staged = SelectedExactIdentities::from_stage_rows(&admitted, [], [], &mut stage_ample)
-        .expect("empty selected stage admits");
+    let mut stage_ample_account =
+        filament_contract_model::test_support::read_account_with_work(stage_ample.work_limit());
+    let staged = SelectedExactIdentities::from_stage_rows(
+        &admitted,
+        [],
+        [],
+        &mut stage_ample,
+        &mut stage_ample_account.cursor(),
+    )
+    .expect("empty selected stage admits");
     let stage_storage = stage_ample.consumed().storage;
     assert!(stage_storage > 0);
     let mut shared = NativeJoinBudget::new(u64::MAX, stage_storage + required.storage - 1);
-    SelectedExactIdentities::from_stage_rows(&admitted, [], [], &mut shared)
-        .expect("prior stage is affordable");
+    let mut shared_account =
+        filament_contract_model::test_support::read_account_with_work(shared.work_limit());
+    SelectedExactIdentities::from_stage_rows(
+        &admitted,
+        [],
+        [],
+        &mut shared,
+        &mut shared_account.cursor(),
+    )
+    .expect("prior stage is affordable");
     let shared_error = admitted
-        .project_exact_type(&integer, &staged, &mut shared)
+        .project_exact_type(&integer, &staged, &mut shared, &mut shared_account.cursor())
         .unwrap_err();
     assert_eq!(
         shared_error.code,
@@ -441,8 +627,15 @@ fn exact_projection_charges_complete_values_and_semantic_diagnostics() {
     assert_eq!(shared.last_success_delta(), None);
 
     let mut semantic_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+    let mut semantic_budget_account =
+        filament_contract_model::test_support::read_account_with_work(semantic_budget.work_limit());
     let semantic = admitted
-        .project_exact_type(&text, &identities, &mut semantic_budget)
+        .project_exact_type(
+            &text,
+            &identities,
+            &mut semantic_budget,
+            &mut semantic_budget_account.cursor(),
+        )
         .unwrap_err();
     assert_eq!(
         semantic.code,
@@ -451,15 +644,26 @@ fn exact_projection_charges_complete_values_and_semantic_diagnostics() {
     assert_eq!(semantic.at.as_deref(), Some(&text));
     let diagnostic_storage = semantic_budget.consumed().storage;
     let mut exact_diagnostic = NativeJoinBudget::new(u64::MAX, diagnostic_storage);
+    let mut exact_diagnostic_account =
+        filament_contract_model::test_support::read_account_with_work(
+            exact_diagnostic.work_limit(),
+        );
     assert_eq!(
-        admitted.project_exact_type(&text, &identities, &mut exact_diagnostic),
+        admitted.project_exact_type(
+            &text,
+            &identities,
+            &mut exact_diagnostic,
+            &mut exact_diagnostic_account.cursor()
+        ),
         Err(semantic.clone())
     );
     assert_eq!(exact_diagnostic.last_success_delta(), None);
     for storage in [0, diagnostic_storage - 1] {
         let mut short = NativeJoinBudget::new(u64::MAX, storage);
+        let mut short_account =
+            filament_contract_model::test_support::read_account_with_work(short.work_limit());
         let error = cloned
-            .project_exact_type(&text, &identities, &mut short)
+            .project_exact_type(&text, &identities, &mut short, &mut short_account.cursor())
             .unwrap_err();
         assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedStorage);
         assert_eq!(error.requested, None);
@@ -521,9 +725,9 @@ fn admitted_projection_repeats_scalar_and_unsupported_outcomes_on_a_small_stack(
             (target.as_str(), 4098, Some(nested)), ("cyclic", 64, None),
         ] {
             let id: CheckedNodeId = serde_json::from_value(node_id(name)).unwrap();
-            let result = admitted.project_exact_type(&id, &identities, &mut filament_contract_model::NativeJoinBudget::new(work, u64::MAX));
-            assert_eq!(result, clone.project_exact_type(&id, &identities, &mut filament_contract_model::NativeJoinBudget::new(work, u64::MAX)));
-            assert_eq!(result, admitted.project_exact_type(&id, &identities, &mut filament_contract_model::NativeJoinBudget::new(work, u64::MAX)));
+            let result = admitted.project_exact_type(&id, &identities, &mut filament_contract_model::NativeJoinBudget::new(work, u64::MAX), &mut filament_contract_model::test_support::read_account_with_work(work).cursor());
+            assert_eq!(result, clone.project_exact_type(&id, &identities, &mut filament_contract_model::NativeJoinBudget::new(work, u64::MAX), &mut filament_contract_model::test_support::read_account_with_work(work).cursor()));
+            assert_eq!(result, admitted.project_exact_type(&id, &identities, &mut filament_contract_model::NativeJoinBudget::new(work, u64::MAX), &mut filament_contract_model::test_support::read_account_with_work(work).cursor()));
             match expected {
                 Some(expected) => {
                     let projection = result.expect("complete Exact type at its exact work limit");
@@ -540,8 +744,8 @@ fn admitted_projection_repeats_scalar_and_unsupported_outcomes_on_a_small_stack(
                     assert_eq!(error.work, work);
                 }
             }
-            let error = admitted.project_exact_type(&id, &identities, &mut filament_contract_model::NativeJoinBudget::new(work-1, u64::MAX)).expect_err("one below required work must exhaust");
-            assert_eq!(error, clone.project_exact_type(&id, &identities, &mut filament_contract_model::NativeJoinBudget::new(work-1, u64::MAX)).unwrap_err());
+            let error = admitted.project_exact_type(&id, &identities, &mut filament_contract_model::NativeJoinBudget::new(work-1, u64::MAX), &mut filament_contract_model::test_support::read_account_with_work(work-1).cursor()).expect_err("one below required work must exhaust");
+            assert_eq!(error, clone.project_exact_type(&id, &identities, &mut filament_contract_model::NativeJoinBudget::new(work-1, u64::MAX), &mut filament_contract_model::test_support::read_account_with_work(work-1).cursor()).unwrap_err());
             assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
             assert_eq!(error.requested, None);
             assert_eq!(error.at, None);
@@ -601,7 +805,7 @@ fn admitted_selected_record_cycle_projects_complete_views_and_charges_inner_targ
         let field_rows = (0..COUNT).map(|index| SelectedExactFieldRow::new(
             serde_json::from_value(id(index)).unwrap(), MODEL, original(index), format!("{}/next", original(index)), member(index),
         )).collect::<Vec<_>>();
-        let identities = SelectedExactIdentities::from_stage_rows(&admitted, declaration_rows.clone(), field_rows.clone(), &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX)).expect("stage rows join the admitted selected model");
+        let identities = SelectedExactIdentities::from_stage_rows(&admitted, declaration_rows.clone(), field_rows.clone(), &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX), &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor()).expect("stage rows join the admitted selected model");
         drop(bytes);
         drop(evidence);
         drop(wire);
@@ -611,9 +815,9 @@ fn admitted_selected_record_cycle_projects_complete_views_and_charges_inner_targ
         for index in 0..COUNT {
             let requested: CheckedNodeId = serde_json::from_value(id(index)).unwrap();
             let next = (index + 1) % COUNT;
-            let projected = admitted.project_exact_type(&requested, &identities, &mut filament_contract_model::NativeJoinBudget::new(work, u64::MAX)).expect("complete nominal recursive record view");
-            assert_eq!(clone.project_exact_type(&requested, &identities, &mut filament_contract_model::NativeJoinBudget::new(work, u64::MAX)), Ok(projected.clone()));
-            assert_eq!(admitted.project_exact_type(&requested, &identities, &mut filament_contract_model::NativeJoinBudget::new(work, u64::MAX)), Ok(projected.clone()));
+            let projected = admitted.project_exact_type(&requested, &identities, &mut filament_contract_model::NativeJoinBudget::new(work, u64::MAX), &mut filament_contract_model::test_support::read_account_with_work(work).cursor()).expect("complete nominal recursive record view");
+            assert_eq!(clone.project_exact_type(&requested, &identities, &mut filament_contract_model::NativeJoinBudget::new(work, u64::MAX), &mut filament_contract_model::test_support::read_account_with_work(work).cursor()), Ok(projected.clone()));
+            assert_eq!(admitted.project_exact_type(&requested, &identities, &mut filament_contract_model::NativeJoinBudget::new(work, u64::MAX), &mut filament_contract_model::test_support::read_account_with_work(work).cursor()), Ok(projected.clone()));
             assert_eq!(projected.node(), &requested);
             assert_eq!(projected.type_node(), &requested);
             assert_eq!(projected.value_type(), &ValueType::Composite(key(index)));
@@ -627,8 +831,8 @@ fn admitted_selected_record_cycle_projects_complete_views_and_charges_inner_targ
             assert_eq!(fields[0].member_id(), &member(index));
             assert_eq!(fields[0].presence(), Presence::Required);
             assert_eq!(fields[0].value_type(), &ValueType::Composite(key(next)));
-            let exhausted = admitted.project_exact_type(&requested, &identities, &mut filament_contract_model::NativeJoinBudget::new(work - 1, u64::MAX)).expect_err("inner target inspection must be charged before the complete view");
-            assert_eq!(clone.project_exact_type(&requested, &identities, &mut filament_contract_model::NativeJoinBudget::new(work - 1, u64::MAX)), Err(exhausted.clone()));
+            let exhausted = admitted.project_exact_type(&requested, &identities, &mut filament_contract_model::NativeJoinBudget::new(work - 1, u64::MAX), &mut filament_contract_model::test_support::read_account_with_work(work - 1).cursor()).expect_err("inner target inspection must be charged before the complete view");
+            assert_eq!(clone.project_exact_type(&requested, &identities, &mut filament_contract_model::NativeJoinBudget::new(work - 1, u64::MAX), &mut filament_contract_model::test_support::read_account_with_work(work - 1).cursor()), Err(exhausted.clone()));
             assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
             assert_eq!(exhausted.requested, None);
             assert_eq!(exhausted.at, None);
@@ -638,37 +842,41 @@ fn admitted_selected_record_cycle_projects_complete_views_and_charges_inner_targ
         }
         let requested: CheckedNodeId = serde_json::from_value(id(0)).unwrap();
         let mut stage_ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut stage_ample_account = filament_contract_model::test_support::read_account_with_work(stage_ample.work_limit());
         let staged = SelectedExactIdentities::from_stage_rows(
             &admitted,
             declaration_rows.clone(),
             field_rows.clone(),
-            &mut stage_ample,
+            &mut stage_ample, &mut stage_ample_account.cursor(),
         )
         .expect("selected stage joins");
-        let stage_work = stage_ample.consumed().work;
+        let stage_work = crate::native_join_budget::projection_charge(&stage_ample, &mut stage_ample_account).work;
         assert!(stage_work > 0);
         let mut exact_ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut exact_ample_account = filament_contract_model::test_support::read_account_with_work(exact_ample.work_limit());
         admitted
-            .project_exact_type(&requested, &staged, &mut exact_ample)
+            .project_exact_type(&requested, &staged, &mut exact_ample, &mut exact_ample_account.cursor())
             .expect("record projects after stage");
-        let exact_work = exact_ample.consumed().work;
+        let exact_work = crate::native_join_budget::projection_charge(&exact_ample, &mut exact_ample_account).work;
         let mut shared = NativeJoinBudget::new(stage_work + exact_work - 1, u64::MAX);
+        let mut shared_account = filament_contract_model::test_support::read_account_with_work(shared.work_limit());
         SelectedExactIdentities::from_stage_rows(
             &admitted,
             declaration_rows.clone(),
             field_rows.clone(),
-            &mut shared,
+            &mut shared, &mut shared_account.cursor(),
         )
         .expect("prior stage remains affordable");
         let denied = admitted
-            .project_exact_type(&requested, &staged, &mut shared)
+            .project_exact_type(&requested, &staged, &mut shared, &mut shared_account.cursor())
             .unwrap_err();
         assert_eq!(denied.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-        assert_eq!(shared.first_unpaid().unwrap().kind, NativeJoinChargeKind::Work);
+        assert!(denied.accounting.is_some());
+        assert_eq!(denied.denied.unwrap().kind, NativeJoinChargeKind::Work);
         assert_eq!(shared.last_success_delta(), None);
         let target: CheckedNodeId = serde_json::from_value(id(1)).unwrap();
-        let missing = SelectedExactIdentities::from_stage_rows(&admitted, declaration_rows.into_iter().filter(|row| row.structural_node != target), field_rows.into_iter().filter(|row| row.record_node != target), &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX)).unwrap();
-        let error = admitted.project_exact_type(&requested, &missing, &mut filament_contract_model::NativeJoinBudget::new(work, u64::MAX)).expect_err("a nested record cannot borrow another declaration's identity");
+        let missing = SelectedExactIdentities::from_stage_rows(&admitted, declaration_rows.into_iter().filter(|row| row.structural_node != target), field_rows.into_iter().filter(|row| row.record_node != target), &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX), &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor()).unwrap();
+        let error = admitted.project_exact_type(&requested, &missing, &mut filament_contract_model::NativeJoinBudget::new(work, u64::MAX), &mut filament_contract_model::test_support::read_account_with_work(work).cursor()).expect_err("a nested record cannot borrow another declaration's identity");
         assert_eq!(error.code, ExactTypeProjectionErrorCode::UnavailableIdentityWitness);
         assert_eq!(error.requested.as_deref(), Some(&requested));
         assert_eq!(error.at.as_deref(), Some(&target));
@@ -688,24 +896,41 @@ fn standalone_text_bounds_preserve_every_profile_and_exact_paid_limits() {
                 .unwrap();
         let identities = SelectedExactIdentities::empty();
         let mut ample = NativeJoinBudget::new(10_000, 10_000);
+        let mut ample_account =
+            filament_contract_model::test_support::read_account_with_work(ample.work_limit());
         let expected = package
-            .project_exact_type(&requested, &identities, &mut ample)
+            .project_exact_type(
+                &requested,
+                &identities,
+                &mut ample,
+                &mut ample_account.cursor(),
+            )
             .expect("standalone bounded native Text projects");
         assert_eq!(
             expected.value_type(),
             &ValueType::Text(filament_exact::TextType::new(1, 64, profile).unwrap())
         );
         assert_eq!(expected.node(), &requested);
-        let required = ample.consumed();
+        let required = crate::native_join_budget::projection_charge(&ample, &mut ample_account);
         assert_eq!(required.work, 2 + 1 + 2 + profile.as_str().len() as u64);
         assert!(required.storage >= 8);
         for admitted in [&*package, &*package.clone()] {
             let mut exact = NativeJoinBudget::new(required.work, required.storage);
+            let mut exact_account =
+                filament_contract_model::test_support::read_account_with_work(exact.work_limit());
             assert_eq!(
-                admitted.project_exact_type(&requested, &identities, &mut exact),
+                admitted.project_exact_type(
+                    &requested,
+                    &identities,
+                    &mut exact,
+                    &mut exact_account.cursor()
+                ),
                 Ok(expected.clone())
             );
-            assert_eq!(exact.last_success_delta(), Some(required));
+            assert_eq!(
+                crate::native_join_budget::projection_delta(&exact, &mut exact_account, 0),
+                required
+            );
             for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
                 let mut short = match kind {
                     NativeJoinChargeKind::Work => {
@@ -715,10 +940,23 @@ fn standalone_text_bounds_preserve_every_profile_and_exact_paid_limits() {
                         NativeJoinBudget::new(required.work, required.storage - 1)
                     }
                 };
+                let mut short_account =
+                    filament_contract_model::test_support::read_account_with_work(
+                        short.work_limit(),
+                    );
                 let error = admitted
-                    .project_exact_type(&requested, &identities, &mut short)
+                    .project_exact_type(
+                        &requested,
+                        &identities,
+                        &mut short,
+                        &mut short_account.cursor(),
+                    )
                     .unwrap_err();
-                assert_eq!(error.denied, short.first_unpaid());
+                crate::native_join_budget::assert_projection_stop(
+                    &short,
+                    error.denied,
+                    error.accounting.is_some(),
+                );
                 assert_eq!(error.denied.unwrap().kind, kind);
                 assert_eq!(short.last_success_delta(), None);
                 assert_eq!(
@@ -732,8 +970,17 @@ fn standalone_text_bounds_preserve_every_profile_and_exact_paid_limits() {
             }
         }
         let mut short_type_storage = NativeJoinBudget::new(required.work, 7);
+        let mut short_type_storage_account =
+            filament_contract_model::test_support::read_account_with_work(
+                short_type_storage.work_limit(),
+            );
         let error = package
-            .project_exact_type(&requested, &identities, &mut short_type_storage)
+            .project_exact_type(
+                &requested,
+                &identities,
+                &mut short_type_storage,
+                &mut short_type_storage_account.cursor(),
+            )
             .unwrap_err();
         let denied = error.denied.unwrap();
         assert_eq!(denied.kind, NativeJoinChargeKind::Storage);
@@ -744,11 +991,23 @@ fn standalone_text_bounds_preserve_every_profile_and_exact_paid_limits() {
         );
 
         let mut shared = NativeJoinBudget::new(2 * required.work, 2 * required.storage - 1);
+        let mut shared_account =
+            filament_contract_model::test_support::read_account_with_work(shared.work_limit());
         package
-            .project_exact_type(&requested, &identities, &mut shared)
+            .project_exact_type(
+                &requested,
+                &identities,
+                &mut shared,
+                &mut shared_account.cursor(),
+            )
             .unwrap();
         let error = package
-            .project_exact_type(&requested, &identities, &mut shared)
+            .project_exact_type(
+                &requested,
+                &identities,
+                &mut shared,
+                &mut shared_account.cursor(),
+            )
             .unwrap_err();
         assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedStorage);
         assert_eq!(
@@ -776,8 +1035,14 @@ fn standalone_text_bounds_keep_maximum_length_and_refuse_larger_without_narrowin
             serde_json::from_value(wire["semantic_graph"]["nodes"][position]["node_id"].clone())
                 .unwrap();
         let mut budget = NativeJoinBudget::new(10_000, 10_000);
-        let result =
-            package.project_exact_type(&requested, &SelectedExactIdentities::empty(), &mut budget);
+        let mut budget_account =
+            filament_contract_model::test_support::read_account_with_work(budget.work_limit());
+        let result = package.project_exact_type(
+            &requested,
+            &SelectedExactIdentities::empty(),
+            &mut budget,
+            &mut budget_account.cursor(),
+        );
         if upper == u64::MAX.to_string() {
             assert_eq!(
                 result.unwrap().value_type(),
@@ -902,6 +1167,7 @@ fn native_options_preserve_nested_shape_bounds_and_every_paid_prefix() {
                 value_type: sequence.clone(),
             }],
             &mut NativeJoinBudget::new(100_000, 100_000),
+            &mut filament_contract_model::test_support::read_account_with_work(100_000).cursor(),
         )
         .unwrap();
     for (name, type_name, value) in [
@@ -915,20 +1181,37 @@ fn native_options_preserve_nested_shape_bounds_and_every_paid_prefix() {
     ] {
         let requested = id(name);
         let mut ample = NativeJoinBudget::new(100_000, 100_000);
+        let mut ample_account =
+            filament_contract_model::test_support::read_account_with_work(ample.work_limit());
         let expected = package
-            .project_exact_type(&requested, &identities, &mut ample)
+            .project_exact_type(
+                &requested,
+                &identities,
+                &mut ample,
+                &mut ample_account.cursor(),
+            )
             .unwrap();
         assert_eq!(expected.value_type(), &value);
         assert_eq!(expected.node(), &requested);
         assert_eq!(expected.type_node(), &id(type_name));
         assert_eq!(expected.record_view(), None);
-        let required = ample.consumed();
+        let required = crate::native_join_budget::projection_charge(&ample, &mut ample_account);
         let mut exact = NativeJoinBudget::new(required.work, required.storage);
+        let mut exact_account =
+            filament_contract_model::test_support::read_account_with_work(exact.work_limit());
         assert_eq!(
-            package.project_exact_type(&requested, &identities, &mut exact),
+            package.project_exact_type(
+                &requested,
+                &identities,
+                &mut exact,
+                &mut exact_account.cursor()
+            ),
             Ok(expected.clone())
         );
-        assert_eq!(exact.last_success_delta(), Some(required));
+        assert_eq!(
+            crate::native_join_budget::projection_delta(&exact, &mut exact_account, 0),
+            required
+        );
         for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
             let maximum = match kind {
                 NativeJoinChargeKind::Work => required.work,
@@ -940,38 +1223,80 @@ fn native_options_preserve_nested_shape_bounds_and_every_paid_prefix() {
                     NativeJoinChargeKind::Storage => (required.work, allowance),
                 };
                 let mut short = NativeJoinBudget::new(work, storage);
+                let mut short_account =
+                    filament_contract_model::test_support::read_account_with_work(
+                        short.work_limit(),
+                    );
                 let error = package
-                    .project_exact_type(&requested, &identities, &mut short)
+                    .project_exact_type(
+                        &requested,
+                        &identities,
+                        &mut short,
+                        &mut short_account.cursor(),
+                    )
                     .unwrap_err();
-                assert_eq!(error.denied, short.first_unpaid());
+                crate::native_join_budget::assert_projection_stop(
+                    &short,
+                    error.denied,
+                    error.accounting.is_some(),
+                );
                 assert_eq!(error.denied.unwrap().kind, kind);
                 assert_eq!(error.configured_bound, Some(allowance));
-                assert!(short.consumed().work <= work && short.consumed().storage <= storage);
+                assert!(
+                    crate::native_join_budget::projection_charge(&short, &mut short_account).work
+                        <= work
+                        && short.consumed().storage <= storage
+                );
                 assert_eq!(short.last_success_delta(), None);
                 let mut cloned_budget = NativeJoinBudget::new(work, storage);
+                let mut cloned_budget_account =
+                    filament_contract_model::test_support::read_account_with_work(
+                        cloned_budget.work_limit(),
+                    );
                 assert_eq!(
-                    package
-                        .clone()
-                        .project_exact_type(&requested, &identities, &mut cloned_budget),
+                    package.clone().project_exact_type(
+                        &requested,
+                        &identities,
+                        &mut cloned_budget,
+                        &mut cloned_budget_account.cursor()
+                    ),
                     Err(error)
                 );
                 assert_eq!(
                     short.first_unpaid_locus(),
                     cloned_budget.first_unpaid_locus()
                 );
-                assert_eq!(short.consumed(), cloned_budget.consumed());
+                assert_eq!(
+                    crate::native_join_budget::projection_charge(&short, &mut short_account),
+                    crate::native_join_budget::projection_charge(
+                        &cloned_budget,
+                        &mut cloned_budget_account
+                    )
+                );
             }
             let (work, storage) = match kind {
                 NativeJoinChargeKind::Work => (2 * required.work - 1, 2 * required.storage),
                 NativeJoinChargeKind::Storage => (2 * required.work, 2 * required.storage - 1),
             };
             let mut shared = NativeJoinBudget::new(work, storage);
+            let mut shared_account =
+                filament_contract_model::test_support::read_account_with_work(shared.work_limit());
             assert_eq!(
-                package.project_exact_type(&requested, &identities, &mut shared),
+                package.project_exact_type(
+                    &requested,
+                    &identities,
+                    &mut shared,
+                    &mut shared_account.cursor()
+                ),
                 Ok(expected.clone())
             );
             let error = package
-                .project_exact_type(&requested, &identities, &mut shared)
+                .project_exact_type(
+                    &requested,
+                    &identities,
+                    &mut shared,
+                    &mut shared_account.cursor(),
+                )
                 .unwrap_err();
             assert_eq!(error.denied.unwrap().kind, kind);
         }
@@ -998,8 +1323,15 @@ fn native_options_keep_unsupported_child_refusal_and_prepaid_wrapper_locus() {
     let text: CheckedNodeId = serde_json::from_value(node_id("text")).unwrap();
     let identities = SelectedExactIdentities::empty();
     let mut ample = NativeJoinBudget::new(100_000, 100_000);
+    let mut ample_account =
+        filament_contract_model::test_support::read_account_with_work(ample.work_limit());
     let error = package
-        .project_exact_type(&requested, &identities, &mut ample)
+        .project_exact_type(
+            &requested,
+            &identities,
+            &mut ample,
+            &mut ample_account.cursor(),
+        )
         .unwrap_err();
     assert_eq!(
         error.code,
@@ -1009,10 +1341,20 @@ fn native_options_keep_unsupported_child_refusal_and_prepaid_wrapper_locus() {
     assert_eq!(error.at.as_deref(), Some(&text));
     assert_eq!(error.form.as_deref(), Some("scalar_type/text"));
     assert_eq!(error.denied, None);
-    assert_eq!(ample.consumed().work, 4);
+    assert_eq!(
+        crate::native_join_budget::projection_charge(&ample, &mut ample_account).work,
+        4
+    );
     let mut short = NativeJoinBudget::new(100_000, 1);
+    let mut short_account =
+        filament_contract_model::test_support::read_account_with_work(short.work_limit());
     let refused = package
-        .project_exact_type(&requested, &identities, &mut short)
+        .project_exact_type(
+            &requested,
+            &identities,
+            &mut short,
+            &mut short_account.cursor(),
+        )
         .unwrap_err();
     assert_eq!(refused.code, ExactTypeProjectionErrorCode::ExhaustedStorage);
     assert_eq!(short.consumed().storage, 1);
@@ -1045,26 +1387,33 @@ fn native_options_and_collections_refuse_mixed_cycle_without_recursive_expansion
             element_node: option.clone(),
             value_type: ValueType::collection(CollectionType::new(CollectionKind::Sequence, ValueType::option(ValueType::Boolean), None)),
         };
-        let identities = SelectedExactIdentities::empty().with_source_collection_rows(&package, [row], &mut NativeJoinBudget::new(100_000,100_000)).unwrap();
+        let identities = SelectedExactIdentities::empty().with_source_collection_rows(&package, [row], &mut NativeJoinBudget::new(100_000,100_000), &mut filament_contract_model::test_support::read_account_with_work(100_000).cursor()).unwrap();
         for requested in [&collection, &option] {
             let mut ample = NativeJoinBudget::new(1_000_000_000,1_000_000_000);
-            let expected = package.project_exact_type(requested,&identities,&mut ample).unwrap_err();
+            let mut ample_account = filament_contract_model::test_support::read_account_with_work(ample.work_limit());
+            let expected = package.project_exact_type(requested,&identities,&mut ample, &mut ample_account.cursor()).unwrap_err();
             assert_eq!(expected.code,ExactTypeProjectionErrorCode::MismatchedIdentityWitness);
             assert_eq!(expected.requested.as_deref(),Some(requested));
             assert_eq!(expected.at.as_deref(),Some(&collection));
             assert_eq!(expected.form.as_deref(),Some("selected_source_collection"));
             assert_eq!(expected.denied,None);
-            let required = ample.consumed();
+            let required = crate::native_join_budget::projection_charge(&ample, &mut ample_account);
             let mut exact=NativeJoinBudget::new(required.work,required.storage);
-            assert_eq!(package.clone().project_exact_type(requested,&identities,&mut exact),Err(expected));
-            assert_eq!(exact.consumed(),required);
+            let mut exact_account = filament_contract_model::test_support::read_account_with_work(exact.work_limit());
+            assert_eq!(package.clone().project_exact_type(requested,&identities,&mut exact, &mut exact_account.cursor()),Err(expected));
+            assert_eq!(crate::native_join_budget::projection_charge(&exact, &mut exact_account),required);
             for kind in [NativeJoinChargeKind::Work,NativeJoinChargeKind::Storage] {
                 let (work,storage)=match kind {NativeJoinChargeKind::Work=>(required.work-1,required.storage),NativeJoinChargeKind::Storage=>(required.work,required.storage-1)};
                 let mut short=NativeJoinBudget::new(work,storage);
-                let error=package.project_exact_type(requested,&identities,&mut short).unwrap_err();
-                assert_eq!(error.denied,short.first_unpaid());
+                let mut short_account = filament_contract_model::test_support::read_account_with_work(short.work_limit());
+                let error=package.project_exact_type(requested,&identities,&mut short, &mut short_account.cursor()).unwrap_err();
+                crate::native_join_budget::assert_projection_stop(&short, error.denied, error.accounting.is_some());
                 assert_eq!(error.denied.unwrap().kind,kind);
-                assert!(short.first_unpaid_locus().is_some());
+                if kind == NativeJoinChargeKind::Storage {
+                    assert!(short.first_unpaid_locus().is_some());
+                } else {
+                    assert!(error.accounting.is_some());
+                }
                 assert_eq!(short.last_success_delta(),None);
             }
         }
@@ -1100,21 +1449,24 @@ fn native_options_and_collections_project_deep_alternating_shared_children_itera
             roots.push((id(name),value));
         }
         let package=admitted(&package(nodes));
-        let identities=SelectedExactIdentities::empty().with_source_collection_rows(&package,rows,&mut NativeJoinBudget::new(100_000_000,100_000_000)).unwrap();
+        let identities=SelectedExactIdentities::empty().with_source_collection_rows(&package,rows,&mut NativeJoinBudget::new(100_000_000,100_000_000), &mut filament_contract_model::test_support::read_account_with_work(100_000_000).cursor()).unwrap();
         for (requested,value) in roots {
             let mut ample=NativeJoinBudget::new(100_000_000,100_000_000);
-            let expected=package.project_exact_type(&requested,&identities,&mut ample).unwrap();
+            let mut ample_account = filament_contract_model::test_support::read_account_with_work(ample.work_limit());
+            let expected=package.project_exact_type(&requested,&identities,&mut ample, &mut ample_account.cursor()).unwrap();
             assert_eq!(expected.value_type(),&value);
             assert_eq!(expected.node(),&requested);
             assert_eq!(expected.type_node(),&requested);
-            let required=ample.consumed();
+            let required=crate::native_join_budget::projection_charge(&ample, &mut ample_account);
             let mut exact=NativeJoinBudget::new(required.work,required.storage);
-            assert_eq!(package.clone().project_exact_type(&requested,&identities,&mut exact),Ok(expected.clone()));
-            assert_eq!(exact.last_success_delta(),Some(required));
+            let mut exact_account = filament_contract_model::test_support::read_account_with_work(exact.work_limit());
+            assert_eq!(package.clone().project_exact_type(&requested,&identities,&mut exact, &mut exact_account.cursor()),Ok(expected.clone()));
+            assert_eq!(crate::native_join_budget::projection_delta(&exact, &mut exact_account, 0), required);
             for kind in [NativeJoinChargeKind::Work,NativeJoinChargeKind::Storage] {
                 let (work,storage)=match kind {NativeJoinChargeKind::Work=>(required.work-1,required.storage),NativeJoinChargeKind::Storage=>(required.work,required.storage-1)};
                 let mut short=NativeJoinBudget::new(work,storage);
-                let error=package.project_exact_type(&requested,&identities,&mut short).unwrap_err();
+                let mut short_account = filament_contract_model::test_support::read_account_with_work(short.work_limit());
+                let error=package.project_exact_type(&requested,&identities,&mut short, &mut short_account.cursor()).unwrap_err();
                 assert_eq!(error.denied.unwrap().kind,kind);
                 assert_eq!(short.last_success_delta(),None);
             }
@@ -1154,14 +1506,16 @@ fn native_options_and_unwitnessed_maps_keep_cycles_and_bounded_depth_on_the_shar
         let requested=cyclic.resolved_graph().nodes.iter().find(|node|node.semantic_form.as_ref()=="map").unwrap().node_id.clone();
         let identities=SelectedExactIdentities::empty();
         let mut bounded=NativeJoinBudget::new(10_000,1_000_000);
-        let error=cyclic.project_exact_type(&requested,&identities,&mut bounded).unwrap_err();
+        let mut bounded_account = filament_contract_model::test_support::read_account_with_work(bounded.work_limit());
+        let error=cyclic.project_exact_type(&requested,&identities,&mut bounded, &mut bounded_account.cursor()).unwrap_err();
         assert_eq!(error.code,ExactTypeProjectionErrorCode::ExhaustedWork);
-        assert_eq!(error.denied,bounded.first_unpaid());
-        assert_eq!(bounded.consumed().work,10_000);
+        crate::native_join_budget::assert_projection_stop(&bounded, error.denied, error.accounting.is_some());
+        assert_eq!(crate::native_join_budget::projection_charge(&bounded, &mut bounded_account).work,10_000);
         assert_eq!(bounded.last_success_delta(),None);
         let mut repeated=NativeJoinBudget::new(10_000,1_000_000);
-        assert_eq!(cyclic.clone().project_exact_type(&requested,&identities,&mut repeated),Err(error));
-        assert_eq!(repeated.consumed(),bounded.consumed());
+        let mut repeated_account = filament_contract_model::test_support::read_account_with_work(repeated.work_limit());
+        assert_eq!(cyclic.clone().project_exact_type(&requested,&identities,&mut repeated, &mut repeated_account.cursor()),Err(error));
+        assert_eq!(crate::native_join_budget::projection_charge(&repeated, &mut repeated_account),crate::native_join_budget::projection_charge(&bounded, &mut bounded_account));
 
         let mut nodes=vec![integer(),node("boolean","scalar_type","boolean","boolean",&[],json!({"term":"aggregate","members":[]}))];
         let mut child="boolean".to_owned();
@@ -1187,16 +1541,19 @@ fn native_options_and_unwitnessed_maps_keep_cycles_and_bounded_depth_on_the_shar
         let package=read_graph(nodes);
         let requested: CheckedNodeId=serde_json::from_value(node_id("generic_root")).unwrap();
         let mut ample=NativeJoinBudget::new(100_000_000,100_000_000);
-        let projection=package.project_exact_type(&requested,&identities,&mut ample).unwrap();
+        let mut ample_account = filament_contract_model::test_support::read_account_with_work(ample.work_limit());
+        let projection=package.project_exact_type(&requested,&identities,&mut ample, &mut ample_account.cursor()).unwrap();
         assert_eq!(projection.value_type(),&ValueType::option(child_type));
         assert_eq!(projection.type_node(),&requested);
-        let required=ample.consumed();
+        let required=crate::native_join_budget::projection_charge(&ample, &mut ample_account);
         let mut exact=NativeJoinBudget::new(required.work,required.storage);
-        assert_eq!(package.clone().project_exact_type(&requested,&identities,&mut exact),Ok(projection));
+        let mut exact_account = filament_contract_model::test_support::read_account_with_work(exact.work_limit());
+        assert_eq!(package.clone().project_exact_type(&requested,&identities,&mut exact, &mut exact_account.cursor()),Ok(projection));
         for kind in [NativeJoinChargeKind::Work,NativeJoinChargeKind::Storage] {
             let (work,storage)=match kind {NativeJoinChargeKind::Work=>(required.work-1,required.storage),NativeJoinChargeKind::Storage=>(required.work,required.storage-1)};
             let mut short=NativeJoinBudget::new(work,storage);
-            let error=package.project_exact_type(&requested,&identities,&mut short).unwrap_err();
+            let mut short_account = filament_contract_model::test_support::read_account_with_work(short.work_limit());
+            let error=package.project_exact_type(&requested,&identities,&mut short, &mut short_account.cursor()).unwrap_err();
             assert_eq!(error.denied.unwrap().kind,kind);
             assert_eq!(short.last_success_delta(),None);
         }

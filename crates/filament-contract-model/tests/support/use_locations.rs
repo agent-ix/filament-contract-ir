@@ -5,6 +5,10 @@ use crate::CheckedNodeId;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
+#[path = "read_account.rs"]
+mod reader_account;
+pub use reader_account::{read_account, read_account_with_work};
+
 fn binding<'a>(term: &'a Value, name: &str) -> Option<&'a Value> {
     term["members"]
         .as_array()?

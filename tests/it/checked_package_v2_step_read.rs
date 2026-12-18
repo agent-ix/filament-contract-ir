@@ -946,7 +946,8 @@ fn a_bare_identity_equality_decision_reads_at_its_identity_type_node() {
             std::slice::from_ref(&row),
             facts,
             &[],
-            &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut NativeJoinBudget::new(0, u64::MAX),
+            &mut filament_contract_model::test_support::read_account().cursor(),
         )
     };
     let admitted_decision = read(&facts(&kind)).expect("a bare identity witness is admitted");

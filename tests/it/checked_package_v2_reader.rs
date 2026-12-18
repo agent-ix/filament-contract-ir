@@ -116,6 +116,7 @@ fn exact_scalar_projection_uses_publicly_admitted_package() {
         [],
         [],
         &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+        &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
     )
     .expect("scalar rows");
     for (id, expected) in expected {
@@ -125,6 +126,7 @@ fn exact_scalar_projection_uses_publicly_admitted_package() {
                 &id,
                 &identities,
                 &mut filament_contract_model::NativeJoinBudget::new(128, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(128).cursor(),
             )
             .expect("Exact type");
         assert_eq!(projected.node(), &id);
@@ -133,21 +135,35 @@ fn exact_scalar_projection_uses_publicly_admitted_package() {
             package.clone().project_exact_type(
                 &id,
                 &identities,
-                &mut filament_contract_model::NativeJoinBudget::new(128, u64::MAX)
+                &mut filament_contract_model::NativeJoinBudget::new(128, u64::MAX),
+                &mut filament_contract_model::test_support::read_account_with_work(128).cursor()
             ),
             Ok(projected)
         );
     }
     let id = serde_json::from_value(node_id(&family_key("aaaa"))).expect("Boolean ID");
     let mut exhausted_budget = filament_contract_model::NativeJoinBudget::new(1, u64::MAX);
+    let mut exhausted_budget_account =
+        filament_contract_model::test_support::read_account_with_work(
+            exhausted_budget.work_limit(),
+        );
     let exhausted = package
-        .project_exact_type(&id, &identities, &mut exhausted_budget)
+        .project_exact_type(
+            &id,
+            &identities,
+            &mut exhausted_budget,
+            &mut exhausted_budget_account.cursor(),
+        )
         .expect_err("finite limit");
     assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
     assert_eq!(exhausted.requested, None);
     assert_eq!(exhausted.at, None);
     assert_eq!(exhausted.form, None);
-    assert_eq!(exhausted.denied, exhausted_budget.first_unpaid());
+    crate::native_join_budget::assert_projection_stop(
+        &exhausted_budget,
+        exhausted.denied,
+        exhausted.accounting.is_some(),
+    );
     assert_eq!(
         exhausted.denied.unwrap().kind,
         filament_contract_model::NativeJoinChargeKind::Work
@@ -348,10 +364,7 @@ fn checked_package_requires_its_fixed_accounting_binding() {
     ));
 
     let mut missing = fixture.clone();
-    missing
-        .as_object_mut()
-        .unwrap()
-        .remove("accounting_policy");
+    missing.as_object_mut().unwrap().remove("accounting_policy");
     assert_dispatch_refused(
         dispatch(&canonical(&missing), &evidence),
         refusal(CheckedPackageRefusalCode::MalformedWire, ""),

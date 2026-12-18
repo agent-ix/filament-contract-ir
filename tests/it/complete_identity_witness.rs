@@ -16,6 +16,7 @@ fn acquire(
     fixture: &CompleteWitnessFixture,
     omit: Option<usize>,
     budget: &mut NativeJoinBudget,
+    cursor: &mut filament_exact::accounting_v2::Cursor<'_>,
 ) -> SelectedExactIdentities {
     let declarations: Vec<_> = fixture.identities.declaration_rows().cloned().collect();
     let fields = if omit == Some(1) {
@@ -29,9 +30,14 @@ fn acquire(
         declarations
     };
     let fields = if omit == Some(0) { Vec::new() } else { fields };
-    let mut selected =
-        SelectedExactIdentities::from_stage_rows(&fixture.package, declarations, fields, budget)
-            .unwrap();
+    let mut selected = SelectedExactIdentities::from_stage_rows(
+        &fixture.package,
+        declarations,
+        fields,
+        budget,
+        cursor,
+    )
+    .unwrap();
     selected = selected
         .with_admitted_type_rows(
             &fixture.package,
@@ -42,6 +48,7 @@ fn acquire(
             },
             if omit == Some(3) { &[] } else { &fixture.units },
             budget,
+            cursor,
         )
         .unwrap();
     if omit != Some(4) {
@@ -50,6 +57,7 @@ fn acquire(
                 &fixture.package,
                 fixture.identities.source_union_rows().cloned(),
                 budget,
+                cursor,
             )
             .unwrap();
     }
@@ -59,6 +67,7 @@ fn acquire(
                 &fixture.package,
                 fixture.identities.source_record_rows().cloned(),
                 budget,
+                cursor,
             )
             .unwrap();
     }
@@ -68,6 +77,7 @@ fn acquire(
                 &fixture.package,
                 fixture.identities.source_tuple_rows().cloned(),
                 budget,
+                cursor,
             )
             .unwrap();
     }
@@ -77,6 +87,7 @@ fn acquire(
                 &fixture.package,
                 fixture.identities.source_enum_rows().cloned(),
                 budget,
+                cursor,
             )
             .unwrap();
     }
@@ -86,6 +97,7 @@ fn acquire(
                 &fixture.package,
                 fixture.identities.source_collection_rows().cloned(),
                 budget,
+                cursor,
             )
             .unwrap();
     }
@@ -98,8 +110,10 @@ fn complete_identity_witness_preserves_every_family_and_cloned_admission() {
     let fixture = complete_witness_fixture();
     let original = fixture.identities.clone();
     let mut budget = ample();
+    let mut budget_account =
+        filament_contract_model::test_support::read_account_with_work(budget.work_limit());
     let rebound = original
-        .validate_and_rebind(&fixture.package, &mut budget)
+        .validate_and_rebind(&fixture.package, &mut budget, &mut budget_account.cursor())
         .expect("complete mixed native fixture");
     assert_eq!(rebound, original);
     assert_eq!(rebound.declaration_rows().count(), 2);
@@ -114,8 +128,14 @@ fn complete_identity_witness_preserves_every_family_and_cloned_admission() {
     assert_eq!(rebound.source_enum_rows().count(), 1);
     assert_eq!(rebound.source_collection_rows().count(), 1);
     let mut cloned_budget = ample();
+    let mut cloned_budget_account =
+        filament_contract_model::test_support::read_account_with_work(cloned_budget.work_limit());
     assert_eq!(
-        original.validate_and_rebind(&fixture.package.clone(), &mut cloned_budget),
+        original.validate_and_rebind(
+            &fixture.package.clone(),
+            &mut cloned_budget,
+            &mut cloned_budget_account.cursor()
+        ),
         Ok(rebound)
     );
     assert_eq!(
@@ -140,11 +160,18 @@ fn complete_identity_witness_refuses_each_missing_family_and_private_channel() {
         (7, "selected_source_enum"),
         (8, "selected_collection"),
     ] {
-        let partial = acquire(&fixture, Some(family), &mut ample());
+        let partial = acquire(
+            &fixture,
+            Some(family),
+            &mut ample(),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
+        );
         let before = partial.clone();
         let mut budget = ample();
+        let mut budget_account =
+            filament_contract_model::test_support::read_account_with_work(budget.work_limit());
         let refusal = partial
-            .validate_and_rebind(&fixture.package, &mut budget)
+            .validate_and_rebind(&fixture.package, &mut budget, &mut budget_account.cursor())
             .expect_err("valid subset cannot certify completeness");
         assert_eq!(
             refusal.code,
@@ -243,15 +270,22 @@ fn complete_identity_witness_binding_precedes_content_and_missing_families() {
         fixture.package, foreign.package,
         "independently admitted contents and local selectors collide"
     );
-    let subset = acquire(&fixture, Some(5), &mut ample());
+    let subset = acquire(
+        &fixture,
+        Some(5),
+        &mut ample(),
+        &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
+    );
     let mut budget = ample();
+    let mut budget_account =
+        filament_contract_model::test_support::read_account_with_work(budget.work_limit());
     let refusal = subset
-        .validate_and_rebind(&foreign.package, &mut budget)
+        .validate_and_rebind(&foreign.package, &mut budget, &mut budget_account.cursor())
         .expect_err("foreign binding wins over missing record");
     assert_eq!(refusal.code, Code::ForeignNode);
     assert_eq!(refusal.form.as_deref(), Some("selected_identity"));
     assert_eq!(
-        budget.consumed(),
+        crate::native_join_budget::projection_charge(&budget, &mut budget_account),
         NativeJoinCharge {
             work: 1,
             storage: 0
@@ -266,7 +300,10 @@ fn complete_identity_witness_binding_precedes_content_and_missing_families() {
                 .$method(&foreign.package, [], &mut budget)
                 .unwrap_err();
             assert_eq!(error.code, Code::ForeignNode);
-            assert_eq!(error.work, budget.consumed().work);
+            assert_eq!(
+                error.work,
+                crate::native_join_budget::projection_charge(&budget, &mut budget_account).work
+            );
             assert_eq!(
                 error.work, 1,
                 "binding check precedes any row or ownership copy"
@@ -281,14 +318,26 @@ fn complete_identity_witness_binding_precedes_content_and_missing_families() {
     refuses_empty_join!(with_source_collection_rows);
     assert_eq!(
         subset
-            .with_admitted_type_rows(&foreign.package, &[], &[], &mut ample())
+            .with_admitted_type_rows(
+                &foreign.package,
+                &[],
+                &[],
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor()
+            )
             .unwrap_err()
             .code,
         Code::ForeignNode
     );
     assert_eq!(
         subset
-            .validate_and_rebind(&fixture.package, &mut ample())
+            .validate_and_rebind(
+                &fixture.package,
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor()
+            )
             .unwrap_err()
             .code,
         Code::IncompleteIdentityWitness,
@@ -302,11 +351,21 @@ fn complete_identity_witness_exact_limits_cumulative_charges_and_atomic_refusals
     let fixture = complete_witness_fixture();
     let original = fixture.identities.clone();
     let mut ample_budget = ample();
+    let mut ample_budget_account =
+        filament_contract_model::test_support::read_account_with_work(ample_budget.work_limit());
     let expected = original
-        .validate_and_rebind(&fixture.package, &mut ample_budget)
+        .validate_and_rebind(
+            &fixture.package,
+            &mut ample_budget,
+            &mut ample_budget_account.cursor(),
+        )
         .unwrap();
-    let required = ample_budget.consumed();
-    assert_eq!(ample_budget.last_success_delta(), Some(required));
+    let required =
+        crate::native_join_budget::projection_charge(&ample_budget, &mut ample_budget_account);
+    assert_eq!(
+        ample_budget.last_success_delta().unwrap().storage,
+        required.storage
+    );
     assert!(required.work > 0 && required.storage >= 10);
     for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
         let limits = match kind {
@@ -314,18 +373,25 @@ fn complete_identity_witness_exact_limits_cumulative_charges_and_atomic_refusals
             NativeJoinChargeKind::Storage => (u64::MAX, required.storage),
         };
         let mut exact = NativeJoinBudget::new(limits.0, limits.1);
+        let mut exact_account =
+            filament_contract_model::test_support::read_account_with_work(exact.work_limit());
         assert_eq!(
-            original.validate_and_rebind(&fixture.package, &mut exact),
+            original.validate_and_rebind(&fixture.package, &mut exact, &mut exact_account.cursor()),
             Ok(expected.clone())
         );
-        assert_eq!(exact.consumed(), required);
+        assert_eq!(
+            crate::native_join_budget::projection_charge(&exact, &mut exact_account),
+            required
+        );
         let limits = match kind {
             NativeJoinChargeKind::Work => (required.work - 1, u64::MAX),
             NativeJoinChargeKind::Storage => (u64::MAX, required.storage - 1),
         };
         let mut short = NativeJoinBudget::new(limits.0, limits.1);
+        let mut short_account =
+            filament_contract_model::test_support::read_account_with_work(short.work_limit());
         let refusal = original
-            .validate_and_rebind(&fixture.package, &mut short)
+            .validate_and_rebind(&fixture.package, &mut short, &mut short_account.cursor())
             .unwrap_err();
         assert_eq!(
             refusal.code,
@@ -334,14 +400,28 @@ fn complete_identity_witness_exact_limits_cumulative_charges_and_atomic_refusals
                 NativeJoinChargeKind::Storage => Code::ExhaustedStorage,
             }
         );
-        assert_eq!(short.first_unpaid().unwrap().kind, kind);
-        assert!(short.first_unpaid().unwrap().amount > 0);
+        crate::native_join_budget::assert_projection_stop(
+            &short,
+            refusal.denied,
+            refusal.accounting.is_some(),
+        );
+        assert_eq!(refusal.denied.unwrap().kind, kind);
+        assert!(refusal.denied.unwrap().amount > 0);
         assert_eq!(short.last_success_delta(), None);
-        assert_eq!(refusal.work, short.consumed().work);
+        assert_eq!(
+            refusal.work,
+            crate::native_join_budget::projection_charge(&short, &mut short_account).work
+        );
         assert_eq!(original, fixture.identities);
         let mut repeated = NativeJoinBudget::new(limits.0, limits.1);
+        let mut repeated_account =
+            filament_contract_model::test_support::read_account_with_work(repeated.work_limit());
         assert_eq!(
-            original.validate_and_rebind(&fixture.package.clone(), &mut repeated),
+            original.validate_and_rebind(
+                &fixture.package.clone(),
+                &mut repeated,
+                &mut repeated_account.cursor()
+            ),
             Err(refusal)
         );
         assert_eq!(repeated, short, "same first native stop and unpaid amount");
@@ -353,38 +433,46 @@ fn complete_identity_witness_exact_limits_cumulative_charges_and_atomic_refusals
             );
         }
     }
-    let acquisition = fixture.budget.consumed();
+    let acquisition = fixture.paid;
     let mut shared = NativeJoinBudget::new(u64::MAX, u64::MAX);
-    assert_eq!(acquire(&fixture, None, &mut shared), fixture.identities);
+    let mut shared_account =
+        filament_contract_model::test_support::read_account_with_work(shared.work_limit());
     assert_eq!(
-        original.validate_and_rebind(&fixture.package, &mut shared),
+        acquire(&fixture, None, &mut shared, &mut shared_account.cursor()),
+        fixture.identities
+    );
+    assert_eq!(
+        original.validate_and_rebind(&fixture.package, &mut shared, &mut shared_account.cursor()),
         Ok(expected)
     );
-    assert_eq!(shared.last_success_delta(), Some(required));
     assert_eq!(
-        shared.consumed(),
+        crate::native_join_budget::projection_delta(&shared, &mut shared_account, acquisition.work),
+        required
+    );
+    assert_eq!(
+        crate::native_join_budget::projection_charge(&shared, &mut shared_account),
         NativeJoinCharge {
             work: acquisition.work + required.work,
             storage: acquisition.storage + required.storage
         }
     );
     let mut short = NativeJoinBudget::new(acquisition.work + required.work - 1, u64::MAX);
-    let acquired = acquire(&fixture, None, &mut short);
-    let before = short.consumed();
-    assert_eq!(
-        acquired
-            .validate_and_rebind(&fixture.package, &mut short)
-            .unwrap_err()
-            .code,
-        Code::ExhaustedWork
+    let mut short_account =
+        filament_contract_model::test_support::read_account_with_work(short.work_limit());
+    let acquired = acquire(&fixture, None, &mut short, &mut short_account.cursor());
+    let before = crate::native_join_budget::projection_charge(&short, &mut short_account);
+    let error = acquired
+        .validate_and_rebind(&fixture.package, &mut short, &mut short_account.cursor())
+        .unwrap_err();
+    assert_eq!(error.code, Code::ExhaustedWork);
+    assert!(error.accounting.is_some());
+    assert!(
+        crate::native_join_budget::projection_charge(&short, &mut short_account).work
+            >= before.work
     );
-    assert!(short.consumed().work >= before.work);
     assert!(short.consumed().storage >= before.storage);
     assert_eq!(short.last_success_delta(), None);
-    assert_eq!(
-        short.first_unpaid().unwrap().kind,
-        NativeJoinChargeKind::Work
-    );
+    assert_eq!(error.denied.unwrap().kind, NativeJoinChargeKind::Work);
 }
 
 #[trace("TC-467", "FR-352-AC-29", "FR-352-AC-24")]
@@ -396,18 +484,34 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
         fixture.identities.declaration_rows().cloned(),
         fixture.identities.field_rows().iter().cloned(),
         &mut ample(),
+        &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
     )
     .unwrap();
     let mut budget = ample();
+    let mut budget_account =
+        filament_contract_model::test_support::read_account_with_work(budget.work_limit());
     let first = stage
-        .with_admitted_type_rows(&fixture.package, &fixture.tuples, &[], &mut budget)
+        .with_admitted_type_rows(
+            &fixture.package,
+            &fixture.tuples,
+            &[],
+            &mut budget,
+            &mut budget_account.cursor(),
+        )
         .unwrap();
-    let first_charge = budget.consumed();
+    let first_charge = crate::native_join_budget::projection_charge(&budget, &mut budget_account);
     let both = first
-        .with_admitted_type_rows(&fixture.package, &[], &fixture.units, &mut budget)
+        .with_admitted_type_rows(
+            &fixture.package,
+            &[],
+            &fixture.units,
+            &mut budget,
+            &mut budget_account.cursor(),
+        )
         .unwrap();
     assert!(
-        budget.consumed().work > first_charge.work
+        crate::native_join_budget::projection_charge(&budget, &mut budget_account).work
+            > first_charge.work
             && budget.consumed().storage > first_charge.storage
     );
     assert_eq!(
@@ -416,17 +520,36 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
     );
     assert_eq!(both.field_rows(), stage.field_rows());
     assert_eq!(
-        both.with_admitted_type_rows(&fixture.package, &fixture.tuples, &[], &mut ample()),
+        both.with_admitted_type_rows(
+            &fixture.package,
+            &fixture.tuples,
+            &[],
+            &mut ample(),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor()
+        ),
         Ok(both.clone())
     );
     assert_eq!(
-        both.with_admitted_type_rows(&fixture.package, &[], &fixture.units, &mut ample()),
+        both.with_admitted_type_rows(
+            &fixture.package,
+            &[],
+            &fixture.units,
+            &mut ample(),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor()
+        ),
         Ok(both.clone())
     );
     let duplicate_tuple = [fixture.tuples[0].clone(), fixture.tuples[0].clone()];
     assert_eq!(
         stage
-            .with_admitted_type_rows(&fixture.package, &duplicate_tuple, &[], &mut ample())
+            .with_admitted_type_rows(
+                &fixture.package,
+                &duplicate_tuple,
+                &[],
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor()
+            )
             .unwrap_err()
             .code,
         Code::ConflictingIdentityWitness
@@ -434,63 +557,103 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
     let duplicate_unit = [fixture.units[0].clone(), fixture.units[0].clone()];
     assert_eq!(
         stage
-            .with_admitted_type_rows(&fixture.package, &[], &duplicate_unit, &mut ample())
+            .with_admitted_type_rows(
+                &fixture.package,
+                &[],
+                &duplicate_unit,
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor()
+            )
             .unwrap_err()
             .code,
         Code::ConflictingIdentityWitness
     );
     let mut all_budget = ample();
+    let mut all_budget_account =
+        filament_contract_model::test_support::read_account_with_work(all_budget.work_limit());
     let expected = stage
         .with_admitted_type_rows(
             &fixture.package,
             &fixture.tuples,
             &fixture.units,
             &mut all_budget,
+            &mut all_budget_account.cursor(),
         )
         .unwrap();
-    let required = all_budget.consumed();
+    let required =
+        crate::native_join_budget::projection_charge(&all_budget, &mut all_budget_account);
     for (work, storage, code) in [
         (required.work - 1, u64::MAX, Code::ExhaustedWork),
         (u64::MAX, required.storage - 1, Code::ExhaustedStorage),
     ] {
         let mut short = NativeJoinBudget::new(work, storage);
-        assert_eq!(
-            stage
-                .with_admitted_type_rows(
-                    &fixture.package,
-                    &fixture.tuples,
-                    &fixture.units,
-                    &mut short
-                )
-                .unwrap_err()
-                .code,
-            code
-        );
+        let mut short_account =
+            filament_contract_model::test_support::read_account_with_work(short.work_limit());
+        let error = stage
+            .with_admitted_type_rows(
+                &fixture.package,
+                &fixture.tuples,
+                &fixture.units,
+                &mut short,
+                &mut short_account.cursor(),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, code);
         assert_eq!(short.last_success_delta(), None);
-        assert!(short.first_unpaid().is_some());
+        crate::native_join_budget::assert_projection_stop(
+            &short,
+            error.denied,
+            error.accounting.is_some(),
+        );
     }
     let mut exact = NativeJoinBudget::new(required.work, required.storage);
+    let mut exact_account =
+        filament_contract_model::test_support::read_account_with_work(exact.work_limit());
     assert_eq!(
         stage.with_admitted_type_rows(
             &fixture.package,
             &fixture.tuples,
             &fixture.units,
-            &mut exact
+            &mut exact,
+            &mut exact_account.cursor()
         ),
         Ok(expected)
     );
     let first_unit = stage
-        .with_admitted_type_rows(&fixture.package, &[], &fixture.units[..1], &mut ample())
+        .with_admitted_type_rows(
+            &fixture.package,
+            &[],
+            &fixture.units[..1],
+            &mut ample(),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
+        )
         .unwrap();
     let original_first = first_unit.clone();
     let mut exact = ample();
+    let mut exact_account =
+        filament_contract_model::test_support::read_account_with_work(exact.work_limit());
     let expected_extension = first_unit
-        .with_admitted_type_rows(&fixture.package, &[], &fixture.units[1..], &mut exact)
+        .with_admitted_type_rows(
+            &fixture.package,
+            &[],
+            &fixture.units[1..],
+            &mut exact,
+            &mut exact_account.cursor(),
+        )
         .unwrap();
     let required_storage = exact.consumed().storage;
     let mut short = NativeJoinBudget::new(u64::MAX, required_storage - 1);
+    let mut short_account =
+        filament_contract_model::test_support::read_account_with_work(short.work_limit());
     let error = first_unit
-        .with_admitted_type_rows(&fixture.package, &[], &fixture.units[1..], &mut short)
+        .with_admitted_type_rows(
+            &fixture.package,
+            &[],
+            &fixture.units[1..],
+            &mut short,
+            &mut short_account.cursor(),
+        )
         .unwrap_err();
     let denied = short.first_unpaid().expect("copy charge is first unpaid");
     assert_eq!(error.code, Code::ExhaustedStorage);
@@ -509,12 +672,15 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
     assert_eq!(error.form, None);
     assert_eq!(short.last_success_delta(), None);
     let mut at_limit = NativeJoinBudget::new(u64::MAX, required_storage);
+    let mut at_limit_account =
+        filament_contract_model::test_support::read_account_with_work(at_limit.work_limit());
     assert_eq!(
         first_unit.with_admitted_type_rows(
             &fixture.package,
             &[],
             &fixture.units[1..],
-            &mut at_limit
+            &mut at_limit,
+            &mut at_limit_account.cursor()
         ),
         Ok(expected_extension)
     );
@@ -527,7 +693,14 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
     compound.unit_id = filament_exact::UnitId::compound(Vec::new());
     assert_eq!(
         stage
-            .with_admitted_type_rows(&fixture.package, &[], &[compound], &mut ample())
+            .with_admitted_type_rows(
+                &fixture.package,
+                &[],
+                &[compound],
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor()
+            )
             .unwrap_err()
             .code,
         Code::MismatchedIdentityWitness
@@ -536,7 +709,14 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
     changed_tuple.original_identity = "other/original".into();
     assert_eq!(
         stage
-            .with_admitted_type_rows(&fixture.package, &[changed_tuple], &[], &mut ample())
+            .with_admitted_type_rows(
+                &fixture.package,
+                &[changed_tuple],
+                &[],
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor()
+            )
             .unwrap_err()
             .code,
         Code::MismatchedIdentityWitness
@@ -545,7 +725,14 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
     changed_unit.source_identity = "unselected".into();
     assert_eq!(
         stage
-            .with_admitted_type_rows(&fixture.package, &[], &[changed_unit], &mut ample())
+            .with_admitted_type_rows(
+                &fixture.package,
+                &[],
+                &[changed_unit],
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor()
+            )
             .unwrap_err()
             .code,
         Code::MismatchedIdentityWitness
@@ -554,7 +741,14 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
     foreign.structural_node.package = "foreign".into();
     assert_eq!(
         stage
-            .with_admitted_type_rows(&fixture.package, &[foreign], &[], &mut ample())
+            .with_admitted_type_rows(
+                &fixture.package,
+                &[foreign],
+                &[],
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor()
+            )
             .unwrap_err()
             .code,
         Code::ForeignNode
@@ -574,7 +768,14 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
     };
     assert_eq!(
         stage
-            .with_admitted_type_rows(&fixture.package, &[conflict], &[], &mut ample())
+            .with_admitted_type_rows(
+                &fixture.package,
+                &[conflict],
+                &[],
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor()
+            )
             .unwrap_err()
             .code,
         Code::ConflictingIdentityWitness
@@ -586,18 +787,33 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
 fn complete_identity_witness_obligation_free_package_accepts_empty_witness() {
     let package = crate::checked_package_v2_model_fields::integer_add_control();
     let empty = SelectedExactIdentities::empty();
-    let rebound = empty.validate_and_rebind(&package, &mut ample()).unwrap();
+    let rebound = empty
+        .validate_and_rebind(
+            &package,
+            &mut ample(),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
+        )
+        .unwrap();
     assert_eq!(rebound.declaration_rows().count(), 0);
     assert!(rebound.field_rows().is_empty());
     assert_eq!(rebound.source_union_rows().count(), 0);
     assert_eq!(
-        rebound.validate_and_rebind(&package.clone(), &mut ample()),
+        rebound.validate_and_rebind(
+            &package.clone(),
+            &mut ample(),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor()
+        ),
         Ok(rebound.clone())
     );
     let foreign = crate::checked_package_v2_model_fields::integer_add_control();
     assert_eq!(
         rebound
-            .validate_and_rebind(&foreign, &mut ample())
+            .validate_and_rebind(
+                &foreign,
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor()
+            )
             .unwrap_err()
             .code,
         Code::ForeignNode
@@ -633,12 +849,19 @@ fn complete_identity_witness_retains_private_value_identities_after_producer_row
     let witness = fixture.identities;
     drop(fixture.tuples);
     drop(fixture.units);
-    let rebound = witness.validate_and_rebind(&package, &mut ample()).unwrap();
+    let rebound = witness
+        .validate_and_rebind(
+            &package,
+            &mut ample(),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
+        )
+        .unwrap();
     let projected = package
         .project_exact_type(
             &record,
             &rebound,
             &mut NativeJoinBudget::new(100_000, u64::MAX),
+            &mut filament_contract_model::test_support::read_account_with_work(100_000).cursor(),
         )
         .unwrap();
     let fields = projected.record_view().unwrap().fields();
@@ -665,11 +888,14 @@ fn complete_identity_witness_retains_private_value_identities_after_producer_row
 fn complete_identity_witness_source_joins_preserve_private_handle_ownership() {
     let fixture = complete_witness_fixture();
     let mut budget = ample();
+    let mut budget_account =
+        filament_contract_model::test_support::read_account_with_work(budget.work_limit());
     let stage = SelectedExactIdentities::from_stage_rows(
         &fixture.package,
         fixture.identities.declaration_rows().cloned(),
         fixture.identities.field_rows().iter().cloned(),
         &mut budget,
+        &mut budget_account.cursor(),
     )
     .unwrap();
     let private = stage
@@ -678,6 +904,7 @@ fn complete_identity_witness_source_joins_preserve_private_handle_ownership() {
             &fixture.tuples,
             &fixture.units,
             &mut budget,
+            &mut budget_account.cursor(),
         )
         .unwrap();
     let before = private.clone();
@@ -694,7 +921,13 @@ fn complete_identity_witness_source_joins_preserve_private_handle_ownership() {
         union.type_handle = claimed.clone();
         let union_id = union.structural_node.clone();
         let error = private
-            .with_source_union_rows(&fixture.package, [union], &mut ample())
+            .with_source_union_rows(
+                &fixture.package,
+                [union],
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor(),
+            )
             .unwrap_err();
         assert_eq!(error.code, Code::ConflictingIdentityWitness);
         assert_eq!(error.at.as_deref(), Some(&union_id));
@@ -707,7 +940,13 @@ fn complete_identity_witness_source_joins_preserve_private_handle_ownership() {
         record.record_key = claimed.clone();
         let record_id = record.structural_node.clone();
         let error = private
-            .with_source_record_rows(&fixture.package, [record], &mut ample())
+            .with_source_record_rows(
+                &fixture.package,
+                [record],
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor(),
+            )
             .unwrap_err();
         assert_eq!(error.code, Code::ConflictingIdentityWitness);
         assert_eq!(error.at.as_deref(), Some(&record_id));
@@ -720,7 +959,13 @@ fn complete_identity_witness_source_joins_preserve_private_handle_ownership() {
         tuple.type_handle = claimed.clone();
         let tuple_id = tuple.structural_node.clone();
         let error = private
-            .with_source_tuple_rows(&fixture.package, [tuple], &mut ample())
+            .with_source_tuple_rows(
+                &fixture.package,
+                [tuple],
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor(),
+            )
             .unwrap_err();
         assert_eq!(error.code, Code::ConflictingIdentityWitness);
         assert_eq!(error.at.as_deref(), Some(&tuple_id));
@@ -733,7 +978,13 @@ fn complete_identity_witness_source_joins_preserve_private_handle_ownership() {
         source_enum.declaration.node_key = claimed.clone();
         let enum_id = source_enum.declaration.structural_node.clone();
         let error = private
-            .with_source_enum_rows(&fixture.package, [source_enum], &mut ample())
+            .with_source_enum_rows(
+                &fixture.package,
+                [source_enum],
+                &mut ample(),
+                &mut filament_contract_model::test_support::read_account_with_work(u64::MAX)
+                    .cursor(),
+            )
             .unwrap_err();
         assert_eq!(error.code, Code::ConflictingIdentityWitness);
         assert_eq!(error.at.as_deref(), Some(&enum_id));
@@ -749,13 +1000,24 @@ fn complete_identity_witness_source_joins_preserve_private_handle_ownership() {
         .unwrap()
         .clone();
     let source = stage
-        .with_source_record_rows(&fixture.package, [record.clone()], &mut ample())
+        .with_source_record_rows(
+            &fixture.package,
+            [record.clone()],
+            &mut ample(),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
+        )
         .unwrap();
     let mut tuple = fixture.tuples[0].clone();
     tuple.node_key = record.record_key.clone();
     let tuple_id = tuple.structural_node.clone();
     let error = source
-        .with_admitted_type_rows(&fixture.package, &[tuple], &[], &mut ample())
+        .with_admitted_type_rows(
+            &fixture.package,
+            &[tuple],
+            &[],
+            &mut ample(),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
+        )
         .unwrap_err();
     assert_eq!(error.code, Code::ConflictingIdentityWitness);
     assert_eq!(error.at.as_deref(), Some(&tuple_id));
@@ -763,7 +1025,13 @@ fn complete_identity_witness_source_joins_preserve_private_handle_ownership() {
     unit.unit_id = filament_exact::UnitId::Declared(record.record_key);
     let unit_id = unit.structural_node.clone();
     let error = source
-        .with_admitted_type_rows(&fixture.package, &[], &[unit], &mut ample())
+        .with_admitted_type_rows(
+            &fixture.package,
+            &[],
+            &[unit],
+            &mut ample(),
+            &mut filament_contract_model::test_support::read_account_with_work(u64::MAX).cursor(),
+        )
         .unwrap_err();
     assert_eq!(error.code, Code::ConflictingIdentityWitness);
     assert_eq!(error.at.as_deref(), Some(&unit_id));
@@ -798,6 +1066,8 @@ fn complete_identity_witness_precharges_long_source_owner_comparison() {
             .map(|part| 2 * part.len())
             .sum::<usize>();
     let mut budget = NativeJoinBudget::new(prefix as u64, u64::MAX);
+    let mut budget_account =
+        filament_contract_model::test_support::read_account_with_work(budget.work_limit());
     let empty = SelectedExactIdentities::empty();
     let error = empty
         .with_admitted_type_rows(
@@ -805,13 +1075,17 @@ fn complete_identity_witness_precharges_long_source_owner_comparison() {
             &[],
             std::slice::from_ref(row),
             &mut budget,
+            &mut budget_account.cursor(),
         )
         .unwrap_err();
     assert_eq!(error.code, Code::ExhaustedWork);
-    assert_eq!(error.form.as_deref(), Some("admitted_source_unit_owner"));
-    assert_eq!(budget.consumed().work, prefix as u64);
+    assert!(error.accounting.is_some());
     assert_eq!(
-        budget.first_unpaid().unwrap().amount,
+        crate::native_join_budget::projection_charge(&budget, &mut budget_account).work,
+        prefix as u64
+    );
+    assert_eq!(
+        error.denied.unwrap().amount,
         (2 * row.source_authority.len()) as u128
     );
     assert_eq!(budget.last_success_delta(), None);

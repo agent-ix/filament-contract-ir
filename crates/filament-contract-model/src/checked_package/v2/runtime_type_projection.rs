@@ -3,7 +3,7 @@
 
 //! FR-354: admitted selected type declarations for a sealed evaluator adapter.
 
-use super::exact_projection::project_record_field_type;
+use super::exact_projection::{ProjectionRead, project_record_field_type};
 use super::model_members::{DeclarationForm, MemberType};
 use super::native_join_storage;
 use super::nominal_reads::{NominalDeclarationRow, NominalIdentity, NominalReadCode};
@@ -16,7 +16,9 @@ use super::{
     ScalarTypeForm, SelectedExactIdentities, SelectedExactIdentity, SelectedRecordView,
     SelectedSourceUnitRow, SelectedTupleDeclarationRow,
 };
+use filament_exact::accounting_v2::Cursor;
 use filament_exact::{EffectiveId, NodeKey, PathSegmentView, Presence, UnitId, ValueType};
+use filament_semantic_value::accounting::GrantStop;
 use ix_trace_rs::implements;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -388,6 +390,14 @@ pub struct SelectedTypeDeclarationsError {
     pub denied: Option<NativeJoinDeniedCharge>,
     /// Fixed-size native location resolved against the original package and rows.
     pub denied_locus: Option<NativeJoinLocus>,
+    /// Original caller Cursor stop.
+    pub accounting: Option<GrantStop>,
+    /// Exact ordering stop and original pending event/paid prefix.
+    pub order_stop: Option<(
+        filament_exact::OrderNumbersV2Error,
+        filament_exact::accounting_v2::EventDescriptor,
+        filament_exact::accounting_v2::PaidSnapshot,
+    )>,
 }
 
 impl SelectedTypeDeclarationsError {
@@ -429,7 +439,7 @@ impl SelectedTypeDeclarationsError {
         }
     }
 
-    fn exhausted(budget: &NativeJoinBudget, before: NativeJoinCharge) -> Self {
+    fn exhausted(budget: &ProjectionRead<'_, '_>, before: NativeJoinCharge) -> Self {
         let denied = budget.first_unpaid();
         Self {
             code: match denied.map(|charge| charge.kind) {
@@ -443,16 +453,18 @@ impl SelectedTypeDeclarationsError {
             work: budget.consumed().work - before.work,
             denied,
             denied_locus: budget.first_unpaid_locus(),
+            accounting: None,
+            order_stop: None,
         }
     }
 }
 
-struct ProjectionBudget<'a> {
-    budget: &'a mut NativeJoinBudget,
+struct ProjectionBudget<'a, 'read, 'account> {
+    budget: &'a mut ProjectionRead<'read, 'account>,
     before: NativeJoinCharge,
 }
 
-impl ProjectionBudget<'_> {
+impl ProjectionBudget<'_, '_, '_> {
     fn package_locus(&mut self, form: &'static str) {
         self.budget.set_active_locus(Some(NativeJoinLocus {
             source: NativeJoinLocusSource::Package,
@@ -487,13 +499,26 @@ impl ProjectionBudget<'_> {
         kind: NativeJoinChargeKind,
         amount: u128,
     ) -> Result<(), SelectedTypeDeclarationsError> {
-        if self.budget.charge(kind, amount) {
-            Ok(())
-        } else {
-            Err(SelectedTypeDeclarationsError::exhausted(
-                self.budget,
-                self.before,
-            ))
+        match kind {
+            NativeJoinChargeKind::Work => self.budget.grant_work(amount).map_err(|cause| {
+                let error = ExactTypeProjectionError::accounting(self.budget, cause);
+                self.exact_error(error)
+            }),
+            NativeJoinChargeKind::Storage => {
+                filament_semantic_value::accounting::check_cancellation(self.budget.cursor)
+                    .map_err(|cause| {
+                        let error = ExactTypeProjectionError::accounting(self.budget, cause);
+                        self.exact_error(error)
+                    })?;
+                if self.budget.admit_native_storage(amount) {
+                    Ok(())
+                } else {
+                    Err(SelectedTypeDeclarationsError::exhausted(
+                        self.budget,
+                        self.before,
+                    ))
+                }
+            }
         }
     }
 
@@ -628,6 +653,8 @@ impl ProjectionBudget<'_> {
             work: self.work(),
             denied: None,
             denied_locus: None,
+            accounting: None,
+            order_stop: None,
         }
     }
 
@@ -657,6 +684,8 @@ impl ProjectionBudget<'_> {
             work: self.work(),
             denied: None,
             denied_locus: None,
+            accounting: None,
+            order_stop: None,
         }
     }
 
@@ -716,7 +745,7 @@ impl ProjectionBudget<'_> {
 
     fn exact_read<T>(
         &mut self,
-        read: impl FnOnce(&mut NativeJoinBudget) -> Result<T, ExactTypeProjectionError>,
+        read: impl FnOnce(&mut ProjectionRead<'_, '_>) -> Result<T, ExactTypeProjectionError>,
     ) -> Result<T, ExactTypeProjectionError> {
         let previous = self.budget.exact_diagnostics();
         let previous_locus = self.budget.active_locus();
@@ -728,8 +757,15 @@ impl ProjectionBudget<'_> {
     }
 
     fn exact_error(&mut self, error: ExactTypeProjectionError) -> SelectedTypeDeclarationsError {
-        if error.denied.is_some() {
-            return SelectedTypeDeclarationsError::exhausted(self.budget, self.before);
+        if error.denied.is_some() || error.accounting.is_some() || error.order_stop.is_some() {
+            let mut refusal = SelectedTypeDeclarationsError::exhausted(self.budget, self.before);
+            refusal.accounting = error.accounting;
+            refusal.order_stop = error.order_stop;
+            if refusal.accounting.is_some() || refusal.order_stop.is_some() {
+                refusal.denied = error.denied;
+                refusal.code = error.code;
+            }
+            return refusal;
         }
         // Moving the Exact locus and form adds no owned payload.
         SelectedTypeDeclarationsError {
@@ -739,6 +775,8 @@ impl ProjectionBudget<'_> {
             work: self.work(),
             denied: None,
             denied_locus: None,
+            accounting: None,
+            order_stop: None,
         }
     }
 
@@ -747,8 +785,15 @@ impl ProjectionBudget<'_> {
         error: ExactTypeProjectionError,
         form: &'static str,
     ) -> SelectedTypeDeclarationsError {
-        if error.denied.is_some() {
-            return SelectedTypeDeclarationsError::exhausted(self.budget, self.before);
+        if error.denied.is_some() || error.accounting.is_some() || error.order_stop.is_some() {
+            let mut refusal = SelectedTypeDeclarationsError::exhausted(self.budget, self.before);
+            refusal.accounting = error.accounting;
+            refusal.order_stop = error.order_stop;
+            if refusal.accounting.is_some() || refusal.order_stop.is_some() {
+                refusal.denied = error.denied;
+                refusal.code = error.code;
+            }
+            return refusal;
         }
         if self.storage_text(form).is_err() {
             return SelectedTypeDeclarationsError::exhausted(self.budget, self.before);
@@ -760,6 +805,8 @@ impl ProjectionBudget<'_> {
             work: self.work(),
             denied: None,
             denied_locus: None,
+            accounting: None,
+            order_stop: None,
         }
     }
 }
@@ -771,7 +818,7 @@ fn projected_field_type(
     optional: bool,
     at: &CheckedNodeId,
     form: &'static str,
-    ctx: &mut ProjectionBudget<'_>,
+    ctx: &mut ProjectionBudget<'_, '_, '_>,
 ) -> Result<ValueType, SelectedTypeDeclarationsError> {
     let member_type = member_type
         .ok_or_else(|| ctx.error(ExactTypeProjectionErrorCode::UnsupportedExactType, at, form))?;
@@ -789,8 +836,17 @@ fn projected_field_type(
     } else {
         member_type
     };
-    ctx.exact_read(|budget| project_record_field_type(package, identities, member_type, at, budget))
-        .map_err(|error| ctx.exact_error_with_form(error, form))
+    ctx.exact_read(|budget| {
+        project_record_field_type(
+            package,
+            identities,
+            member_type,
+            at,
+            budget.native,
+            budget.cursor,
+        )
+    })
+    .map_err(|error| ctx.exact_error_with_form(error, form))
 }
 
 impl CheckedPackageV2 {
@@ -809,6 +865,7 @@ impl CheckedPackageV2 {
         tuple_rows: &[SelectedTupleDeclarationRow],
         source_unit_rows: &[SelectedSourceUnitRow],
         budget: &mut NativeJoinBudget,
+        cursor: &mut Cursor<'_>,
     ) -> Result<SelectedTypeDeclarations, SelectedTypeDeclarationsError> {
         self.project_type_declarations_for_nodes(
             identities,
@@ -817,6 +874,7 @@ impl CheckedPackageV2 {
             budget,
             None,
             0,
+            cursor,
         )
     }
 
@@ -829,7 +887,9 @@ impl CheckedPackageV2 {
         budget: &mut NativeJoinBudget,
         reached: Option<&BTreeSet<CheckedNodeId>>,
         prior_work: u64,
+        cursor: &mut Cursor<'_>,
     ) -> Result<SelectedTypeDeclarations, SelectedTypeDeclarationsError> {
+        let budget = &mut ProjectionRead::new(budget, cursor);
         let before = budget.begin();
         let previous_locus = budget.active_locus();
         budget.set_active_locus(Some(NativeJoinLocus {
@@ -915,7 +975,12 @@ impl CheckedPackageV2 {
                 {
                     let projection = ctx
                         .exact_read(|budget| {
-                            self.project_exact_type(&node.node_id, identities, budget)
+                            self.project_exact_type(
+                                &node.node_id,
+                                identities,
+                                budget.native,
+                                budget.cursor,
+                            )
                         })
                         .map_err(|error| ctx.exact_error(error))?;
                     if projection.source_enum_view().is_none() {
@@ -1160,7 +1225,13 @@ impl CheckedPackageV2 {
             // The checked join remains the sole semantic tuple/unit authority.
             let admitted_identities = ctx
                 .exact_read(|budget| {
-                    identities.with_admitted_type_rows(self, tuple_rows, source_unit_rows, budget)
+                    identities.with_admitted_type_rows(
+                        self,
+                        tuple_rows,
+                        source_unit_rows,
+                        budget.native,
+                        budget.cursor,
+                    )
                 })
                 .map_err(|error| ctx.exact_error(error))?;
             for (index, row) in tuple_rows.iter().enumerate() {
@@ -1389,10 +1460,8 @@ impl CheckedPackageV2 {
                         for position in positions {
                             ctx.charge(id, "tuple_position")?;
                             let member_type = model
-                                .element_type_runtime(position, ctx.budget)
-                                .map_err(|_| {
-                                    SelectedTypeDeclarationsError::exhausted(ctx.budget, ctx.before)
-                                })?
+                                .element_type_with_cost(position, ctx.budget)
+                                .map_err(|error| ctx.exact_error(error))?
                                 .ok_or_else(|| {
                                     ctx.error(
                                         ExactTypeProjectionErrorCode::UnsupportedExactType,
@@ -1422,7 +1491,12 @@ impl CheckedPackageV2 {
                     }
                     DeclarationForm::RecordValueType => {
                         let projection = self
-                            .project_exact_type(id, identities, ctx.budget)
+                            .project_exact_type(
+                                id,
+                                identities,
+                                ctx.budget.native,
+                                ctx.budget.cursor,
+                            )
                             .map_err(|error| ctx.exact_error(error))?;
                         let view = projection.record_view().ok_or_else(|| {
                             ctx.error(
@@ -1476,12 +1550,8 @@ impl CheckedPackageV2 {
                                     )
                                 })?;
                                 let member_type = model
-                                    .slot_type_runtime(parameter, ctx.budget)
-                                    .map_err(|_| {
-                                        SelectedTypeDeclarationsError::exhausted(
-                                            ctx.budget, ctx.before,
-                                        )
-                                    })?;
+                                    .slot_type_with_cost(parameter, ctx.budget)
+                                    .map_err(|error| ctx.exact_error(error))?;
                                 let value_type = projected_field_type(
                                     self,
                                     identities,
@@ -1504,12 +1574,8 @@ impl CheckedPackageV2 {
                                 .map(|slot| {
                                     ctx.charge(id, "object_operation_result")?;
                                     let member_type = model
-                                        .slot_type_runtime(slot, ctx.budget)
-                                        .map_err(|_| {
-                                            SelectedTypeDeclarationsError::exhausted(
-                                                ctx.budget, ctx.before,
-                                            )
-                                        })?;
+                                        .slot_type_with_cost(slot, ctx.budget)
+                                        .map_err(|error| ctx.exact_error(error))?;
                                     projected_field_type(
                                         self,
                                         identities,
@@ -1744,6 +1810,10 @@ impl CheckedPackageV2 {
                     ctx.budget,
                 )
                 .map_err(|error| {
+                    if let Some(cause) = error.accounting {
+                        let exact = ExactTypeProjectionError::accounting(ctx.budget, cause);
+                        return ctx.exact_error(exact);
+                    }
                     if ctx.budget.first_unpaid().is_some() {
                         return SelectedTypeDeclarationsError::exhausted(ctx.budget, before);
                     }
@@ -1840,7 +1910,7 @@ impl CheckedPackageV2 {
                     |model_identity: &str,
                      original: &str,
                      form: ScalarTypeForm,
-                     ctx: &mut ProjectionBudget<'_>,
+                     ctx: &mut ProjectionBudget<'_, '_, '_>,
                      at: &CheckedNodeId|
                      -> Result<CheckedNodeId, SelectedTypeDeclarationsError> {
                         for candidate in reached {
@@ -1967,7 +2037,7 @@ impl CheckedPackageV2 {
                         .transpose()?;
                     let ratio =
                     |raw: &str,
-                     ctx: &mut ProjectionBudget<'_>|
+                     ctx: &mut ProjectionBudget<'_, '_, '_>|
                      -> Result<CheckedRational, SelectedTypeDeclarationsError> {
                         ctx.charge_work(id, "model_unit_ratio", raw.len())?;
                         let (numerator, denominator) = raw.split_once('/').unwrap_or((raw, "1"));

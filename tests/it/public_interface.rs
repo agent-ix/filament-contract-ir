@@ -1111,6 +1111,7 @@ fn exact_projection_public_surface_and_dependencies_remain_model_owned() {
         &CheckedNodeId,
         &SelectedExactIdentities,
         &mut filament_contract_model::NativeJoinBudget,
+        &mut filament_exact::accounting_v2::Cursor<'_>,
     ) -> Result<ExactTypeProjection, ExactTypeProjectionError> =
         CheckedPackageV2::project_exact_type;
     let _: fn(&ExactTypeProjection) -> &filament_exact::ValueType = ExactTypeProjection::value_type;
@@ -1124,6 +1125,7 @@ fn exact_projection_public_surface_and_dependencies_remain_model_owned() {
         &[filament_contract_model::SelectedTupleDeclarationRow],
         &[filament_contract_model::SelectedSourceUnitRow],
         &mut filament_contract_model::NativeJoinBudget,
+        &mut filament_exact::accounting_v2::Cursor<'_>,
     ) -> RuntimeProjectionResult = CheckedPackageV2::project_selected_type_declarations;
 
     let exports = exported_items();
@@ -1706,9 +1708,18 @@ fn tc_058_test_support_exports_are_independent_of_fault_injection() {
         "feature-only API",
     );
     assert!(matches!(public_declarations(&authored).as_slice(),
-        [PublicDeclaration::Item(name)] if name == "author_use_locations"));
+        [PublicDeclaration::Export { module: first_module, name: first_name },
+         PublicDeclaration::Export { module: second_module, name: second_name },
+         PublicDeclaration::Item(name)]
+        if first_module == "reader_account" && first_name == "read_account"
+            && second_module == "reader_account" && second_name == "read_account_with_work"
+            && name == "author_use_locations"));
     let _: fn(&mut Value, fn(&Value) -> CheckedNodeId) =
         filament_contract_model::test_support::author_use_locations::<fn(&Value) -> CheckedNodeId>;
+    let _: fn() -> filament_exact::accounting_v2::SelectedAccount =
+        filament_contract_model::test_support::read_account;
+    let _: fn(u64) -> filament_exact::accounting_v2::SelectedAccount =
+        filament_contract_model::test_support::read_account_with_work;
     let metadata = Command::new(env!("CARGO"))
         .args([
             "metadata",

@@ -2,11 +2,11 @@
 //! Deterministic logical storage footprints for native identity joins.
 
 use super::exact_projection::{
-    ExactTypeProjectionError, SelectedExactDeclarationRow, SelectedExactFieldRow,
+    ExactTypeProjectionError, ProjectionRead, SelectedExactDeclarationRow, SelectedExactFieldRow,
     SelectedExactIdentity, SelectedSourceCollectionRow, SelectedSourceEnumRow,
     SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow, charge_native_work,
 };
-use super::{CheckedNodeId, CheckedNodePathSegment, NativeJoinBudget};
+use super::{CheckedNodeId, CheckedNodePathSegment};
 use filament_exact::{
     EffectiveId, EnumShape, MemberId, MemberOwner, QuantityCarrier, UnitId, ValueType,
 };
@@ -65,7 +65,7 @@ pub(super) fn enum_shape(value: &EnumShape) -> u128 {
 
 pub(super) fn preflight_enum_shape(
     value: &EnumShape,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
     at: &CheckedNodeId,
 ) -> Result<(), ExactTypeProjectionError> {
     for variant in value.variants() {
@@ -123,7 +123,7 @@ pub(super) fn unit(value: &UnitId) -> u128 {
 /// Two steps cover this preflight and the allocation-free footprint walk.
 pub(super) fn preflight_value_type(
     value: &ValueType,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
     at: &CheckedNodeId,
 ) -> Result<(), ExactTypeProjectionError> {
     let mut current = value;
@@ -197,7 +197,7 @@ pub(super) fn preflight_value_type(
 
 pub(super) fn preflight_effective(
     value: &EffectiveId,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
     at: &CheckedNodeId,
 ) -> Result<(), ExactTypeProjectionError> {
     for original in value.owner_chain() {
@@ -221,7 +221,7 @@ pub(super) fn preflight_effective(
 
 pub(super) fn preflight_unit(
     value: &UnitId,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
     at: &CheckedNodeId,
 ) -> Result<(), ExactTypeProjectionError> {
     if let UnitId::Compound(terms) = value {

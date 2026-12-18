@@ -5,15 +5,17 @@
 //! closure (FR-361).
 
 use super::selected_type_closure::SelectedMonitorTypeClosureErrorCode;
-use super::selected_type_closure::{SelectedMonitorTypeClosureError, native_error, semantic_error};
+use super::selected_type_closure::{
+    read_charge, read_error, read_node_work, semantic_error, SelectedMonitorTypeClosureError,
+};
 use super::{CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorPlanRef};
-use crate::checked_package::v2::native_join_budget::{read_charge, read_node_work};
+use crate::checked_package::v2::exact_projection::ProjectionRead;
 use crate::checked_package::v2::native_join_storage as storage;
-use crate::checked_package::v2::timed_model::{AdmittedTimeSource, admitted_time_source};
+use crate::checked_package::v2::timed_model::{admitted_time_source, AdmittedTimeSource};
 use crate::checked_package::v2::{
     AdmissionBinding, CheckedNodeId, CheckedNodePathSegment, CheckedOccurrence,
-    CheckedOccurrenceRole, CheckedRational, NativeJoinBudget, NativeJoinChargeKind,
-    NativeJoinLocus, NativeJoinLocusSource,
+    CheckedOccurrenceRole, CheckedRational, NativeJoinChargeKind, NativeJoinLocus,
+    NativeJoinLocusSource,
 };
 use num_bigint::BigUint;
 
@@ -156,36 +158,38 @@ impl<'a> SelectedMonitorAuthorityReceipt<'a> {
     }
 }
 
-fn locus(source: NativeJoinLocusSource, budget: &mut NativeJoinBudget) {
+fn locus(source: NativeJoinLocusSource, budget: &mut ProjectionRead<'_, '_>) {
     budget.set_active_locus(Some(NativeJoinLocus { source, form: FORM }));
 }
 
-fn work(budget: &mut NativeJoinBudget) -> Result<(), SelectedMonitorTypeClosureError> {
-    read_charge(budget, NativeJoinChargeKind::Work, 1).map_err(|_| native_error(budget))
+fn work(budget: &mut ProjectionRead<'_, '_>) -> Result<(), SelectedMonitorTypeClosureError> {
+    read_charge(budget, NativeJoinChargeKind::Work, 1).map_err(|error| read_error(error, budget))
 }
 
 pub(super) fn refusal(
     code: SelectedMonitorAuthorityErrorCode,
     at: &CheckedNodeId,
     occurrence: Option<&CheckedOccurrence>,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
 ) -> SelectedMonitorTypeClosureError {
     // The cloned outer ID owns its package, path and Arc handles; the Box
     // and optional fixed-size occurrence are additional owned containers.
-    if read_node_work(budget, at).is_err() {
-        return native_error(budget);
+    if let Err(error) = read_node_work(budget, at) {
+        return read_error(error, budget);
     }
     let mut floor = storage::node(at).saturating_add(1 + u128::from(occurrence.is_some()));
     for segment in &at.path {
         if let CheckedNodePathSegment::Dependency { package, .. } = segment {
-            if read_charge(budget, NativeJoinChargeKind::Work, package.len() as u128).is_err() {
-                return native_error(budget);
+            if let Err(error) =
+                read_charge(budget, NativeJoinChargeKind::Work, package.len() as u128)
+            {
+                return read_error(error, budget);
             }
             floor = floor.saturating_add(1 + package.len() as u128);
         }
     }
-    if read_charge(budget, NativeJoinChargeKind::Storage, floor).is_err() {
-        return native_error(budget);
+    if let Err(error) = read_charge(budget, NativeJoinChargeKind::Storage, floor) {
+        return read_error(error, budget);
     }
     let mut error = semantic_error(
         SelectedMonitorTypeClosureErrorCode::Authority(code),
@@ -200,7 +204,7 @@ pub(super) fn refusal(
 fn same_period(
     admitted: &str,
     row: &CheckedRational,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
 ) -> Result<bool, SelectedMonitorTypeClosureError> {
     // Length reads do not scan the input. Include the implicit denominator
     // before admitting every separator, digit and arithmetic inspection.
@@ -213,7 +217,7 @@ fn same_period(
         NativeJoinChargeKind::Work,
         width.saturating_mul(width).saturating_add(width),
     )
-    .map_err(|_| native_error(budget))?;
+    .map_err(|error| read_error(error, budget))?;
     let (numerator, denominator) = admitted.split_once('/').unwrap_or((admitted, "1"));
     let components = [numerator, denominator, &row.numerator, &row.denominator];
     let digits = components.iter().fold(0u128, |total, text| {
@@ -230,7 +234,7 @@ fn same_period(
         NativeJoinChargeKind::Storage,
         digits.saturating_mul(4).saturating_add(6),
     )
-    .map_err(|_| native_error(budget))?;
+    .map_err(|error| read_error(error, budget))?;
     let parse = |text: &str| text.parse::<BigUint>().ok();
     let (Some(an), Some(ad), Some(rn), Some(rd)) = (
         parse(numerator),
@@ -247,12 +251,12 @@ fn same_period(
 /// comparator inspects it. Borrowed child handles use a prepaid work stack.
 fn identity_work(
     node: &CheckedNodeId,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
 ) -> Result<(), SelectedMonitorTypeClosureError> {
     let mut pending = Vec::new();
     let mut current = Some(node);
     while let Some(node) = current {
-        read_node_work(budget, node).map_err(|_| native_error(budget))?;
+        read_node_work(budget, node).map_err(|error| read_error(error, budget))?;
         for segment in &node.path {
             match segment {
                 CheckedNodePathSegment::Node(child) => {
@@ -261,12 +265,12 @@ fn identity_work(
                         NativeJoinChargeKind::Storage,
                         if pending.capacity() == 0 { 2 } else { 1 },
                     )
-                    .map_err(|_| native_error(budget))?;
+                    .map_err(|error| read_error(error, budget))?;
                     pending.push(child.as_ref());
                 }
                 CheckedNodePathSegment::Dependency { package, .. } => {
                     read_charge(budget, NativeJoinChargeKind::Work, package.len() as u128)
-                        .map_err(|_| native_error(budget))?;
+                        .map_err(|error| read_error(error, budget))?;
                 }
                 CheckedNodePathSegment::Name(_)
                 | CheckedNodePathSegment::Index(_)
@@ -281,7 +285,7 @@ fn identity_work(
 fn same_clause(
     left: &CheckedNodeId,
     right: &CheckedNodeId,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
 ) -> Result<bool, SelectedMonitorTypeClosureError> {
     identity_work(left, budget)?;
     identity_work(right, budget)?;
@@ -294,7 +298,7 @@ fn same_clause(
             NativeJoinChargeKind::Storage,
             (bytes as u128).saturating_add(1),
         )
-        .map_err(|_| native_error(budget))
+        .map_err(|error| read_error(error, budget))
     })
     .map(|order| order.is_eq())
 }
@@ -305,7 +309,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         &self,
         row: &'a SelectedMonitorAuthorityRow<'a>,
         clocks: &[CheckedMonitorClockRead<'a>],
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Result<(SelectedMonitorAuthorityReceipt<'a>, usize), SelectedMonitorTypeClosureError> {
         let root = self.node_id();
         locus(NativeJoinLocusSource::MonitorAuthority, budget);
@@ -343,7 +347,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             ));
         };
         locus(NativeJoinLocusSource::MonitorSeed(index), budget);
-        let mismatch = |budget: &mut NativeJoinBudget| {
+        let mismatch = |budget: &mut ProjectionRead<'_, '_>| {
             refusal(
                 SelectedMonitorAuthorityErrorCode::TimeSourceMismatch,
                 self.clause(),
@@ -370,7 +374,8 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         if !agrees {
             return Err(mismatch(budget));
         }
-        read_charge(budget, NativeJoinChargeKind::Storage, 1).map_err(|_| native_error(budget))?;
+        read_charge(budget, NativeJoinChargeKind::Storage, 1)
+            .map_err(|error| read_error(error, budget))?;
         Ok((
             SelectedMonitorAuthorityReceipt {
                 clause: self.clause(),
@@ -387,6 +392,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checked_package::v2::NativeJoinBudget;
     use ix_trace_rs::trace;
 
     fn period(numerator: &str, denominator: &str) -> CheckedRational {
@@ -399,7 +405,10 @@ mod tests {
     #[trace("TC-471", "FR-361-AC-1")]
     #[test]
     fn exact_period_comparison_rejects_invalid_denominators_and_text() {
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut budget_native = NativeJoinBudget::new(0, u64::MAX);
+        let mut budget_account = crate::reader_test_account::read_account_with_work(u64::MAX);
+        let mut budget_cursor = budget_account.cursor();
+        let mut budget = ProjectionRead::new(&mut budget_native, &mut budget_cursor);
         assert!(same_period("2", &period("4", "2"), &mut budget).unwrap());
         assert!(same_period("2/3", &period("4", "6"), &mut budget).unwrap());
         for row in [
@@ -425,29 +434,46 @@ mod tests {
             source: NativeJoinLocusSource::MonitorSeed(1),
             form: FORM,
         };
-        let read = |budget: &mut NativeJoinBudget| {
+        let read = |budget: &mut ProjectionRead<'_, '_>| {
             budget.set_active_locus(Some(location));
             same_period("2", &row, budget)
         };
-        let mut measured = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut measured_native = NativeJoinBudget::new(0, u64::MAX);
+        let mut measured_account = crate::reader_test_account::read_account_with_work(u64::MAX);
+        let mut measured_cursor = measured_account.cursor();
+        let mut measured = ProjectionRead::new(&mut measured_native, &mut measured_cursor);
         assert!(read(&mut measured).unwrap());
         let spent = measured.consumed();
-        assert!(read(&mut NativeJoinBudget::new(spent.work, spent.storage)).unwrap());
-        for (budget, expected) in [
+        assert!(read(&mut ProjectionRead::new(
+            &mut NativeJoinBudget::new(0, spent.storage),
+            &mut crate::reader_test_account::read_account_with_work(spent.work).cursor()
+        ))
+        .unwrap());
+        for (work, storage, expected) in [
             (
-                NativeJoinBudget::new(spent.work - 1, spent.storage),
+                spent.work - 1,
+                spent.storage,
                 SelectedMonitorTypeClosureErrorCode::WorkLimit,
             ),
             (
-                NativeJoinBudget::new(spent.work, spent.storage - 1),
+                spent.work,
+                spent.storage - 1,
                 SelectedMonitorTypeClosureErrorCode::StorageLimit,
             ),
         ] {
-            let mut budget = budget;
+            let mut budget_native = NativeJoinBudget::new(0, storage);
+            let mut budget_account = crate::reader_test_account::read_account_with_work(work);
+            let mut cursor = budget_account.cursor();
+            let mut budget = ProjectionRead::new(&mut budget_native, &mut cursor);
             let error = read(&mut budget).expect_err("one below refuses before arithmetic");
             assert_eq!(error.code, expected);
             assert_eq!(error.denied_locus, Some(location));
-            assert!(error.denied.is_some());
+            match expected {
+                SelectedMonitorTypeClosureErrorCode::WorkLimit => {
+                    assert!(error.accounting.is_some())
+                }
+                _ => assert!(error.denied.is_some()),
+            }
         }
     }
 
@@ -465,15 +491,24 @@ mod tests {
         let prefix = "prefix".repeat(2048);
         let left = identity(&format!("{prefix}a"), 0);
         let right = identity(&format!("{prefix}b"), 0);
-        let mut measured = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut measured_native = NativeJoinBudget::new(0, u64::MAX);
+        let mut measured_account = crate::reader_test_account::read_account_with_work(u64::MAX);
+        let mut measured_cursor = measured_account.cursor();
+        let mut measured = ProjectionRead::new(&mut measured_native, &mut measured_cursor);
         locus(NativeJoinLocusSource::MonitorAuthority, &mut measured);
         assert!(!same_clause(&left, &right, &mut measured).unwrap());
         let spent = measured.consumed();
         assert!(spent.work > 2 * prefix.len() as u64);
         assert_eq!(spent.storage, 0, "flat borrowed comparisons own no scratch");
-        let mut exact = NativeJoinBudget::new(spent.work, 0);
+        let mut exact_native = NativeJoinBudget::new(0, 0);
+        let mut exact_account = crate::reader_test_account::read_account_with_work(spent.work);
+        let mut exact_cursor = exact_account.cursor();
+        let mut exact = ProjectionRead::new(&mut exact_native, &mut exact_cursor);
         assert!(!same_clause(&left, &right, &mut exact).unwrap());
-        let mut below = NativeJoinBudget::new(spent.work - 1, 0);
+        let mut below_native = NativeJoinBudget::new(0, 0);
+        let mut below_account = crate::reader_test_account::read_account_with_work(spent.work - 1);
+        let mut below_cursor = below_account.cursor();
+        let mut below = ProjectionRead::new(&mut below_native, &mut below_cursor);
         locus(NativeJoinLocusSource::MonitorAuthority, &mut below);
         let error = same_clause(&left, &right, &mut below).unwrap_err();
         assert_eq!(error.code, SelectedMonitorTypeClosureErrorCode::WorkLimit);
@@ -484,7 +519,15 @@ mod tests {
                 form: FORM
             })
         );
-        assert!(error.denied.unwrap().amount > 1);
+        assert!(
+            error
+                .accounting
+                .as_ref()
+                .and_then(crate::checked_package::v2::equality_projection::denied_counter)
+                .unwrap()
+                .next
+                > 1
+        );
 
         let wrap = |child| CheckedNodeId {
             package: "nested".into(),
@@ -493,7 +536,10 @@ mod tests {
         };
         let left = wrap(left);
         let right = wrap(identity(&format!("{prefix}a"), 0));
-        let mut measured = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut measured_native = NativeJoinBudget::new(0, u64::MAX);
+        let mut measured_account = crate::reader_test_account::read_account_with_work(u64::MAX);
+        let mut measured_cursor = measured_account.cursor();
+        let mut measured = ProjectionRead::new(&mut measured_native, &mut measured_cursor);
         let mut equal = None;
         let full_allocation =
             allocation_counter::measure(|| equal = Some(same_clause(&left, &right, &mut measured)));
@@ -504,15 +550,19 @@ mod tests {
             spent.storage > 4,
             "the shared comparator's scratch is prepaid after both identity walks"
         );
-        assert!(
-            same_clause(
-                &left,
-                &right,
-                &mut NativeJoinBudget::new(spent.work, spent.storage)
+        assert!(same_clause(
+            &left,
+            &right,
+            &mut ProjectionRead::new(
+                &mut NativeJoinBudget::new(0, spent.storage),
+                &mut crate::reader_test_account::read_account_with_work(spent.work).cursor()
             )
-            .unwrap()
-        );
-        let mut below = NativeJoinBudget::new(spent.work, spent.storage - 1);
+        )
+        .unwrap());
+        let mut below_native = NativeJoinBudget::new(0, spent.storage - 1);
+        let mut below_account = crate::reader_test_account::read_account_with_work(spent.work);
+        let mut below_cursor = below_account.cursor();
+        let mut below = ProjectionRead::new(&mut below_native, &mut below_cursor);
         let mut result = None;
         let allocated =
             allocation_counter::measure(|| result = Some(same_clause(&left, &right, &mut below)));
@@ -551,7 +601,10 @@ mod tests {
                 same_clause(
                     &selected,
                     &candidate,
-                    &mut NativeJoinBudget::new(u64::MAX, u64::MAX)
+                    &mut ProjectionRead::new(
+                        &mut NativeJoinBudget::new(0, u64::MAX),
+                        &mut crate::reader_test_account::read_account_with_work(u64::MAX).cursor()
+                    )
                 )
                 .unwrap(),
                 expected,
@@ -572,7 +625,11 @@ mod tests {
                 + 1;
             let charge = width * width + width;
             for allowance in [0, u64::try_from(charge).unwrap() - 1] {
-                let mut budget = NativeJoinBudget::new(allowance, u64::MAX);
+                let mut budget_native = NativeJoinBudget::new(0, u64::MAX);
+                let mut budget_account =
+                    crate::reader_test_account::read_account_with_work(allowance);
+                let mut budget_cursor = budget_account.cursor();
+                let mut budget = ProjectionRead::new(&mut budget_native, &mut budget_cursor);
                 locus(NativeJoinLocusSource::MonitorSeed(0), &mut budget);
                 let mut result = None;
                 let allocated = allocation_counter::measure(|| {
@@ -586,11 +643,13 @@ mod tests {
                     "the scan reservation is the first inspection"
                 );
                 assert_eq!(
-                    error.denied,
-                    Some(crate::NativeJoinDeniedCharge {
-                        kind: NativeJoinChargeKind::Work,
-                        amount: charge
-                    })
+                    error
+                        .accounting
+                        .as_ref()
+                        .and_then(crate::checked_package::v2::equality_projection::denied_counter)
+                        .unwrap()
+                        .next as u128,
+                    charge
                 );
                 assert_eq!(
                     error.denied_locus,
@@ -618,7 +677,10 @@ mod tests {
         };
         let floor = storage::node(&at) + 2 + 1 + dependency.len() as u128;
         let code = SelectedMonitorAuthorityErrorCode::OccurrenceMismatch;
-        let mut measured = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut measured_native = NativeJoinBudget::new(0, u64::MAX);
+        let mut measured_account = crate::reader_test_account::read_account_with_work(u64::MAX);
+        let mut measured_cursor = measured_account.cursor();
+        let mut measured = ProjectionRead::new(&mut measured_native, &mut measured_cursor);
         let full = refusal(code, &at, Some(&occurrence), &mut measured);
         assert_eq!(
             full.code,
@@ -627,11 +689,17 @@ mod tests {
         assert_eq!(full.at.as_deref(), Some(&at));
         assert_eq!(full.occurrence, Some(occurrence.clone()));
         assert_eq!(measured.consumed().storage as u128, floor);
-        let mut exact =
-            NativeJoinBudget::new(measured.consumed().work, u64::try_from(floor).unwrap());
+        let mut exact_native = NativeJoinBudget::new(0, u64::try_from(floor).unwrap());
+        let mut exact_account =
+            crate::reader_test_account::read_account_with_work(measured.consumed().work);
+        let mut exact_cursor = exact_account.cursor();
+        let mut exact = ProjectionRead::new(&mut exact_native, &mut exact_cursor);
         assert_eq!(refusal(code, &at, Some(&occurrence), &mut exact), full);
         for storage in [0, u64::try_from(floor).unwrap() - 1] {
-            let mut budget = NativeJoinBudget::new(u64::MAX, storage);
+            let mut budget_native = NativeJoinBudget::new(0, storage);
+            let mut budget_account = crate::reader_test_account::read_account_with_work(u64::MAX);
+            let mut budget_cursor = budget_account.cursor();
+            let mut budget = ProjectionRead::new(&mut budget_native, &mut budget_cursor);
             locus(NativeJoinLocusSource::MonitorAuthority, &mut budget);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {

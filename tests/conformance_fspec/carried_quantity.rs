@@ -705,8 +705,15 @@ fn admitted_bounded_quantity_is_a_map_scalar_key() {
         Some(CheckedNodeKind::ScalarType(ScalarTypeForm::BoundedQuantity))
     );
     let mut budget = NativeJoinBudget::new(100, u64::MAX);
+    let mut budget_account =
+        filament_contract_model::test_support::read_account_with_work(budget.work_limit());
     let refusal = admitted
-        .project_exact_type(&map.node_id, &SelectedExactIdentities::empty(), &mut budget)
+        .project_exact_type(
+            &map.node_id,
+            &SelectedExactIdentities::empty(),
+            &mut budget,
+            &mut budget_account.cursor(),
+        )
         .expect_err("Exact Map requires a Text key");
     assert_eq!(
         refusal.code,

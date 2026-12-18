@@ -1738,7 +1738,8 @@ fn held_model_enum_equality_facts_are_local_for_eq_and_ne() {
                 std::slice::from_ref(&case.application),
                 &case.facts,
                 &[],
-                &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &mut NativeJoinBudget::new(0, u64::MAX),
+                &mut filament_contract_model::test_support::read_account().cursor(),
             )
             .unwrap_or_else(|error| panic!("{operation}: held model enum must admit: {error:?}"));
         assert_eq!(
@@ -1794,7 +1795,8 @@ fn unheld_or_wrong_owner_model_enum_fact_refuses_with_node() {
                 std::slice::from_ref(&case.application),
                 facts,
                 &[],
-                &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &mut NativeJoinBudget::new(0, u64::MAX),
+                &mut filament_contract_model::test_support::read_account().cursor(),
             )
             .expect_err("changed fact refuses")
     };

@@ -14,11 +14,13 @@ use super::super::native_join_storage as storage;
 use super::super::{
     CheckedNodeId, CheckedPackageV2, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
 };
+use super::ProjectionRead;
 use super::{
     ExactDiagnosticForm, ExactTypeProjectionError, ExactTypeProjectionErrorCode,
     SelectedExactIdentities, SelectedExactIdentity, SelectedTupleDeclarationRow,
     charge_native_storage, charge_native_work, exact_diagnostic,
 };
+use filament_exact::accounting_v2::Cursor;
 use filament_exact::{NodeKey, OriginalDeclarationKey, UnionMember, UnitId, ValueType};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,7 +96,7 @@ pub enum ModelUnionScope<'a> {
 }
 
 fn fail(
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
     code: ExactTypeProjectionErrorCode,
     node: &CheckedNodeId,
     pointer: &str,
@@ -114,7 +116,7 @@ fn fail(
 /// selected-declaration helpers keep their own.
 fn absent_node(
     package: &CheckedPackageV2,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
     node: &CheckedNodeId,
     pointer: &str,
 ) -> ExactTypeProjectionError {
@@ -135,12 +137,12 @@ fn node_units(node: &CheckedNodeId) -> u128 {
 /// The model-union join's allocation hooks for the member-type id derivation:
 /// every block is paid from the shared [`NativeJoinBudget`], work and storage,
 /// before it is allocated, at the payload node it is derived for.
-struct PayloadNodeAlloc<'a> {
-    budget: &'a mut NativeJoinBudget,
+struct PayloadNodeAlloc<'a, 'read, 'account> {
+    budget: &'a mut ProjectionRead<'read, 'account>,
     at: &'a CheckedNodeId,
 }
 
-impl NodeAlloc for PayloadNodeAlloc<'_> {
+impl NodeAlloc for PayloadNodeAlloc<'_, '_, '_> {
     type Error = ExactTypeProjectionError;
 
     fn request(&mut self, bytes: usize, form: &'static str) -> Res<()> {
@@ -185,7 +187,11 @@ fn row_units(row: &SelectedModelUnionRow) -> u128 {
     storage::model_union(row)
 }
 
-fn at_locus(budget: &mut NativeJoinBudget, source: NativeJoinLocusSource, form: &'static str) {
+fn at_locus(
+    budget: &mut ProjectionRead<'_, '_>,
+    source: NativeJoinLocusSource,
+    form: &'static str,
+) {
     budget.set_active_locus(Some(NativeJoinLocus { source, form }));
 }
 
@@ -194,7 +200,7 @@ fn at_locus(budget: &mut NativeJoinBudget, source: NativeJoinLocusSource, form: 
 /// is the actual coordinate of the edge examined.
 fn at_closure_node(
     package: &CheckedPackageV2,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionRead<'_, '_>,
     node: &CheckedNodeId,
     form: &'static str,
 ) {
@@ -250,7 +256,7 @@ impl<'a> HandleIndex<'a> {
         key: &'a NodeKey,
         owner: Owner<'a>,
         form: &'static str,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Res<()> {
         charge_native_work(budget, first, at, form, 1)?;
         let present = self.0.contains_key(key);
@@ -293,13 +299,6 @@ struct Coverage {
 }
 
 impl SelectedExactIdentities {
-    fn runtime_denied(budget: &NativeJoinBudget) -> ExactTypeProjectionError {
-        let denied = budget
-            .first_unpaid()
-            .expect("a denied runtime type read records its unpaid charge");
-        ExactTypeProjectionError::compact_native(budget, denied.kind, denied.amount)
-    }
-
     /// The members a visited declaration scans: its cases, tuple positions or
     /// effective fields, plus the node itself.
     fn model_union_scan_units(package: &CheckedPackageV2, id: &CheckedNodeId) -> u128 {
@@ -340,7 +339,7 @@ impl SelectedExactIdentities {
         start: &CheckedNodeId,
         visited: &mut BTreeSet<&'p CheckedNodeId>,
         pending: &mut Vec<&'p CheckedNodeId>,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Res<()> {
         at_closure_node(package, budget, target, "model_union_closure_node");
         let units = Self::model_union_scan_units(package, target);
@@ -367,7 +366,7 @@ impl SelectedExactIdentities {
         start: &CheckedNodeId,
         visited: &mut BTreeSet<&'p CheckedNodeId>,
         pending: &mut Vec<&'p CheckedNodeId>,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Res<()> {
         // A Clock payload names no node: it has no edge.
         if matches!(member, MemberType::Clock) {
@@ -389,7 +388,7 @@ impl SelectedExactIdentities {
     fn model_union_closure<'p>(
         package: &'p CheckedPackageV2,
         start: &CheckedNodeId,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Res<BTreeSet<&'p CheckedNodeId>> {
         let Some(start_node) = package.node(start) else {
             return Err(absent_node(package, budget, start, "/scope/request"));
@@ -421,9 +420,7 @@ impl SelectedExactIdentities {
                                 continue;
                             };
                             at_closure_node(package, budget, id, "model_union_closure_type");
-                            let member = model
-                                .element_type_runtime(payload, budget)
-                                .map_err(|_| Self::runtime_denied(budget))?;
+                            let member = model.element_type_with_cost(payload, budget)?;
                             if let Some(member) = member {
                                 Self::model_union_follow(
                                     package,
@@ -442,9 +439,7 @@ impl SelectedExactIdentities {
                     if let Some(positions) = model.tuple_types.get(&entry.node) {
                         for position in positions {
                             at_closure_node(package, budget, id, "model_union_closure_type");
-                            let member = model
-                                .element_type_runtime(position, budget)
-                                .map_err(|_| Self::runtime_denied(budget))?;
+                            let member = model.element_type_with_cost(position, budget)?;
                             if let Some(member) = member {
                                 Self::model_union_follow(
                                     package,
@@ -506,7 +501,7 @@ impl SelectedExactIdentities {
         tuple_rows: &'a [SelectedTupleDeclarationRow],
         union_rows: &'a [SelectedModelUnionRow],
         first: &CheckedNodeId,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Res<HandleIndex<'a>> {
         at_locus(
             budget,
@@ -656,7 +651,9 @@ impl SelectedExactIdentities {
         union_rows: &[SelectedModelUnionRow],
         scope: ModelUnionScope<'_>,
         budget: &mut NativeJoinBudget,
+        cursor: &mut Cursor<'_>,
     ) -> Result<Self, ExactTypeProjectionError> {
+        let budget = &mut ProjectionRead::new(budget, cursor);
         let first = match scope {
             ModelUnionScope::Reached(requested) => Some(requested),
             ModelUnionScope::Full => None,
@@ -681,7 +678,7 @@ impl SelectedExactIdentities {
         union_rows: &[SelectedModelUnionRow],
         extent: Extent<'_>,
         first: &CheckedNodeId,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Res<Self> {
         let before = budget.begin();
         let previous_locus = budget.active_locus();
@@ -704,7 +701,7 @@ impl SelectedExactIdentities {
         union_rows: &[SelectedModelUnionRow],
         extent: Extent<'_>,
         first: &CheckedNodeId,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Res<Self> {
         at_locus(
             budget,
@@ -784,7 +781,7 @@ impl SelectedExactIdentities {
         in_row: &dyn Fn(Channel, usize) -> bool,
         first: &CheckedNodeId,
         at: &CheckedNodeId,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Res<bool> {
         let Some(owners) = index.0.get(key) else {
             return Ok(false);
@@ -813,7 +810,7 @@ impl SelectedExactIdentities {
         index: &HandleIndex<'_>,
         in_row: &dyn Fn(Channel, usize) -> bool,
         first: &CheckedNodeId,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Res<()> {
         charge_native_storage(budget, first, first, "model_tuples_seen", 2)?;
         let mut seen: BTreeSet<&CheckedNodeId> = BTreeSet::new();
@@ -969,7 +966,7 @@ impl SelectedExactIdentities {
         index: &HandleIndex<'_>,
         in_row: &dyn Fn(Channel, usize) -> bool,
         first: &CheckedNodeId,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Res<()> {
         let first_row = union_rows
             .iter()
@@ -1044,7 +1041,7 @@ impl SelectedExactIdentities {
             }
             charge_native_storage(budget, id, id, "model_unions_seen", 3)?;
             seen.insert(id);
-            let handles = |budget: &mut NativeJoinBudget| -> Res<()> {
+            let handles = |budget: &mut ProjectionRead<'_, '_>| -> Res<()> {
                 let me = (Channel::Union, k);
                 for (key, tail) in [
                     (&row.type_handle, "/type_handle"),
@@ -1076,14 +1073,14 @@ impl SelectedExactIdentities {
         scope: &InScope<'_, '_>,
         extent: Extent<'_>,
         first: &CheckedNodeId,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Res<()> {
         at_locus(
             budget,
             NativeJoinLocusSource::Package,
             "model_union_coverage",
         );
-        let visit = |id: &CheckedNodeId, budget: &mut NativeJoinBudget| -> Res<()> {
+        let visit = |id: &CheckedNodeId, budget: &mut ProjectionRead<'_, '_>| -> Res<()> {
             charge_native_work(budget, first, id, "model_union_coverage", 1)?;
             let Some(entry) = package.models.selected_declaration_entry(id) else {
                 return Ok(());
@@ -1163,8 +1160,8 @@ impl SelectedExactIdentities {
         package: &CheckedPackageV2,
         index: usize,
         row: &SelectedModelUnionRow,
-        between: impl FnOnce(&mut NativeJoinBudget) -> Res<()>,
-        budget: &mut NativeJoinBudget,
+        between: impl FnOnce(&mut ProjectionRead<'_, '_>) -> Res<()>,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Res<()> {
         let id = &row.structural_node;
         let at = |tail: &str| format!("/model_unions/{index}{tail}");
@@ -1340,9 +1337,7 @@ impl SelectedExactIdentities {
             }
             let member = match &document_case.payload {
                 None => None,
-                Some(type_ref) => model
-                    .element_type_runtime(type_ref, budget)
-                    .map_err(|_| Self::runtime_denied(budget))?,
+                Some(type_ref) => model.element_type_with_cost(type_ref, budget)?,
             };
             let is_clock = matches!(member, Some(MemberType::Clock));
             match (&case.payload, &document_case.payload) {
@@ -1446,7 +1441,7 @@ impl SelectedExactIdentities {
         member: &'m MemberType,
         checked_package: &str,
         at: &CheckedNodeId,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Res<Option<Cow<'m, CheckedNodeId>>> {
         match member {
             MemberType::Clock => return Ok(None),
@@ -1475,23 +1470,19 @@ impl SelectedExactIdentities {
         member: &MemberType,
         node: &CheckedNodeId,
         locus: &str,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Res<ValueType> {
-        super::project_wrapped_record_field_type(
-            package,
-            self,
-            node,
-            node,
-            member,
-            budget,
-            u64::MAX,
+        super::project_wrapped_record_field_type(package, self, node, node, member, budget).map_err(
+            |mut error| {
+                if error.denied.is_none()
+                    && error.accounting.is_none()
+                    && error.order_stop.is_none()
+                {
+                    error.form = Some(locus.into());
+                }
+                error
+            },
         )
-        .map_err(|mut error| {
-            if error.denied.is_none() {
-                error.form = Some(locus.into());
-            }
-            error
-        })
     }
 
     /// The model-tuple rows this selection retains, keyed by structural node.
@@ -1518,7 +1509,7 @@ impl SelectedExactIdentities {
         tuple_rows: &[SelectedTupleDeclarationRow],
         union_rows: &[SelectedModelUnionRow],
         closure: &BTreeSet<CheckedNodeId>,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionRead<'_, '_>,
     ) -> Result<Self, ExactTypeProjectionError> {
         let Some(first) = closure.iter().next() else {
             return Ok(self.clone());
@@ -1537,13 +1528,15 @@ impl SelectedExactIdentities {
 #[cfg(test)]
 mod tests {
     use super::super::super::model_members::{
-        CollectionKind as Kind, DecimalBounds, IntegerBounds, MemberType, RationalBounds, TextBounds,
+        CollectionKind as Kind, DecimalBounds, IntegerBounds, MemberType, RationalBounds,
+        TextBounds,
     };
     use super::super::super::{
         CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
     };
     use super::*;
     use crate::CheckedPackageEvidence;
+    use crate::reader_test_account::{read_account, read_account_with_work};
     use filament_exact::{
         CardinalityBound, CollectionKind, CollectionType, DecimalType, FloatType, IeeeWidth,
         Integer, IntegerInterval, RationalDomain, RoundingMode, TextProfile, TextType,
@@ -1659,7 +1652,7 @@ mod tests {
                 &member,
                 "example",
                 &here,
-                &mut ample(),
+                &mut ProjectionRead::new(&mut ample(), &mut read_account().cursor()),
             )
             .expect("an ample budget pays");
             assert_eq!(
@@ -1673,7 +1666,7 @@ mod tests {
                 &MemberType::Clock,
                 "example",
                 &here,
-                &mut ample()
+                &mut ProjectionRead::new(&mut ample(), &mut read_account().cursor())
             )
             .unwrap(),
             None,
@@ -1685,7 +1678,7 @@ mod tests {
                 &direct,
                 "example",
                 &here,
-                &mut ample()
+                &mut ProjectionRead::new(&mut ample(), &mut read_account().cursor())
             )
             .unwrap(),
             Some(Cow::Borrowed(&here)),
@@ -1704,21 +1697,22 @@ mod tests {
             (0, u64::MAX, "exhausted_work"),
             (u64::MAX, 0, "exhausted_storage"),
         ] {
-            let mut budget = NativeJoinBudget::new(work, storage);
+            let mut budget = NativeJoinBudget::new(u64::MAX, storage);
+            let mut account = read_account_with_work(work);
+            let mut cursor = account.cursor();
+            let mut read = ProjectionRead::new(&mut budget, &mut cursor);
             let error = SelectedExactIdentities::model_union_payload_node(
-                &member,
-                "example",
-                &here,
-                &mut budget,
+                &member, "example", &here, &mut read,
             )
             .expect_err("the first charge is denied");
             assert_eq!(error.code.as_str(), code);
             // The denied charge consumed nothing of its own resource (a refusal
             // diagnostic is prepaid afterwards, on the other counter).
             let used = if work == 0 {
-                budget.consumed().work
+                assert!(error.accounting.is_some());
+                read.current()
             } else {
-                budget.consumed().storage
+                read.native.consumed().storage
             };
             assert_eq!(used, 0, "a denied charge consumes nothing");
         }
@@ -1732,7 +1726,7 @@ mod tests {
             member,
             &here,
             "/model_unions/0/cases/0/payload/node",
-            &mut ample(),
+            &mut ProjectionRead::new(&mut ample(), &mut read_account().cursor()),
         )
     }
 
@@ -1871,16 +1865,20 @@ mod tests {
         let identities = SelectedExactIdentities::empty();
         let mut projected = 0;
         for member in forms() {
-            let payload =
-                identities.model_union_expected_type(&package, &member, &here, "/p", &mut ample());
+            let payload = identities.model_union_expected_type(
+                &package,
+                &member,
+                &here,
+                "/p",
+                &mut ProjectionRead::new(&mut ample(), &mut read_account().cursor()),
+            );
             let field = super::super::project_wrapped_record_field_type(
                 &package,
                 &identities,
                 &here,
                 &here,
                 &member,
-                &mut ample(),
-                u64::MAX,
+                &mut ProjectionRead::new(&mut ample(), &mut read_account().cursor()),
             );
             match (payload, field) {
                 (Ok(payload), Ok(field)) => {
