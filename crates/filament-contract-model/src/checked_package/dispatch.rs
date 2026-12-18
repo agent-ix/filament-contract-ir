@@ -163,6 +163,61 @@ pub fn read_checked_package_with_catalog_and_budget(
     }
 }
 
+/// Reads the exact V2 or V3 package and checks its selected definitions.
+pub fn read_versioned_checked_package_with_catalog(
+    bytes: &[u8],
+    limits: CheckedPackageReadLimits,
+    evidence: &CheckedPackageEvidence,
+    catalog: &DefinitionCatalog,
+) -> CheckedPackageV2ReadResult {
+    let mut budget = NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
+    let outcome = read_versioned_checked_package_with_catalog_and_budget(
+        bytes,
+        limits,
+        evidence,
+        catalog,
+        &mut budget,
+    );
+    CheckedPackageV2::unbudgeted_result(outcome, limits, &budget)
+}
+
+/// Reads the exact V2 or V3 package with catalog checks under one caller budget.
+pub fn read_versioned_checked_package_with_catalog_and_budget(
+    bytes: &[u8],
+    limits: CheckedPackageReadLimits,
+    evidence: &CheckedPackageEvidence,
+    catalog: &DefinitionCatalog,
+    budget: &mut NativeJoinBudget,
+) -> CheckedPackageV2BudgetedReadResult {
+    match CheckedPackageV2::read_versioned_with_budget(bytes, limits, evidence, budget) {
+        CheckedPackageV2BudgetedReadResult::Admitted(package) => catalog_refusal(&package, catalog)
+            .map_or(
+                CheckedPackageV2BudgetedReadResult::Admitted(package),
+                CheckedPackageV2BudgetedReadResult::Refused,
+            ),
+        CheckedPackageV2BudgetedReadResult::Refused(refusal)
+            if refusal.cause == Some(CheckedPackageRefusalCause::OperationLawUnselected) =>
+        {
+            // Only the strict result may grant authority. The fallback exists
+            // to refine the selection refusal under the same admitted format.
+            match CheckedPackageV2::read_versioned_catalog_bound_structural_with_budget(
+                bytes, limits, evidence, budget,
+            ) {
+                CheckedPackageV2BudgetedReadResult::Admitted(package) => {
+                    CheckedPackageV2BudgetedReadResult::Refused(
+                        catalog_refusal(&package, catalog).unwrap_or(refusal),
+                    )
+                }
+                CheckedPackageV2BudgetedReadResult::Refused(_) => {
+                    CheckedPackageV2BudgetedReadResult::Refused(refusal)
+                }
+                stop => stop,
+            }
+        }
+        outcome => outcome,
+    }
+}
+
 fn catalog_refusal(
     package: &CheckedPackageV2,
     catalog: &DefinitionCatalog,

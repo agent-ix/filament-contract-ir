@@ -193,14 +193,13 @@ pub use checked_package::{
     CheckedModelField, CheckedModelFieldReadError, CheckedModelFieldReadErrorCode,
     CheckedModelFieldsError, CheckedModelObjectFields, CheckedModelOperation,
     CheckedModelOperationMeter, CheckedModelOperations, CheckedModelPopulation,
-    CheckedModelPopulationCatalog,
-    CheckedModelPopulationCatalogError, CheckedModelPopulationCatalogLimitKind,
-    CheckedModelPopulationCatalogLimits, CheckedModelPopulationCatalogLocus,
-    CheckedModelPopulationMember, CheckedModelPopulationMemberUnresolved, CheckedModelRecordField,
-    CheckedModelRecordFields, CheckedModelRecordFieldsError, CheckedModelTuplePosition,
-    CheckedModelTuplePositions, CheckedModelTupleReadError, CheckedModelTupleReadErrorCode,
-    CheckedModelTimeRead, CheckedModelTimeReadError, CheckedModelTimeReadErrorCode,
-    CheckedMonitorBufferRef,
+    CheckedModelPopulationCatalog, CheckedModelPopulationCatalogError,
+    CheckedModelPopulationCatalogLimitKind, CheckedModelPopulationCatalogLimits,
+    CheckedModelPopulationCatalogLocus, CheckedModelPopulationMember,
+    CheckedModelPopulationMemberUnresolved, CheckedModelRecordField, CheckedModelRecordFields,
+    CheckedModelRecordFieldsError, CheckedModelTimeRead, CheckedModelTimeReadError,
+    CheckedModelTimeReadErrorCode, CheckedModelTuplePosition, CheckedModelTuplePositions,
+    CheckedModelTupleReadError, CheckedModelTupleReadErrorCode, CheckedMonitorBufferRef,
     CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorClockReadError,
     CheckedMonitorClockReadErrorCode, CheckedMonitorEntryRef, CheckedMonitorPlanRef,
     CheckedNativeTraversalBudget, CheckedNodeComparisonError, CheckedNodeComparisonErrorCode,
@@ -238,10 +237,9 @@ pub use checked_package::{
     CheckedSelectionRole, CheckedSemanticGraphV2, CheckedSemanticGraphView, CheckedSemanticNodeV2,
     CheckedSemanticNodeView, CheckedSourceMapEntry, CheckedSourceOperation,
     CheckedSourceOperationReadError, CheckedSourceOperationReadErrorCode, CheckedSourceOperations,
-    CheckedSourceRef, CheckedSourceRegion,
-    CheckedStepExecution, CheckedStepRelationBody, CheckedStepRelationCapability,
-    CheckedStepRelationObligationIdentity, CheckedSupportValue, CheckedTaskArrival,
-    CheckedTaskCriticality, CheckedTemporalIntervalSource, CheckedTermDataV2,
+    CheckedSourceRef, CheckedSourceRegion, CheckedStepExecution, CheckedStepRelationBody,
+    CheckedStepRelationCapability, CheckedStepRelationObligationIdentity, CheckedSupportValue,
+    CheckedTaskArrival, CheckedTaskCriticality, CheckedTemporalIntervalSource, CheckedTermDataV2,
     CheckedTraversalBudget, CheckedTraversalBudgetError, CheckedTraversalBudgetErrorCode,
     CheckedTraversalCharge, CheckedTraversalFootprint, CheckedTypeArgumentRefusalDetail,
     CheckedUnitConversionEdge, CheckedUnitDimensionTerm, CheckedUnsupportedCompositeOperand,
@@ -320,6 +318,12 @@ pub use checked_package::{
 
 pub use checked_package::CheckedFieldReadForm;
 pub use checked_package::CheckedImportedOperationClause;
+pub use checked_package::{
+    bind_checked_package_v3_lock, encode_checked_package_v3_with_protocol_requirement_occurrences,
+    read_versioned_checked_package_with_catalog,
+    read_versioned_checked_package_with_catalog_and_budget, CHECKED_PACKAGE_V3,
+    PACKAGE_ACCOUNTING_V1, PACKAGE_ACCOUNTING_V2,
+};
 pub use checked_package::{
     encode_checked_package_v2_with_protocol_correlation_occurrences,
     CheckedProtocolRequirementOccurrence, ProtocolCorrelationGroup, ProtocolCorrelationProvenance,

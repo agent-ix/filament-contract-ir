@@ -12,6 +12,7 @@
 //! structural node identities.
 
 use super::checked_json::RootBodyHandle;
+use super::package_version::PackageVersion;
 use super::NativeJoinBudget;
 use super::TermNode;
 use super::{
@@ -81,9 +82,31 @@ fn position_member_shape(body: TermNode<'_>) -> bool {
 // arbitrary JSON term. Those terms are decoded after the outer typed wire
 // frame has returned, keeping their recursion off its call stack. Every other
 // member is decoded by the same public type as the admitted wire.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BorrowedWire {
+macro_rules! borrowed_package_wire {
+    ($( $(#[$attribute:meta])* $name:ident: $field:ty, )*) => {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct BorrowedWire {
+            $( $(#[$attribute])* $name: $field, )*
+        }
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct BorrowedWireV3 {
+            #[serde(rename = "accounting_policy")]
+            _accounting_policy: serde::de::IgnoredAny,
+            $( $(#[$attribute])* $name: $field, )*
+        }
+
+        impl From<BorrowedWireV3> for BorrowedWire {
+            fn from(wire: BorrowedWireV3) -> Self {
+                Self { $( $name: wire.$name, )* }
+            }
+        }
+    };
+}
+
+borrowed_package_wire! {
     contract_version: Box<str>,
     name: Box<str>,
     lock: CheckedPackageLockV2,
@@ -242,11 +265,16 @@ struct BorrowedDiagnostic {
 pub(super) fn decode_borrowed_wire(
     document: &Arc<Document>,
     budget: &mut NativeJoinBudget,
+    version: PackageVersion,
 ) -> Result<(RawCheckedPackageWireV2, Vec<CheckedJson>), ValidationFailure> {
-    let wire: BorrowedWire =
-        decode_closed_document_with_classifier(document, budget, |code, steps, meter| {
-            classify_wire_fault(document, code, steps, meter)
-        })?;
+    let classify = |code, steps, meter| classify_wire_fault(document, code, steps, meter);
+    let wire: BorrowedWire = match version {
+        PackageVersion::V2 => decode_closed_document_with_classifier(document, budget, classify)?,
+        PackageVersion::V3 => {
+            decode_closed_document_with_classifier::<BorrowedWireV3>(document, budget, classify)?
+                .into()
+        }
+    };
     if wire
         .schedulability_claims
         .as_ref()
@@ -1072,7 +1100,8 @@ mod lossless_budget_tests {
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
         let mut decode_budget =
             NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-        let (mut wire, _bodies) = decode_borrowed_wire(&document, &mut decode_budget).unwrap();
+        let (mut wire, _bodies) =
+            decode_borrowed_wire(&document, &mut decode_budget, PackageVersion::V2).unwrap();
         let run = |wire: &RawCheckedPackageWireV2, limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
             let mut result = None;
@@ -1400,7 +1429,11 @@ mod schema_policy_tests {
         let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
         let mut result = None;
         let measured = allocation_counter::measure(|| {
-            result = Some(decode_borrowed_wire(&document, &mut budget));
+            result = Some(decode_borrowed_wire(
+                &document,
+                &mut budget,
+                PackageVersion::V2,
+            ));
         });
         let ValidationFailure::Refused(refusal) = result.unwrap().unwrap_err() else {
             panic!("temporal row schema refusal")

@@ -415,6 +415,7 @@ pub(super) fn check_derived_closure<'a>(
 pub(super) fn admit_dependencies<'e>(
     selections: &'e [CheckedDependencySelection],
     evidence: &'e CheckedPackageEvidence,
+    contract_version: &str,
     meter: &mut WorkMeter,
 ) -> Result<SuppliedDependencies<'e>, ValidationFailure> {
     let at = |index: usize| {
@@ -437,6 +438,15 @@ pub(super) fn admit_dependencies<'e>(
                 ));
             }
         };
+        if package.contract_version() != contract_version {
+            let path = at(index);
+            return Err(stage_storage::refuse(
+                meter,
+                &Site::new(PackageReadStage::Lock, index, F, path),
+                Refusal::new(CheckedPackageRefusalCode::InvalidPackage, path)
+                    .because(CheckedPackageRefusalCause::ConflictingDefinition),
+            ));
+        }
         let mut budget = Budget::lock(meter, "dependency_selections");
         let nodes = &package.resolved_graph().nodes;
         budget.set_index(index);
@@ -1150,7 +1160,13 @@ mod tests {
                 .index(0)
         });
         assert_exact(lock_locus, denial, |meter| {
-            admit_dependencies(&selections, &evidence, meter).map(drop)
+            admit_dependencies(
+                &selections,
+                &evidence,
+                super::super::CHECKED_PACKAGE_V2,
+                meter,
+            )
+            .map(drop)
         });
     }
 
@@ -1266,7 +1282,13 @@ mod tests {
         for function in 0..nodes {
             let supplied = {
                 let mut meter = WorkMeter::new(u64::MAX);
-                admit_dependencies(&selections, &evidence, &mut meter).expect("admits")
+                admit_dependencies(
+                    &selections,
+                    &evidence,
+                    super::super::CHECKED_PACKAGE_V2,
+                    &mut meter,
+                )
+                .expect("admits")
             };
             let Some(entry) = supplied.packages.first() else {
                 panic!("one package is supplied");
@@ -1372,7 +1394,12 @@ mod allocation_tests {
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
-                result = Some(admit_dependencies(&selections, &evidence, &mut meter));
+                result = Some(admit_dependencies(
+                    &selections,
+                    &evidence,
+                    super::super::CHECKED_PACKAGE_V2,
+                    &mut meter,
+                ));
             });
             (
                 result

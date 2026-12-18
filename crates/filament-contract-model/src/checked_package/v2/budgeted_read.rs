@@ -17,8 +17,8 @@ use crate::checked_package::shared::{
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageRefusalCode, JsonPointer,
 };
-use ix_trace_rs::{implements, trace};
 use filament_canonical::{Document, ReadError, Reservation, ReservationDenied};
+use ix_trace_rs::{implements, trace};
 
 /// Inputs to the test-only strict read against a pre-read catalog result.
 #[cfg(test)]
@@ -39,8 +39,14 @@ struct AdmitWithCatalogArgs<'a> {
     budget: &'a mut NativeJoinBudget,
     work_before: super::NativeJoinCharge,
     storage_before: u64,
-    opaque_law_definitions: bool,
-    allow_unselected_law_definitions: bool,
+    mode: ReadMode,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ReadMode {
+    pub(super) versioned: bool,
+    pub(super) opaque_law_definitions: bool,
+    pub(super) allow_unselected_law_definitions: bool,
 }
 
 /// The budget counter a strict read ran out of.
@@ -106,9 +112,9 @@ pub struct CheckedPackageReadExhausted {
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckedPackageV2BudgetedReadResult {
-    /// A complete V2 package is safe for lowering.
+    /// A complete checked package in the selected format is safe for lowering.
     Admitted(Box<CheckedPackageV2>),
-    /// The input is invalid for V2.
+    /// The input is invalid for the selected format.
     Refused(CheckedPackageRefusal),
     /// The input exceeded a structural cap or the byte limit.
     Incomplete(CheckedPackageIncomplete),
@@ -185,7 +191,27 @@ impl CheckedPackageV2 {
         evidence: &CheckedPackageEvidence,
         budget: &mut NativeJoinBudget,
     ) -> CheckedPackageV2BudgetedReadResult {
-        Self::read_with_budget_mode(bytes, limits, evidence, budget, false, false)
+        Self::read_with_budget_mode(bytes, limits, evidence, budget, ReadMode::default())
+    }
+
+    /// Selects the strict V2 or V3 codec by the exact wire discriminator.
+    /// This read uses the original byte ceiling and caller-owned read budget.
+    pub fn read_versioned_with_budget(
+        bytes: &[u8],
+        limits: CheckedPackageReadLimits,
+        evidence: &CheckedPackageEvidence,
+        budget: &mut NativeJoinBudget,
+    ) -> CheckedPackageV2BudgetedReadResult {
+        Self::read_with_budget_mode(
+            bytes,
+            limits,
+            evidence,
+            budget,
+            ReadMode {
+                versioned: true,
+                ..ReadMode::default()
+            },
+        )
     }
 
     /// Reads with law definitions treated as opaque values joined only to lock rows.
@@ -195,7 +221,16 @@ impl CheckedPackageV2 {
         evidence: &CheckedPackageEvidence,
         budget: &mut NativeJoinBudget,
     ) -> CheckedPackageV2BudgetedReadResult {
-        Self::read_with_budget_mode(bytes, limits, evidence, budget, true, false)
+        Self::read_with_budget_mode(
+            bytes,
+            limits,
+            evidence,
+            budget,
+            ReadMode {
+                opaque_law_definitions: true,
+                ..ReadMode::default()
+            },
+        )
     }
 
     /// Reads an opaque-law package without requiring the lock row to join the
@@ -208,7 +243,8 @@ impl CheckedPackageV2 {
     ) -> CheckedPackageV2ReadResult {
         let mut budget =
             NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
-        let outcome = Self::read_with_budget_mode(bytes, limits, evidence, &mut budget, true, true);
+        let outcome =
+            Self::read_catalog_bound_structural_with_budget(bytes, limits, evidence, &mut budget);
         Self::unbudgeted_result(outcome, limits, &budget)
     }
 
@@ -221,7 +257,36 @@ impl CheckedPackageV2 {
         evidence: &CheckedPackageEvidence,
         budget: &mut NativeJoinBudget,
     ) -> CheckedPackageV2BudgetedReadResult {
-        Self::read_with_budget_mode(bytes, limits, evidence, budget, true, true)
+        Self::read_with_budget_mode(
+            bytes,
+            limits,
+            evidence,
+            budget,
+            ReadMode {
+                opaque_law_definitions: true,
+                allow_unselected_law_definitions: true,
+                ..ReadMode::default()
+            },
+        )
+    }
+
+    pub(in crate::checked_package) fn read_versioned_catalog_bound_structural_with_budget(
+        bytes: &[u8],
+        limits: CheckedPackageReadLimits,
+        evidence: &CheckedPackageEvidence,
+        budget: &mut NativeJoinBudget,
+    ) -> CheckedPackageV2BudgetedReadResult {
+        Self::read_with_budget_mode(
+            bytes,
+            limits,
+            evidence,
+            budget,
+            ReadMode {
+                versioned: true,
+                opaque_law_definitions: true,
+                allow_unselected_law_definitions: true,
+            },
+        )
     }
 
     fn read_with_budget_mode(
@@ -229,8 +294,7 @@ impl CheckedPackageV2 {
         limits: CheckedPackageReadLimits,
         evidence: &CheckedPackageEvidence,
         budget: &mut NativeJoinBudget,
-        opaque_law_definitions: bool,
-        allow_unselected_law_definitions: bool,
+        mode: ReadMode,
     ) -> CheckedPackageV2BudgetedReadResult {
         let work_before = budget.consumed();
         let storage_before = budget.read_storage_mark();
@@ -258,8 +322,7 @@ impl CheckedPackageV2 {
             budget,
             work_before,
             storage_before,
-            opaque_law_definitions,
-            allow_unselected_law_definitions,
+            mode,
         })
     }
 
@@ -291,8 +354,7 @@ impl CheckedPackageV2 {
             budget,
             work_before,
             storage_before,
-            opaque_law_definitions: false,
-            allow_unselected_law_definitions: false,
+            mode: ReadMode::default(),
         })
     }
 
@@ -306,8 +368,7 @@ impl CheckedPackageV2 {
             budget,
             work_before,
             storage_before,
-            opaque_law_definitions,
-            allow_unselected_law_definitions,
+            mode,
         } = args;
         let document = match read_envelope(bytes, limits, budget) {
             Ok(document) => document,
@@ -322,15 +383,7 @@ impl CheckedPackageV2 {
                 return CheckedPackageV2BudgetedReadResult::HostAllocationFailed(failure);
             }
         };
-        match Self::admit_document(
-            catalog,
-            document,
-            limits,
-            evidence,
-            budget,
-            opaque_law_definitions,
-            allow_unselected_law_definitions,
-        ) {
+        match Self::admit_document(catalog, document, limits, evidence, budget, mode) {
             Ok(package) => {
                 budget.finish_read(work_before, storage_before);
                 CheckedPackageV2BudgetedReadResult::Admitted(package)
@@ -371,6 +424,40 @@ impl CheckedPackageV2 {
         Self::unbudgeted_result(outcome, limits, &budget)
     }
 
+    /// Reads a complete canonical package using its exact V2 or V3 version.
+    pub fn read_versioned(
+        bytes: &[u8],
+        limits: CheckedPackageReadLimits,
+        evidence: &CheckedPackageEvidence,
+    ) -> CheckedPackageV2ReadResult {
+        let mut budget =
+            NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
+        let outcome = Self::read_versioned_with_budget(bytes, limits, evidence, &mut budget);
+        Self::unbudgeted_result(outcome, limits, &budget)
+    }
+
+    /// Reads either exact package version with opaque but lock-bound laws.
+    pub fn read_versioned_structural(
+        bytes: &[u8],
+        limits: CheckedPackageReadLimits,
+        evidence: &CheckedPackageEvidence,
+    ) -> CheckedPackageV2ReadResult {
+        let mut budget =
+            NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
+        let outcome = Self::read_with_budget_mode(
+            bytes,
+            limits,
+            evidence,
+            &mut budget,
+            ReadMode {
+                versioned: true,
+                opaque_law_definitions: true,
+                ..ReadMode::default()
+            },
+        );
+        Self::unbudgeted_result(outcome, limits, &budget)
+    }
+
     /// Reads a structurally consistent V2 package while retaining opaque law
     /// definition pairs. Each value role's law must still match a lock row.
     pub fn read_structural(
@@ -405,7 +492,7 @@ impl CheckedPackageV2 {
         Self::unbudgeted_result(outcome, limits, &budget)
     }
 
-    fn unbudgeted_result(
+    pub(in crate::checked_package) fn unbudgeted_result(
         outcome: CheckedPackageV2BudgetedReadResult,
         limits: CheckedPackageReadLimits,
         budget: &NativeJoinBudget,
@@ -927,7 +1014,8 @@ pub(in crate::checked_package) fn read_envelope(
     }
     at_stage(budget, PackageReadStage::Envelope, "package_bytes");
     let mut reservation = RecordingReservation::new(budget);
-    let read = filament_canonical::read_exact_with_reservation(bytes, limits.bytes, &mut reservation);
+    let read =
+        filament_canonical::read_exact_with_reservation(bytes, limits.bytes, &mut reservation);
     let admitted = reservation.last_admitted;
     let document = match read {
         Ok(document) => document,
