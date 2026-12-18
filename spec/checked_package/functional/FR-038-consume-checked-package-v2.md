@@ -248,11 +248,13 @@ When Contract IR receives checked-package bytes, the consumer shall parse
 name, structural node identities, selected evidence and graph, and lower admitted
 items independently. Any other
 contract version is refused with a typed `unknown_contract_version` code.
-The package has the required root member `accounting_policy` fixed to
+The package has the required root member `accounting_identity` fixed to
 `filament.value.accounting/v2`. This binding does not select an evaluation
 mechanism. After the contract version check, the reader refuses a missing
 binding as `malformed_wire` at the root and a malformed or foreign binding as
-`malformed_wire` at `/accounting_policy`. Intake,
+`malformed_wire` at `/accounting_identity`. A document with the correct
+binding and an additional retired `accounting_policy` member refuses as
+`unknown_member` at `/accounting_policy`. Intake,
 validation, native join and read-storage limits remain independent reader
 limits; preparation grants no checked application on the evaluator's behalf.
 The read reports the actual admitted consumption and the first unpaid amount
@@ -7287,7 +7289,7 @@ the minimum the read uses.
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-038-AC-1 | Each positive current package fixture this repository builds from its own public vocabulary admits; an unknown, empty, absent or malformed `contract_version` refuses as `unknown_contract_version` or `malformed_wire` before any version-specific decoding; and the strict parse (duplicate-member, noncanonical) refusals precede the version check. A v3 document with missing `accounting_policy` refuses `malformed_wire` at the root; a wrong-kind or foreign value refuses at `/accounting_policy`. The writer emits the fixed `filament.value.accounting/v2` value and the sole reader admits it. | Test (TC-048; FSpec FR-322-AC-684) |
+| FR-038-AC-1 | Each positive current package fixture this repository builds from its own public vocabulary admits; an unknown, empty, absent or malformed `contract_version` refuses as `unknown_contract_version` or `malformed_wire` before any version-specific decoding; and the strict parse (duplicate-member, noncanonical) refusals precede the version check. A v3 document with missing `accounting_identity` refuses `malformed_wire` at the root; a wrong-kind or foreign value refuses at `/accounting_identity`. The retired `accounting_policy` member refuses at its pointer when the required identity is present. The writer emits the fixed `filament.value.accounting/v2` identity and the sole reader admits it. | Test (TC-048; FSpec FR-322-AC-684) |
 | FR-038-AC-2 | PLANNED/UNRUN (IR-1141). The reader refuses malformed, duplicate-member, unknown-member, noncanonical, missing dependency, conflicting definition, unknown required capability, unsupported node tag, invalid graph and invalid source-map inputs with their exact applicable codes and loci before exposing a package; every authored adverse structural mutation returns its declared outcome. It computes no content digest and does not reject a node key merely because its path differs from the body, except for the `protocol_clause.owner_model` consistency check in FR-038-AC-629. | Test (TC-048) |
 | FR-038-AC-3 | Exact byte, node, edge, occurrence, diagnostic and work limits admit a package; each one-over limit returns `incomplete` with that limit kind, the limit and the consumed counter and no package; no limit kind is a depth (FR-038-AC-117). | Test (TC-048) |
 | FR-038-AC-4 | A V2 package has a required non-empty `name`, and two admitted packages with that name are structurally equal only when every JSON member and ordered array element equals. Changing a node body or node order changes the complete package value without changing its name; no stale-content refusal or content-derived package identity is computed. | Test |
