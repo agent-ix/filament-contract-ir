@@ -240,12 +240,13 @@ relationships:
 
 ## Description
 
-When Contract IR receives checked-package bytes, the consumer shall read
+When Contract IR receives checked-package bytes, the consumer SHALL read
 `contract_version` before decoding the closed `filament.checked-package/v3`
-schema. Every other version is refused with a typed `unknown_contract_version`
-code. All entry points validate the package name, fixed accounting binding,
-structural node identities, selected evidence, lock and graph before exposing
-the package for independent per-item lowering.
+schema. When the version differs from the current format, the consumer SHALL
+refuse with a typed `unknown_contract_version` code.
+Before exposing a package for independent per-item lowering, each reader
+entry point SHALL validate the package name, fixed accounting binding,
+structural node identities, selected evidence, lock and graph.
 
 ## Inputs
 
@@ -361,7 +362,7 @@ it admits in its own reader — `crates/filament-contract-model/src/checked_pack
   see FR-038-AC-474 through FR-038-AC-477.
 - A borrowed `selected_model_packages` read of the admitted model-root package
   identities in ascending identity order. It returns an empty sequence when
-  there is no selected model. The checked-package/v2 wire has no source model
+  there is no selected model. The checked-package/v3 wire has no source model
   alias field, so this read neither supplies nor derives aliases; see
   FR-038-AC-494.
 - A borrowed typed read of the optional `operation_effects` carrier. Absence
@@ -698,7 +699,8 @@ infer a form from the body. The checked package's public
 typed wire exposes the new `HybridForm` enum; FR-019 lists that type in its
 public-item inventory. No separate hybrid accessor is introduced.
 
-The reader SHALL admit a package with exactly the required non-empty `name`,
+The reader SHALL admit a package with the required fixed `accounting_policy`,
+non-empty `name`,
 `lock`, `semantic_graph`, `source_map`, `capability_report` and `diagnostics`
 beside `contract_version`, and the optional `refinement_step_rows` when present.
 The package identity is its `name`, compared as a string by UTF-8 bytes. Two

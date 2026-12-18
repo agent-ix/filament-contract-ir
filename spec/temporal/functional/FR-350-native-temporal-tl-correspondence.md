@@ -349,7 +349,7 @@ discharged by exactly one step below.
 
 ### Formula and valuation construction
 
-- Construction SHALL traverse the admitted checked-package/v2 temporal
+- Construction SHALL traverse the admitted checked-package/v3 temporal
   operation graph in left-to-right postorder, preserve each occurrence without
   deduplication, and assign contiguous operand-before-consumer ids. Each
   integer interval `[a,b]` with `0 <= a <= b <= u32::MAX` is preserved; a timed

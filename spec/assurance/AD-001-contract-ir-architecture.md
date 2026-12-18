@@ -123,7 +123,7 @@ JSON bytes -> wire model -> schema validation -> semantic validation
                                          |-> ordered diagnostics
 validated package -> dependency walk -> canonical encoder -> structural names and node ids
 validated package + artifact traces -> shallow/deep/uncovered/orphaned coverage
-checked-package/v2 bytes -> strict reader -> admitted package -> per-item lowering -> FR-330 ContractPackage v1
+checked-package/v3 bytes -> strict reader -> admitted package -> per-item lowering -> FR-330 ContractPackage v1
 output-mapping request -> mapper seam -> per-obligation records -> atomic package
 checked clause + kani-bounded/1 + finite input -> dispatch index -> codegen family lowering -> KaniOutcome
 schema + corpus fixtures -> process runner -> JSON Lines results
