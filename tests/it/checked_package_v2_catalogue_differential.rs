@@ -584,13 +584,16 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
     );
 }
 
-fn check_versioned_catalog_fallback(mut package: Value, catalog: &DefinitionCatalog, law_row: usize) {
+fn check_versioned_catalog_fallback(package: Value, catalog: &DefinitionCatalog, law_row: usize) {
     use filament_contract_model::{
         read_versioned_checked_package_with_catalog_and_budget, CheckedPackagePendingOutcome,
         CheckedPackageV2BudgetedReadResult as Budgeted, NativeJoinBudget, PackageReadResource,
         CHECKED_PACKAGE_V3, PACKAGE_ACCOUNTING_V2,
     };
 
+    // Both envelopes share the graph wire. The test helper materializes that
+    // wire while the authored fixture still carries its V2 discriminator.
+    let mut package = wire_form(&package);
     package["contract_version"] = json!(CHECKED_PACKAGE_V3);
     package["accounting_policy"] = json!(PACKAGE_ACCOUNTING_V2);
     package["lock"]["profile_selections"]
@@ -600,9 +603,7 @@ fn check_versioned_catalog_fallback(mut package: Value, catalog: &DefinitionCata
             "role": "execution_accounting",
             "definition": {"authority": "agent-ix", "identity": PACKAGE_ACCOUNTING_V2}
         }));
-    // Both envelopes use the same checked graph wire. The fixture serializer
-    // only materializes the operand table implicitly for the V2 envelope.
-    let input = canonical(&wire_form(&package));
+    let input = canonical(&package);
     let limits = CheckedPackageReadLimits::bounded();
     let evidence = evidence_for(&package);
     let mut strict = NativeJoinBudget::unlimited();
