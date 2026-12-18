@@ -465,12 +465,26 @@ fn adverse_problems(base: &Value, adverse: &Value, expected: &[ExpectedFailure])
         };
         seen.insert(id);
         let step = (|| -> Result<(), String> {
-            let pointer = text_of(entry, "pointer")?;
+            let pointer = entry.get("pointer").and_then(Value::as_str);
             let recorded = text_of(entry, "outcome")?;
-            let replacement = entry.get("replacement").ok_or("no replacement")?;
             let mut mutated = base.clone();
-            replace_at(&mut mutated, pointer, replacement)?;
+            if let Some(patches) = entry.get("patch").and_then(Value::as_array) {
+                for patch in patches {
+                    fspec_inputs::apply_vector_patch(&mut mutated, patch);
+                }
+            } else if entry.get("remove").and_then(Value::as_bool) == Some(true) {
+                let pointer = pointer.ok_or("no pointer")?;
+                fspec_inputs::apply_vector_patch(
+                    &mut mutated,
+                    &json!({"op": "remove", "path": pointer}),
+                );
+            } else {
+                let pointer = pointer.ok_or("no pointer")?;
+                let replacement = entry.get("replacement").ok_or("no replacement")?;
+                replace_at(&mut mutated, pointer, replacement)?;
+            }
             if list == "body_grammar_mutations" {
+                let pointer = pointer.ok_or("no pointer")?;
                 let flattened = entry.get("flattened").ok_or("no flattened member")?;
                 let mut control = base.clone();
                 replace_at(&mut control, pointer, flattened)?;

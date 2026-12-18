@@ -1083,10 +1083,23 @@ fn fspec_cases() -> (Vec<Case>, BTreeSet<String>) {
     for list in ["structural_mutations", "body_grammar_mutations"] {
         for row in adverse[list].as_array().expect("published mutation list") {
             let id = row["id"].as_str().expect("mutation id");
-            let pointer = row["pointer"].as_str().expect("mutation pointer");
+            let pointer = row["pointer"].as_str();
             let mut wire = base.clone();
-            fspec_inputs::replace_at(&mut wire, pointer, &row["replacement"])
-                .expect("published mutation target");
+            if let Some(patches) = row.get("patch").and_then(Value::as_array) {
+                for patch in patches {
+                    fspec_inputs::apply_vector_patch(&mut wire, patch);
+                }
+            } else if row.get("remove").and_then(Value::as_bool) == Some(true) {
+                let pointer = pointer.expect("published removal pointer");
+                fspec_inputs::apply_vector_patch(
+                    &mut wire,
+                    &json!({"op": "remove", "path": pointer}),
+                );
+            } else {
+                let pointer = pointer.expect("published replacement pointer");
+                fspec_inputs::replace_at(&mut wire, pointer, &row["replacement"])
+                    .expect("published mutation target");
+            }
             let outcome = row["outcome"].as_str().expect("mutation outcome");
             let code = outcome
                 .strip_prefix("refused:")
@@ -1120,7 +1133,7 @@ fn fspec_cases() -> (Vec<Case>, BTreeSet<String>) {
                 let mut control = base.clone();
                 fspec_inputs::replace_at(
                     &mut control,
-                    pointer,
+                    pointer.expect("published body-grammar pointer"),
                     row.get("flattened").expect("flattened control"),
                 )
                 .expect("flattened target");
