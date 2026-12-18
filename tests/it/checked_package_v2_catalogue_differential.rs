@@ -6,7 +6,7 @@
 use crate::support::checked_package::{
     add_family_reference_target, canonical, evidence_for, family_key, index_fixture_node_ids,
     node_id, nominal_fixture_members, nominal_package, refresh_identity, settle,
-    structural_fixture_id, v2_all_families,
+    structural_fixture_id, v2_all_families, wire_form,
 };
 use filament_contract_model::{
     read_checked_package, read_checked_package_structural, read_checked_package_with_catalog,
@@ -600,15 +600,22 @@ fn check_versioned_catalog_fallback(mut package: Value, catalog: &DefinitionCata
             "role": "execution_accounting",
             "definition": {"authority": "agent-ix", "identity": PACKAGE_ACCOUNTING_V2}
         }));
-    let input = canonical(&package);
+    // Both envelopes use the same checked graph wire. The fixture serializer
+    // only materializes the operand table implicitly for the V2 envelope.
+    let input = canonical(&wire_form(&package));
     let limits = CheckedPackageReadLimits::bounded();
     let evidence = evidence_for(&package);
     let mut strict = NativeJoinBudget::unlimited();
-    assert!(matches!(
-        CheckedPackageV2::read_versioned_with_budget(&input, limits, &evidence, &mut strict),
-        Budgeted::Refused(refusal)
-            if refusal.cause == Some(CheckedPackageRefusalCause::OperationLawUnselected)
-    ));
+    let strict_outcome =
+        CheckedPackageV2::read_versioned_with_budget(&input, limits, &evidence, &mut strict);
+    assert!(
+        matches!(
+            &strict_outcome,
+            Budgeted::Refused(refusal)
+                if refusal.cause == Some(CheckedPackageRefusalCause::OperationLawUnselected)
+        ),
+        "unexpected strict V3 outcome: {strict_outcome:?}"
+    );
     let read = |budget: &mut NativeJoinBudget| {
         read_versioned_checked_package_with_catalog_and_budget(
             &input, limits, &evidence, catalog, budget,
@@ -635,19 +642,27 @@ fn check_versioned_catalog_fallback(mut package: Value, catalog: &DefinitionCata
     assert_eq!(exact.read_storage_consumed(), storage);
 
     let mut short_work = NativeJoinBudget::new(work - 1, 0).with_read_storage_limit(u64::MAX);
-    assert!(matches!(
-        read(&mut short_work),
-        Budgeted::BudgetIncomplete(stop) if stop.denied.resource == PackageReadResource::Work
-    ));
+    let short_work_outcome = read(&mut short_work);
+    assert!(
+        matches!(
+            &short_work_outcome,
+            Budgeted::BudgetIncomplete(stop) if stop.denied.resource == PackageReadResource::Work
+        ),
+        "unexpected one-short work outcome: {short_work_outcome:?}"
+    );
     let mut short_storage = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage - 1);
-    assert!(matches!(
-        read(&mut short_storage),
-        Budgeted::Exhausted(stop)
-            if stop.denied.resource == PackageReadResource::ReadStorage
-                && stop.pending == Some(CheckedPackagePendingOutcome::Refused(
-                    CheckedPackageRefusalCode::UnknownProfile,
-                ))
-    ));
+    let short_storage_outcome = read(&mut short_storage);
+    assert!(
+        matches!(
+            &short_storage_outcome,
+            Budgeted::Exhausted(stop)
+                if stop.denied.resource == PackageReadResource::ReadStorage
+                    && stop.pending == Some(CheckedPackagePendingOutcome::Refused(
+                        CheckedPackageRefusalCode::UnknownProfile,
+                    ))
+        ),
+        "unexpected one-short read-storage outcome: {short_storage_outcome:?}"
+    );
     for budget in [measured, exact, short_work, short_storage] {
         assert_eq!(budget.last_success_delta(), None);
         assert_eq!(budget.last_success_read_storage_delta(), None);
