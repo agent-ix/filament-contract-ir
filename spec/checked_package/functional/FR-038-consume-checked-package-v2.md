@@ -400,6 +400,30 @@ it admits in its own reader — `crates/filament-contract-model/src/checked_pack
 
 ## Behavior
 
+### Accounting-bound package admission
+
+The V2 codec admits `filament.checked-package/v2` under its existing closed
+shape and binds it to `filament.value.accounting/v1`. The version-aware reader
+checks the exact contract version before choosing the closed package shape.
+It also admits `filament.checked-package/v3` with a required root
+`accounting_policy` of `filament.value.accounting/v2` and exactly one
+`execution_accounting` selection in `lock.profile_selections`. The selection's
+`definition` is the closed reference with authority `agent-ix` and identity
+`filament.value.accounting/v2`.
+
+Missing or malformed binding is refused at its member. An unsupported policy
+is refused before association and a conflicting binding or duplicate lock
+selection is refused at the conflicting member or selection. The version-aware
+reader checks admitted executable dependencies against the root's bound policy
+before returning runtime authority. V2 readers continue to refuse the V3
+discriminator and the successor members and roles are absent from the V2 shape.
+
+Each writer emits its own version, with the existing canonical bytes for V2.
+The admitted package exposes its authenticated format and policy. The format
+and selected lock remain part of package content equality. Input bytes,
+validation work and retained storage remain independently bounded for both
+versions.
+
 ### Locating refusals and limits
 
 The public `CheckedPackageRefusal` carries `loci`, an ordered, non-empty list
