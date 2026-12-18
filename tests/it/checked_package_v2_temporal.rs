@@ -2775,7 +2775,10 @@ fn tc_048_open_ended_timed_intervals_fit_only_the_timed_profile() {
         }
     }
 
-    for profile in FIVE_PROFILES.into_iter().filter(|profile| *profile != TIMED) {
+    for profile in FIVE_PROFILES
+        .into_iter()
+        .filter(|profile| *profile != TIMED)
+    {
         for (short, arity) in INTERVAL_OPERATORS {
             for lower_end in ["closed", "open"] {
                 let (package, root) = with_root(
@@ -2958,16 +2961,26 @@ fn smallest_deciding_work(package: &Value) -> u64 {
     high
 }
 
-/// `package` read with `work`, which must be `incomplete` naming the work limit.
+/// The attempted cumulative boundary and locus of an unpaid work request.
 fn incomplete_work_path(package: &Value, work: u64) -> (u64, Option<String>) {
     let mut limits = CheckedPackageReadLimits::bounded();
     limits.work = work;
-    match read_limited(package, limits) {
-        CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-            assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
+    let evidence = evidence_with_document(package, ORDERS, &orders_document());
+    let mut budget =
+        filament_contract_model::NativeJoinBudget::new(work, 0).with_read_storage_limit(u64::MAX);
+    match CheckedPackageV2::read_with_budget(&canonical(package), limits, &evidence, &mut budget) {
+        filament_contract_model::CheckedPackageV2BudgetedReadResult::BudgetIncomplete(
+            incomplete,
+        ) => {
+            assert_eq!(
+                incomplete.denied.resource,
+                filament_contract_model::PackageReadResource::Work
+            );
             assert_eq!(incomplete.limit, work);
+            assert_eq!(incomplete.consumed, budget.consumed().work);
             (
-                incomplete.consumed,
+                incomplete.consumed
+                    + u64::try_from(incomplete.denied.amount).expect("bounded work"),
                 incomplete.path.map(|path| path.as_str().to_owned()),
             )
         }

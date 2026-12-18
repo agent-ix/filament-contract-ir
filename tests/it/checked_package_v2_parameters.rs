@@ -767,7 +767,7 @@ fn admitted_source_callable_returns_direct_parameter_and_literal_values() {
             .source_callable(&function_id, projected.work() - 1)
             .unwrap_err();
         assert_eq!(denied.code, CheckedCallableReadErrorCode::WorkLimit);
-        assert_eq!(denied.work, projected.work());
+        assert_eq!(denied.work, projected.work() - 1);
         assert_eq!(denied.locus, function_id);
         let clone = package.clone();
         assert_eq!(

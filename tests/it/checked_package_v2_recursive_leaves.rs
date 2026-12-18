@@ -1851,7 +1851,7 @@ fn structural_forwarding_reader_routes_have_exact_and_one_less_work_boundaries()
             CheckedPackageV2ReadResult::Incomplete(incomplete) => {
                 assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work, "{route}");
                 assert_eq!(incomplete.limit, used - 1, "{route}");
-                assert_eq!(incomplete.consumed, used, "{route}");
+                assert_eq!(incomplete.consumed, used - 1, "{route}");
             }
             other => panic!("{route} one-less Work must reach the reader: {other:?}"),
         }
@@ -1873,7 +1873,7 @@ fn structural_forwarding_reader_routes_have_exact_and_one_less_work_boundaries()
         });
         let incomplete = at_operation.expect("reader must reach structural Work");
         assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work, "{route}");
-        assert_eq!(incomplete.consumed, incomplete.limit + 1, "{route}");
+        assert_eq!(incomplete.consumed, incomplete.limit, "{route}");
     }
 }
 

@@ -1739,10 +1739,7 @@ fn original_read_boundary_preserves_structural_and_work_limits() {
         filament_contract_model::CheckedPackageLimit::Work
     );
     assert_eq!(work_stop.limit, 0);
-    assert!(
-        work_stop.consumed > 0,
-        "the first attempted work charge is retained"
-    );
+    assert_eq!(work_stop.consumed, 0, "the denied work charge is unpaid");
 
     let CheckedPackageV2ReadResult::Refused(malformed) = crate::read_and_account(
         b"not json",

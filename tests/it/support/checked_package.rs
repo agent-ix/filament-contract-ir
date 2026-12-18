@@ -300,7 +300,7 @@ pub fn v2_reference_chain(length: usize) -> (Vec<u8>, String) {
     (text.into_bytes(), previous)
 }
 
-/// A `filament.checked-package/v2` document exercising `declaration`,
+/// A `filament.checked-package/v3` document exercising `declaration`,
 /// `literal.type` and `application.operation`/`application.result_type` —
 /// the shape `tc_048_deleting_a_declared_wire_member_refuses_before_the_projection_compare`
 /// needs a node carrying each of, so it can delete one member at a time and
@@ -311,7 +311,7 @@ pub fn positive_operation_identities() -> Value {
 
 /// RFC 8785 bytes for the ASCII, integer-only fixtures (sorted members).
 pub fn canonical(value: &Value) -> Vec<u8> {
-    if value["contract_version"] == "filament.checked-package/v2" {
+    if value["contract_version"] == "filament.checked-package/v3" {
         let mut wire = value.clone();
         wire_operands(&mut wire);
         return serde_json::to_vec(&wire).expect("canonical test JSON");
@@ -322,7 +322,7 @@ pub fn canonical(value: &Value) -> Vec<u8> {
 /// [`canonical`] for a package the caller is done with: the wire form is made in
 /// place, without a second copy of the package.
 pub fn canonical_owned(mut value: Value) -> Vec<u8> {
-    if value["contract_version"] == "filament.checked-package/v2" {
+    if value["contract_version"] == "filament.checked-package/v3" {
         wire_operands(&mut value);
     }
     serde_json::to_vec(&value).expect("canonical test JSON")
@@ -395,7 +395,7 @@ fn for_each_segment(value: &mut Value, rewrite: &mut impl FnMut(&mut Value)) {
 /// occurrence with the node's operand row. A package that already has rows is
 /// left as it is.
 pub fn wire_operands(package: &mut Value) {
-    if package["contract_version"] != "filament.checked-package/v2" {
+    if package["contract_version"] != "filament.checked-package/v3" {
         return;
     }
     if !package["semantic_graph"]["nodes"].is_array() {
@@ -538,7 +538,7 @@ pub fn resolve_vector_rows(value: &mut Value) {
 /// inverse of [`wire_operands`]: each operand slot becomes the index segment
 /// its node's row names and `operand_rows` is dropped.
 pub fn resolve_operands(package: &mut Value) {
-    if package["contract_version"] != "filament.checked-package/v2"
+    if package["contract_version"] != "filament.checked-package/v3"
         || !package["semantic_graph"]["nodes"].is_array()
     {
         return;
@@ -3622,7 +3622,7 @@ fn nominal_skeleton() -> Value {
     lock["sources"] = json!([fixture_source(), fixture_secondary_source()]);
     lock["definition_selections"] = json!([fixture_definition_selection()]);
     json!({
-        "contract_version": "filament.checked-package/v2",
+        "contract_version": "filament.checked-package/v3",
         "name": FIXTURE_PACKAGE,
         "lock": lock,
         "semantic_graph": {
@@ -4012,7 +4012,7 @@ fn build_v2_all_families() -> Value {
     let source = fixture_source();
     let profile_selections = vec![temporal_profile_law(), protocol_profile_law()];
     let mut package = json!({
-        "contract_version": "filament.checked-package/v2",
+        "contract_version": "filament.checked-package/v3",
         "name": FIXTURE_PACKAGE,
         "lock": fixture_lock(profile_selections),
         "semantic_graph": {"graph_version": "filament.checked-semantic-graph/v2", "nodes": nodes},
@@ -4114,7 +4114,7 @@ fn build_operation_identities() -> Value {
     ];
     let source = fixture_source();
     let mut package = json!({
-        "contract_version": "filament.checked-package/v2",
+        "contract_version": "filament.checked-package/v3",
         "name": FIXTURE_PACKAGE,
         "lock": fixture_lock(Vec::new()),
         "semantic_graph": {"graph_version": "filament.checked-semantic-graph/v2", "nodes": nodes},

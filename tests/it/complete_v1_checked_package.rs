@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 //! FR-035/TC-044 complete-V1 lowering qualification against the current
-//! `filament.checked-package/v2` reader: exact per-family lowering, refusal of
+//! `filament.checked-package/v3` reader: exact per-family lowering, refusal of
 //! source/type/anchor/identity/bound/dependency/version mutations before any
 //! backend artifact is emitted, and exact/one-over resource accounting.
 //!
@@ -207,7 +207,7 @@ fn tc_044_reader_refuses_strict_wire_and_identity_mutations() {
     assert_eq!(
         refused_bytes(
             format!(
-                "{{\"contract_version\":\"filament.checked-package/v2\",{}",
+                "{{\"contract_version\":\"filament.checked-package/v3\",{}",
                 &text[1..]
             )
             .as_bytes(),

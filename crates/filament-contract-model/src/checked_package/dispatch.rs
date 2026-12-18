@@ -18,7 +18,7 @@ use ix_trace_rs::implements;
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckedPackageDispatchResult {
-    /// A `filament.checked-package/v2` package admitted by the V2 reader.
+    /// A `filament.checked-package/v3` package admitted by the V2 reader.
     AdmittedV2(Box<CheckedPackageV2>),
     /// The input is invalid for its selected version, or selects none.
     Refused(CheckedPackageRefusal),

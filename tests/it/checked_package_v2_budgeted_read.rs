@@ -120,6 +120,7 @@ fn one_below_the_work_requirement_is_a_work_budget_incomplete_matching_the_plain
     assert_eq!(denied.denied.resource, PackageReadResource::Work);
     assert_eq!(denied.limit, work - 1);
     assert_eq!(denied.consumed, plain.consumed);
+    assert_eq!(denied.consumed, budget.consumed().work);
     assert_eq!(denied.path, plain.path);
     assert_eq!(budget.last_success_delta(), None);
     assert_eq!(budget.last_success_read_storage_delta(), None);
@@ -128,7 +129,13 @@ fn one_below_the_work_requirement_is_a_work_budget_incomplete_matching_the_plain
 /// The read's reservations are exact: the measured requirement admits, one
 /// byte below is denied at the last request, at its locus (the result `Box`,
 /// the last request of the `Retained` stage), with the bytes asked.
-#[trace("TC-472", "FR-038-AC-497", "FR-038-AC-498", "FR-358-AC-13", "FR-358-AC-21")]
+#[trace(
+    "TC-472",
+    "FR-038-AC-497",
+    "FR-038-AC-498",
+    "FR-358-AC-13",
+    "FR-358-AC-21"
+)]
 #[test]
 fn read_storage_one_below_the_requirement_is_denied_at_the_last_request() {
     let mut measure = NativeJoinBudget::unlimited();
@@ -165,6 +172,7 @@ fn read_storage_one_below_the_requirement_is_denied_at_the_last_request() {
     assert_eq!(incomplete.denied.resource, PackageReadResource::ReadStorage);
     assert_eq!(incomplete.denied.amount, asked);
     assert_eq!(incomplete.limit, required - 1);
+    assert_eq!(incomplete.consumed, short.read_storage_consumed());
     assert_eq!(incomplete.path, None);
     assert!(short.read_storage_consumed() < required);
 }
@@ -183,6 +191,7 @@ fn zero_read_storage_is_denied_at_the_first_request_and_bytes_precede_it() {
         panic!("an envelope denial with no pointer owns no diagnostic");
     };
     assert_eq!(denied.limit, 0);
+    assert_eq!(denied.consumed, 0);
     assert_eq!(denied.path, None);
     assert_eq!(
         zero.first_unpaid_locus(),
@@ -275,7 +284,7 @@ fn small_package() -> Value {
     let id = json!({"package":"complete-native", "path":["scalar_type","boolean"], "ordinal":0});
     let source = json!({"authority":"test","identity":"complete-native"});
     json!({
-        "contract_version":"filament.checked-package/v2", "name":"complete-native",
+        "contract_version":"filament.checked-package/v3", "name":"complete-native",
         "lock":{"sources":[source],"edition":{"role":"edition","definition":{"authority":"test","identity":"edition"}},
             "profile_selections":[],"definition_selections":[],"required_features":[],"dependency_selections":[]},
         "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2","nodes":[{
@@ -519,6 +528,7 @@ fn an_unaffordable_refusal_diagnostic_is_exhausted_with_the_pending_refusal() {
     assert_eq!(exhausted.denied.resource, PackageReadResource::ReadStorage);
     assert_eq!(exhausted.denied.amount, u128::from(diagnostic));
     assert_eq!(exhausted.configured_bound, paid + diagnostic - 1);
+    assert_eq!(exhausted.consumed, short.read_storage_consumed());
     assert_eq!(
         exhausted.locus,
         NativeJoinLocus {
@@ -553,6 +563,7 @@ fn an_unaffordable_work_denial_diagnostic_is_exhausted_at_its_package_read_locus
     };
     assert_eq!(exhausted.denied.resource, PackageReadResource::Work);
     assert_eq!(exhausted.configured_bound, work - 1);
+    assert_eq!(exhausted.consumed, starved.consumed().work);
     assert!(
         matches!(
             exhausted.locus.source,

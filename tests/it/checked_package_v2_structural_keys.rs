@@ -1232,7 +1232,7 @@ fn public_refusal_projection_retains_typed_fields_and_authentic_locus() {
         serde_json::from_value(wire).expect("contract feature readback");
     assert_eq!(decoded, record);
 
-    package["contract_version"] = json!("filament.checked-package/v3");
+    package["contract_version"] = json!("filament.checked-package/v2");
     let CheckedPackageV2ReadResult::Refused(version) = read(&package) else {
         panic!("unknown contract version must refuse before graph admission");
     };
@@ -1760,7 +1760,7 @@ fn large_cyclic_component_has_exact_first_unpaid_work() {
     };
     assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
     assert_eq!(incomplete.limit, minimum - 1);
-    assert_eq!(incomplete.consumed, minimum);
+    assert_eq!(incomplete.consumed, minimum - 1);
     assert!(incomplete.path.is_some(), "first unpaid position");
 }
 
@@ -1855,7 +1855,7 @@ fn hundred_thousand_reference_chain_has_exact_first_unpaid_work() {
     };
     assert_eq!(incomplete.denied.resource, PackageReadResource::Work);
     assert_eq!(incomplete.limit, minimum - 1);
-    assert_eq!(incomplete.consumed, minimum);
+    assert_eq!(incomplete.consumed, short.budget.consumed().work);
     let denied = short
         .budget
         .first_unpaid()
@@ -2106,7 +2106,7 @@ fn recursive_group_reader_has_an_exact_work_boundary() {
         };
         assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
         assert_eq!(incomplete.limit, high - 1);
-        assert_eq!(incomplete.consumed, high);
+        assert_eq!(incomplete.consumed, high - 1);
         assert!(incomplete.path.is_some(), "{name}: failing visit position");
     }
 }

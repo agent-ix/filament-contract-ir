@@ -377,10 +377,7 @@ fn even_a_warm_catalogs_first_owned_request_is_denied_before_allocation() {
         );
         assert!(outcome.denied.amount > 0);
         assert_eq!(outcome.limit, 0);
-        assert_eq!(
-            outcome.consumed,
-            u64::try_from(outcome.denied.amount).expect("catalog request")
-        );
+        assert_eq!(outcome.consumed, 0);
         assert!(outcome.path.is_none());
         assert_eq!(
             stopped
@@ -787,7 +784,7 @@ fn nominal_validation_work_denial_prepays_its_original_body_pointer() {
     assert_eq!(outcome.denied.resource, PackageReadResource::Work);
     assert_eq!(outcome.denied.amount, 1);
     assert_eq!(outcome.limit, WORK);
-    assert_eq!(outcome.consumed, WORK + 1);
+    assert_eq!(outcome.consumed, WORK);
     let path = outcome.path.as_ref().expect("original body pointer");
     assert_eq!(path.as_str(), "/semantic_graph/nodes/2/body");
     let locus = NativeJoinLocus {
@@ -896,7 +893,7 @@ fn imported_nominals_work_denial_prepays_original_graph_pointer() {
     assert_eq!(outcome.denied.resource, PackageReadResource::Work);
     assert_eq!(outcome.denied.amount, 1);
     assert_eq!(outcome.limit, WORK);
-    assert_eq!(outcome.consumed, WORK + 1);
+    assert_eq!(outcome.consumed, WORK);
     let path = outcome.path.as_ref().expect("original body pointer");
     assert_eq!(path.as_str(), "/semantic_graph/nodes");
     let locus = NativeJoinLocus {
@@ -980,10 +977,7 @@ fn imported_nominals_work_denial_prepays_original_graph_pointer() {
         .first_unpaid_read_storage()
         .expect("first catalog storage request");
     assert_eq!(zero_outcome.denied.amount, first_storage);
-    assert_eq!(
-        zero_outcome.consumed,
-        u64::try_from(first_storage).expect("bounded catalog reservation")
-    );
+    assert_eq!(zero_outcome.consumed, 0);
     assert_eq!(zero.budget.read_storage_consumed(), 0);
     assert_eq!(zero.requested, 0);
     let zero_repeat =
@@ -1024,7 +1018,7 @@ fn dependency_closure_work_denial_prepays_original_lock_pointer() {
     assert_eq!(outcome.denied.resource, PackageReadResource::Work);
     assert_eq!(outcome.denied.amount, 1);
     assert_eq!(outcome.limit, 1);
-    assert_eq!(outcome.consumed, 2);
+    assert_eq!(outcome.consumed, 1);
     let path = outcome.path.as_ref().expect("original body pointer");
     assert_eq!(path.as_str(), "/lock/dependency_selections/0");
     let locus = NativeJoinLocus {
@@ -1097,10 +1091,7 @@ fn dependency_closure_work_denial_prepays_original_lock_pointer() {
         .first_unpaid_read_storage()
         .expect("first catalog storage request");
     assert_eq!(zero_outcome.denied.amount, first_storage);
-    assert_eq!(
-        zero_outcome.consumed,
-        u64::try_from(first_storage).expect("bounded catalog reservation")
-    );
+    assert_eq!(zero_outcome.consumed, 0);
     assert_eq!(zero.budget.read_storage_consumed(), 0);
     assert_eq!(zero.requested, 0);
     let zero_repeat =

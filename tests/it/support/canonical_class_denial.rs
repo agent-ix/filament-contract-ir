@@ -320,10 +320,7 @@ fn whole(name: &str, phase: &str) {
                     assert_eq!(stop.denied.resource, PackageReadResource::ReadStorage);
                     assert_eq!(stop.denied.amount, observed.amount);
                     assert_eq!(stop.limit, bound);
-                    assert_eq!(
-                        stop.consumed,
-                        observed.consumed_before + u64::try_from(observed.amount).unwrap()
-                    );
+                    assert_eq!(stop.consumed, observed.consumed_before);
                     assert!(
                         stop.path.is_none(),
                         "Envelope reservation denial is pointer-free"
@@ -333,6 +330,7 @@ fn whole(name: &str, phase: &str) {
                     assert_eq!(stop.denied.resource, PackageReadResource::ReadStorage);
                     assert_eq!(stop.denied.amount, observed.amount);
                     assert_eq!(stop.configured_bound, bound);
+                    assert_eq!(stop.consumed, observed.consumed_before);
                     assert_eq!(Some(stop.locus), observed.locus);
                     assert!(
                         stop.pending.is_none(),

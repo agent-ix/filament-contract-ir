@@ -748,7 +748,7 @@ fn temporal_sidecar_rows_charge_the_first_unavailable_work_visit() {
         );
         assert_eq!(
             (incomplete.limit, incomplete.consumed),
-            (first - 1, first),
+            (first - 1, first - 1),
             "{member}"
         );
         assert_eq!(

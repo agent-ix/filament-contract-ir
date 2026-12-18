@@ -2389,7 +2389,7 @@ pub enum CheckedTerm {
         /// Frame mappings.
         frames: Vec<CheckedAbstractionFrame>,
         /// Relationship extent mappings. Empty for packages written before
-        /// this optional checked-package/v2 member was introduced.
+        /// this optional checked-package/v3 member was introduced.
         #[serde(
             default,
             skip_serializing_if = "Vec::is_empty",

@@ -7,19 +7,19 @@ Contract IR is the target-neutral intermediate representation of a Filament
 contract. This repository contains the reader for FSL checked packages and the
 lowering that produces a canonical contract package.
 
-It reads the `filament.checked-package/v2` JSON that FSL writes, validates it, and
+It reads the `filament.checked-package/v3` JSON that FSL writes, validates it, and
 lowers the parts a backend requests into one versioned contract package.
 Code-generation and proof backends read that package. Input it cannot read or
 lower ends as refused, unsupported or incomplete.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.svg">
-  <img alt="Filament Contract IR reads the bytes of a filament.checked-package/v2 together with the evidence they name. The reader admits the package, refuses it, or stops at a limit. An admitted package is lowered, for the node families a backend supports, into one filament.contract-package/v1, which code generation and analysis consume." src="docs/images/hero-light.svg">
+  <img alt="Filament Contract IR reads the bytes of a filament.checked-package/v3 together with the evidence they name. The reader admits the package, refuses it, or stops at a limit. An admitted package is lowered, for the node families a backend supports, into one filament.contract-package/v1, which code generation and analysis consume." src="docs/images/hero-light.svg">
 </picture>
 
 ## Reading
 
-A `filament.checked-package/v2` is one canonical JSON object with seven required
+A `filament.checked-package/v3` is one canonical JSON object with seven required
 members (`contract_version`, `name`, `lock`, `semantic_graph`, `source_map`,
 `capability_report` and `diagnostics`) and twelve optional ones
 (`refinement_step_rows`, `checked_term_data`, `temporal_bindings`,
@@ -35,7 +35,7 @@ fetch anything.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/inside-package-dark.svg">
-  <img alt="A filament.checked-package/v2 has seven required members (contract_version, name, lock, semantic_graph, source_map, capability_report and diagnostics) and twelve optional members (refinement_step_rows, checked_term_data, temporal_bindings, temporal_clause_names, claim_names, protocol_correlation_occurrences, schedulability_claims, requirement_items, path_condition_frames, operation_effects, operation_bodies and type_invariant_forms). The reader checks the package members, and lowering works on the semantic graph, whose nodes come in thirteen families: scalar_type, composite_type, bounded_domain, value, expression, function, model, relation, state, temporal, protocol, claim and correspondence." src="docs/images/inside-package-light.svg">
+  <img alt="A filament.checked-package/v3 has seven required members (contract_version, name, lock, semantic_graph, source_map, capability_report and diagnostics) and twelve optional members (refinement_step_rows, checked_term_data, temporal_bindings, temporal_clause_names, claim_names, protocol_correlation_occurrences, schedulability_claims, requirement_items, path_condition_frames, operation_effects, operation_bodies and type_invariant_forms). The reader checks the package members, and lowering works on the semantic graph, whose nodes come in thirteen families: scalar_type, composite_type, bounded_domain, value, expression, function, model, relation, state, temporal, protocol, claim and correspondence." src="docs/images/inside-package-light.svg">
 </picture>
 
 Reading has five outcomes. A read under a caller budget reports the same outcomes with `Admitted` named `AdmittedV2` and two more, `BudgetIncomplete` (the budget ran out, and the diagnostic was affordable) and `Exhausted` (the budget ran out and could not pay for the diagnostic), seven in all.
@@ -135,7 +135,7 @@ when any fixture mismatches and `2` on an invalid invocation or corpus.
 </picture>
 
 Contract IR sits in the main chain, between the compiler and the backends.
-This repository defines the `filament.checked-package/v2` wire format, and the
+This repository defines the `filament.checked-package/v3` wire format, and the
 `fsl-package-write` crate in
 [filament-spec-language](https://github.com/agent-ix/filament-spec-language)
 writes packages in it. Its model is what code generation

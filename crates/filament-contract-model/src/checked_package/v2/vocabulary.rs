@@ -1,4 +1,4 @@
-//! The closed `filament.checked-package/v2` vocabularies, each decoded once at
+//! The closed `filament.checked-package/v3` vocabularies, each decoded once at
 //! intake into its enum.
 //!
 //! Every closed wire vocabulary the V2 reader admits is named here, and its

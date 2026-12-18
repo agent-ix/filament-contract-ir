@@ -1523,7 +1523,7 @@ fn multi_hop_family_charges_exact_reader_work_and_preserves_owner_locus() {
     };
     assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
     assert_eq!(incomplete.limit, high - 1);
-    assert_eq!(incomplete.consumed, high);
+    assert_eq!(incomplete.consumed, high - 1);
     assert_eq!(
         incomplete.path.as_ref().unwrap().as_str(),
         root_owner(&package)

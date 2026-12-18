@@ -2480,7 +2480,7 @@ fn tc_228_one_model_owner_lookup_consumes_one_validation_visit() {
             .as_ref()
             .is_some_and(|path| path.as_str() == owner_path)
         {
-            assert_eq!(incomplete.consumed, work + 1);
+            assert_eq!(incomplete.consumed, work);
             limits.work = work + 1;
             let next = crate::read_and_account(&bytes, limits, &evidence);
             // The next visit is independent of the selected-document lookup.

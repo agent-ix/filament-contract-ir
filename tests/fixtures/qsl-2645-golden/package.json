@@ -167,7 +167,7 @@
       }
     ]
   },
-  "contract_version": "filament.checked-package/v2",
+  "contract_version": "filament.checked-package/v3",
   "diagnostics": {
     "catalog": {
       "authority": "agent-ix",

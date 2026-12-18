@@ -792,7 +792,7 @@ fn native_literal_work_limit_precedes_later_payload_defect() {
     };
     assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
     assert_eq!(incomplete.limit, high - 1);
-    assert!(incomplete.consumed > incomplete.limit);
+    assert!(incomplete.consumed <= incomplete.limit);
     let mut limits = CheckedPackageReadLimits::bounded();
     limits.work = high;
     let CheckedPackageV2ReadResult::Refused(actual) =

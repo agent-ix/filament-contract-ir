@@ -883,7 +883,7 @@ fn tc495_strict_admission_exact_work_and_one_short_return_no_partial_package() {
         filament_contract_model::CheckedPackageLimit::Work
     );
     assert_eq!(stop.limit, high - 1);
-    assert_eq!(stop.consumed, high);
+    assert_eq!(stop.consumed, high - 1);
     // The fixture selects one model. Its final owner visit is the last
     // successful work request after checked-term-data admission.
     let model_root = value["semantic_graph"]["nodes"]

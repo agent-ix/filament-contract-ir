@@ -1047,7 +1047,7 @@ fn monitor_plan_exact_work_limit_admits_and_one_less_has_no_partial_package() {
         filament_contract_model::CheckedPackageLimit::Work
     );
     assert_eq!(incomplete.limit, low - 1);
-    assert!(incomplete.consumed > incomplete.limit);
+    assert!(incomplete.consumed <= incomplete.limit);
 }
 
 #[trace("TC-048", "FR-038-AC-421", "FR-038-AC-427")]

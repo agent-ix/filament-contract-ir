@@ -887,7 +887,7 @@ fn least_admitting_work(scenario: &Scenario) -> (u64, String) {
         CheckedPackageV2ReadResult::Incomplete(incomplete) => {
             assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
             assert_eq!(incomplete.limit, sufficient - 1);
-            assert_eq!(incomplete.consumed, sufficient);
+            assert_eq!(incomplete.consumed, sufficient - 1);
             incomplete.path.expect("first unpaid work site").to_string()
         }
         other => panic!("expected first unpaid work visit, got {other:?}"),

@@ -74,7 +74,7 @@ fn longest_nested_work_charge_run(package: &Value, nested: usize, boundary: u64)
         if matches!(read_at_work(package, work), CheckedPackageV2ReadResult::Incomplete(ref incomplete)
             if incomplete.limit_kind == CheckedPackageLimit::Work
                 && incomplete.path.as_ref().is_some_and(|candidate| candidate.as_str() == path)
-                && incomplete.consumed == work + 1)
+                && incomplete.consumed == work)
         {
             run.push(work);
             if run.len() > longest.len() {
@@ -14197,7 +14197,7 @@ fn nested_repeat_valuation_charges_and_denial_precede_progress() {
     };
     assert_eq!(denied.limit_kind, CheckedPackageLimit::Work);
     assert_eq!(denied.limit, v - 1);
-    assert_eq!(denied.consumed, v);
+    assert_eq!(denied.consumed, v - 1);
     assert_eq!(
         denied.path.as_ref().map(ToString::to_string),
         Some(format!("/semantic_graph/nodes/{nested}"))
@@ -14207,7 +14207,7 @@ fn nested_repeat_valuation_charges_and_denial_precede_progress() {
     };
     assert_eq!(later.limit_kind, CheckedPackageLimit::Work);
     assert_eq!(later.limit, v);
-    assert_eq!(later.consumed, v + 1);
+    assert_eq!(later.consumed, v);
     assert_eq!(
         later.path.as_ref().map(ToString::to_string),
         Some(format!("/semantic_graph/nodes/{later_control}"))
@@ -14271,7 +14271,7 @@ fn nested_repeat_valuation_charges_and_denial_precede_progress() {
         panic!("maximum zero must charge its first valuation");
     };
     assert_eq!(zero_denied.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(zero_denied.consumed, zero_run[0] + 1);
+    assert_eq!(zero_denied.consumed, zero_run[0]);
     assert_eq!(
         zero_denied.path.as_ref().map(ToString::to_string),
         Some(format!("/semantic_graph/nodes/{nested}"))

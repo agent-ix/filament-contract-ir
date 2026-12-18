@@ -4,12 +4,12 @@
 //! The identity texts one package read shares: each distinct package name and
 //! path name the package document holds, once.
 
-use super::NativeJoinBudget;
 use super::read_charge::{self, Site};
+use super::NativeJoinBudget;
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::arc_str_bytes;
-use ix_trace_rs::implements;
 use filament_canonical::{Document, Node, NodeRef};
+use ix_trace_rs::implements;
 use std::sync::Arc;
 
 /// The shared texts of one read, sorted, one block each.
@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn a_budget_holds_no_name_table_after_a_refused_read() {
         let bytes = serde_json::to_vec(&serde_json::json!({
-            "contract_version": crate::CHECKED_PACKAGE_V2,
+            "contract_version": crate::CHECKED_PACKAGE_VERSION,
             "name": "local",
             "node_tag": "value",
         }))

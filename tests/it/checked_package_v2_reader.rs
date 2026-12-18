@@ -266,7 +266,7 @@ fn tc_048_reader_refuses_unknown_absent_and_malformed_versions() {
     // An unknown version is refused at `/contract_version`, naming the
     // version string the reader read there.
     for unknown in [
-        "filament.checked-package/v3",
+        "filament.checked-package/v2",
         "filament.checked-package/v0",
         "",
     ] {
@@ -278,7 +278,7 @@ fn tc_048_reader_refuses_unknown_absent_and_malformed_versions() {
     for malformed in [
         json!(2),
         json!(null),
-        json!(["filament.checked-package/v2"]),
+        json!(["filament.checked-package/v3"]),
     ] {
         assert_dispatch_refused(
             dispatch(&with_version(malformed), &evidence),
@@ -399,7 +399,7 @@ fn tc_048_refusal_pointers_escape_member_names_and_resolve() {
 }
 
 /// Five structural mutations against document-level members every
-/// `filament.checked-package/v2` document shares, each named by JSON pointer and
+/// `filament.checked-package/v3` document shares, each named by JSON pointer and
 /// its expected refusal code. Authored here rather than vendored: unlike the
 /// node-identity vectors, this is not an independent conformance oracle —
 /// each entry asserts the reader's own documented structural rule
@@ -437,7 +437,7 @@ const STRUCTURAL_MUTATIONS: [(&str, &str, CheckedPackageRefusalCode); 5] = [
 
 fn structural_mutation_replacement(pointer: &str) -> Value {
     match pointer {
-        "/contract_version" => json!("filament.checked-package/v3"),
+        "/contract_version" => json!("filament.checked-package/v2"),
         "/lock/sources" => json!([]),
         "/semantic_graph/graph_version" => json!("filament.checked-semantic-graph/v3"),
         "/lock/sources/0/authority" => json!(""),
@@ -486,7 +486,7 @@ fn tc_048_v2_reader_refuses_injected_wire_evidence_and_graph_faults() {
     assert_eq!(
         refused_bytes(
             format!(
-                "{{\"contract_version\":\"filament.checked-package/v2\",{}",
+                "{{\"contract_version\":\"filament.checked-package/v3\",{}",
                 &text[1..]
             )
             .as_bytes(),
@@ -951,7 +951,12 @@ fn tc_048_v2_reader_reports_exact_and_one_over_limits() {
         let limit = narrow(&mut limits);
         match crate::read_and_account(&bytes, limits, &evidence) {
             CheckedPackageV2ReadResult::Incomplete(actual) => {
-                assert_eq!(actual, incomplete(kind, limit, limit + 1, path), "{kind:?}");
+                let consumed = if kind == CheckedPackageLimit::Work {
+                    limit
+                } else {
+                    limit + 1
+                };
+                assert_eq!(actual, incomplete(kind, limit, consumed, path), "{kind:?}");
                 // The pointer resolves in the package the reader was given.
                 if let Some(path) = path {
                     assert!(value.pointer(path).is_some(), "{kind:?} {path}");
@@ -976,7 +981,7 @@ fn tc_048_v2_reader_reports_exact_and_one_over_limits() {
         CheckedPackageV2ReadResult::Incomplete(incomplete(
             CheckedPackageLimit::Work,
             all_families_read_work - 1,
-            all_families_read_work,
+            all_families_read_work - 1,
             Some("/semantic_graph/nodes/25/owner")
         ))
     );
@@ -1958,8 +1963,7 @@ fn tc_048_shipped_default_read_limits_are_exact_and_finite() {
             }
         }
         // `hi` is now the true measured consumption: the smallest value that
-        // admits, and `hi - 1` therefore names it exactly as the reported
-        // `consumed` counter.
+        // admits, and `hi - 1` locates the final refused charge.
         assert!(
             matches!(read_with(set, hi), CheckedPackageV2ReadResult::Admitted(_)),
             "{kind:?} exact measured consumption must admit"
@@ -1977,9 +1981,14 @@ fn tc_048_shipped_default_read_limits_are_exact_and_finite() {
                 if let Some(path) = &path {
                     assert!(value.pointer(path).is_some(), "{kind:?} {path}");
                 }
+                let consumed = if kind == CheckedPackageLimit::Work {
+                    hi - 1
+                } else {
+                    hi
+                };
                 assert_eq!(
                     report,
-                    incomplete(kind, hi - 1, hi, path.as_deref()),
+                    incomplete(kind, hi - 1, consumed, path.as_deref()),
                     "{kind:?} one below its true measured consumption"
                 );
             }

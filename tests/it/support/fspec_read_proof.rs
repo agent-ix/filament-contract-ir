@@ -333,7 +333,7 @@ pub(crate) fn measure_seeded(
         Budgeted::Exhausted(value) => Some((
             value.denied,
             value.configured_bound,
-            None,
+            Some(value.consumed),
             None,
             Some(value.locus),
             value.pending,
@@ -634,30 +634,34 @@ pub(crate) fn assert_native_denial(
             assert_eq!(value.denied.amount, event.amount);
             assert_eq!(value.limit, bound);
             // Stages may pay for a pointer after the primary denial. The
-            // returned cumulative amount includes that paid prefix, before
-            // the final outcome diagnostic reservation itself. Bind that
-            // boundary to the actual terminal diagnostic event, not merely
-            // the earlier primary charge's prefix.
+            // reported consumption includes every admitted charge, including
+            // the final outcome diagnostic reservation.
             let diagnostic = events.last().expect("typed outcome diagnostic event");
             assert_eq!(diagnostic.resource, Resource::ReadStorage);
             assert!(diagnostic.admitted);
             assert_eq!(diagnostic.locus.map(|locus| locus.form), Some("diagnostic"));
             let consumed = match event.resource {
                 Resource::Work => observation.budget.consumed().work,
-                Resource::ReadStorage => diagnostic.consumed_before,
+                Resource::ReadStorage => diagnostic
+                    .consumed_before
+                    .checked_add(u64::try_from(diagnostic.amount).expect("admitted request fits"))
+                    .expect("admitted consumption fits"),
                 Resource::LogicalStorage => unreachable!(),
             };
-            assert_eq!(
-                value.consumed,
-                consumed
-                    .saturating_add(u64::try_from(event.amount).expect("admitted request fits"))
-            );
+            assert_eq!(value.consumed, consumed);
             "budget-incomplete"
         }
         Budgeted::Exhausted(value) => {
             assert_eq!(value.denied.resource, resource);
             assert_eq!(value.denied.amount, event.amount);
             assert_eq!(value.configured_bound, bound);
+            assert_eq!(
+                value.consumed,
+                match resource {
+                    PackageReadResource::Work => observation.budget.consumed().work,
+                    PackageReadResource::ReadStorage => observation.budget.read_storage_consumed(),
+                }
+            );
             assert_eq!(Some(value.locus), event.locus);
             "exhausted"
         }

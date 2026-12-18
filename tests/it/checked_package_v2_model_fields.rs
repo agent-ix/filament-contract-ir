@@ -2901,7 +2901,7 @@ fn float_equality_mixed_type_resolution_obeys_exact_work_limit() {
     };
     assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
     assert_eq!(incomplete.limit, exact - 1);
-    assert_eq!(incomplete.consumed, exact);
+    assert_eq!(incomplete.consumed, exact - 1);
     assert_eq!(
         incomplete.path.as_ref().map(|path| path.as_str()),
         Some("/checked_term_data/equality_decisions/0/right")
@@ -7092,7 +7092,7 @@ fn model_fields_source_map_and_work_boundary_hold() {
     else {
         panic!("work boundary");
     };
-    assert_eq!(incomplete.consumed, high);
+    assert_eq!(incomplete.consumed, high - 1);
 }
 
 #[trace("TC-227", "FR-038-AC-370")]

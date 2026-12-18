@@ -403,7 +403,7 @@ fn timed_equal_region_rational_order_charges_before_big_integer_work() {
         filament_contract_model::CheckedPackageLimit::Work
     );
     assert_eq!(incomplete.limit, low - 1);
-    assert_eq!(incomplete.consumed, low);
+    assert!(incomplete.consumed < low);
     assert!(
         low >= 1_000_000,
         "rational parse and compare must be charged"

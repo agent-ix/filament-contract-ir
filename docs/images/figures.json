@@ -33,9 +33,9 @@
     {
       "id": "hero",
       "width": 980, "height": 330,
-      "label": "Filament Contract IR reads the bytes of a filament.checked-package/v2 together with the evidence they name. The reader admits the package, refuses it, or stops at a limit. An admitted package is lowered, for the node families a backend supports, into one filament.contract-package/v1, which code generation and analysis consume.",
+      "label": "Filament Contract IR reads the bytes of a filament.checked-package/v3 together with the evidence they name. The reader admits the package, refuses it, or stops at a limit. An admitted package is lowered, for the node families a backend supports, into one filament.contract-package/v1, which code generation and analysis consume.",
       "items": [
-        {"k":"box","at":[0,20,190,78],"role":"model","title":"checked package","subs":["checked-package/v2","7 required · 12 optional","graph · source map"]},
+        {"k":"box","at":[0,20,190,78],"role":"model","title":"checked package","subs":["checked-package/v3","7 required · 12 optional","graph · source map"]},
         {"k":"box","at":[0,150,190,62],"role":"ink","title":"evidence","subs":["domain packages","dependencies"]},
         {"k":"box","at":[240,80,150,62],"role":"logic","title":"read","subs":["canonical bytes","schema · graph"]},
         {"k":"line","points":[[190,59],[215,59],[215,111],[237,111]],"role":"model"},
@@ -60,7 +60,7 @@
     {
       "id": "inside-package",
       "width": 1060, "height": 470,
-      "label": "A filament.checked-package/v2 has seven required members (contract_version, name, lock, semantic_graph, source_map, capability_report and diagnostics) and twelve optional members (refinement_step_rows, checked_term_data, temporal_bindings, temporal_clause_names, claim_names, protocol_correlation_occurrences, schedulability_claims, requirement_items, path_condition_frames, operation_effects, operation_bodies and type_invariant_forms). The reader checks the package members, and lowering works on the semantic graph, whose nodes come in thirteen families: scalar_type, composite_type, bounded_domain, value, expression, function, model, relation, state, temporal, protocol, claim and correspondence.",
+      "label": "A filament.checked-package/v3 has seven required members (contract_version, name, lock, semantic_graph, source_map, capability_report and diagnostics) and twelve optional members (refinement_step_rows, checked_term_data, temporal_bindings, temporal_clause_names, claim_names, protocol_correlation_occurrences, schedulability_claims, requirement_items, path_condition_frames, operation_effects, operation_bodies and type_invariant_forms). The reader checks the package members, and lowering works on the semantic graph, whose nodes come in thirteen families: scalar_type, composite_type, bounded_domain, value, expression, function, model, relation, state, temporal, protocol, claim and correspondence.",
       "items": [
         {"k":"text","at":[0,12],"text":"SEVEN REQUIRED MEMBERS","role":"muted","size":12},
         {"k":"rect","at":[0,24,430,32],"role":"logic"},

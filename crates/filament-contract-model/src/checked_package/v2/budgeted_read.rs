@@ -17,8 +17,8 @@ use crate::checked_package::shared::{
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageRefusalCode, JsonPointer,
 };
-use ix_trace_rs::{implements, trace};
 use filament_canonical::{Document, ReadError, Reservation, ReservationDenied};
+use ix_trace_rs::{implements, trace};
 
 /// Inputs to the test-only strict read against a pre-read catalog result.
 #[cfg(test)]
@@ -69,7 +69,7 @@ pub struct CheckedPackageBudgetIncomplete {
     pub denied: PackageReadDeniedCharge,
     /// The budget's configured limit for the denied resource.
     pub limit: u64,
-    /// Cumulative admitted consumption of the resource plus the denied amount.
+    /// Cumulative admitted consumption of the resource.
     pub consumed: u64,
     /// The RFC 6901 pointer of the value whose charge failed, when a package
     /// value was being decoded or validated.
@@ -94,6 +94,8 @@ pub struct CheckedPackageReadExhausted {
     pub denied: PackageReadDeniedCharge,
     /// The configured limit of the denied resource, including zero.
     pub configured_bound: u64,
+    /// Cumulative admitted consumption of the denied resource.
+    pub consumed: u64,
     /// Where the denied charge was made.
     pub locus: NativeJoinLocus,
     /// The outcome being built, if any.
@@ -127,7 +129,7 @@ pub enum CheckedPackageV2BudgetedReadResult {
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckedPackageBudgetedDispatchResult {
-    /// A `filament.checked-package/v2` package admitted by the V2 reader.
+    /// A `filament.checked-package/v3` package admitted by the V2 reader.
     AdmittedV2(Box<CheckedPackageV2>),
     /// The input is invalid for its selected version, or selects none.
     Refused(CheckedPackageRefusal),
@@ -536,6 +538,7 @@ fn charge_outcome_diagnostic(
                 amount: bytes,
             },
             configured_bound: budget.read_storage_limit(),
+            consumed: budget.read_storage_consumed(),
             locus: budget.first_unpaid_locus().unwrap_or(locus),
             pending: Some(pending),
         },
@@ -550,11 +553,9 @@ fn budget_denial(
         resource: stop.resource,
         amount: stop.amount,
     };
-    let (limit, consumed) = match stop.resource {
-        PackageReadResource::Work => (budget.work_limit(), budget.consumed().work),
-        PackageReadResource::ReadStorage => {
-            (budget.read_storage_limit(), budget.read_storage_consumed())
-        }
+    let limit = match stop.resource {
+        PackageReadResource::Work => budget.work_limit(),
+        PackageReadResource::ReadStorage => budget.read_storage_limit(),
     };
     let original_locus = budget.first_unpaid_locus();
     // A pointer a stage paid for before building it is already charged; a
@@ -576,10 +577,12 @@ fn budget_denial(
     }
     let affordable = budget.charge_read_storage(diagnostic_bytes);
     budget.set_active_locus(None);
+    let consumed = match stop.resource {
+        PackageReadResource::Work => budget.consumed().work,
+        PackageReadResource::ReadStorage => budget.read_storage_consumed(),
+    };
     match (affordable, original_locus) {
         (true, _) => {
-            let consumed =
-                u64::try_from(u128::from(consumed).saturating_add(stop.amount)).unwrap_or(u64::MAX);
             CheckedPackageV2BudgetedReadResult::BudgetIncomplete(CheckedPackageBudgetIncomplete {
                 denied,
                 limit,
@@ -591,6 +594,7 @@ fn budget_denial(
             CheckedPackageV2BudgetedReadResult::Exhausted(CheckedPackageReadExhausted {
                 denied,
                 configured_bound: limit,
+                consumed,
                 locus,
                 pending,
             })
@@ -601,6 +605,7 @@ fn budget_denial(
             CheckedPackageV2BudgetedReadResult::Exhausted(CheckedPackageReadExhausted {
                 denied,
                 configured_bound: limit,
+                consumed,
                 locus: NativeJoinLocus {
                     source: NativeJoinLocusSource::Package,
                     form: DIAGNOSTIC_FORM,
@@ -927,7 +932,8 @@ pub(in crate::checked_package) fn read_envelope(
     }
     at_stage(budget, PackageReadStage::Envelope, "package_bytes");
     let mut reservation = RecordingReservation::new(budget);
-    let read = filament_canonical::read_exact_with_reservation(bytes, limits.bytes, &mut reservation);
+    let read =
+        filament_canonical::read_exact_with_reservation(bytes, limits.bytes, &mut reservation);
     let admitted = reservation.last_admitted;
     let document = match read {
         Ok(document) => document,
@@ -1344,7 +1350,7 @@ mod early_refusal_allocation_tests {
                 Some("future"),
             ),
             (
-                br#"{"contract_version":"filament.checked-package/v2"}"#.as_slice(),
+                br#"{"contract_version":"filament.checked-package/v3"}"#.as_slice(),
                 CheckedPackageRefusalCode::MalformedWire,
                 "",
                 None,

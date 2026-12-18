@@ -4938,7 +4938,7 @@ mod tests {
             )
         };
         let wire: CheckedPackageWireV2 = super::super::test_support::private_wire(json!({
-            "contract_version":"filament.checked-package/v2","name":"exact-test",
+            "contract_version":"filament.checked-package/v3","name":"exact-test",
             "lock":{"sources":[],"edition":{"role":"edition","definition":{"authority":"test","identity":"edition"}},
                 "profile_selections":[],"definition_selections":[],"required_features":[],"dependency_selections":[]},
             "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2","nodes":[

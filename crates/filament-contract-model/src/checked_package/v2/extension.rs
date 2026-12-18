@@ -500,7 +500,8 @@ fn structural_text(
     let limits = filament_canonical::Limits::new(u64::MAX);
     let mut counted = stage_storage::CountingSink::default();
     let mut charges = stage_storage::WriterCharges::new(meter, site);
-    let counting = filament_canonical::encode_with_reservation(&mut counted, id, limits, &mut charges);
+    let counting =
+        filament_canonical::encode_with_reservation(&mut counted, id, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
         return Err(failure);
     }
@@ -509,7 +510,8 @@ fn structural_text(
     }
     let mut bytes: Vec<u8> = stage_storage::vec(meter, &site, counted.0)?;
     let mut charges = stage_storage::WriterCharges::new(meter, site);
-    let encoding = filament_canonical::encode_with_reservation(&mut bytes, id, limits, &mut charges);
+    let encoding =
+        filament_canonical::encode_with_reservation(&mut bytes, id, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
         return Err(failure);
     }
@@ -578,7 +580,7 @@ mod tests {
     use crate::checked_package::v2::budgeted_read::CheckedPackagePendingOutcome;
     use crate::checked_package::v2::native_join_budget::{NativeJoinBudget, NativeJoinLocusSource};
     use crate::checked_package::v2::{
-        BoundedDomainForm, ExtensionForm, ModelForm, ValueForm, test_support::node_id,
+        test_support::node_id, BoundedDomainForm, ExtensionForm, ModelForm, ValueForm,
     };
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -597,7 +599,7 @@ mod tests {
             let definition = json!({"authority": "test", "identity": "open-extension"});
             let edition = json!({"role": "edition", "definition": definition});
             let mut wire: CheckedPackageWireV2 = serde_json::from_value(json!({
-                "contract_version": super::super::CHECKED_PACKAGE_V2,
+                "contract_version": super::super::CHECKED_PACKAGE_VERSION,
                 "name": "test/extension",
                 "lock": {"sources": [], "edition": edition, "profile_selections": [],
                     "definition_selections": [definition],

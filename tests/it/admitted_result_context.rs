@@ -1133,7 +1133,7 @@ fn scalar_and_result_views_and_work_boundaries_hold_on_the_admitted_fixture() {
     else {
         panic!("work boundary");
     };
-    assert_eq!(incomplete.consumed, high);
+    assert_eq!(incomplete.consumed, high - 1);
 
     let contract = package(&checked, &[add.node_id.clone(), narrow.node_id.clone()]);
     let result = contract.result_context(

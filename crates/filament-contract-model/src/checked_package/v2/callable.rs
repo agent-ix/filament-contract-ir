@@ -132,7 +132,7 @@ pub struct CheckedCallableReadError {
     pub code: CheckedCallableReadErrorCode,
     /// First failing admitted node.
     pub locus: CheckedNodeId,
-    /// Charged work, including the charge that exceeded the limit.
+    /// Work admitted before the failing visit.
     pub work: u64,
 }
 
@@ -163,10 +163,12 @@ impl Budget {
     }
 
     pub(super) fn charge(&mut self, locus: &CheckedNodeId) -> Result<(), CheckedCallableReadError> {
-        self.work = self.work.saturating_add(1);
-        if self.work > self.limit {
-            return Err(self.error(CheckedCallableReadErrorCode::WorkLimit, locus));
-        }
+        let next = self
+            .work
+            .checked_add(1)
+            .filter(|next| *next <= self.limit)
+            .ok_or_else(|| self.error(CheckedCallableReadErrorCode::WorkLimit, locus))?;
+        self.work = next;
         Ok(())
     }
 
@@ -625,7 +627,7 @@ mod tests {
             })));
         }
         let wire: CheckedPackageWireV2 = private_wire(json!({
-            "contract_version": "filament.checked-package/v2", "name": "test",
+            "contract_version": "filament.checked-package/v3", "name": "test",
             "lock": {
                 "sources": [],
                 "edition": {"role": "edition", "definition": {
@@ -701,7 +703,7 @@ mod tests {
             .callable_table(&selected, table.work() - 1)
             .expect_err("one under work");
         assert_eq!(denied.code, CheckedCallableReadErrorCode::WorkLimit);
-        assert_eq!(denied.work, table.work());
+        assert_eq!(denied.work, table.work() - 1);
     }
 
     /// Trace: FR-354-AC-3.
@@ -875,7 +877,7 @@ mod tests {
         assert_eq!(read.callable(), Some(&function));
         let denied = package.source_callable(&node_id('4'), 3).unwrap_err();
         assert_eq!(denied.code, CheckedCallableReadErrorCode::WorkLimit);
-        assert_eq!(denied.work, 4);
+        assert_eq!(denied.work, 3);
         assert_eq!(denied.locus, node_id('4'));
         let cloned = package.clone();
         assert_eq!(cloned.source_callable(&node_id('4'), 4), Ok(read));

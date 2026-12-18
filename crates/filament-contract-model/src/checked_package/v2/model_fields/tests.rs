@@ -1396,7 +1396,7 @@ fn build_fixture(document: &Value, declared: &[(&str, DeclarationForm)]) -> Fixt
     let artifact = |identity: &str| json!({"authority": "agent-ix", "identity": identity});
     let edition = json!({"role": "edition", "definition": artifact("edition")});
     let wire_value = json!({
-        "contract_version": "filament.checked-package/v2",
+        "contract_version": "filament.checked-package/v3",
         "name": "checked",
         "lock": {
             "sources": [],

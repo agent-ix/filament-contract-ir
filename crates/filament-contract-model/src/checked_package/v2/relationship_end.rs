@@ -474,7 +474,7 @@ pub(super) mod tests {
             })
             .collect();
         let wire = json!({
-            "contract_version": "filament.checked-package/v2", "name": "relationship-end",
+            "contract_version": "filament.checked-package/v3", "name": "relationship-end",
             "lock": {"sources": [source], "edition": edition, "profile_selections": [],
                 "definition_selections": [], "required_features": [], "dependency_selections": []},
             "semantic_graph": {"graph_version": "filament.checked-semantic-graph/v2", "nodes": nodes},

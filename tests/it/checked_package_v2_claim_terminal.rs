@@ -1821,7 +1821,7 @@ fn terminal_self_population_scan_obeys_work_limit() {
         };
         assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
         assert_eq!(incomplete.limit, work);
-        assert_eq!(incomplete.consumed, work + 1);
+        assert_eq!(incomplete.consumed, work);
         assert_eq!(
             incomplete.path.as_ref().map(|path| path.as_str()),
             Some(population_path.as_str())
@@ -1841,7 +1841,7 @@ fn terminal_self_population_scan_obeys_work_limit() {
         assert_eq!(denied.denied.resource, PackageReadResource::Work);
         assert_eq!(denied.denied.amount, 1);
         assert_eq!(denied.limit, work);
-        assert_eq!(denied.consumed, work + 1);
+        assert_eq!(denied.consumed, work);
         assert_eq!(denied.path, incomplete.path);
         assert_eq!(budget.consumed().work, work);
     }

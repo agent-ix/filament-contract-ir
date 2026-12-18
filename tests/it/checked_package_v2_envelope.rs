@@ -7,15 +7,15 @@ use crate::checked_package_v2_protocol_body::admitted_object_owned_protocol_fami
 use crate::support::checked_package::{
     canonical, evidence_for, settle, v2_all_families, v2_nominal,
 };
+use filament_canonical::{Error, Limits};
 use filament_contract_model::{
     encode_checked_package_v2, AdmissionBinding, CheckedCapability, CheckedDiagnosticsV2,
     CheckedJson, CheckedJsonError, CheckedNodeProjectionV2, CheckedPackageLockV2,
     CheckedPackageReadLimits, CheckedPackageRefusalCode, CheckedPackageSourceCorrespondenceRef,
     CheckedPackageV2ReadResult, CheckedRefinementStepRowRegion, CheckedSemanticGraphV2,
-    CheckedSourceMapEntry, CheckedTermDataV2, CHECKED_PACKAGE_V2,
+    CheckedSourceMapEntry, CheckedTermDataV2, CHECKED_PACKAGE_VERSION,
 };
 use ix_trace_rs::trace;
-use filament_canonical::{Error, Limits};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
@@ -177,7 +177,7 @@ fn typed_envelope_has_exact_members_and_canonical_boundaries() {
     let encoded: Value = serde_json::from_slice(&bytes).expect("JSON object");
     let members = encoded.as_object().expect("envelope object");
     assert_eq!(members.len(), 10);
-    assert_eq!(members["contract_version"], CHECKED_PACKAGE_V2);
+    assert_eq!(members["contract_version"], CHECKED_PACKAGE_VERSION);
     assert_eq!(members["name"], value["name"]);
     assert_eq!(
         members.keys().map(String::as_str).collect::<Vec<_>>(),

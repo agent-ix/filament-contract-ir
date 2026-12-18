@@ -23,9 +23,9 @@ use super::native_join_budget::{
 use super::{WorkMeter, WorkSource};
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
-    CheckedNodeId, CheckedNodePathSegment, CheckedPackageIncomplete, CheckedPackageLimit,
-    CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
-    CheckedPackageRefusalLocation, JsonPointer, push_index, push_key,
+    push_index, push_key, CheckedNodeId, CheckedNodePathSegment, CheckedPackageIncomplete,
+    CheckedPackageLimit, CheckedPackageRefusal, CheckedPackageRefusalCause,
+    CheckedPackageRefusalCode, CheckedPackageRefusalLocation, JsonPointer,
 };
 use std::mem::size_of;
 
@@ -55,12 +55,9 @@ impl<'a> Path<'a> {
     /// or parsing an owned diagnostic pointer.
     pub(super) fn graph_node_index(&self) -> Option<usize> {
         match self.steps() {
-            [
-                Step::Key("semantic_graph"),
-                Step::Key("nodes"),
-                Step::Index(index),
-                ..,
-            ] => Some(*index),
+            [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(index), ..] => {
+                Some(*index)
+            }
             _ => None,
         }
     }
@@ -763,10 +760,10 @@ mod tests {
     use super::*;
     use crate::checked_package::evidence::CheckedPackageEvidence;
     use crate::checked_package::v2::{
-        CheckedNodeKind, ExtensionForm, RawCheckedPackageWireV2, ValueForm, test_support::node_id,
+        test_support::node_id, CheckedNodeKind, ExtensionForm, RawCheckedPackageWireV2, ValueForm,
     };
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn wire(report: &[&str], required: &[&str]) -> RawCheckedPackageWireV2 {
         let definition = json!({"authority": "test", "identity": "stage"});
@@ -775,7 +772,7 @@ mod tests {
             .map(|feature| json!({"feature": feature, "disposition": "available"}))
             .collect();
         serde_json::from_value(json!({
-            "contract_version": super::super::CHECKED_PACKAGE_V2,
+            "contract_version": super::super::CHECKED_PACKAGE_VERSION,
             "name": "test/stage",
             "lock": {"sources": [], "edition": {"role": "edition", "definition": definition},
                 "profile_selections": [], "definition_selections": [definition],
@@ -909,10 +906,12 @@ mod tests {
             (3 * size_of::<(&str, usize, super::super::CheckedCapabilityDisposition)>()) as u64;
         let mut exact = budget(table);
         let mut meter = WorkMeter::over(&mut exact);
-        assert!(
-            super::super::validate_capabilities(&wire, &CheckedPackageEvidence::new(), &mut meter)
-                .is_ok()
-        );
+        assert!(super::super::validate_capabilities(
+            &wire,
+            &CheckedPackageEvidence::new(),
+            &mut meter
+        )
+        .is_ok());
         let mut short = budget(table - 1);
         let mut meter = WorkMeter::over(&mut short);
         let stop =

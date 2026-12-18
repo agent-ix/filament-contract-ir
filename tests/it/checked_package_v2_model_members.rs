@@ -4577,7 +4577,7 @@ fn tc_048_retaining_the_relationship_end_changes_neither_equality_nor_work() {
             CheckedPackageV2ReadResult::Incomplete(incomplete) => {
                 assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
                 assert_eq!(incomplete.limit, sufficient - 1);
-                assert_eq!(incomplete.consumed, sufficient);
+                assert_eq!(incomplete.consumed, sufficient - 1);
                 (sufficient, incomplete.path.expect("first unpaid work site"))
             }
             other => panic!("expected first unpaid work visit, got {other:?}"),

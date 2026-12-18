@@ -4691,7 +4691,7 @@ fn tc_056_scoped_delete_parameter_scan_charges_validation_work() {
         other => panic!("expected work limit at scoped parameter scan, got {other:?}"),
     };
     assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(incomplete.consumed, low);
+    assert_eq!(incomplete.consumed, low - 1);
     assert_eq!(
         incomplete.path.as_ref().map(|path| path.as_str()),
         Some(format!("/semantic_graph/nodes/{frame}/body").as_str())
@@ -6847,7 +6847,7 @@ fn model_operation_callable_joins_selected_body_and_frame() {
         .callable_table(&selected, table.work() - 1)
         .expect_err("operation work one under");
     assert_eq!(one_under.code, CheckedCallableReadErrorCode::WorkLimit);
-    assert_eq!(one_under.work, table.work());
+    assert_eq!(one_under.work, table.work() - 1);
     let missing = SelectedOperationMembers::from_stage_rows(&admitted, [], 0).unwrap();
     assert_eq!(
         admitted

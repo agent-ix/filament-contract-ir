@@ -463,16 +463,16 @@ fn claim_row_coverage_and_exact_work_boundary() {
     };
     assert_eq!(short.limit_kind, CheckedPackageLimit::Work);
     assert_eq!(
-        short.consumed, exact,
-        "the actual denied last amount, not an assumed one-unit fee"
+        short.consumed, prefix,
+        "only the actually admitted work prefix is consumed"
     );
     for (row, charge) in CLAIMS.with(std::cell::Cell::get).into_iter().enumerate() {
-        let (prefix, amount) = charge.expect("each original claim row is paid");
+        let (prefix, _amount) = charge.expect("each original claim row is paid");
         let CheckedPackageV2ReadResult::Incomplete(stopped) = direct(prefix) else {
             panic!("unpaid claim row publishes no package")
         };
         assert_eq!(stopped.limit_kind, CheckedPackageLimit::Work);
-        assert_eq!(u128::from(stopped.consumed), u128::from(prefix) + amount);
+        assert_eq!(stopped.consumed, prefix);
         assert_eq!(
             stopped.path.unwrap().as_str(),
             format!("/checked_term_data/probabilistic_claims/{row}")

@@ -7,7 +7,7 @@
 //!   `filament-walk` crate's heap stack: every walk of the reader over a term enters
 //!   it in document pre-order and never recurses on the call stack; the V2
 //!   reader separately refuses JSON nesting at its fixed 128-container cap.
-//! - [`v2`] is the sole admitted `filament.checked-package/v2` reader, nominal
+//! - [`v2`] is the sole admitted `filament.checked-package/v3` reader, nominal
 //!   identity re-derivation, and per-item lowering.
 //! - [`dispatch`] parses untrusted bytes once, reads `contract_version`, and
 //!   either admits the current contract or refuses any other version with a
