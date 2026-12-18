@@ -322,7 +322,6 @@ fn structural_package_round_trips_and_closed_envelope_refuses_mutations() {
     ));
 }
 
-/// Trace: FR-038-AC-688, TC-048.
 #[trace("FR-038-AC-688", "TC-048")]
 #[test]
 fn retired_accounting_policy_is_unknown_member_at_its_root_pointer() {
