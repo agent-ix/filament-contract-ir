@@ -28,7 +28,7 @@ relationships:
 
 ## Description
 
-When a producer has assembled the typed members of a complete accounting-bound checked-package artifact, `filament_contract_model` SHALL encode the closed envelope with its private wire type. The encoder SHALL accept typed members so the producer need not reproduce that wire type or serialize an untyped object map. The encoder requires the fixed accounting lock binding and emits the fixed accounting name. This is a byte-construction API; the strict reader decides all remaining admission requirements.
+When a producer has assembled the typed members of a complete accounting-bound checked-package artifact, `filament_contract_model` SHALL encode the closed envelope with its private wire type. The encoder SHALL accept typed members so the producer need not reproduce that wire type or serialize an untyped object map. The encoder emits the fixed root `accounting_identity`. This is a byte-construction API; the strict reader decides all remaining admission requirements.
 
 ## Inputs
 

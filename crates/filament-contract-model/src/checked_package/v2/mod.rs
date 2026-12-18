@@ -2606,7 +2606,7 @@ impl CheckedPackageV2 {
         CHECKED_PACKAGE
     }
 
-    /// The fixed accounting identity authenticated by the admitted package and its lock.
+    /// The fixed accounting identity authenticated by the admitted package's root binding.
     pub fn accounting_identity(&self) -> &'static str {
         ACCOUNTING_IDENTITY
     }
