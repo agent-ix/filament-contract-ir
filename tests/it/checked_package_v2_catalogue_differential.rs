@@ -358,7 +358,14 @@ fn read_with_evidence(
 
 /// TC-3217 / FR-110-AC-16: the catalog-free strict entry retains a paired
 /// opaque value-law row, while the catalog-bound entry keeps FR-038-AC-56.
-#[trace("TC-3217", "FR-110-AC-16", "FR-038-AC-56", "FR-038-AC-495")]
+#[trace(
+    "TC-3217",
+    "FR-110-AC-16",
+    "FR-038-AC-56",
+    "FR-038-AC-495",
+    "FR-038-AC-496",
+    "FR-038-AC-689"
+)]
 #[test]
 fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
     let mut f = fixture();
@@ -543,6 +550,8 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
             | filament_contract_model::CheckedPackageBudgetedDispatchResult::Exhausted(_)
     ));
 
+    check_catalog_fallback(lock_only, &catalog, law_row);
+
     let mut wrong_role = wire;
     let profile = json!({
         "authority": "agent-ix",
@@ -580,6 +589,83 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
         ),
         "unexpected wrong-role result: {wrong_role_result:?}"
     );
+}
+
+fn check_catalog_fallback(package: Value, catalog: &DefinitionCatalog, law_row: usize) {
+    use filament_contract_model::{
+        read_checked_package_with_catalog_and_budget,
+        CheckedPackageBudgetedDispatchResult as Budgeted,
+        CheckedPackageBudgetedReadResult as DirectBudgeted, CheckedPackagePendingOutcome,
+        NativeJoinBudget, PackageReadResource,
+    };
+
+    let input = canonical(&package);
+    let limits = CheckedPackageReadLimits::bounded();
+    let evidence = evidence_for(&package);
+    let mut strict = NativeJoinBudget::unlimited();
+    let strict_outcome = CheckedPackageV2::read_with_budget(&input, limits, &evidence, &mut strict);
+    assert!(
+        matches!(
+            &strict_outcome,
+            DirectBudgeted::Refused(refusal)
+                if refusal.cause == Some(CheckedPackageRefusalCause::OperationLawUnselected)
+        ),
+        "unexpected strict outcome: {strict_outcome:?}"
+    );
+    let read = |budget: &mut NativeJoinBudget| {
+        read_checked_package_with_catalog_and_budget(&input, limits, &evidence, catalog, budget)
+    };
+    let mut measured = NativeJoinBudget::unlimited();
+    let expected = read(&mut measured);
+    assert!(
+        matches!(
+            &expected,
+            Budgeted::Refused(refusal)
+                if refusal.code == CheckedPackageRefusalCode::UnknownProfile
+                    && refusal.cause == Some(CheckedPackageRefusalCause::UnsupportedSelection)
+                    && refusal.loci[0].path.as_ref().unwrap().as_str()
+                        == format!("/lock/definition_selections/{law_row}")
+        ),
+        "unexpected fallback outcome: {expected:?}"
+    );
+    let work = measured.consumed().work;
+    let storage = measured.read_storage_consumed();
+    assert!(work > strict.consumed().work);
+    assert!(storage > strict.read_storage_consumed());
+
+    let mut exact = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
+    assert_eq!(read(&mut exact), expected);
+    assert_eq!(exact.consumed().work, work);
+    assert_eq!(exact.read_storage_consumed(), storage);
+
+    let mut short_work = NativeJoinBudget::new(work - 1, 0).with_read_storage_limit(u64::MAX);
+    let short_work_outcome = read(&mut short_work);
+    assert!(
+        matches!(
+            &short_work_outcome,
+            Budgeted::BudgetIncomplete(stop) if stop.denied.resource == PackageReadResource::Work
+        ),
+        "unexpected one-short work outcome: {short_work_outcome:?}"
+    );
+    let mut short_storage = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage - 1);
+    let short_storage_outcome = read(&mut short_storage);
+    assert!(
+        matches!(
+            &short_storage_outcome,
+            Budgeted::Exhausted(stop)
+                if stop.denied.resource == PackageReadResource::ReadStorage
+                    && stop.pending == Some(CheckedPackagePendingOutcome::Refused(
+                        CheckedPackageRefusalCode::UnknownProfile,
+                    ))
+        ),
+        "unexpected one-short read-storage outcome: {short_storage_outcome:?}"
+    );
+    for budget in [measured, exact, short_work, short_storage] {
+        assert_eq!(budget.last_success_delta(), None);
+        assert_eq!(budget.last_success_read_storage_delta(), None);
+        assert!(budget.consumed().work <= budget.work_limit());
+        assert!(budget.read_storage_consumed() <= budget.read_storage_limit());
+    }
 }
 
 fn assert_catalogue_application_round_trip(package: &Value) {

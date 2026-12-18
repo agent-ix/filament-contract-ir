@@ -45,7 +45,7 @@ unvalidated wire values, validated semantic values, identity and source-span
 types, type and definedness checking, dependency derivation,
 canonicalization, digests, coverage classification, the conformance
 registries, the target-neutral output-mapping foundation (FR-032 through
-FR-034), and the `filament.checked-package/v2` reader and lowerer (FR-038,
+FR-034), and the `filament.checked-package/v3` reader and lowerer (FR-038,
 FR-040) with the `ContractPackage` it emits (FR-035). Its crate root
 re-exports each public item by name from its module, and the items it
 re-exports are exactly FR-019's public item table. It has no dependency on
@@ -68,7 +68,7 @@ package.
 
 | Owner | Holds | Contract IR's relation |
 | --- | --- | --- |
-| FSpec (`filament-specification`) | the normative language, the `filament.checked-package/v2` wire contract (FR-322, FR-340 through FR-342), the FR-331 backend-provider envelope, AD-016 | Contract IR reads FSpec's contracts and cites them; it copies none of FSpec's files |
+| FSpec (`filament-specification`) | the normative language, the `filament.checked-package/v3` wire contract (FR-322, FR-340 through FR-342), the FR-331 backend-provider envelope, AD-016 | Contract IR reads FSpec's contracts and cites them; it copies none of FSpec's files |
 | FSL (`filament-spec-language`) | the compiler that produces checked packages, FSL FR-527's `mapping_support` classification, FR-050's strict `/2` package and FR-043/FR-052's native temporal evaluator and report; also the `fsl-replay` crate and replay facade | FSL depends on `filament-contract-model`; Contract IR defines no replay types and implements no temporal bridge; the FR-350 native temporal to TL bridge is in `agent-ix/filament-integration` (AD-009) |
 | codegen (`filament-contract-codegen`) | provider generation, bounded Kani harness emission, the active collection and finite-reference-graph lowerings in its backend adapter (checked arithmetic retired under CG FR-015-AC-109, CG AD-004:327), the Kani transcript parser in that adapter, and the replay adapter that builds FSL's request and currently calls `fsl_replay::replay`; FSL ADR-011 E9 assigns the call to the orchestrating driver (IR-492 residual) | codegen depends on the root crate for the `kani` profile, input ABI, dispatch index and outcomes, and on `filament-contract-model` for model types |
 | runtime (`filament-contract-runtime`) | the `no_std` support library generated oracles link | no dependency in either direction |
@@ -142,7 +142,7 @@ it.
 | Contract | Version | Direction | Requirement |
 | --- | --- | --- | --- |
 | Contract IR wire schema | `contract-package-reference-v1.schema.json`, `schema_version` 1.1 | authored contract in, canonical JSON (`filament.contract.canonical-json/v1`) out | FR-011 through FR-020 |
-| Checked package | `filament.checked-package/v2` only, parsed once from `contract_version`; every other version refuses `unknown_contract_version` | FSL-produced input | FR-038, FR-040 |
+| Checked package | `filament.checked-package/v3` only, parsed once from `contract_version`; every other version refuses `unknown_contract_version` | FSL-produced input | FR-038, FR-040 |
 | ContractPackage | `filament.contract-package/v1`; one key-ordered `semantic_graph` with `package`, `source_map`, `feature_accounting` and `identity` | Contract IR output to backend providers; codegen consumer adoption remains IR-744 | FR-035, FSpec FR-330 |
 | Bounded Kani profile | `kani-bounded/1`, whose profile revision, capability matrix, input ABI and module revisions are selected together | checked clause and finite input in, `KaniOutcome` out | FR-029 through FR-031 |
 

@@ -17,7 +17,7 @@ use super::TermNode;
 use super::{
     CheckedDeclaration, CheckedDiagnosticCause, CheckedDiagnosticCode, CheckedDiagnosticStage,
     CheckedDiagnosticV2, CheckedDiagnosticsV2, CheckedJson, CheckedNodeOwner,
-    CheckedPackageEnvelope, CheckedPackageLockV2, RawCheckedPackageWireV2, RawSemanticGraphV2,
+    CheckedPackageEnvelope, CheckedPackageLock, RawCheckedPackageWireV2, RawSemanticGraphV2,
     RawSemanticNodeV2, ValidationFailure,
 };
 use crate::checked_package::common::{
@@ -81,12 +81,21 @@ fn position_member_shape(body: TermNode<'_>) -> bool {
 // arbitrary JSON term. Those terms are decoded after the outer typed wire
 // frame has returned, keeping their recursion off its call stack. Every other
 // member is decoded by the same public type as the admitted wire.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BorrowedWire {
+macro_rules! borrowed_package_wire {
+    ($( $(#[$attribute:meta])* $name:ident: $field:ty, )*) => {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct BorrowedWire {
+            accounting_policy: Box<str>,
+            lock: CheckedPackageLock,
+            $( $(#[$attribute])* $name: $field, )*
+        }
+    };
+}
+
+borrowed_package_wire! {
     contract_version: Box<str>,
     name: Box<str>,
-    lock: CheckedPackageLockV2,
     semantic_graph: BorrowedGraph,
     #[serde(deserialize_with = "super::document_de::exact_vec")]
     source_map: Vec<CheckedSourceMapEntry>,
@@ -243,10 +252,10 @@ pub(super) fn decode_borrowed_wire(
     document: &Arc<Document>,
     budget: &mut NativeJoinBudget,
 ) -> Result<(RawCheckedPackageWireV2, Vec<CheckedJson>), ValidationFailure> {
-    let wire: BorrowedWire =
-        decode_closed_document_with_classifier(document, budget, |code, steps, meter| {
-            classify_wire_fault(document, code, steps, meter)
-        })?;
+    let classify = |code, steps: &[Step<'_>], meter: &mut super::WorkMeter<'_>| {
+        classify_wire_fault(document, code, steps, meter)
+    };
+    let wire: BorrowedWire = decode_closed_document_with_classifier(document, budget, classify)?;
     if wire
         .schedulability_claims
         .as_ref()
@@ -342,6 +351,7 @@ pub(super) fn decode_borrowed_wire(
         });
     }
     let envelope = CheckedPackageEnvelope {
+        accounting_policy: wire.accounting_policy,
         contract_version: wire.contract_version,
         name: wire.name,
         lock: wire.lock,
@@ -755,6 +765,13 @@ pub(super) fn check_lossless_source(
     let meter = &mut meter;
     let root = TermNode::from_ref(document.root());
     let root_at = super::stage_storage::Path::root();
+    compare_root(
+        root,
+        "accounting_policy",
+        &wire.accounting_policy,
+        &[],
+        meter,
+    )?;
     compare_root(
         root,
         "capability_report",

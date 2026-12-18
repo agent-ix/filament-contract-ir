@@ -676,10 +676,11 @@ mod metadata_tests {
         let definition = json!({"authority":"test", "identity":"sidecar-definition"});
         let source = json!({"authority":"test", "identity":"sidecar-source"});
         let mut wire: CheckedPackageWireV2<CheckedJson> = serde_json::from_value(json!({
+            "accounting_policy": "filament.value.accounting/v2",
             "contract_version":super::super::CHECKED_PACKAGE_V2, "name":"test/sidecar",
             "lock":{"sources":[source], "edition":{"role":"edition", "definition":definition},
                 "dependency_selections":[], "definition_selections":[],
-                "profile_selections":[], "required_features":[]},
+                "profile_selections":[{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}], "required_features":[]},
             "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2", "operand_rows":[[]], "nodes":[{
                 "node_id":id, "schema_version":"filament.checked-semantic-graph/v2",
                 "node_tag":"claim", "semantic_form":"probabilistic_claim", "semantic_type":id,

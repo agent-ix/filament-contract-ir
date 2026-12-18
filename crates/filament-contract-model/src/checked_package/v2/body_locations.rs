@@ -700,12 +700,13 @@ mod tests {
         Vec<CheckedTerm>,
     ) {
         let wire = super::super::test_support::private_wire(serde_json::json!({
-            "contract_version": "filament.checked-package/v2",
+            "accounting_policy": "filament.value.accounting/v2",
+            "contract_version": "filament.checked-package/v3",
             "name": "test",
             "lock": {
                 "sources": [],
                 "edition": {"role":"edition","definition":{"authority":"test","identity":"edition"}},
-                "profile_selections": [], "definition_selections": [],
+                "profile_selections": [{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}], "definition_selections": [],
                 "required_features": [], "dependency_selections": []
             },
             "semantic_graph": {"graph_version":"filament.checked-semantic-graph/v2", "nodes":nodes},

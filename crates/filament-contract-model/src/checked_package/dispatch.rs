@@ -1,14 +1,11 @@
-//! Exact I04 contract-version refusal on the direct V2 byte reader.
+//! Admission entry points for the sole checked-package wire format.
 
 use super::definition_catalog::DefinitionCatalog;
 use super::evidence::CheckedPackageEvidence;
-use super::shared::{
-    CheckedPackageIncomplete, CheckedPackageReadLimits, CheckedPackageRefusal,
-    CheckedPackageRefusalCause, CheckedPackageRefusalCode, JsonPointer, RefusalFields,
-};
+use super::shared::{CheckedPackageIncomplete, CheckedPackageReadLimits, CheckedPackageRefusal};
 use super::v2::{
-    CheckedPackageBudgetedDispatchResult, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
-    CheckedPackageV2ReadResult, NativeJoinBudget,
+    CheckedPackage, CheckedPackageBudgetedDispatchResult, CheckedPackageBudgetedReadResult,
+    CheckedPackageReadResult, NativeJoinBudget,
 };
 use ix_trace_rs::implements;
 
@@ -18,9 +15,9 @@ use ix_trace_rs::implements;
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckedPackageDispatchResult {
-    /// A `filament.checked-package/v2` package admitted by the V2 reader.
-    AdmittedV2(Box<CheckedPackageV2>),
-    /// The input is invalid for its selected version, or selects none.
+    /// A complete `filament.checked-package/v3` package admitted by the strict reader.
+    AdmittedV2(Box<CheckedPackage>),
+    /// The input fails strict admission.
     Refused(CheckedPackageRefusal),
     /// The input exceeded a caller limit before a conclusion.
     Incomplete(CheckedPackageIncomplete),
@@ -41,20 +38,24 @@ pub fn read_checked_package(
     limits: CheckedPackageReadLimits,
     evidence: &CheckedPackageEvidence,
 ) -> CheckedPackageDispatchResult {
-    match CheckedPackageV2::read(bytes, limits, evidence) {
-        CheckedPackageV2ReadResult::Admitted(package) => {
+    to_dispatch(CheckedPackage::read(bytes, limits, evidence))
+}
+
+fn to_dispatch(result: CheckedPackageReadResult) -> CheckedPackageDispatchResult {
+    match result {
+        CheckedPackageReadResult::Admitted(package) => {
             CheckedPackageDispatchResult::AdmittedV2(package)
         }
-        CheckedPackageV2ReadResult::Refused(refusal) => {
+        CheckedPackageReadResult::Refused(refusal) => {
             CheckedPackageDispatchResult::Refused(refusal)
         }
-        CheckedPackageV2ReadResult::Incomplete(incomplete) => {
+        CheckedPackageReadResult::Incomplete(incomplete) => {
             CheckedPackageDispatchResult::Incomplete(incomplete)
         }
-        CheckedPackageV2ReadResult::CatalogUnavailable(error) => {
+        CheckedPackageReadResult::CatalogUnavailable(error) => {
             CheckedPackageDispatchResult::CatalogUnavailable(error)
         }
-        CheckedPackageV2ReadResult::HostAllocationFailed(failure) => {
+        CheckedPackageReadResult::HostAllocationFailed(failure) => {
             CheckedPackageDispatchResult::HostAllocationFailed(failure)
         }
     }
@@ -77,32 +78,10 @@ pub fn read_checked_package_with_catalog(
     evidence: &CheckedPackageEvidence,
     catalog: &DefinitionCatalog,
 ) -> CheckedPackageDispatchResult {
-    let strict = read_checked_package(bytes, limits, evidence);
-    match strict {
-        CheckedPackageDispatchResult::AdmittedV2(package) => catalog_refusal(&package, catalog)
-            .map_or(
-                CheckedPackageDispatchResult::AdmittedV2(package),
-                CheckedPackageDispatchResult::Refused,
-            ),
-        CheckedPackageDispatchResult::Refused(refusal)
-            if matches!(
-                refusal.cause,
-                Some(CheckedPackageRefusalCause::OperationLawUnselected)
-            ) =>
-        {
-            let structural =
-                CheckedPackageV2::read_catalog_bound_structural(bytes, limits, evidence);
-            match structural {
-                CheckedPackageV2ReadResult::Admitted(package) => catalog_refusal(&package, catalog)
-                    .map_or(
-                        CheckedPackageDispatchResult::Refused(refusal),
-                        CheckedPackageDispatchResult::Refused,
-                    ),
-                _ => CheckedPackageDispatchResult::Refused(refusal),
-            }
-        }
-        other => other,
-    }
+    let mut budget = NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
+    let outcome =
+        CheckedPackage::read_catalog_with_budget(bytes, limits, evidence, catalog, &mut budget);
+    to_dispatch(CheckedPackage::unbudgeted_result(outcome, limits, &budget))
 }
 
 /// Reads a strict checked package against the caller's definition catalog
@@ -116,125 +95,9 @@ pub fn read_checked_package_with_catalog_and_budget(
     catalog: &DefinitionCatalog,
     budget: &mut NativeJoinBudget,
 ) -> CheckedPackageBudgetedDispatchResult {
-    let strict = read_checked_package_with_budget(bytes, limits, evidence, budget);
-    match strict {
-        CheckedPackageBudgetedDispatchResult::AdmittedV2(package) => {
-            catalog_refusal(&package, catalog).map_or(
-                CheckedPackageBudgetedDispatchResult::AdmittedV2(package),
-                CheckedPackageBudgetedDispatchResult::Refused,
-            )
-        }
-        CheckedPackageBudgetedDispatchResult::Refused(refusal)
-            if matches!(
-                refusal.cause,
-                Some(CheckedPackageRefusalCause::OperationLawUnselected)
-            ) =>
-        {
-            match CheckedPackageV2::read_catalog_bound_structural_with_budget(
-                bytes, limits, evidence, budget,
-            ) {
-                CheckedPackageV2BudgetedReadResult::Admitted(package) => {
-                    catalog_refusal(&package, catalog).map_or(
-                        CheckedPackageBudgetedDispatchResult::Refused(refusal),
-                        CheckedPackageBudgetedDispatchResult::Refused,
-                    )
-                }
-                CheckedPackageV2BudgetedReadResult::Refused(_) => {
-                    CheckedPackageBudgetedDispatchResult::Refused(refusal)
-                }
-                CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) => {
-                    CheckedPackageBudgetedDispatchResult::Incomplete(incomplete)
-                }
-                CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) => {
-                    CheckedPackageBudgetedDispatchResult::BudgetIncomplete(incomplete)
-                }
-                CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) => {
-                    CheckedPackageBudgetedDispatchResult::Exhausted(exhausted)
-                }
-                CheckedPackageV2BudgetedReadResult::CatalogUnavailable(error) => {
-                    CheckedPackageBudgetedDispatchResult::CatalogUnavailable(error)
-                }
-                CheckedPackageV2BudgetedReadResult::HostAllocationFailed(failure) => {
-                    CheckedPackageBudgetedDispatchResult::HostAllocationFailed(failure)
-                }
-            }
-        }
-        other => other,
-    }
-}
-
-fn catalog_refusal(
-    package: &CheckedPackageV2,
-    catalog: &DefinitionCatalog,
-) -> Option<CheckedPackageRefusal> {
-    let operation_laws = package
-        .graph()
-        .nodes()
-        .filter_map(|node| match node.resolved_body() {
-            super::v2::CheckedTerm::Application { operation, .. } => {
-                operation.law_definitions().ok()
-            }
-            _ => None,
-        })
-        .flatten()
-        .cloned()
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut seen = std::collections::BTreeSet::new();
-
-    for (index, definition) in package.lock().definition_selections.iter().enumerate() {
-        if catalog.is_selection(definition) && !seen.insert(definition.clone()) {
-            return Some(definition_refusal(
-                index,
-                CheckedPackageRefusalCause::WrongSelectionRole,
-            ));
-        }
-        let operation_law = operation_laws.contains(definition);
-        if let Some(refusal) = catalog_selection_refusal(index, definition, operation_law, catalog)
-        {
-            return Some(refusal);
-        }
-    }
-    None
-}
-
-fn catalog_selection_refusal(
-    index: usize,
-    definition: &super::shared::CheckedArtifactRef,
-    operation_law: bool,
-    catalog: &DefinitionCatalog,
-) -> Option<CheckedPackageRefusal> {
-    if catalog.is_selection(definition) {
-        return None;
-    }
-    if catalog.is_profile(definition) || (operation_law && catalog.is_extension(definition)) {
-        return Some(definition_refusal(
-            index,
-            CheckedPackageRefusalCause::WrongSelectionRole,
-        ));
-    }
-    if operation_law || catalog.is_extension(definition) {
-        return None;
-    }
-    Some(definition_refusal(
-        index,
-        CheckedPackageRefusalCause::UnsupportedSelection,
+    to_budgeted_dispatch(CheckedPackage::read_catalog_with_budget(
+        bytes, limits, evidence, catalog, budget,
     ))
-}
-
-fn definition_refusal(index: usize, cause: CheckedPackageRefusalCause) -> CheckedPackageRefusal {
-    CheckedPackageRefusal::new(RefusalFields {
-        code: CheckedPackageRefusalCode::UnknownProfile,
-        path: Some(
-            JsonPointer::root()
-                .key("lock")
-                .key("definition_selections")
-                .index(index),
-        ),
-        cause: Some(cause),
-        locus: None,
-        contract_version: None,
-        document_pointer: None,
-    })
 }
 
 /// Reads a strict package with opaque value-law definitions.
@@ -249,75 +112,45 @@ pub fn read_checked_package_structural(
     limits: CheckedPackageReadLimits,
     evidence: &CheckedPackageEvidence,
 ) -> CheckedPackageDispatchResult {
-    match CheckedPackageV2::read_structural(bytes, limits, evidence) {
-        CheckedPackageV2ReadResult::Admitted(package) => {
-            CheckedPackageDispatchResult::AdmittedV2(package)
-        }
-        CheckedPackageV2ReadResult::Refused(refusal) => {
-            CheckedPackageDispatchResult::Refused(refusal)
-        }
-        CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-            CheckedPackageDispatchResult::Incomplete(incomplete)
-        }
-        CheckedPackageV2ReadResult::CatalogUnavailable(error) => {
-            CheckedPackageDispatchResult::CatalogUnavailable(error)
-        }
-        CheckedPackageV2ReadResult::HostAllocationFailed(failure) => {
-            CheckedPackageDispatchResult::HostAllocationFailed(failure)
-        }
-    }
+    to_dispatch(CheckedPackage::read_structural(bytes, limits, evidence))
 }
 
-/// [`read_checked_package`] under the caller's budget: the budgeted V2 read,
-/// with each variant mapped one to one. There is no V1 branch.
+/// [`read_checked_package`] under the caller's budget.
 pub fn read_checked_package_with_budget(
     bytes: &[u8],
     limits: CheckedPackageReadLimits,
     evidence: &CheckedPackageEvidence,
     budget: &mut NativeJoinBudget,
 ) -> CheckedPackageBudgetedDispatchResult {
-    match CheckedPackageV2::read_with_budget(bytes, limits, evidence, budget) {
-        CheckedPackageV2BudgetedReadResult::Admitted(package) => {
-            CheckedPackageBudgetedDispatchResult::AdmittedV2(package)
-        }
-        CheckedPackageV2BudgetedReadResult::Refused(refusal) => {
-            CheckedPackageBudgetedDispatchResult::Refused(refusal)
-        }
-        CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) => {
-            CheckedPackageBudgetedDispatchResult::Incomplete(incomplete)
-        }
-        CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) => {
-            CheckedPackageBudgetedDispatchResult::BudgetIncomplete(incomplete)
-        }
-        CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) => {
-            CheckedPackageBudgetedDispatchResult::Exhausted(exhausted)
-        }
-        CheckedPackageV2BudgetedReadResult::CatalogUnavailable(error) => {
-            CheckedPackageBudgetedDispatchResult::CatalogUnavailable(error)
-        }
-        CheckedPackageV2BudgetedReadResult::HostAllocationFailed(failure) => {
-            CheckedPackageBudgetedDispatchResult::HostAllocationFailed(failure)
-        }
-    }
+    to_budgeted_dispatch(CheckedPackage::read_with_budget(
+        bytes, limits, evidence, budget,
+    ))
 }
 
-#[cfg(test)]
-mod catalog_selection_tests {
-    use super::*;
-    use ix_trace_rs::trace;
-
-    #[test]
-    #[trace("FR-038-AC-495")]
-    fn known_selection_is_admitted_without_becoming_a_profile_or_extension() {
-        let definition = super::super::shared::CheckedArtifactRef {
-            authority: "agent-ix".into(),
-            identity: "filament.value.complete/v1".into(),
-        };
-        let mut catalog = DefinitionCatalog::new();
-        catalog.insert_selection(definition.clone());
-
-        assert!(catalog_selection_refusal(0, &definition, false, &catalog).is_none());
-        assert!(!catalog.is_profile(&definition));
-        assert!(!catalog.is_extension(&definition));
+fn to_budgeted_dispatch(
+    result: CheckedPackageBudgetedReadResult,
+) -> CheckedPackageBudgetedDispatchResult {
+    match result {
+        CheckedPackageBudgetedReadResult::Admitted(package) => {
+            CheckedPackageBudgetedDispatchResult::AdmittedV2(package)
+        }
+        CheckedPackageBudgetedReadResult::Refused(refusal) => {
+            CheckedPackageBudgetedDispatchResult::Refused(refusal)
+        }
+        CheckedPackageBudgetedReadResult::Incomplete(incomplete) => {
+            CheckedPackageBudgetedDispatchResult::Incomplete(incomplete)
+        }
+        CheckedPackageBudgetedReadResult::BudgetIncomplete(incomplete) => {
+            CheckedPackageBudgetedDispatchResult::BudgetIncomplete(incomplete)
+        }
+        CheckedPackageBudgetedReadResult::Exhausted(exhausted) => {
+            CheckedPackageBudgetedDispatchResult::Exhausted(exhausted)
+        }
+        CheckedPackageBudgetedReadResult::CatalogUnavailable(error) => {
+            CheckedPackageBudgetedDispatchResult::CatalogUnavailable(error)
+        }
+        CheckedPackageBudgetedReadResult::HostAllocationFailed(failure) => {
+            CheckedPackageBudgetedDispatchResult::HostAllocationFailed(failure)
+        }
     }
 }

@@ -1406,12 +1406,13 @@ pub(super) mod tests {
         let mut rows = vec![json!([]); 70_000];
         rows.push(json!(vec![7_u64; 140_000]));
         let package = json!({
-            "contract_version": "filament.checked-package/v2",
+            "accounting_policy": "filament.value.accounting/v2",
+            "contract_version": "filament.checked-package/v3",
             "name": "p",
             "lock": {
                 "sources": [],
                 "edition": selection,
-                "profile_selections": [],
+                "profile_selections": [{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],
                 "definition_selections": [],
                 "required_features": [],
                 "dependency_selections": [],
@@ -1473,12 +1474,13 @@ pub(super) mod tests {
     ) {
         let artifact = json!({"authority": "a", "identity": "i"});
         let mut package = json!({
-            "contract_version": "filament.checked-package/v2",
+            "accounting_policy": "filament.value.accounting/v2",
+            "contract_version": "filament.checked-package/v3",
             "name": "p",
             "lock": {
                 "sources": [],
                 "edition": {"role": "protocol_profile", "definition": artifact},
-                "profile_selections": [],
+                "profile_selections": [{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],
                 "definition_selections": [],
                 "required_features": [],
                 "dependency_selections": [],

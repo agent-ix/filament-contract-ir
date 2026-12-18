@@ -11,7 +11,7 @@ relationships:
 
 ## Description
 
-Verify FR-344-AC-1, FR-344-AC-2 and FR-344-AC-3: a `filament.checked-package/v2` document
+Verify FR-344-AC-1, FR-344-AC-2 and FR-344-AC-3: a `filament.checked-package/v3` document
 attempting to
 carry a supertype list, an abstractness flag, a subsets edge, a redefines
 edge or a population node — the five ADR-002 members this reader has no

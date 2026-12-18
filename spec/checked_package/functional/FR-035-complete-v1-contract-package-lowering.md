@@ -27,7 +27,7 @@ consumption. Contract IR emits this wire; codegen consumption remains IR-744.
 
 ## Inputs
 
-An immutable admitted `filament.checked-package/v2`, its selected admitted
+An immutable admitted `filament.checked-package/v3`, its selected admitted
 dependency packages, requested item set, resolved `CompleteLoweringProfileV2`
 and resource limits. The resolved profile owns `reference: LoweringProfileRef`,
 `required_source_selections: Vec<CheckedSelection>`, and its existing

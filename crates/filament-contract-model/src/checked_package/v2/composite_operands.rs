@@ -1410,10 +1410,11 @@ pub(in crate::checked_package::v2) mod tests {
                 {"term":"binding","name":"level","value":{"term":"literal","type":raw_id('2'),"value_kind":"integer","value":"0"}}]});
             let empty = json!({"term":"aggregate","members":[]});
             let mut wire = json!({
-            "contract_version":"filament.checked-package/v2",
+            "accounting_policy": "filament.value.accounting/v2",
+            "contract_version":"filament.checked-package/v3",
             "name":"composite",
             "lock":{"sources":[],"edition":{"role":"edition","definition":{"authority":"test","identity":"edition"}},
-                "profile_selections":[],"definition_selections":[],"required_features":[],"dependency_selections":[]},
+                "profile_selections":[{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],"definition_selections":[],"required_features":[],"dependency_selections":[]},
             "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2","nodes":[
                 node('1',"scalar_type","boolean",'1',empty.clone()),
                 node('2',"scalar_type","integer",'2',empty.clone()),

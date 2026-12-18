@@ -1,6 +1,6 @@
 ---
 id: FR-051
-title: "Encode the typed checked-package V2 envelope"
+title: "Encode the typed accounting-bound checked-package envelope"
 type: FR
 relationships:
   - target: ix://agent-ix/filament-contract-ir/StR-001
@@ -24,15 +24,15 @@ relationships:
   - target: ix://agent-ix/filament-specification/FR-272
     type: references
 ---
-# FR-051: Encode the typed checked-package V2 envelope
+# FR-051: Encode the typed accounting-bound checked-package envelope
 
 ## Description
 
-When a producer has assembled the typed members of a complete checked-package V2 artifact, `filament_contract_model` SHALL encode the closed envelope with its private V2 wire type. The encoder SHALL accept typed members so the producer need not reproduce that wire type or serialize an untyped object map. This is a byte-construction API; the strict reader alone decides admission.
+When a producer has assembled the typed members of a complete accounting-bound checked-package artifact, `filament_contract_model` SHALL encode the closed envelope with its private wire type. The encoder SHALL accept typed members so the producer need not reproduce that wire type or serialize an untyped object map. The encoder requires the fixed accounting lock binding and emits the fixed accounting name. This is a byte-construction API; the strict reader decides all remaining admission requirements.
 
 ## Inputs
 
-The public `encode_checked_package_v2` function takes a package `name`, `&CheckedPackageLockV2`, `&CheckedSemanticGraphV2`, `CheckedPackageSourceCorrespondenceRef` (the source-map slice and optional refinement-step rows), `Option<&CheckedTermDataV2>` for the producer-captured equality, protocol-location, dispatch and probabilistic-claim rows, `&[CheckedCapability]`, `&CheckedDiagnosticsV2`, and explicit `filament_canonical::Limits`. The package name is its identity; no package id, preimage, projection, digest or seal is accepted or constructed. The graph contains structural `CheckedNodeId` values `{package, path, ordinal}`. The function accepts no source text, compiler state, model document, admitted package or closure.
+The public `encode_checked_package` function takes a package `name`, `&CheckedPackageLock`, `&CheckedSemanticGraphV2`, `CheckedPackageSourceCorrespondenceRef` (the source-map slice and optional refinement-step rows), `Option<&CheckedTermDataV2>` for the producer-captured equality, protocol-location, dispatch and probabilistic-claim rows, `&[CheckedCapability]`, `&CheckedDiagnosticsV2`, and explicit `filament_canonical::Limits`. The package name is its identity; no package id, preimage, projection, digest or seal is accepted or constructed. The graph contains structural `CheckedNodeId` values `{package, path, ordinal}`. The function accepts no source text, compiler state, model document, admitted package, closure or accounting selector.
 
 ## Outputs
 
@@ -40,7 +40,7 @@ The public `encode_checked_package_v2` function takes a package `name`, `&Checke
 
 ## Behavior
 
-- The function SHALL instantiate one crate-private generic envelope declaration with `contract_version` fixed to `filament.checked-package/v2` and the six required non-version members, then encode it through `filament_canonical` under the caller's limits. It emits `refinement_step_rows` exactly when the source-correspondence input supplies it and `checked_term_data` exactly when the separate typed input is `Some`. A `Some` value with five empty arrays remains present; `None` omits the member. A present `dispatch_tables` row with an empty `candidates` array remains present and retains that producer-captured empty candidate set. The reader uses the same declaration instantiated with owned member types; intake uses it with borrowed raw-term member types. One top-level field list generates serde reader/intake structure and canonical `Encode` dispatch. Fixed-depth members use `Writer::serialize`; members holding arbitrary-depth terms use their iterative `Encode` implementations. No separate envelope schema or serializer is retained.
+- The function SHALL instantiate one crate-private generic envelope declaration with `contract_version` fixed to `filament.checked-package/v3` and the seven required non-version members, including the fixed accounting name, then encode it through `filament_canonical` under the caller's limits. It emits `refinement_step_rows` exactly when the source-correspondence input supplies it and `checked_term_data` exactly when the separate typed input is `Some`. A `Some` value with five empty arrays remains present; `None` omits the member. A present `dispatch_tables` row with an empty `candidates` array remains present and retains that producer-captured empty candidate set. The reader uses the same declaration instantiated with owned member types; intake uses it with borrowed raw-term member types. One top-level field list generates serde reader/intake structure and canonical `Encode` dispatch. Fixed-depth members use `Writer::serialize`; members holding arbitrary-depth terms use their iterative `Encode` implementations. No separate envelope schema or serializer is retained.
 - The encoder SHALL borrow the graph, lock and other supplied members without cloning them. It SHALL preserve the supplied node order, complete bodies, source occurrences, diagnostics, capability values, all five sidecar arrays and their row order, and dispatch candidate order. Nonempty probabilistic-claim rows encode with their exact structural `declaration` and `occurrence` members; writer success does not pre-admit their joins or order. It SHALL never mint or compare an identity derived from the contents.
 - A canonical-invalid typed value SHALL return the encoder's typed error and no partial bytes. The strict reader SHALL refuse an empty name under FR-038. An exact-length limit admits complete encoding; one byte less returns the typed limit error and no bytes.
 - The reader SHALL validate the resulting package independently under FR-038 and FSpec FR-322, including sidecar joins and duplicate keys.
@@ -76,7 +76,7 @@ builder, evaluator or certificate member.
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-051-AC-1 | A default-feature external consumer calls `filament_contract_model::encode_checked_package_v2` with the six typed required non-version members, an optional borrowed `CheckedTermDataV2` and explicit limits, and receives exactly `contract_version`, `name`, `lock`, `semantic_graph`, `source_map`, `capability_report` and `diagnostics`, plus `refinement_step_rows` and `checked_term_data` exactly when their separate inputs are present. The bytes equal those of the same private wire assembled in an IR unit test; the private wire cannot be imported from `filament_contract_ir` or the model crate. | Test (TC-451) |
+| FR-051-AC-1 | A default-feature external consumer calls `filament_contract_model::encode_checked_package` with the six typed package members, including the bound lock, the optional borrowed `CheckedTermDataV2` and explicit limits, and receives exactly `accounting_policy`, `contract_version`, `name`, `lock`, `semantic_graph`, `source_map`, `capability_report` and `diagnostics`, plus `refinement_step_rows` and `checked_term_data` exactly when their separate inputs are present. The writer emits `filament.value.accounting/v2` and `filament.checked-package/v3` as the fixed accounting name and discriminator. The bytes equal those of the same private wire assembled in an IR unit test; the private wire cannot be imported from `filament_contract_ir` or the model crate. | Test (TC-451) |
 | FR-051-AC-2 | For an otherwise valid package, a limit equal to its canonical length returns complete bytes and one byte lower returns `filament_canonical::Error` and no bytes. A canonical-invalid typed value returns a typed encoder error and no bytes; bytes with an empty name are refused by the strict reader. | Test (TC-451) |
 | FR-051-AC-3 | An external producer supplies a package name and structural node ids, encodes the envelope and passes it to `CheckedPackageV2::read`; the reader admits the valid fixture. Removing a required member, adding an unknown member or duplicating a member yields FR-038's exact typed refusal. Source inspection finds one private generic top-level wire declaration used by owned read, raw-term intake and typed borrowed encode; no package-id derivation, admission, second envelope schema or producer byte-limit constant is added. | Test (TC-451) |
 | FR-051-AC-4 | Empty, nested and deeply nested node bodies and present or absent optional fields are serialized once and retain their full values and node order. The optional checked-term-data member is omitted for `None` and present with all five empty arrays for `Some(empty)`; neither case is normalized into the other. Exact-length and one-byte-short limits give their specified outcomes. No owned graph projection, sidecar clone or body clone is introduced on the borrowed encode path. | Test |

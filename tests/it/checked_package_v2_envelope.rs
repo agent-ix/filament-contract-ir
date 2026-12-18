@@ -7,15 +7,15 @@ use crate::checked_package_v2_protocol_body::admitted_object_owned_protocol_fami
 use crate::support::checked_package::{
     canonical, evidence_for, settle, v2_all_families, v2_nominal,
 };
+use filament_canonical::{Error, Limits};
 use filament_contract_model::{
-    encode_checked_package_v2, AdmissionBinding, CheckedCapability, CheckedDiagnosticsV2,
-    CheckedJson, CheckedJsonError, CheckedNodeProjectionV2, CheckedPackageLockV2,
-    CheckedPackageReadLimits, CheckedPackageRefusalCode, CheckedPackageSourceCorrespondenceRef,
-    CheckedPackageV2ReadResult, CheckedRefinementStepRowRegion, CheckedSemanticGraphV2,
-    CheckedSourceMapEntry, CheckedTermDataV2, CHECKED_PACKAGE_V2,
+    encode_checked_package, AdmissionBinding, CheckedCapability, CheckedDiagnosticsV2, CheckedJson,
+    CheckedJsonError, CheckedNodeProjectionV2, CheckedPackageLock, CheckedPackageReadLimits,
+    CheckedPackageRefusalCode, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2ReadResult,
+    CheckedRefinementStepRowRegion, CheckedSemanticGraphV2, CheckedSourceMapEntry,
+    CheckedTermDataV2, CHECKED_PACKAGE,
 };
 use ix_trace_rs::trace;
-use filament_canonical::{Error, Limits};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
@@ -26,7 +26,7 @@ fn typed<T: DeserializeOwned>(value: &Value) -> T {
 fn encode(value: &Value, limits: Limits) -> Result<Vec<u8>, Error> {
     let value = &crate::support::checked_package::wire_form(value);
     let name = value["name"].as_str().expect("package name");
-    let lock: CheckedPackageLockV2 = typed(&value["lock"]);
+    let lock: CheckedPackageLock = typed(&value["lock"]);
     let graph: CheckedSemanticGraphV2<Value> = typed(&value["semantic_graph"]);
     let source_map: Vec<CheckedSourceMapEntry> = typed(&value["source_map"]);
     let refinement_step_rows: Option<Vec<CheckedRefinementStepRowRegion>> =
@@ -40,7 +40,7 @@ fn encode(value: &Value, limits: Limits) -> Result<Vec<u8>, Error> {
     let claim_names: Option<Vec<filament_contract_model::ClaimNameRow>> =
         value.get("claim_names").map(typed);
     let checked_term_data: Option<CheckedTermDataV2> = value.get("checked_term_data").map(typed);
-    encode_checked_package_v2(
+    encode_checked_package(
         name,
         &lock,
         &graph,
@@ -168,7 +168,7 @@ fn typed_writer_round_trips_protocol_clause_owner_model() {
 }
 
 /// Trace: FR-051-AC-1, FR-051-AC-2, TC-451.
-#[trace("TC-451")]
+#[trace("TC-451", "FR-051-AC-1")]
 #[test]
 fn typed_envelope_has_exact_members_and_canonical_boundaries() {
     let value = v2_all_families();
@@ -176,12 +176,17 @@ fn typed_envelope_has_exact_members_and_canonical_boundaries() {
     assert_eq!(bytes, canonical(&value));
     let encoded: Value = serde_json::from_slice(&bytes).expect("JSON object");
     let members = encoded.as_object().expect("envelope object");
-    assert_eq!(members.len(), 10);
-    assert_eq!(members["contract_version"], CHECKED_PACKAGE_V2);
+    assert_eq!(members.len(), 11);
+    assert_eq!(
+        members["accounting_policy"],
+        filament_contract_model::ACCOUNTING_POLICY
+    );
+    assert_eq!(members["contract_version"], CHECKED_PACKAGE);
     assert_eq!(members["name"], value["name"]);
     assert_eq!(
         members.keys().map(String::as_str).collect::<Vec<_>>(),
         [
+            "accounting_policy",
             "capability_report",
             "checked_term_data",
             "contract_version",

@@ -51,7 +51,7 @@ relationships:
 ## Description
 
 When FSL FR-527 returns a `Supported` classification for a temporal
-declaration occurrence in an admitted `filament.checked-package/v2` package, the
+declaration occurrence in an admitted `filament.checked-package/v3` package, the
 temporal bridge in `agent-ix/filament-integration` SHALL construct and owner-read
 the TL formula, proposition map, trace or position history and request from
 the native owner inputs, record one bridge-owned correspondence record, and

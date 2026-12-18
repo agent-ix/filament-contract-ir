@@ -1,4 +1,4 @@
-//! Strict reader for FSpec I04 `filament.checked-package/v2`, the sole admitted
+//! Strict reader for FSpec I04 `filament.checked-package/v3`, the sole admitted
 //! `CheckedPackage` contract.
 //!
 //! Implements the I04 contract described by AD-006. The wire shape this
@@ -11,8 +11,9 @@ mod budgeted_read;
 pub(in crate::checked_package) use budgeted_read::BudgetStop;
 pub use budgeted_read::{
     CheckedPackageBudgetIncomplete, CheckedPackageBudgetedDispatchResult,
-    CheckedPackageHostAllocationFailed, CheckedPackagePendingOutcome, CheckedPackageReadExhausted,
-    CheckedPackageV2BudgetedReadResult, PackageReadDeniedCharge, PackageReadResource,
+    CheckedPackageBudgetedReadResult, CheckedPackageHostAllocationFailed,
+    CheckedPackagePendingOutcome, CheckedPackageReadExhausted, CheckedPackageV2BudgetedReadResult,
+    PackageReadDeniedCharge, PackageReadResource,
 };
 mod callable;
 mod induction;
@@ -356,9 +357,8 @@ pub use source_object::{
     SelectedSourceObjects, SelectedSourcePopulation,
 };
 pub use source_operation::{
-    CheckedSourceOperation, CheckedSourceOperationReadError,
-    CheckedSourceOperationReadErrorCode, CheckedSourceOperations, SelectedSourceOperationRow,
-    SelectedSourceOperations,
+    CheckedSourceOperation, CheckedSourceOperationReadError, CheckedSourceOperationReadErrorCode,
+    CheckedSourceOperations, SelectedSourceOperationRow, SelectedSourceOperations,
 };
 pub use step_read::StepReadSet;
 pub use step_relation::{
@@ -429,13 +429,14 @@ where
     Option::<T>::deserialize(deserializer)
 }
 
-/// The I04 transport version admitted by the V2 reader.
-pub const CHECKED_PACKAGE_V2: &str = "filament.checked-package/v2";
+mod accounting_binding;
+pub use accounting_binding::{bind_checked_package_lock, ACCOUNTING_POLICY, CHECKED_PACKAGE};
+// The dependency cohort still imports this name. It denotes the sole current format.
+pub use CHECKED_PACKAGE as CHECKED_PACKAGE_V2;
 const GRAPH_V2: &str = "filament.checked-semantic-graph/v2";
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum PackageWireTag {
-    ContractVersion,
     GraphVersion,
 }
 
@@ -443,7 +444,6 @@ impl PackageWireTag {
     #[ix_trace_rs::string_edge]
     fn from_wire(text: &str) -> Option<Self> {
         match text {
-            CHECKED_PACKAGE_V2 => Some(Self::ContractVersion),
             GRAPH_V2 => Some(Self::GraphVersion),
             _ => None,
         }
@@ -778,16 +778,16 @@ pub struct CheckedRefinementInternal {
     pub internal: Vec<Box<str>>,
 }
 
-/// The exact immutable V2 package lock.
+/// The immutable checked-package lock.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, FixedShape)]
 #[serde(deny_unknown_fields)]
-pub struct CheckedPackageLockV2 {
+pub struct CheckedPackageLock {
     /// Locked raw source documents.
     #[serde(deserialize_with = "document_de::exact_vec")]
     pub sources: Vec<CheckedSourceRef>,
     /// Selected edition.
     pub edition: CheckedSelection,
-    /// Selected profiles.
+    /// Selected profiles, including the required execution accounting selection.
     #[serde(deserialize_with = "document_de::exact_vec")]
     pub profile_selections: Vec<CheckedSelection>,
     /// Selected definitions.
@@ -808,6 +808,8 @@ pub struct CheckedPackageLockV2 {
     #[serde(deserialize_with = "document_de::exact_nonnull_optional_vec")]
     pub dependency_clock_selections: Option<Vec<CheckedDependencyClockSelection>>,
 }
+
+pub use CheckedPackageLock as CheckedPackageLockV2;
 
 /// A checked V2 graph.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1321,28 +1323,30 @@ macro_rules! checked_package_envelope {
             type_invariant_forms: Option<I>,
         }
 
-        impl<Body: filament_canonical::Encode> filament_canonical::Encode for CheckedPackageEnvelope<
-            &str,
-            &str,
-            &CheckedPackageLockV2,
-            &CheckedSemanticGraphV2<Body>,
-            &[CheckedSourceMapEntry],
-            &[refinement::CheckedRefinementStepRowRegion],
-            &checked_term_data::CheckedTermDataV2,
-            &[temporal_binding::TemporalBinding],
-            &[TemporalClauseName],
-            &[ClaimNameRow],
-            &[CheckedSchedulabilityClaimRow],
-            &[RequirementItemRow],
-            &[PathConditionFrame],
-            &[CheckedOperationEffectRow],
-            &[OperationBodyRow],
-            &[TypeInvariantFormRow],
-            &[CheckedCapability],
-            &CheckedDiagnosticsV2,
-            &[ProtocolCorrelationRow],
-            &[ProtocolRequirementOccurrenceRow],
-        > {
+        type BorrowedEnvelope<'a, Body> = CheckedPackageEnvelope<
+            &'a str,
+            &'a str,
+            &'a CheckedPackageLockV2,
+            &'a CheckedSemanticGraphV2<Body>,
+            &'a [CheckedSourceMapEntry],
+            &'a [refinement::CheckedRefinementStepRowRegion],
+            &'a checked_term_data::CheckedTermDataV2,
+            &'a [temporal_binding::TemporalBinding],
+            &'a [TemporalClauseName],
+            &'a [ClaimNameRow],
+            &'a [CheckedSchedulabilityClaimRow],
+            &'a [RequirementItemRow],
+            &'a [PathConditionFrame],
+            &'a [CheckedOperationEffectRow],
+            &'a [OperationBodyRow],
+            &'a [TypeInvariantFormRow],
+            &'a [CheckedCapability],
+            &'a CheckedDiagnosticsV2,
+            &'a [ProtocolCorrelationRow],
+            &'a [ProtocolRequirementOccurrenceRow],
+        >;
+
+        impl<Body: filament_canonical::Encode> filament_canonical::Encode for BorrowedEnvelope<'_, Body> {
             fn encode_into<T: filament_canonical::Sink + ?Sized>(
                 &self,
                 writer: &mut filament_canonical::Writer<'_, T>,
@@ -1393,6 +1397,7 @@ macro_rules! checked_package_envelope {
 }
 
 checked_package_envelope! {
+    accounting_policy: C => fixed,
     contract_version: C => fixed,
     name: N => fixed,
     lock: L => fixed,
@@ -1462,13 +1467,13 @@ pub struct CheckedPackageSidecarsRef<'a> {
     pub operation_bodies: Option<&'a [OperationBodyRow]>,
 }
 
-/// Canonically encodes a complete checked-package V2 envelope under the
+/// Canonically encodes a complete checked-package envelope under the
 /// caller's byte limits. The supplied name is the package's identity. An
 /// absent checked-term, temporal, schedulability, operation-effect or
 /// operation-body sidecar is omitted.
-pub fn encode_checked_package_v2<Body: filament_canonical::Encode>(
+pub fn encode_checked_package<Body: filament_canonical::Encode>(
     name: &str,
-    lock: &CheckedPackageLockV2,
+    lock: &CheckedPackageLock,
     semantic_graph: &CheckedSemanticGraphV2<Body>,
     sources: CheckedPackageSourceCorrespondenceRef<'_>,
     sidecars: CheckedPackageSidecarsRef<'_>,
@@ -1476,7 +1481,7 @@ pub fn encode_checked_package_v2<Body: filament_canonical::Encode>(
     diagnostics: &CheckedDiagnosticsV2,
     limits: filament_canonical::Limits,
 ) -> Result<Vec<u8>, filament_canonical::Error> {
-    encode_checked_package_v2_with_requirement_items(
+    encode_checked_package_with_requirement_items(
         name,
         lock,
         semantic_graph,
@@ -1489,11 +1494,11 @@ pub fn encode_checked_package_v2<Body: filament_canonical::Encode>(
     )
 }
 
-/// Canonically encodes a complete V2 envelope with shared value-validity path frames.
+/// Canonically encodes a complete checked-package envelope with shared value-validity path frames.
 #[allow(clippy::too_many_arguments)]
-pub fn encode_checked_package_v2_with_path_condition_frames<Body: filament_canonical::Encode>(
+pub fn encode_checked_package_with_path_condition_frames<Body: filament_canonical::Encode>(
     name: &str,
-    lock: &CheckedPackageLockV2,
+    lock: &CheckedPackageLock,
     semantic_graph: &CheckedSemanticGraphV2<Body>,
     sources: CheckedPackageSourceCorrespondenceRef<'_>,
     sidecars: CheckedPackageSidecarsRef<'_>,
@@ -1504,7 +1509,7 @@ pub fn encode_checked_package_v2_with_path_condition_frames<Body: filament_canon
     diagnostics: &CheckedDiagnosticsV2,
     limits: filament_canonical::Limits,
 ) -> Result<Vec<u8>, filament_canonical::Error> {
-    encode_checked_package_v2_with_type_invariant_forms(
+    encode_checked_package_with_type_invariant_forms(
         name,
         lock,
         semantic_graph,
@@ -1524,9 +1529,9 @@ pub fn encode_checked_package_v2_with_path_condition_frames<Body: filament_canon
 /// existing carriers. Absence and complete emptiness remain distinct.
 #[allow(clippy::too_many_arguments)]
 #[implements("FR-379-AC-1")]
-pub fn encode_checked_package_v2_with_type_invariant_forms<Body: filament_canonical::Encode>(
+pub fn encode_checked_package_with_type_invariant_forms<Body: filament_canonical::Encode>(
     name: &str,
-    lock: &CheckedPackageLockV2,
+    lock: &CheckedPackageLock,
     semantic_graph: &CheckedSemanticGraphV2<Body>,
     sources: CheckedPackageSourceCorrespondenceRef<'_>,
     sidecars: CheckedPackageSidecarsRef<'_>,
@@ -1538,7 +1543,7 @@ pub fn encode_checked_package_v2_with_type_invariant_forms<Body: filament_canoni
     diagnostics: &CheckedDiagnosticsV2,
     limits: filament_canonical::Limits,
 ) -> Result<Vec<u8>, filament_canonical::Error> {
-    encode_checked_package_v2_with_protocol_requirement_occurrences(
+    encode_checked_package_with_protocol_requirement_occurrences(
         name,
         lock,
         semantic_graph,
@@ -1559,12 +1564,12 @@ pub fn encode_checked_package_v2_with_type_invariant_forms<Body: filament_canoni
 /// requirement occurrences. An omitted carrier differs from a present empty
 /// array. The writer preserves the producer's row order and occurrence keys.
 #[allow(clippy::too_many_arguments)] // Optional carriers remain independent.
-#[implements("FSpec-FR-464-AC-28")]
-pub fn encode_checked_package_v2_with_protocol_requirement_occurrences<
+#[implements("FSpec-FR-464-AC-28", "FR-038-AC-687")]
+pub fn encode_checked_package_with_protocol_requirement_occurrences<
     Body: filament_canonical::Encode,
 >(
     name: &str,
-    lock: &CheckedPackageLockV2,
+    lock: &CheckedPackageLock,
     semantic_graph: &CheckedSemanticGraphV2<Body>,
     sources: CheckedPackageSourceCorrespondenceRef<'_>,
     sidecars: CheckedPackageSidecarsRef<'_>,
@@ -1577,6 +1582,11 @@ pub fn encode_checked_package_v2_with_protocol_requirement_occurrences<
     diagnostics: &CheckedDiagnosticsV2,
     limits: filament_canonical::Limits,
 ) -> Result<Vec<u8>, filament_canonical::Error> {
+    if accounting_binding::lock_needs_selection(lock)? {
+        return Err(filament_canonical::Error::Internal {
+            invariant: "checked-package requires an execution accounting selection",
+        });
+    }
     if semantic_graph.nodes.iter().any(|node| {
         [&node.node_id, &node.semantic_type]
             .into_iter()
@@ -1588,11 +1598,12 @@ pub fn encode_checked_package_v2_with_protocol_requirement_occurrences<
             })
     }) {
         return Err(filament_canonical::Error::Internal {
-            invariant: "checked-package V2 paths require graph-local operand indices",
+            invariant: "checked-package paths require graph-local operand indices",
         });
     }
     let envelope = CheckedPackageEnvelope {
-        contract_version: CHECKED_PACKAGE_V2,
+        accounting_policy: ACCOUNTING_POLICY,
+        contract_version: CHECKED_PACKAGE,
         name,
         lock,
         semantic_graph,
@@ -1616,17 +1627,17 @@ pub fn encode_checked_package_v2_with_protocol_requirement_occurrences<
     let bytes = filament_canonical::to_vec(&envelope, limits)?;
     if node_index::contains_inline_node_path(&bytes) {
         return Err(filament_canonical::Error::Internal {
-            invariant: "checked-package V2 paths cannot embed node IDs",
+            invariant: "checked-package paths cannot embed node IDs",
         });
     }
     Ok(bytes)
 }
 
-/// Canonically encodes a complete checked-package V2 envelope with requirement rows.
+/// Canonically encodes a complete checked-package envelope with requirement rows.
 #[allow(clippy::too_many_arguments)] // Requirement rows are an independent optional envelope sidecar.
-pub fn encode_checked_package_v2_with_requirement_items<Body: filament_canonical::Encode>(
+pub fn encode_checked_package_with_requirement_items<Body: filament_canonical::Encode>(
     name: &str,
-    lock: &CheckedPackageLockV2,
+    lock: &CheckedPackageLock,
     semantic_graph: &CheckedSemanticGraphV2<Body>,
     sources: CheckedPackageSourceCorrespondenceRef<'_>,
     sidecars: CheckedPackageSidecarsRef<'_>,
@@ -1635,7 +1646,7 @@ pub fn encode_checked_package_v2_with_requirement_items<Body: filament_canonical
     diagnostics: &CheckedDiagnosticsV2,
     limits: filament_canonical::Limits,
 ) -> Result<Vec<u8>, filament_canonical::Error> {
-    encode_checked_package_v2_with_protocol_correlation_occurrences(
+    encode_checked_package_with_protocol_correlation_occurrences(
         name,
         lock,
         semantic_graph,
@@ -1649,18 +1660,18 @@ pub fn encode_checked_package_v2_with_requirement_items<Body: filament_canonical
     )
 }
 
-/// Canonically encodes a complete checked-package V2 envelope carrying the
+/// Canonically encodes a complete checked-package envelope carrying the
 /// optional `protocol_correlation_occurrences` member (FSpec FR-831).
 ///
 /// The rows are written exactly as supplied, in the supplied order: the writer
 /// neither sorts, deduplicates nor derives them, and `None` omits the member
 /// where `Some(&[])` writes an empty one.
 #[allow(clippy::too_many_arguments)] // Each sidecar is an independent optional envelope member.
-pub fn encode_checked_package_v2_with_protocol_correlation_occurrences<
+pub fn encode_checked_package_with_protocol_correlation_occurrences<
     Body: filament_canonical::Encode,
 >(
     name: &str,
-    lock: &CheckedPackageLockV2,
+    lock: &CheckedPackageLock,
     semantic_graph: &CheckedSemanticGraphV2<Body>,
     sources: CheckedPackageSourceCorrespondenceRef<'_>,
     sidecars: CheckedPackageSidecarsRef<'_>,
@@ -1670,7 +1681,7 @@ pub fn encode_checked_package_v2_with_protocol_correlation_occurrences<
     diagnostics: &CheckedDiagnosticsV2,
     limits: filament_canonical::Limits,
 ) -> Result<Vec<u8>, filament_canonical::Error> {
-    encode_checked_package_v2_with_path_condition_frames(
+    encode_checked_package_with_path_condition_frames(
         name,
         lock,
         semantic_graph,
@@ -1685,13 +1696,21 @@ pub fn encode_checked_package_v2_with_protocol_correlation_occurrences<
     )
 }
 
-/// The closed result of reading untrusted bytes as V2.
+// Mechanical names retained for the dependency cohort; each calls the sole codec.
+pub use encode_checked_package as encode_checked_package_v2;
+pub use encode_checked_package_with_path_condition_frames as encode_checked_package_v2_with_path_condition_frames;
+pub use encode_checked_package_with_protocol_correlation_occurrences as encode_checked_package_v2_with_protocol_correlation_occurrences;
+pub use encode_checked_package_with_protocol_requirement_occurrences as encode_checked_package_v2_with_protocol_requirement_occurrences;
+pub use encode_checked_package_with_requirement_items as encode_checked_package_v2_with_requirement_items;
+pub use encode_checked_package_with_type_invariant_forms as encode_checked_package_v2_with_type_invariant_forms;
+
+/// The closed result of reading untrusted checked-package bytes.
 // The required inline typed refusal makes this public result larger than its
 // incomplete case; changing the variant to a box would change its API.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CheckedPackageV2ReadResult {
-    /// A complete V2 package is safe for lowering.
+pub enum CheckedPackageReadResult {
+    /// A complete checked package is safe for lowering.
     Admitted(Box<CheckedPackageV2>),
     /// The input is invalid for V2.
     Refused(CheckedPackageRefusal),
@@ -1717,13 +1736,13 @@ struct SlotView {
     value_validity_record_index: Vec<(CheckedNodeId, Vec<usize>)>,
 }
 
-/// Immutable, admitted `filament.checked-package/v2` data.
+/// Immutable, admitted checked package over the shared V2 graph schema.
 ///
 /// The closed body grammar and flat ownership of complete selected documents
 /// keep native stack use independent of package size during clone, comparison,
 /// `Debug` rendering, lowering and drop.
 #[derive(Clone)]
-pub struct CheckedPackageV2 {
+pub struct CheckedPackage {
     /// Private admission capability; clones preserve it, independent reads do not.
     admission_binding: Option<AdmissionBinding>,
     wire: Arc<CheckedPackageWireV2>,
@@ -1765,6 +1784,9 @@ pub struct CheckedPackageV2 {
     /// The operation catalog this package was admitted against.
     catalog: operation_catalog::CatalogRef,
 }
+
+pub use CheckedPackage as CheckedPackageV2;
+pub use CheckedPackageReadResult as CheckedPackageV2ReadResult;
 
 /// The original immutable buffers read by native identity validation. No
 /// dependency packages are retained, preserving iterative dependency drop.
@@ -1916,7 +1938,10 @@ pub(super) struct WorkMeter<'b> {
 }
 
 enum WorkSource<'b> {
-    Own { consumed: u64, limit: u64 },
+    Own {
+        consumed: u64,
+        limit: u64,
+    },
     Budget(&'b mut NativeJoinBudget),
     Caller {
         consumed: u64,
@@ -2018,9 +2043,7 @@ impl<'b> WorkMeter<'b> {
     }
 
     #[implements("FR-355-AC-4")]
-    pub(super) fn caller(
-        meter: &'b mut dyn model_operations::CheckedModelOperationMeter,
-    ) -> Self {
+    pub(super) fn caller(meter: &'b mut dyn model_operations::CheckedModelOperationMeter) -> Self {
         let limit = meter.remaining_work();
         Self {
             source: WorkSource::Caller {
@@ -2043,7 +2066,9 @@ impl<'b> WorkMeter<'b> {
     pub(super) fn limit(&self) -> u64 {
         match &self.source {
             WorkSource::Own { limit, .. } | WorkSource::Caller { limit, .. } => *limit,
-            WorkSource::Budget(budget) => budget.work_limit().saturating_sub(budget.consumed().work),
+            WorkSource::Budget(budget) => {
+                budget.work_limit().saturating_sub(budget.consumed().work)
+            }
         }
     }
 
@@ -2293,38 +2318,28 @@ impl CheckedPackageV2 {
         limits: CheckedPackageReadLimits,
         evidence: &CheckedPackageEvidence,
         budget: &mut NativeJoinBudget,
-        opaque_law_definitions: bool,
-        allow_unselected_law_definitions: bool,
+        mode: budgeted_read::ReadMode,
     ) -> Result<Box<Self>, ValidationFailure> {
-        let admitted = Self::admit_named_document(
-            catalog,
-            document,
-            limits,
-            evidence,
-            budget,
-            opaque_law_definitions,
-            allow_unselected_law_definitions,
-        );
+        let admitted =
+            Self::admit_named_document(catalog, document, limits, evidence, budget, mode);
         budget.set_names(Default::default());
         admitted
     }
 
-    #[implements("FR-378-AC-4")]
+    #[implements("FR-378-AC-4", "FR-038-AC-687")]
     fn admit_named_document(
         catalog: operation_catalog::CatalogRef,
         document: filament_canonical::Document,
         limits: CheckedPackageReadLimits,
         evidence: &CheckedPackageEvidence,
         budget: &mut NativeJoinBudget,
-        opaque_law_definitions: bool,
-        allow_unselected_law_definitions: bool,
+        mode: budgeted_read::ReadMode,
     ) -> Result<Box<Self>, ValidationFailure> {
         let document = budgeted_read::share_document(document, budget)?;
         let package = TermNode::from_ref(document.root());
         let version_path = stage_storage::Path::root().key("contract_version");
         match package.get("contract_version").and_then(TermNode::as_str) {
-            Some(version)
-                if PackageWireTag::from_wire(version) == Some(PackageWireTag::ContractVersion) => {}
+            Some(CHECKED_PACKAGE) => {}
             Some(version) => {
                 let mut meter = WorkMeter::over(budget);
                 let mut failure = stage_storage::refuse(
@@ -2362,7 +2377,7 @@ impl CheckedPackageV2 {
                     stage_storage::Refusal::new(CheckedPackageRefusalCode::MalformedWire, path),
                 ));
             }
-        }
+        };
         if package.get("name").is_none() {
             let path = stage_storage::Path::root();
             let mut meter = WorkMeter::over(budget);
@@ -2372,6 +2387,7 @@ impl CheckedPackageV2 {
                 stage_storage::Refusal::new(CheckedPackageRefusalCode::MalformedWire, path),
             ));
         }
+        accounting_binding::check_wire_binding(package, budget)?;
         let names = name_table::NameTable::build(
             &document,
             budget,
@@ -2381,6 +2397,7 @@ impl CheckedPackageV2 {
         let (mut wire, bodies) = intake::decode_borrowed_wire(&document, budget)
             .map_err(|failure| classify_dependency_entry_shape(failure, &document))?;
         intake::check_lossless_source(&document, &wire, budget)?;
+        accounting_binding::check_lock(&wire.lock, budget)?;
         // Every later stage compares operands by graph index, so each node-held
         // slot is read through its row once here.
         node_index::resolve_slots(&mut wire, &bodies, budget)?;
@@ -2393,8 +2410,8 @@ impl CheckedPackageV2 {
             limits,
             evidence,
             budget,
-            opaque_law_definitions,
-            allow_unselected_law_definitions,
+            opaque_law_definitions: mode.opaque_law_definitions,
+            allow_unselected_law_definitions: mode.allow_unselected_law_definitions,
         })?;
         let detach_site = read_charge::Site::new(PackageReadStage::Retained, 0, "json_payload");
         let terms = &mut validated.terms;
@@ -2437,6 +2454,7 @@ impl CheckedPackageV2 {
         }
         let closure_index = ClosureIndex::from_direct(&direct_dependencies, budget)?;
         let CheckedPackageEnvelope {
+            accounting_policy,
             contract_version,
             name,
             lock,
@@ -2479,6 +2497,7 @@ impl CheckedPackageV2 {
             operand_rows: semantic_graph.operand_rows,
         };
         let wire = CheckedPackageEnvelope {
+            accounting_policy,
             contract_version,
             name,
             lock,
@@ -2586,6 +2605,16 @@ impl CheckedPackageV2 {
     /// The exact immutable lock.
     pub fn lock(&self) -> &CheckedPackageLockV2 {
         &self.wire.lock
+    }
+
+    /// The exact wire discriminator authenticated during package admission.
+    pub fn contract_version(&self) -> &'static str {
+        CHECKED_PACKAGE
+    }
+
+    /// The fixed accounting identity authenticated by the admitted package and its lock.
+    pub fn accounting_policy(&self) -> &'static str {
+        ACCOUNTING_POLICY
     }
 
     /// Selected domain package identities in ascending identity order.
@@ -2990,7 +3019,7 @@ fn check_package_header(
     wire: &RawCheckedPackageWireV2,
     meter: &mut WorkMeter,
 ) -> Result<(), ValidationFailure> {
-    if PackageWireTag::from_wire(&wire.contract_version) != Some(PackageWireTag::ContractVersion) {
+    if wire.contract_version.as_ref() != CHECKED_PACKAGE {
         return Err(ValidationFailure::unknown_contract_version(
             &wire.contract_version,
         ));
@@ -7247,10 +7276,11 @@ mod tests {
         let edition =
             json!({"role": "edition", "definition": {"authority": "test", "identity": "edition"}});
         serde_json::from_value(json!({
+            "accounting_policy": "filament.value.accounting/v2",
             "contract_version": super::CHECKED_PACKAGE_V2,
             "name": "test",
             "lock": {
-                "sources": [], "edition": edition, "profile_selections": [],
+                "sources": [], "edition": edition, "profile_selections": [{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],
                 "definition_selections": [],
                 "required_features": [], "dependency_selections": []
             },
@@ -8206,9 +8236,10 @@ mod namespace_fault_storage_tests {
         // No selected dependency owns this otherwise well-formed foreign ID.
         // The namespace fault precedes this node's graph visit and body checks.
         let mut wire: RawCheckedPackageWireV2 = serde_json::from_value(json!({
+            "accounting_policy": "filament.value.accounting/v2",
             "contract_version": CHECKED_PACKAGE_V2, "name":"local",
             "lock":{"sources":[],"edition":{"role":"edition","definition":definition},
-                "profile_selections":[],"definition_selections":[],
+                "profile_selections":[{"role":"execution_accounting","definition":{"authority":"agent-ix","identity":"filament.value.accounting/v2"}}],"definition_selections":[],
                 "required_features":[],"dependency_selections":[]},
             "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2",
                 "operand_rows":[[]],"nodes":[{"node_id":id,

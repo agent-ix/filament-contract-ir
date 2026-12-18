@@ -11,7 +11,7 @@
     "required_members_match_reader": {
       "from": "expect",
       "of": "required_member_names",
-      "equals": "contract_version · name · lock · semantic_graph · source_map · capability_report · diagnostics"
+      "equals": "accounting_policy · contract_version · name · lock · semantic_graph · source_map · capability_report · diagnostics"
     },
     "optional_envelope_fields": {
       "from": "regex",
@@ -26,23 +26,23 @@
     "optional_members_match_reader": {
       "from": "expect",
       "of": "optional_member_names",
-      "equals": "refinement_step_rows · checked_term_data · temporal_bindings · temporal_clause_names · claim_names · protocol_correlation_occurrences · schedulability_claims · requirement_items · path_condition_frames · operation_effects · operation_bodies · type_invariant_forms"
+      "equals": "refinement_step_rows · checked_term_data · temporal_bindings · temporal_clause_names · claim_names · protocol_correlation_occurrences · protocol_requirement_occurrences · schedulability_claims · requirement_items · path_condition_frames · operation_effects · operation_bodies · type_invariant_forms"
     }
   },
   "figures": [
     {
       "id": "hero",
       "width": 980, "height": 330,
-      "label": "Filament Contract IR reads the bytes of a filament.checked-package/v2 together with the evidence they name. The reader admits the package, refuses it, or stops at a limit. An admitted package is lowered, for the node families a backend supports, into one filament.contract-package/v1, which code generation and analysis consume.",
+      "label": "Filament Contract IR reads the bytes of a filament.checked-package/v3 together with the evidence they name. The reader admits the package, refuses it, or stops at a limit. An admitted package is lowered, for the node families a backend supports, into one filament.contract-package/v1, which code generation and analysis consume.",
       "items": [
-        {"k":"box","at":[0,20,190,78],"role":"model","title":"checked package","subs":["checked-package/v2","7 required · 12 optional","graph · source map"]},
+        {"k":"box","at":[0,20,190,78],"role":"model","title":"checked package","subs":["checked-package/v3","8 required · 13 optional","graph · source map"]},
         {"k":"box","at":[0,150,190,62],"role":"ink","title":"evidence","subs":["domain packages","dependencies"]},
         {"k":"box","at":[240,80,150,62],"role":"logic","title":"read","subs":["canonical bytes","schema · graph"]},
         {"k":"line","points":[[190,59],[215,59],[215,111],[237,111]],"role":"model"},
         {"k":"line","points":[[190,178],[215,178],[215,111]],"arrow":false},
         {"k":"box","at":[240,190,200,50],"role":"evidence","title":"refused · incomplete","subs":["typed code, JSON pointer"]},
         {"k":"line","points":[[315,142],[315,187]],"role":"evidence"},
-        {"k":"box","at":[430,80,160,62],"role":"model","title":"admitted","subs":["CheckedPackageV2","immutable"]},
+        {"k":"box","at":[430,80,160,62],"role":"model","title":"admitted","subs":["CheckedPackage","immutable"]},
         {"k":"line","points":[[390,111],[427,111]],"role":"logic"},
         {"k":"box","at":[630,80,144,62],"role":"logic","title":"lower","subs":["closure per node","own work budget"]},
         {"k":"line","points":[[590,111],[627,111]],"role":"model"},
@@ -59,32 +59,35 @@
     },
     {
       "id": "inside-package",
-      "width": 1060, "height": 470,
-      "label": "A filament.checked-package/v2 has seven required members (contract_version, name, lock, semantic_graph, source_map, capability_report and diagnostics) and twelve optional members (refinement_step_rows, checked_term_data, temporal_bindings, temporal_clause_names, claim_names, protocol_correlation_occurrences, schedulability_claims, requirement_items, path_condition_frames, operation_effects, operation_bodies and type_invariant_forms). The reader checks the package members, and lowering works on the semantic graph, whose nodes come in thirteen families: scalar_type, composite_type, bounded_domain, value, expression, function, model, relation, state, temporal, protocol, claim and correspondence.",
+      "width": 1060, "height": 526,
+      "label": "A filament.checked-package/v3 has eight required members (accounting_policy, contract_version, name, lock, semantic_graph, source_map, capability_report and diagnostics) and thirteen optional members (refinement_step_rows, checked_term_data, temporal_bindings, temporal_clause_names, claim_names, protocol_correlation_occurrences, protocol_requirement_occurrences, schedulability_claims, requirement_items, path_condition_frames, operation_effects, operation_bodies and type_invariant_forms). The reader checks the package members, and lowering works on the semantic graph, whose nodes come in thirteen families: scalar_type, composite_type, bounded_domain, value, expression, function, model, relation, state, temporal, protocol, claim and correspondence.",
       "items": [
-        {"k":"text","at":[0,12],"text":"SEVEN REQUIRED MEMBERS","role":"muted","size":12},
+        {"k":"text","at":[0,12],"text":"EIGHT REQUIRED MEMBERS","role":"muted","size":12},
         {"k":"rect","at":[0,24,430,32],"role":"logic"},
-        {"k":"text","at":[12,45],"text":"contract_version","role":"logic","size":12},
+        {"k":"text","at":[12,45],"text":"accounting_policy","role":"logic","size":12},
         {"k":"rect","at":[0,62,430,32],"role":"logic"},
-        {"k":"text","at":[12,83],"text":"name","role":"logic","size":12},
+        {"k":"text","at":[12,83],"text":"contract_version","role":"logic","size":12},
         {"k":"rect","at":[0,100,430,32],"role":"logic"},
-        {"k":"text","at":[12,121],"text":"lock","role":"logic","size":12},
-        {"k":"rect","at":[0,138,430,32],"role":"model"},
-        {"k":"text","at":[12,159],"text":"semantic_graph","role":"model","size":12},
-        {"k":"rect","at":[0,176,430,32],"role":"logic"},
-        {"k":"text","at":[12,197],"text":"source_map","role":"logic","size":12},
+        {"k":"text","at":[12,121],"text":"name","role":"logic","size":12},
+        {"k":"rect","at":[0,138,430,32],"role":"logic"},
+        {"k":"text","at":[12,159],"text":"lock","role":"logic","size":12},
+        {"k":"rect","at":[0,176,430,32],"role":"model"},
+        {"k":"text","at":[12,197],"text":"semantic_graph","role":"model","size":12},
         {"k":"rect","at":[0,214,430,32],"role":"logic"},
-        {"k":"text","at":[12,235],"text":"capability_report","role":"logic","size":12},
+        {"k":"text","at":[12,235],"text":"source_map","role":"logic","size":12},
         {"k":"rect","at":[0,252,430,32],"role":"logic"},
-        {"k":"text","at":[12,273],"text":"diagnostics","role":"logic","size":12},
-        {"k":"rect","at":[0,290,430,138],"role":"faint"},
-        {"k":"text","at":[12,311],"text":"TWELVE OPTIONAL MEMBERS","role":"muted","size":11},
-        {"k":"text","at":[12,333],"text":"refinement_step_rows · checked_term_data","role":"logic","size":10},
-        {"k":"text","at":[12,351],"text":"temporal_bindings · temporal_clause_names","role":"logic","size":10},
-        {"k":"text","at":[12,369],"text":"claim_names · schedulability_claims","role":"logic","size":10},
-        {"k":"text","at":[12,387],"text":"protocol_correlation_occurrences · type_invariant_forms","role":"logic","size":10},
-        {"k":"text","at":[12,405],"text":"requirement_items · path_condition_frames","role":"logic","size":10},
-        {"k":"text","at":[12,423],"text":"operation_effects · operation_bodies","role":"logic","size":10},
+        {"k":"text","at":[12,273],"text":"capability_report","role":"logic","size":12},
+        {"k":"rect","at":[0,290,430,32],"role":"logic"},
+        {"k":"text","at":[12,311],"text":"diagnostics","role":"logic","size":12},
+        {"k":"rect","at":[0,328,430,156],"role":"faint"},
+        {"k":"text","at":[12,349],"text":"THIRTEEN OPTIONAL MEMBERS","role":"muted","size":11},
+        {"k":"text","at":[12,371],"text":"refinement_step_rows · checked_term_data","role":"logic","size":10},
+        {"k":"text","at":[12,389],"text":"temporal_bindings · temporal_clause_names","role":"logic","size":10},
+        {"k":"text","at":[12,407],"text":"claim_names · schedulability_claims","role":"logic","size":10},
+        {"k":"text","at":[12,425],"text":"protocol_correlation_occurrences","role":"logic","size":10},
+        {"k":"text","at":[12,443],"text":"protocol_requirement_occurrences · type_invariant_forms","role":"logic","size":10},
+        {"k":"text","at":[12,461],"text":"requirement_items · path_condition_frames","role":"logic","size":10},
+        {"k":"text","at":[12,479],"text":"operation_effects · operation_bodies","role":"logic","size":10},
         {"k":"text","at":[470,12],"text":"SEMANTIC GRAPH NODE FAMILIES","role":"muted","size":12},
         {"k":"rect","at":[470,24,180,32],"role":"model"},
         {"k":"text","at":[482,45],"text":"scalar_type","role":"model","size":12},
@@ -112,7 +115,7 @@
         {"k":"text","at":[862,159],"text":"claim","role":"model","size":12},
         {"k":"rect","at":[470,176,180,32],"role":"model"},
         {"k":"text","at":[482,197],"text":"correspondence","role":"model","size":12},
-        {"k":"legend","at":[0,456],"entries":[["logic","checked by the reader","box"],["model","lowered","box"]]}
+        {"k":"legend","at":[0,512],"entries":[["logic","checked by the reader","box"],["model","lowered","box"]]}
       ]
     },
     {

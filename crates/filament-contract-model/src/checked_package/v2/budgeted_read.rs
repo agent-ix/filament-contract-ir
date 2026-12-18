@@ -15,10 +15,11 @@ use crate::checked_package::common::{
 };
 use crate::checked_package::shared::{
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
-    CheckedPackageRefusalCode, JsonPointer,
+    CheckedPackageRefusalCause, CheckedPackageRefusalCode, JsonPointer,
 };
-use ix_trace_rs::{implements, trace};
+use crate::checked_package::DefinitionCatalog;
 use filament_canonical::{Document, ReadError, Reservation, ReservationDenied};
+use ix_trace_rs::{implements, trace};
 
 /// Inputs to the test-only strict read against a pre-read catalog result.
 #[cfg(test)]
@@ -39,8 +40,14 @@ struct AdmitWithCatalogArgs<'a> {
     budget: &'a mut NativeJoinBudget,
     work_before: super::NativeJoinCharge,
     storage_before: u64,
-    opaque_law_definitions: bool,
-    allow_unselected_law_definitions: bool,
+    mode: ReadMode,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ReadMode {
+    pub(super) opaque_law_definitions: bool,
+    pub(super) allow_unselected_law_definitions: bool,
+    defer_success: bool,
 }
 
 /// The budget counter a strict read ran out of.
@@ -105,10 +112,10 @@ pub struct CheckedPackageReadExhausted {
 // would change the unbudgeted result's shape this one mirrors.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CheckedPackageV2BudgetedReadResult {
-    /// A complete V2 package is safe for lowering.
+pub enum CheckedPackageBudgetedReadResult {
+    /// A complete checked package in the selected format is safe for lowering.
     Admitted(Box<CheckedPackageV2>),
-    /// The input is invalid for V2.
+    /// The input is invalid for the selected format.
     Refused(CheckedPackageRefusal),
     /// The input exceeded a structural cap or the byte limit.
     Incomplete(CheckedPackageIncomplete),
@@ -123,11 +130,13 @@ pub enum CheckedPackageV2BudgetedReadResult {
     HostAllocationFailed(CheckedPackageHostAllocationFailed),
 }
 
+pub use CheckedPackageBudgetedReadResult as CheckedPackageV2BudgetedReadResult;
+
 /// The closed result of dispatching bytes through the budgeted read.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckedPackageBudgetedDispatchResult {
-    /// A `filament.checked-package/v2` package admitted by the V2 reader.
+    /// A `filament.checked-package/v3` package admitted by the V2 reader.
     AdmittedV2(Box<CheckedPackageV2>),
     /// The input is invalid for its selected version, or selects none.
     Refused(CheckedPackageRefusal),
@@ -185,7 +194,7 @@ impl CheckedPackageV2 {
         evidence: &CheckedPackageEvidence,
         budget: &mut NativeJoinBudget,
     ) -> CheckedPackageV2BudgetedReadResult {
-        Self::read_with_budget_mode(bytes, limits, evidence, budget, false, false)
+        Self::read_with_budget_mode(bytes, limits, evidence, budget, ReadMode::default())
     }
 
     /// Reads with law definitions treated as opaque values joined only to lock rows.
@@ -195,33 +204,81 @@ impl CheckedPackageV2 {
         evidence: &CheckedPackageEvidence,
         budget: &mut NativeJoinBudget,
     ) -> CheckedPackageV2BudgetedReadResult {
-        Self::read_with_budget_mode(bytes, limits, evidence, budget, true, false)
+        Self::read_with_budget_mode(
+            bytes,
+            limits,
+            evidence,
+            budget,
+            ReadMode {
+                opaque_law_definitions: true,
+                ..ReadMode::default()
+            },
+        )
     }
 
-    /// Reads an opaque-law package without requiring the lock row to join the
-    /// law. The catalog-bound dispatcher uses this result only to classify the
-    /// missing selection and never returns it as admitted.
-    pub(in crate::checked_package) fn read_catalog_bound_structural(
+    #[implements("FR-038-AC-689")]
+    pub(in crate::checked_package) fn read_catalog_with_budget(
         bytes: &[u8],
         limits: CheckedPackageReadLimits,
         evidence: &CheckedPackageEvidence,
-    ) -> CheckedPackageV2ReadResult {
-        let mut budget =
-            NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
-        let outcome = Self::read_with_budget_mode(bytes, limits, evidence, &mut budget, true, true);
-        Self::unbudgeted_result(outcome, limits, &budget)
-    }
-
-    /// Reads the catalog-only structural fallback under the caller's budget.
-    /// The result is used only to classify an operation-law refusal and is
-    /// never returned as admitted by the catalog-bound dispatcher.
-    pub(in crate::checked_package) fn read_catalog_bound_structural_with_budget(
-        bytes: &[u8],
-        limits: CheckedPackageReadLimits,
-        evidence: &CheckedPackageEvidence,
+        catalog: &DefinitionCatalog,
         budget: &mut NativeJoinBudget,
     ) -> CheckedPackageV2BudgetedReadResult {
-        Self::read_with_budget_mode(bytes, limits, evidence, budget, true, true)
+        use CheckedPackageV2BudgetedReadResult::{Admitted, Refused};
+
+        let initial_work = budget.consumed();
+        let initial_storage = budget.read_storage_mark();
+        let strict = Self::read_with_budget_mode(
+            bytes,
+            limits,
+            evidence,
+            budget,
+            ReadMode {
+                defer_success: true,
+                ..ReadMode::default()
+            },
+        );
+        let (package, original_refusal) = match strict {
+            Admitted(package) => (package, None),
+            Refused(refusal)
+                if refusal.cause == Some(CheckedPackageRefusalCause::OperationLawUnselected) =>
+            {
+                // An opaque read can refine a definition refusal but cannot
+                // supply admission authority.
+                match Self::read_with_budget_mode(
+                    bytes,
+                    limits,
+                    evidence,
+                    budget,
+                    ReadMode {
+                        opaque_law_definitions: true,
+                        allow_unselected_law_definitions: true,
+                        defer_success: true,
+                    },
+                ) {
+                    Admitted(package) => (package, Some(refusal)),
+                    Refused(_) => return Refused(refusal),
+                    stop => return stop,
+                }
+            }
+            stop => return stop,
+        };
+        match check_definition_catalog(&package, catalog, &mut super::WorkMeter::over(budget)) {
+            Ok(()) => match original_refusal {
+                Some(refusal) => {
+                    budget.abort();
+                    Refused(refusal)
+                }
+                None => {
+                    budget.finish_read(initial_work, initial_storage);
+                    Admitted(package)
+                }
+            },
+            Err(stop) => {
+                budget.abort();
+                budgeted_outcome(stop, budget)
+            }
+        }
     }
 
     fn read_with_budget_mode(
@@ -229,8 +286,7 @@ impl CheckedPackageV2 {
         limits: CheckedPackageReadLimits,
         evidence: &CheckedPackageEvidence,
         budget: &mut NativeJoinBudget,
-        opaque_law_definitions: bool,
-        allow_unselected_law_definitions: bool,
+        mode: ReadMode,
     ) -> CheckedPackageV2BudgetedReadResult {
         let work_before = budget.consumed();
         let storage_before = budget.read_storage_mark();
@@ -258,8 +314,7 @@ impl CheckedPackageV2 {
             budget,
             work_before,
             storage_before,
-            opaque_law_definitions,
-            allow_unselected_law_definitions,
+            mode,
         })
     }
 
@@ -291,8 +346,7 @@ impl CheckedPackageV2 {
             budget,
             work_before,
             storage_before,
-            opaque_law_definitions: false,
-            allow_unselected_law_definitions: false,
+            mode: ReadMode::default(),
         })
     }
 
@@ -306,8 +360,7 @@ impl CheckedPackageV2 {
             budget,
             work_before,
             storage_before,
-            opaque_law_definitions,
-            allow_unselected_law_definitions,
+            mode,
         } = args;
         let document = match read_envelope(bytes, limits, budget) {
             Ok(document) => document,
@@ -322,17 +375,11 @@ impl CheckedPackageV2 {
                 return CheckedPackageV2BudgetedReadResult::HostAllocationFailed(failure);
             }
         };
-        match Self::admit_document(
-            catalog,
-            document,
-            limits,
-            evidence,
-            budget,
-            opaque_law_definitions,
-            allow_unselected_law_definitions,
-        ) {
+        match Self::admit_document(catalog, document, limits, evidence, budget, mode) {
             Ok(package) => {
-                budget.finish_read(work_before, storage_before);
+                if !mode.defer_success {
+                    budget.finish_read(work_before, storage_before);
+                }
                 CheckedPackageV2BudgetedReadResult::Admitted(package)
             }
             Err(stop) => {
@@ -405,7 +452,7 @@ impl CheckedPackageV2 {
         Self::unbudgeted_result(outcome, limits, &budget)
     }
 
-    fn unbudgeted_result(
+    pub(in crate::checked_package) fn unbudgeted_result(
         outcome: CheckedPackageV2BudgetedReadResult,
         limits: CheckedPackageReadLimits,
         budget: &NativeJoinBudget,
@@ -447,6 +494,73 @@ impl CheckedPackageV2 {
             }
         }
     }
+}
+
+fn check_definition_catalog(
+    package: &CheckedPackageV2,
+    catalog: &DefinitionCatalog,
+    meter: &mut super::WorkMeter<'_>,
+) -> Result<(), ValidationFailure> {
+    use super::stage_storage::{self, Path, Refusal, Site};
+    use CheckedPackageRefusalCause::{UnsupportedSelection, WrongSelectionRole};
+
+    let definitions = &package.lock().definition_selections;
+    let base = Path::root().key("lock").key("definition_selections");
+    for (index, definition) in definitions.iter().enumerate() {
+        let at = base.index(index);
+        let site = Site::new(PackageReadStage::Lock, index, "definition_catalog", at);
+        stage_storage::work(meter, &site, 1)?;
+        let cause = if catalog.is_selection(definition) {
+            let mut duplicate = false;
+            for preceding in &definitions[..index] {
+                stage_storage::work(meter, &site, 1)?;
+                if preceding == definition {
+                    duplicate = true;
+                    break;
+                }
+            }
+            duplicate.then_some(WrongSelectionRole)
+        } else if catalog.is_profile(definition) {
+            Some(WrongSelectionRole)
+        } else {
+            let lawful = is_operation_law(package, definition, meter, &site)?;
+            match (lawful, catalog.is_extension(definition)) {
+                (true, true) => Some(WrongSelectionRole),
+                (false, false) => Some(UnsupportedSelection),
+                _ => None,
+            }
+        };
+        if let Some(cause) = cause {
+            return Err(stage_storage::refuse(
+                meter,
+                &site,
+                Refusal::new(CheckedPackageRefusalCode::UnknownProfile, at).because(cause),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn is_operation_law(
+    package: &CheckedPackageV2,
+    definition: &super::CheckedArtifactRef,
+    meter: &mut super::WorkMeter<'_>,
+    site: &super::stage_storage::Site<'_>,
+) -> Result<bool, ValidationFailure> {
+    for node in package.graph().nodes() {
+        super::stage_storage::work(meter, site, 1)?;
+        if let super::CheckedTerm::Application { operation, .. } = node.resolved_body() {
+            if let Ok(laws) = operation.law_definitions() {
+                for law in laws {
+                    super::stage_storage::work(meter, site, 1)?;
+                    if law == definition {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Builds the budgeted outcome of a stopped read, charging an owned
@@ -927,7 +1041,8 @@ pub(in crate::checked_package) fn read_envelope(
     }
     at_stage(budget, PackageReadStage::Envelope, "package_bytes");
     let mut reservation = RecordingReservation::new(budget);
-    let read = filament_canonical::read_exact_with_reservation(bytes, limits.bytes, &mut reservation);
+    let read =
+        filament_canonical::read_exact_with_reservation(bytes, limits.bytes, &mut reservation);
     let admitted = reservation.last_admitted;
     let document = match read {
         Ok(document) => document,
@@ -1344,7 +1459,7 @@ mod early_refusal_allocation_tests {
                 Some("future"),
             ),
             (
-                br#"{"contract_version":"filament.checked-package/v2"}"#.as_slice(),
+                br#"{"contract_version":"filament.checked-package/v3"}"#.as_slice(),
                 CheckedPackageRefusalCode::MalformedWire,
                 "",
                 None,

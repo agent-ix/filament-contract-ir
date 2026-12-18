@@ -1,4 +1,4 @@
-//! The closed `filament.checked-package/v2` vocabularies, each decoded once at
+//! The closed `filament.checked-package/v3` vocabularies, each decoded once at
 //! intake into its enum.
 //!
 //! Every closed wire vocabulary the V2 reader admits is named here, and its
@@ -369,7 +369,7 @@ closed_vocabulary! {
 }
 
 closed_vocabulary! {
-    /// The closed V2 lock selection role.
+    /// A checked lock selection role. Execution accounting is V3-only.
     pub CheckedSelectionRole {
         Language => "language",
         Edition => "edition",
@@ -379,6 +379,7 @@ closed_vocabulary! {
         ProtocolProfile => "protocol_profile",
         AssuranceProfile => "assurance_profile",
         CompositionProfile => "composition_profile",
+        ExecutionAccounting => "execution_accounting",
     }
 }
 

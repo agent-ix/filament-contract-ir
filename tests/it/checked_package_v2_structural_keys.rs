@@ -1232,7 +1232,7 @@ fn public_refusal_projection_retains_typed_fields_and_authentic_locus() {
         serde_json::from_value(wire).expect("contract feature readback");
     assert_eq!(decoded, record);
 
-    package["contract_version"] = json!("filament.checked-package/v3");
+    package["contract_version"] = json!("filament.checked-package/v2");
     let CheckedPackageV2ReadResult::Refused(version) = read(&package) else {
         panic!("unknown contract version must refuse before graph admission");
     };

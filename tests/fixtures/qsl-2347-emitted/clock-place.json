@@ -1,11 +1,12 @@
 {
+ "accounting_policy": "filament.value.accounting/v2",
  "capability_report": [
   {
    "disposition": "available",
    "feature": "filament.value.complete/v1"
   }
  ],
- "contract_version": "filament.checked-package/v2",
+ "contract_version": "filament.checked-package/v3",
  "diagnostics": {
   "catalog": {
    "authority": "agent-ix",
@@ -172,7 +173,15 @@
    },
    "role": "edition"
   },
-  "profile_selections": [],
+  "profile_selections": [
+   {
+    "definition": {
+     "authority": "agent-ix",
+     "identity": "filament.value.accounting/v2"
+    },
+    "role": "execution_accounting"
+   }
+  ],
   "required_features": [
    "filament.value.complete/v1"
   ],
