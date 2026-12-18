@@ -227,6 +227,7 @@ fn all_forms() -> CheckedTerm {
             objects: vec![],
             populations: vec![],
             frames: vec![],
+            relationships: vec![],
         },
         CheckedTerm::ModelCorrespondence {
             literal_types: vec![id("excluded-correspondence-type")],

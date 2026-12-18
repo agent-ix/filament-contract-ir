@@ -45,7 +45,7 @@
 //! this package's source and is joined by kind alone.
 
 use super::flat_wire::scan_members;
-use super::frame::{StepGraph, join};
+use super::frame::{join, StepGraph};
 use super::graph_storage::GraphIndex;
 use super::identity::is_identifier;
 use super::model_members::{
@@ -61,7 +61,7 @@ use super::{
     ModelForm, RelationForm, ScalarTypeForm, WorkMeter,
 };
 use crate::checked_package::common::{
-    Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure, validate_term,
+    validate_term, Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure,
 };
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
@@ -97,6 +97,7 @@ struct ValueViewMember {
 struct ObjectEntry {
     type_id: CheckedNodeId,
     rust_type: Vec<Box<str>>,
+    identity_field: Option<Box<str>>,
     fields: Vec<Binding>,
 }
 
@@ -105,6 +106,17 @@ struct ObjectEntry {
 struct PopulationEntry {
     population: CheckedNodeId,
     collection: Vec<Box<str>>,
+}
+
+/// A `relationships` entry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RelationshipEntry {
+    relationship: CheckedNodeId,
+    collection: Vec<Box<str>>,
+    source: Box<str>,
+    target: Box<str>,
+    source_position: Option<Box<str>>,
+    target_position: Option<Box<str>>,
 }
 
 /// A `frames` entry.
@@ -125,6 +137,7 @@ struct AbstractionBody {
     objects: Vec<ObjectEntry>,
     populations: Vec<PopulationEntry>,
     frames: Vec<FrameEntry>,
+    relationships: Vec<RelationshipEntry>,
 }
 
 impl AbstractionBody {
@@ -132,14 +145,19 @@ impl AbstractionBody {
     /// structural-ID-ascending set a node's `dependencies` must equal.
     fn targets(&self, meter: &mut WorkMeter) -> Result<Vec<&CheckedNodeId>, ValidationFailure> {
         let mut targets = meter.vec(
-            self.objects.len() + self.populations.len() + self.frames.len() + self.view_count(),
+            self.objects.len()
+                + self.populations.len()
+                + self.frames.len()
+                + self.relationships.len()
+                + self.view_count(),
         )?;
         targets.extend(
             self.objects
                 .iter()
                 .map(|entry| &entry.type_id)
                 .chain(self.populations.iter().map(|entry| &entry.population))
-                .chain(self.frames.iter().map(|entry| &entry.context)),
+                .chain(self.frames.iter().map(|entry| &entry.context))
+                .chain(self.relationships.iter().map(|entry| &entry.relationship)),
         );
         for view in self.views() {
             view.add_targets(&mut targets);
@@ -539,11 +557,26 @@ fn read_object(
     at: &Path<'static>,
     ctx: &Parse<'_, '_>,
 ) -> Result<ObjectEntry, Defect> {
-    let object = closed(value, &["type", "rust_type", "fields"], at, ctx)?;
+    if !value.exact_members(&["type", "rust_type", "fields"])
+        && !value.exact_members(&["type", "rust_type", "identity", "fields"])
+    {
+        return Err(ctx.invalid(at));
+    }
+    let object = value;
     let fail = || ctx.invalid(at);
+    let identity_field = match object.get("identity") {
+        None => None,
+        Some(identity) => {
+            let base_at = Trail::Base(at.steps());
+            let identity_at = base_at.key("identity");
+            let identity = closed_trail(identity, &["field"], &identity_at, ctx)?;
+            Some(text(identity, "field", ctx).ok_or_else(|| ctx.invalid_trail(&identity_at))?)
+        }
+    };
     Ok(ObjectEntry {
         type_id: node_key(object, "type", at, ctx)?,
         rust_type: path(object, "rust_type", ctx).ok_or_else(fail)?,
+        identity_field,
         fields: entries(
             object,
             "fields",
@@ -551,6 +584,46 @@ fn read_object(
             |field, field_at, ctx| read_binding(field, "rust_field", field_at, ctx),
             ctx,
         )?,
+    })
+}
+
+fn read_relationship(
+    value: TermNode<'_>,
+    at: &Path<'static>,
+    ctx: &Parse<'_, '_>,
+) -> Result<RelationshipEntry, Defect> {
+    let object = closed(
+        value,
+        &[
+            "relationship",
+            "collection",
+            "source",
+            "target",
+            "source_position",
+            "target_position",
+        ],
+        at,
+        ctx,
+    )?;
+    let fail = || ctx.invalid(at);
+    let nullable_field = |key: &'static str| {
+        object.get(key).ok_or_else(fail).and_then(|value| {
+            if value.is_null() {
+                Ok(None)
+            } else {
+                text(object, key, ctx)
+                    .map(Some)
+                    .ok_or_else(|| ctx.invalid(&at.key(key)))
+            }
+        })
+    };
+    Ok(RelationshipEntry {
+        relationship: node_key(object, "relationship", at, ctx)?,
+        collection: path(object, "collection", ctx).ok_or_else(fail)?,
+        source: text(object, "source", ctx).ok_or_else(fail)?,
+        target: text(object, "target", ctx).ok_or_else(fail)?,
+        source_position: nullable_field("source_position")?,
+        target_position: nullable_field("target_position")?,
     })
 }
 
@@ -625,7 +698,12 @@ fn read_body(
     at: &Path<'static>,
     ctx: &Parse<'_, '_>,
 ) -> Result<AbstractionBody, Defect> {
-    let object = closed(body, &["term", "objects", "populations", "frames"], at, ctx)?;
+    if !body.exact_members(&["term", "objects", "populations", "frames"])
+        && !body.exact_members(&["term", "objects", "populations", "frames", "relationships"])
+    {
+        return Err(ctx.invalid(at));
+    }
+    let object = body;
     if body.kind() != Some(BodyTerm::AbstractionRelation) {
         return Err(ctx.invalid(at));
     }
@@ -633,6 +711,10 @@ fn read_body(
         objects: entries(object, "objects", at, read_object, ctx)?,
         populations: entries(object, "populations", at, read_population, ctx)?,
         frames: entries(object, "frames", at, read_frame, ctx)?,
+        relationships: match object.get("relationships") {
+            Some(_) => entries(object, "relationships", at, read_relationship, ctx)?,
+            None => ctx.vec(0)?,
+        },
     })
 }
 
@@ -902,6 +984,9 @@ fn check_order<Body>(
     if !ascending(body.populations.iter().map(|entry| &entry.population)) {
         return out_of_order(body_at.key("populations"), meter);
     }
+    if !ascending(body.relationships.iter().map(|entry| &entry.relationship)) {
+        return out_of_order(body_at.key("relationships"), meter);
+    }
     let frames_at = body_at.key("frames");
     fn frame_key(entry: &FrameEntry) -> (&CheckedNodeId, &str) {
         (&entry.context, entry.operation.as_ref())
@@ -936,6 +1021,50 @@ fn check_order<Body>(
     Ok(())
 }
 
+/// A relationship entry: selected declaration and authored Rust projection.
+fn check_relationship<Body: super::model_members::EmptyAggregateBody>(
+    entry: &RelationshipEntry,
+    at: &Path<'static>,
+    graph: &StepGraph<'_, '_, Body>,
+    meter: &mut WorkMeter,
+) -> Result<(), ValidationFailure> {
+    let malformed = |path: Path<'static>, meter: &mut WorkMeter| {
+        model_refusal(ModelRefusal::malformed(), path, &entry.relationship, meter)
+    };
+    if !is_rust_path(&entry.collection) {
+        return Err(malformed(at.key("collection"), meter));
+    }
+    for (name, path) in [
+        (entry.source.as_ref(), at.key("source")),
+        (entry.target.as_ref(), at.key("target")),
+    ] {
+        if !is_rust_field(name) {
+            return Err(malformed(path, meter));
+        }
+    }
+    for (field, path) in [
+        (entry.source_position.as_deref(), at.key("source_position")),
+        (entry.target_position.as_deref(), at.key("target_position")),
+    ] {
+        if field.is_some_and(|field| !is_rust_field(field)) {
+            return Err(malformed(path, meter));
+        }
+    }
+    let Some(owner) = graph.owners.owner_by_key(&entry.relationship) else {
+        return Err(malformed(*at, meter));
+    };
+    let Some(declaration) = owner.package.relationships.get(owner.node) else {
+        return Err(malformed(*at, meter));
+    };
+    if declaration.source.multiplicity.ordered != entry.source_position.is_some() {
+        return Err(malformed(at.key("source_position"), meter));
+    }
+    if declaration.target.multiplicity.ordered != entry.target_position.is_some() {
+        return Err(malformed(at.key("target_position"), meter));
+    }
+    Ok(())
+}
+
 #[implements("FR-346-AC-10", "FR-451-AC-1")]
 fn view_ordered<Body>(
     root: &ValueView,
@@ -963,6 +1092,11 @@ pub(super) fn is_object_type(kind: CheckedNodeKind) -> bool {
 /// A `population` target: a `relation`/`population` node.
 fn is_population(kind: CheckedNodeKind) -> bool {
     kind == CheckedNodeKind::Relation(RelationForm::Population)
+}
+
+/// A relationship binding target: a declared FR-322 relationship node.
+fn is_relationship(kind: CheckedNodeKind) -> bool {
+    kind == CheckedNodeKind::Relation(RelationForm::Relationship)
 }
 
 /// Step 3: every target joins a declared dependency of its admitted kind and,
@@ -1000,6 +1134,10 @@ fn check_targets<Body: super::model_members::EmptyAggregateBody>(
         let at = body_at.key("populations").index(index);
         target(at, &entry.population, is_population, false)?;
     }
+    for (index, entry) in body.relationships.iter().enumerate() {
+        let at = body_at.key("relationships").index(index);
+        target(at, &entry.relationship, is_relationship, false)?;
+    }
     for (index, entry) in body.frames.iter().enumerate() {
         let at = body_at.key("frames").index(index);
         target(at, &entry.context, is_object_type, true)?;
@@ -1032,6 +1170,10 @@ fn check_targets<Body: super::model_members::EmptyAggregateBody>(
             let at = Trail::Base(path.steps());
             check_view_targets(view, &at, site, graph, meter)?;
         }
+    }
+    for (index, entry) in body.relationships.iter().enumerate() {
+        let at = body_at.key("relationships").index(index);
+        check_relationship(entry, &at, graph, meter)?;
     }
     Ok(())
 }
@@ -1117,10 +1259,8 @@ fn matches_scalar_type(expected: &CheckedNodeId, actual: CheckedNodeKind) -> boo
     let CheckedNodeKind::ScalarType(actual) = actual else {
         return false;
     };
-    let [
-        CheckedNodePathSegment::Name(family),
-        CheckedNodePathSegment::Name(form),
-    ] = expected.path.as_slice()
+    let [CheckedNodePathSegment::Name(family), CheckedNodePathSegment::Name(form)] =
+        expected.path.as_slice()
     else {
         return false;
     };
@@ -1289,6 +1429,10 @@ fn check_members<Body: super::model_members::EmptyAggregateBody>(
             let view_at = Trail::Base(path.steps());
             check_value_view_members(view, &view_at, site, graph, meter)?;
         }
+    }
+    for (index, entry) in body.relationships.iter().enumerate() {
+        let at = body_at.key("relationships").index(index);
+        check_relationship(entry, &at, graph, meter)?;
     }
     Ok(())
 }
@@ -1681,6 +1825,13 @@ fn check_object<Body: super::model_members::EmptyAggregateBody>(
     if !is_rust_path(&entry.rust_type) {
         return Err(malformed(*at, meter));
     }
+    if entry
+        .identity_field
+        .as_deref()
+        .is_some_and(|field| !is_rust_field(field))
+    {
+        return Err(malformed(at.key("identity").key("field"), meter));
+    }
     match entry
         .fields
         .iter()
@@ -1821,11 +1972,17 @@ fn check_keys(
     enum Key<'a> {
         Object(&'a CheckedNodeId),
         Population(&'a CheckedNodeId),
+        Relationship(&'a CheckedNodeId),
         Operation(&'a CheckedNodeId, &'a str),
     }
     let count = admitted
         .iter()
-        .map(|(_, body)| body.objects.len() + body.populations.len() + body.frames.len())
+        .map(|(_, body)| {
+            body.objects.len()
+                + body.populations.len()
+                + body.relationships.len()
+                + body.frames.len()
+        })
         .sum();
     let mut rows = meter.vec(count)?;
     for (position, body) in admitted {
@@ -1847,6 +2004,14 @@ fn check_keys(
                 Key::Population(&entry.population),
                 at.key("populations").index(i),
                 &entry.population,
+                *position,
+            )
+        }));
+        rows.extend(body.relationships.iter().enumerate().map(|(i, entry)| {
+            (
+                Key::Relationship(&entry.relationship),
+                at.key("relationships").index(i),
+                &entry.relationship,
                 *position,
             )
         }));
@@ -2420,7 +2585,7 @@ mod document_storage_tests {
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn abstraction_model_resolution_drift_keeps_diagnostic_holder_and_one_short_locus() {
-        use super::super::model_members::tests::{WIDGET, document, object_type, read};
+        use super::super::model_members::tests::{document, object_type, read, WIDGET};
         use super::super::native_join_budget::NativeJoinLocusSource;
         let models = [read(&document(vec![object_type(WIDGET, &[], vec![])])).unwrap()];
         let mut declaring = node(json!({"term":"aggregate","members":[]}));
@@ -2474,12 +2639,10 @@ mod document_storage_tests {
         {
             let mut meter = WorkMeter::over(&mut probe);
             meter.at_node(7, "correspondence");
-            assert!(
-                owners
-                    .resolve_member(&nodes[0], MemberKind::Field, "absent", &mut meter)
-                    .unwrap()
-                    .is_err()
-            );
+            assert!(owners
+                .resolve_member(&nodes[0], MemberKind::Field, "absent", &mut meter)
+                .unwrap()
+                .is_err());
         }
         assert_eq!(
             probe.active_locus().unwrap().source,

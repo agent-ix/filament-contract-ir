@@ -7,17 +7,17 @@ use crate::support::checked_package::{
     canonical, evidence_for, v2_all_families, v2_reference_chain,
 };
 use filament_contract_model::{
-    encode_checked_package_v2, CheckedAbstractionFrame, CheckedAbstractionObject,
-    CheckedAbstractionPopulation, CheckedArtifactRef, CheckedDimensionOperand,
-    CheckedFairnessTarget, CheckedNodeId, CheckedNodePathSegment, CheckedOperationMember,
-    CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCode,
-    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
-    CheckedRational, CheckedSemanticNodeV2, CheckedTerm, DimensionTerm, LiteralKind, NominalBody,
-    RefinementAbstractClass, RefinementAssume, RefinementClassCatalog, RefinementConcreteClass,
-    RefinementEnsure, RefinementFairnessKind, RefinementField, RefinementGranularity,
-    RefinementHistory, RefinementHistoryUpdate, RefinementKey, RefinementObject,
-    RefinementPackageNodeKey, RefinementPopulation, RefinementStep, RefinementStepArgument,
-    RefinementStepTarget,
+    encode_checked_package_v2, CheckedAbstractionFrame, CheckedAbstractionIdentity,
+    CheckedAbstractionObject, CheckedAbstractionPopulation, CheckedAbstractionRelationship,
+    CheckedArtifactRef, CheckedDimensionOperand, CheckedFairnessTarget, CheckedNodeId,
+    CheckedNodePathSegment, CheckedOperationMember, CheckedPackageEvidence,
+    CheckedPackageReadLimits, CheckedPackageRefusalCode, CheckedPackageSourceCorrespondenceRef,
+    CheckedPackageV2, CheckedPackageV2ReadResult, CheckedRational, CheckedSemanticNodeV2,
+    CheckedTerm, DimensionTerm, LiteralKind, NominalBody, RefinementAbstractClass,
+    RefinementAssume, RefinementClassCatalog, RefinementConcreteClass, RefinementEnsure,
+    RefinementFairnessKind, RefinementField, RefinementGranularity, RefinementHistory,
+    RefinementHistoryUpdate, RefinementKey, RefinementObject, RefinementPackageNodeKey,
+    RefinementPopulation, RefinementStep, RefinementStepArgument, RefinementStepTarget,
 };
 use ix_trace_rs::trace;
 use serde_json::Value;
@@ -717,6 +717,9 @@ fn remaining_closed_forms_map_every_typed_identity_slot() {
                 objects: vec![CheckedAbstractionObject {
                     type_id: original.clone(),
                     type_path: vec!["original".into()],
+                    identity: Some(CheckedAbstractionIdentity {
+                        field: "key".into(),
+                    }),
                     fields: Vec::new(),
                 }],
                 populations: vec![CheckedAbstractionPopulation {
@@ -731,8 +734,16 @@ fn remaining_closed_forms_map_every_typed_identity_slot() {
                     parameters: Vec::new(),
                     result_view: None,
                 }],
+                relationships: vec![CheckedAbstractionRelationship {
+                    relationship: original.clone(),
+                    collection: vec!["original".into()],
+                    source: "source".into(),
+                    target: "target".into(),
+                    source_position: None,
+                    target_position: None,
+                }],
             },
-            3,
+            4,
         ),
         (
             CheckedTerm::Refinement {
