@@ -216,7 +216,7 @@ fn same_period(
 }
 
 /// Admit every component of a structural identity before the shared
-/// comparator inspects it. Borrowed child handles use a prepaid work stack.
+/// comparator inspects it. Borrowed child handles use a leased stack.
 fn identity_work(
     node: &CheckedNodeId,
     budget: &mut NativeJoinBudget,
@@ -231,8 +231,9 @@ fn identity_work(
                     pending.push(child.as_ref()).map_err(|stop| stopped(budget, stop))?;
                 }
                 CheckedNodePathSegment::Dependency { package, .. } => {
-                    read_visit(budget, package.len() as u128)
-                        .map_err(|_| native_error(budget))?;
+                    read_visit(budget, 1).map_err(|_| native_error(budget))?;
+                    storage::check_text_bytes(budget.bounds(), package.len())
+                        .map_err(|stop| stopped(budget, stop))?;
                 }
                 CheckedNodePathSegment::Name(_)
                 | CheckedNodePathSegment::Index(_)

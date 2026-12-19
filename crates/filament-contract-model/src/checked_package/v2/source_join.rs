@@ -575,7 +575,7 @@ impl<'p> Join<'p, '_> {
         Ok(())
     }
 
-    /// Whether `lineage` holds `needle`, one work unit for each element met.
+    /// Whether `lineage` holds `needle`, one visit for each element met.
     fn lineage_has(
         &mut self,
         lineage: &[usize],
@@ -592,7 +592,7 @@ impl<'p> Join<'p, '_> {
         Ok(false)
     }
 
-    /// Whether `declared` lists `name` of `declaring`, one work unit and the
+    /// Whether `declared` lists `name` of `declaring`, one visit and the
     /// bytes of the name for each element met.
     fn declared_has(
         &mut self,
@@ -611,7 +611,7 @@ impl<'p> Join<'p, '_> {
         Ok(false)
     }
 
-    /// Whether `named` holds `name` of `declaring`, one work unit and the
+    /// Whether `named` holds `name` of `declaring`, one visit and the
     /// bytes of the name for each element met.
     fn named_has(
         &mut self,
@@ -631,7 +631,7 @@ impl<'p> Join<'p, '_> {
     }
 
     /// Whether `from` reaches `to` through its supertypes, followed
-    /// transitively, one work unit for each supertype edge met.
+    /// transitively, one visit for each supertype edge met.
     fn reaches(&mut self, from: usize, to: usize, holder: usize, at: At) -> Result<bool, Failure> {
         let mut seen = self.vector()?;
         self.push(&mut seen, from, holder, at)?;
@@ -760,7 +760,7 @@ impl<'p> Join<'p, '_> {
         Ok(())
     }
 
-    /// The join of every node in ascending node-id order, one work unit for
+    /// The join of every node in ascending node-id order, one visit for
     /// each node met.
     fn run(&mut self) -> Result<(), Failure> {
         let package = self.package;

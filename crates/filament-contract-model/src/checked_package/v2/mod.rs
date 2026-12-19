@@ -109,7 +109,7 @@ mod use_location_read;
 mod use_location_walk;
 mod use_locations;
 pub use use_location_read::{
-    CheckedUseLocationRead, CheckedUseLocationReadError, CheckedUseLocationSetupError,
+    CheckedUseLocationRead, CheckedUseLocationReadError,
     CheckedUseLocations,
 };
 pub use use_location_walk::CheckedUseLocationLocus;
@@ -244,7 +244,7 @@ pub use monitor_plan::{
 };
 pub use body_location_read::{
     CheckedBodyLocationCursorError, CheckedBodyLocationCursorErrorCode, CheckedBodyLocationRead,
-    CheckedBodyLocationReadError, CheckedBodyLocations, CheckedBodyLocationsWithBudget,
+    CheckedBodyLocationReadError, CheckedBodyLocationsWithBudget,
 };
 pub use native_join_budget::{
     NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, NativeJoinVisitDenial,
@@ -1940,10 +1940,6 @@ impl WorkSource<'_> {
 }
 
 impl read_charge::ReadStorage for WorkMeter<'_> {
-    #[implements("FSpec-FR-330-AC-17")]
-    fn live_read_bytes(&self) -> u64 {
-        self.source.budget().read_allocation_mark()
-    }
 
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
         self.source.budget().known_name(text)

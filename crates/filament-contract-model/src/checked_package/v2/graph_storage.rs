@@ -9,11 +9,8 @@
 //! `PackageRead(Graph, index)`, before it is made.
 
 use super::checked_json::CheckedJson;
-use super::native_join_budget::{
-    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
-};
+use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
 use super::read_charge::{self, Denied, ReadStorage, Site};
-use super::stage_storage::Path;
 use super::term_view::{NodeIdRead, TermNode};
 use super::WorkMeter;
 use crate::checked_package::common::{node_pointer, ValidationFailure};
@@ -50,18 +47,6 @@ impl ReadSite {
         }
     }
 
-    fn path(self) -> Option<Path<'static>> {
-        match self.value {
-            SiteValue::Package => None,
-            SiteValue::Node(position) => Some(
-                Path::root()
-                    .key("semantic_graph")
-                    .key("nodes")
-                    .index(position),
-            ),
-            SiteValue::Row(member, row) => Some(Path::root().key(member).index(row)),
-        }
-    }
 }
 
 /// The node bodies of the graph being validated as handles into the retained
@@ -79,10 +64,6 @@ struct MeterSink<'a, 'b> {
 }
 
 impl ReadStorage for MeterSink<'_, '_> {
-    #[implements("FSpec-FR-330-AC-17")]
-    fn live_read_bytes(&self) -> u64 {
-        ReadStorage::live_read_bytes(&*self.meter)
-    }
 
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
         ReadStorage::known_name(&*self.meter, text)
@@ -402,9 +383,9 @@ impl<'b> WorkMeter<'b> {
         use crate::checked_package::shared::NodeComparisonEvent;
         left.cmp_metered(right, &mut |event| match event {
             NodeComparisonEvent::Reserve(bytes) => self.reserve(bytes),
-            // SDK inspections and logical ownership are admitted by SDK owners;
-            // strict reading keeps its validation visits and allocator account.
-            NodeComparisonEvent::Work(_) | NodeComparisonEvent::Store(_) => Ok(()),
+            NodeComparisonEvent::Step => {
+                self.budget_mut().bounds().poll().map_err(ValidationFailure::Stopped)
+            }
         })
     }
 
@@ -755,10 +736,15 @@ struct IndexSort<'m, 'b> {
 }
 impl super::use_location_walk::Charge for IndexSort<'_, '_> {
     type Error = ValidationFailure;
+    /// Sorting prepares validation and counts no validation visits; it only
+    /// observes cancellation.
     #[implements("FR-038-AC-508")]
-    fn work(&mut self, _: super::CheckedUseLocationLocus, _: u64) -> Result<(), Self::Error> {
-        // Sorting prepares validation; only the validation visits charge work.
-        Ok(())
+    fn visit(&mut self, _: super::CheckedUseLocationLocus, _: u64) -> Result<(), Self::Error> {
+        self.meter
+            .budget_mut()
+            .bounds()
+            .poll()
+            .map_err(ValidationFailure::Stopped)
     }
     fn storage(
         &mut self,
@@ -766,6 +752,12 @@ impl super::use_location_walk::Charge for IndexSort<'_, '_> {
         bytes: usize,
     ) -> Result<(), Self::Error> {
         self.meter.reserve(bytes)
+    }
+    fn release(&mut self, bytes: usize) {
+        self.meter.release(bytes as u64);
+    }
+    fn unavailable(&mut self, bytes: usize) -> Self::Error {
+        read_charge::allocation_failed(bytes)
     }
 }
 

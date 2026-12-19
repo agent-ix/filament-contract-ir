@@ -115,7 +115,7 @@ impl CheckedPackageReadLimits {
     }
 }
 
-/// A named resource meter in the closed I04 incomplete outcome.
+/// A named discrete limit in the closed I04 incomplete outcome.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, FixedShape)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckedPackageLimit {
@@ -1943,14 +1943,12 @@ fn projected_segment<E>(
     Ok(match projection {
         NodeComparisonProjection::Direct => None,
         NodeComparisonProjection::Slots(row) => {
-            restored_segment_slot(segment, row, |units| paid(NodeComparisonEvent::Work(units)))?
+            restored_segment_slot(segment, row, |_| paid(NodeComparisonEvent::Step))?
                 .map(CheckedNodePathSegment::Operand)
         }
         NodeComparisonProjection::Foreign(foreign) => match segment {
             CheckedNodePathSegment::Dependency { package, node } => {
-                paid(NodeComparisonEvent::Work(
-                    package.len() as u128 + foreign.len() as u128,
-                ))?;
+                paid(NodeComparisonEvent::Step)?;
                 (package.as_ref() == foreign).then_some(CheckedNodePathSegment::Index(*node))
             }
             _ => None,
@@ -1958,21 +1956,19 @@ fn projected_segment<E>(
     })
 }
 
-/// Events emitted by the original structural comparison owner.
+/// Events emitted by the structural comparison: a comparison step, at which
+/// the caller observes cancellation, or the live bytes of continuation-frame
+/// growth, which the caller reserves before the frames grow.
 pub(crate) enum NodeComparisonEvent {
-    Work(u128),
-    Store(usize),
+    Step,
     Reserve(usize),
 }
 pub(crate) enum NodeComparisonFailure<E> {
     Caller(E),
-    Allocation {
-        requested: usize,
-        source: std::collections::TryReserveError,
-    },
+    Allocation { requested: usize },
 }
 
-/// Caller-prepaid comparison scratch for authenticated structural-ID DAGs.
+/// Caller-reserved comparison scratch for authenticated structural-ID DAGs.
 /// The caller establishes a maximum continuation depth before sorting. Other
 /// callers keep the fallible growing comparison below.
 pub(crate) struct CheckedNodeIdOrder<'a> {
@@ -2016,7 +2012,7 @@ impl<'a> CheckedNodeIdOrder<'a> {
             right,
             &mut |event| match event {
                 NodeComparisonEvent::Reserve(bytes) => grow(bytes),
-                NodeComparisonEvent::Work(_) | NodeComparisonEvent::Store(_) => Ok(()),
+                NodeComparisonEvent::Step => Ok(()),
             },
             false,
             (
@@ -2042,7 +2038,7 @@ impl<'a> CheckedNodeIdOrder<'a> {
     ) -> Result<std::cmp::Ordering, NodeComparisonFailure<E>> {
         use std::cmp::Ordering;
         let mut paid = |event| charge(event).map_err(NodeComparisonFailure::Caller);
-        paid(NodeComparisonEvent::Work(1 + self.frames.len() as u128))?;
+        paid(NodeComparisonEvent::Step)?;
         self.frames.clear();
         let frames = &mut self.frames;
         let (mut left, mut right) = (left_key.path.as_slice(), right_key.path.as_slice());
@@ -2058,9 +2054,7 @@ impl<'a> CheckedNodeIdOrder<'a> {
                 )
             )
         {
-            paid(NodeComparisonEvent::Work(
-                left_key.package.len() as u128 + right_key.package.len() as u128,
-            ))?;
+            paid(NodeComparisonEvent::Step)?;
             match left_key.package.cmp(&right_key.package) {
                 Ordering::Equal => {}
                 order => return Ok(order),
@@ -2070,7 +2064,7 @@ impl<'a> CheckedNodeIdOrder<'a> {
             right = &[];
         }
         loop {
-            paid(NodeComparisonEvent::Work(1))?;
+            paid(NodeComparisonEvent::Step)?;
             match (left.split_first(), right.split_first()) {
                 (None, None) => {
                     match ordinals.0.cmp(&ordinals.1) {
@@ -2102,7 +2096,7 @@ impl<'a> CheckedNodeIdOrder<'a> {
                     let head_right = projected_right.as_ref().unwrap_or(original_right);
                     match (head_left, head_right) {
                         (CheckedNodePathSegment::Name(a), CheckedNodePathSegment::Name(b)) => {
-                            paid(NodeComparisonEvent::Work(a.len() as u128 + b.len() as u128))?;
+                            paid(NodeComparisonEvent::Step)?;
                             match a.cmp(b) {
                                 Ordering::Equal => {}
                                 order => return Ok(order),
@@ -2139,9 +2133,7 @@ impl<'a> CheckedNodeIdOrder<'a> {
                                 node: y,
                             },
                         ) => {
-                            paid(NodeComparisonEvent::Work(
-                                a.len() as u128 + b.len() as u128 + 1,
-                            ))?;
+                            paid(NodeComparisonEvent::Step)?;
                             match a.cmp(b).then(x.cmp(y)) {
                                 Ordering::Equal => {}
                                 order => return Ok(order),
@@ -2163,26 +2155,14 @@ impl<'a> CheckedNodeIdOrder<'a> {
                                 if !std::sync::Arc::ptr_eq(a, b) {
                                     #[cfg(test)]
                                     checked_node_comparisons::visited();
-                                    paid(NodeComparisonEvent::Work(
-                                        a.package.len() as u128 + b.package.len() as u128,
-                                    ))?;
+                                    paid(NodeComparisonEvent::Step)?;
                                     match a.package.cmp(&b.package) {
                                         Ordering::Equal => {}
                                         order => return Ok(order),
                                     }
-                                    paid(NodeComparisonEvent::Work(1))?;
-                                    if frames.capacity() == 0 {
-                                        paid(NodeComparisonEvent::Store(std::mem::size_of::<
-                                            Vec<NodeIdComparisonFrame<'_>>,
-                                        >(
-                                        )))?;
-                                    }
-                                    paid(NodeComparisonEvent::Store(std::mem::size_of::<
-                                        NodeIdComparisonFrame<'_>,
-                                    >(
-                                    )))?;
+                                    paid(NodeComparisonEvent::Step)?;
                                     if frames.len() == frames.capacity() {
-                                        paid(NodeComparisonEvent::Work(frames.len() as u128))?;
+                                        paid(NodeComparisonEvent::Step)?;
                                         let target = frames.capacity().saturating_mul(2).max(4);
                                         let bytes = target.saturating_mul(std::mem::size_of::<
                                             NodeIdComparisonFrame<'_>,
@@ -2192,12 +2172,7 @@ impl<'a> CheckedNodeIdOrder<'a> {
                                         if fallible {
                                             frames
                                                 .try_reserve_exact(target - frames.len())
-                                                .map_err(|source| {
-                                                    NodeComparisonFailure::Allocation {
-                                                        requested: bytes,
-                                                        source,
-                                                    }
-                                                })?;
+                                                .map_err(|_| NodeComparisonFailure::Allocation { requested: bytes })?;
                                         } else {
                                             frames.reserve_exact(target - frames.len());
                                         }

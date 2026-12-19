@@ -37,7 +37,7 @@ admission authority.
 ## Inputs
 
 - An owner-admitted `CheckedPackageV2`, a `CheckedNodeId` identifying a node in
-  that package, and a finite projection work limit.
+  that package, and a finite projection visit limit.
 - For an identity-bearing type, a read-only `SelectedExactIdentities` input
   produced by the FSL checking/model identity stage for the selected documents
   used to construct this admitted package. Its entries associate each selected
@@ -104,7 +104,7 @@ admission authority.
   they are producer input alongside the package, not FSpec wire members.
 
 The public IR-model entry point SHALL take the admitted package, requested
-`CheckedNodeId`, `&SelectedExactIdentities`, and finite work limit, and return
+`CheckedNodeId`, `&SelectedExactIdentities`, and finite visit limit, and return
 `ExactTypeProjection` or the closed typed outcome. The FSL-facing
 `SelectedExactIdentities` acquisition interface SHALL accept the stage's
 selected-document identity plus declaration-form/original-identity/Exact-id
@@ -139,7 +139,7 @@ document/context and admitted node owner where one exists,
 unit-fact role and original declaration identity where one exists. It SHALL
 refuse a missing, foreign, wrong-form, duplicate, conflicting or mismatched
 row at its first structural locus before constructing an Exact descriptor.
-It SHALL charge each inspected row against the finite work limit. No
+It SHALL count each inspected row as one visit against the finite visit limit. No
 `CheckedNodeId`-to-`NodeKey` conversion or display-name lookup establishes an
 identity. The already witnessed `UnitId` supplies its own declared key and
 compound root terms to FSV's private admitted construction; FSV obtains a
@@ -161,7 +161,7 @@ its closed `UnavailableEqualityWitness` refusal are owned by
   Exact `FieldDeclaration` inputs for complete supplied-record checking.
 - Otherwise, a closed typed outcome distinguishing unknown or foreign node,
   unavailable or conflicting identity witness, unresolved selected declaration,
-  unsupported Exact type shape, and exhausted work. It contains the requested
+  unsupported Exact type shape, and the visit limit reached (`ExhaustedWork`), or the original typed `Stop`. It contains the requested
   structural node and the first failing type node or declaration as applicable.
 
 ## Behavior
@@ -214,8 +214,8 @@ and `Timestamp` respectively, without converting them to `Text` or `Integer`.
 A selected `model/variant_type` whose complete shape was joined by the reached
 model read SHALL map to `Enum` with that installed opaque `EnumShape`, retaining
 its ordering and every producer-issued variant identity. The projection SHALL
-check the witness's admission binding and borrow the installed shape, charging
-its inspected case bytes and owned result before copying it. An absent installed
+check the witness's admission binding and borrow the installed shape,
+reserving storage for the owned result before copying it. An absent installed
 shape SHALL return `UnavailableIdentityWitness`; no declaration key, case name,
 source-enum row or fallback shape SHALL substitute for it.
 
@@ -250,11 +250,11 @@ an optional `[1,1]` field typed by an option value type; those shapes are
 refused before projection.
 
 The projection SHALL inspect nested member types with bounded iterative work,
-charging each inspected wrapper, element and referenced declaration before
-using it. A cyclic nominal record reference SHALL retain its witnessed Exact
+counting each inspected wrapper, element and referenced declaration as one
+visit before using it. A cyclic nominal record reference SHALL retain its witnessed Exact
 `NodeKey` without recursively expanding the record's fields at that reference.
-The caller's finite work allowance SHALL bound both successful projection and
-the first exhausted member; nesting depth SHALL NOT grow the host call stack.
+The caller's finite visit limit SHALL bound both successful projection and
+the first member that would exceed it; nesting depth SHALL NOT grow the host call stack.
 An unavailable or conflicting opaque identity for a nested referenced record,
 tuple, object or unit SHALL retain the corresponding native typed witness
 refusal and first failing referenced declaration. An unrepresentable nested
@@ -298,7 +298,7 @@ and type node. Where the shape is faithfully representable but a required
 authoritative opaque identity witness is absent, the projection SHALL instead
 return `UnavailableIdentityWitness`; it SHALL NOT classify a missing identity
 as an unsupported shape. Both refusals SHALL retain the requested node, first
-failing type node and form, and charged work, without exposing a partial view.
+failing type node and form, and the visit count reached, without exposing a partial view.
 In particular,
 it SHALL NOT relabel a dimension, alias, or union as an unrelated scalar, nor
 claim a standalone `Dimension`, `Alias`, or `Union` Exact variant. An admitted
@@ -321,8 +321,8 @@ retain its settled key and full ordered member bindings for a downstream
 type handle only after this complete join; a bare `NodeKey` or declaration-only
 row SHALL remain `UnavailableIdentityWitness`. The join and projection SHALL
 be read-only, deterministic, bounded by the finite inspected row and admitted
-body, and charge each inspected union member and payload position against the
-caller's projection work limit. No union row is added to the FSpec wire.
+body, and count each inspected union member and payload position as a visit
+against the caller's projection visit limit. No union row is added to the FSpec wire.
 The missing-witness refusal does not satisfy FSL's required successful union
 reader and evaluation parity under
 [FR-390](ix://agent-ix/filament-spec-language/FR-390) AC-27.
@@ -335,8 +335,8 @@ wrong-form, duplicate, reordered or incomplete row before projecting
 `Composite` with the FSL-issued type handle. The row SHALL retain the ordered
 opaque position `ValueType`s for a downstream `TypeEnvironment`; IR SHALL NOT
 infer them, mint the handle or treat arbitrary caller rows as producer authority.
-The join and projection SHALL charge every inspected row and position under a
-finite allowance and expose no partial tuple view on refusal.
+The join and projection SHALL count every inspected row and position as a
+visit under a finite visit limit and expose no partial tuple view on refusal.
 For a selected source enum, IR SHALL join the complete row to the admitted
 enum declaration's exact form, source owner, selected source and original
 qualified declaration. It SHALL compare the admitted ordered flag and every
@@ -347,8 +347,8 @@ rank. Admitted `value/enum_value` nodes have no `owner` field; IR SHALL join
 every admitted source-map occurrence region of each case node to the selected
 declaring source. A missing, foreign, stale, wrong-form, duplicate, reordered, extra or
 incomplete declaration/member row SHALL refuse at a typed locus before an
-Exact enum value type or partial view is returned. The read SHALL charge
-inspected rows and cases under a finite allowance, preserve the opaque
+Exact enum value type or partial view is returned. The read SHALL count
+inspected rows and cases as visits under a finite visit limit, preserve the opaque
 declaration/member keys and case identities, and ignore unrelated admitted
 nodes. Structural correspondence SHALL NOT authenticate caller-created
 opaque keys, shape or variants as FSL output.
@@ -367,21 +367,22 @@ element. IR SHALL retain the checked opaque value in full. IR SHALL NOT
 reconstruct that value from a structural ID. Missing, foreign, duplicate, stale,
 wrong-form, changed-base, changed-element or changed-bound rows SHALL refuse
 at their first native structural locus before exposing a collection value.
-IR SHALL charge each inspected row, node, reference, bound and copied value
-under one finite projection allowance; the exact allowance SHALL succeed and
-one less SHALL refuse with charged work. Equal admitted inputs and rows,
+IR SHALL count each inspected row, node, reference and bound as a visit under
+one finite projection visit limit and SHALL reserve storage for each copied
+value before copying it; the exact visit limit SHALL succeed and one less
+SHALL refuse with the visit count reached. Equal admitted inputs and rows,
 including a package clone, SHALL give equal values or equal first stops. This
 structural join does not authenticate caller-created opaque Exact values as
 FSL output and does not certify a complete four-entry monitor closure.
 The projection SHALL
-terminate or report work exhaustion within the caller's finite limit;
+terminate or report the visit-limit cause within the caller's finite visit limit;
 neither recursion depth nor expansion of a cyclic type may bypass the limit.
 
 [FR-349](./FR-349-retain-typed-checked-v2-terms.md)'s read-only term boundary
 continues to apply. Contract IR SHALL NOT define a mirror expression
 `ValueType`, construct FSL checked terms, or implement FSL's checker or
 evaluator. FSL owns supplied-value and observation admission and the result
-and charge-log parity of [FR-390](ix://agent-ix/filament-spec-language/FR-390)
+parity of [FR-390](ix://agent-ix/filament-spec-language/FR-390)
 AC-6 and AC-11; this projection alone does not satisfy those criteria.
 
 ### Complete existing-witness validation and rebinding
@@ -443,8 +444,8 @@ changed or competing retained row SHALL return `ConflictingIdentityWitness`. Cro
 ownership and handle conflicts SHALL use the same native identity rules as the
 complete check.
 
-The join SHALL borrow both input slices and the receiver, charge the same
-caller-owned `NativeJoinBudget` for native inspections and precharged copies as
+The join SHALL borrow both input slices and the receiver, use the same
+caller-owned `NativeJoinBudget` for native visits and leased copies as
 defined below, and return an extended witness only after every supplied row
 passes. A refusal SHALL leave the receiver unchanged and expose no partial
 extension. Empty slices SHALL add no obligation or completeness claim. Callers
@@ -505,7 +506,7 @@ native authoritative channel SHALL retain the native unavailable-witness or
 unsupported-type refusal; the operation SHALL NOT silently omit that type to
 certify completeness. Primitive scalar nodes without an identity-witness
 obligation SHALL require no row. A package with no obligations and an empty
-witness SHALL succeed within its measured allowance.
+witness SHALL succeed within its measured visit limit.
 
 The read SHALL inspect the finite native tables and graph iteratively. It SHALL
 neither parse source nor infer reachability from caller selections. This whole
@@ -559,32 +560,35 @@ preserve its existing binding without validating it for another package. The
 operation SHALL preserve the trusted-producer boundary: a structurally matching
 caller-created opaque Exact identity is not authenticated as FSL output.
 
-### Refusals, order and shared allowance
+### Refusals, order and shared visit limit
 
 The admitted-type join and complete-witness operation SHALL use the same
 caller-owned `NativeJoinBudget` defined by the
 frozen [FR-358](./FR-358-compose-native-identity-join-budget.md), without a fresh
-local allowance or a second public budget API. Each operation SHALL charge its native
+local limit or a second public budget API. Each operation SHALL count its native
 inspections, text/sequence scans, completeness-census steps and uniqueness
-checks as FR-358 work. It SHALL precharge every newly retained or copied row,
-key, map/set entry, container, shared handle, element and dynamic byte as FR-358
-logical storage before reserve, clone or insertion. Borrowed inspection SHALL
-incur no storage charge. Returning a new witness, copying private maps and
-retaining any new private provenance SHALL obey those same storage rules.
+checks as FR-358 visits against the context's discrete visit limit. It SHALL
+reserve live storage for every newly retained or copied row, key, map/set entry,
+container, shared handle, element and dynamic byte before reserve, clone or
+insertion. Borrowed inspection SHALL reserve no storage. Returning a new
+witness, copying private maps and retaining any new private provenance SHALL
+obey those same lease rules.
 
-On success, the budget SHALL expose the cumulative work/storage counters and
-this operation's exact success delta. On any refusal, the operation SHALL clear
-the current success delta while retaining earlier admitted charges. A denied
-charge SHALL record its kind and attempted amount without incrementing the
-denied counter. Arithmetic exhaustion SHALL be a denial. No temporary storage
-release SHALL refund previously admitted consumption.
+On success, the returned witness and its retained channels hold the leases of
+their backing allocations until the last handle drops. On any refusal, the
+operation SHALL drop its temporary and unpublished leases, publish no partial
+witness and leave the receiver unchanged. A denied visit SHALL record its
+attempted amount and locus without incrementing the visit counter; previously
+admitted visits stay counted. A storage bound denial returns its original
+`Stop::Physical(WorkspaceLimit)` and an allocator failure its original
+`Stop::Physical(Allocation)`.
 
 The admitted-type join SHALL check retained package binding first, then supplied
 tuple rows in slice order, then supplied source-unit rows in slice order. Equal
 previously retained rows are rechecked without replacement; duplicate rows
 within either input slice still refuse. Each
-row's native checks SHALL precede its precharged retention. The first failing
-native step or first unpaid charge SHALL determine its refusal; no partly joined
+row's native checks SHALL precede its leased retention. The first failing
+native step or first refused visit SHALL determine its refusal; no partly joined
 maps SHALL be published.
 
 The complete-witness validation order SHALL be package-binding checks, supplied-content checks,
@@ -593,8 +597,8 @@ declarations, effective fields, private admitted tuples, private admitted source
 units, source unions, source records, source tuples, source enums and source
 collections. Keyed entries and required graph nodes SHALL use ascending full
 structural identity; retained field/member/position/case sequences SHALL use
-their native producer order. The first failing native step or first unpaid
-charge SHALL determine the refusal; a later defect SHALL NOT replace it.
+their native producer order. The first failing native step or first refused
+visit SHALL determine the refusal; a later defect SHALL NOT replace it.
 
 A missing required row, family or private-map entry SHALL return the stable
 `IncompleteIdentityWitness` cause in `ExactTypeProjectionErrorCode`, naming the
@@ -603,14 +607,14 @@ binding or node SHALL return `ForeignNode`; an unresolved same-package node,
 changed owner or mismatched original fact SHALL retain its native
 `UnknownNode`, `UnresolvedSelectedDeclaration` or `MismatchedIdentityWitness`
 cause as applicable. Duplicate or competing ownership SHALL retain
-`ConflictingIdentityWitness`. Work/storage exhaustion SHALL use FR-358's typed
-exhausted kind, native first unpaid locus and attempted charge. Callers SHALL
-not parse diagnostic text to distinguish these outcomes.
+`ConflictingIdentityWitness`. A visit-limit refusal SHALL use `ExhaustedWork`
+with FR-358's native denial locus and attempted visits; a storage, allocation,
+value-limit or cancellation stop SHALL retain its original typed `Stop`. Callers
+SHALL not parse diagnostic text to distinguish these outcomes.
 
-This operation's owned diagnostic payload qualification remains with IR-1359.
-Using the shared join budget SHALL NOT claim that existing diagnostic
-allocations are precharged, that zero-storage refusals allocate nothing, or
-that an allocation failure can already be represented without allocation.
+Owned diagnostic payloads of this operation reserve live storage under the
+same owner before they are constructed and hold their leases until dropped; a
+refusal whose payload cannot be leased returns the original typed stop.
 No compatibility wrapper, pin, new wire identity, copied producer artifact or
 alternate FSL-side validator is introduced by this requirement.
 
@@ -624,8 +628,7 @@ before publication. Reserve storage for temporary worklists and retained
 maps, keys, rows, and diagnostic payloads before growth, release temporary
 leases on return or refusal, and transfer retained leases to the returned
 owner. Shared handles to already retained allocations share the existing
-lease. The live storage rules of FR-358 supersede cumulative storage charges
-and exact kernel-work accounting.
+lease. The live storage rules of FR-358 govern every reservation and release.
 
 
 ## Acceptance Criteria
@@ -637,29 +640,29 @@ and exact kernel-work accounting.
 | FR-352-AC-3 | An admitted reference to selected `Node` projects to `Reference(EffectiveId)` matching its authoritative object-type witness. The object declaration alone is not returned as a standalone Exact value-type variant. A reference to another selected object type, a foreign package, or a dangling target never produces Node's identity. | Test |
 | FR-352-AC-4 | Exact structural identity is matched by package, full resolved path, and ordinal. A changed path segment, ordinal, owner package, or selected declaration refuses with a named typed outcome; duplicate or conflicting witnesses and ambiguous selected owners refuse before any value-type result. Alias equality and display-name equality cannot establish a join. | Test |
 | FR-352-AC-5 | Admitted String, Uuid, and Timestamp scalar types map to their respective Exact variants when present. A selected declared unit maps through a witnessed declared `UnitId`; a compound unit without its authoritative identity refuses. A selected union uses `Composite` only with a verified union witness; dimension and alias shapes without faithful Exact representations return `UnsupportedExactType` with their own form and node. | Test |
-| FR-352-AC-6 | Every other admitted V2 type form either projects to an Exact variant with its full bounds, mode, members and identity, returns `UnsupportedExactType` when that complete shape cannot be faithfully represented, or returns `UnavailableIdentityWitness` when a required authoritative opaque identity witness is absent. Each refusal names the requested node, first failing type node and form, and charged work, before exposing any partial view. An admitted union without its authoritative declaration and payload identity witness takes the missing-witness outcome; a declaration key alone does not establish a complete union projection. Unsupported shape and missing identity remain distinct causes; neither outcome replaces a required successful projection whose complete representation and witnesses are available. No unmatched form maps to Boolean, Integer, Text, Composite or Reference as a default. | Test, Inspection |
-| FR-352-AC-7 | Repeated reads of one admitted package and its clone return equal complete values or equal typed outcomes. A nested or cyclic type either completes within the finite limit or reports typed exhaustion with the charged work and locus; no call reparses wire/source, grows the call stack with type depth, or grants admission to an unadmitted fixture. | Test |
+| FR-352-AC-6 | Every other admitted V2 type form either projects to an Exact variant with its full bounds, mode, members and identity, returns `UnsupportedExactType` when that complete shape cannot be faithfully represented, or returns `UnavailableIdentityWitness` when a required authoritative opaque identity witness is absent. Each refusal names the requested node, first failing type node and form, and the visit count reached, before exposing any partial view. An admitted union without its authoritative declaration and payload identity witness takes the missing-witness outcome; a declaration key alone does not establish a complete union projection. Unsupported shape and missing identity remain distinct causes; neither outcome replaces a required successful projection whose complete representation and witnesses are available. No unmatched form maps to Boolean, Integer, Text, Composite or Reference as a default. | Test, Inspection |
+| FR-352-AC-7 | Repeated reads of one admitted package and its clone return equal complete values or equal typed outcomes. A nested or cyclic type either completes within the finite limit or reports the `ExhaustedWork` visit-limit cause with the visit count reached and locus; no call reparses wire/source, grows the call stack with type depth, or grants admission to an unadmitted fixture. | Test |
 | FR-352-AC-8 | The public-item and dependency inventories show the projection in `filament-contract-model`, its cycle-free dependency on `filament-exact`, and no FSL checked-expression constructor, checker, evaluator or mirror expression type in IR; Exact has no IR admission dependency. FSL FR-390 AC-6 and AC-11 remain separately verified in FSL. | Test |
 | FR-352-AC-9 | A FSL-side selected-model identity producer supplies `SelectedExactIdentities` alongside a checked package; an external caller passes it to the public projection API. The IR join accepts identities only for matching admitted selected-document, declaration form and original IR declaration or field identities. Absent, conflicting, foreign-document and wrong-form entries return the named typed outcome; a caller-supplied bare `NodeKey`, `EffectiveId`, `MemberId`, or node-name pair cannot enter the projection as an authoritative witness. | Test, Inspection |
 | FR-352-AC-10 | A FSL-stage `SelectedOperationMemberRow` for an admitted model-owned operation anchor joins its full structural node, selected document, declaring model form and original model/operation member identities to the selected operation identity; the FR-354 callable read uses the joined row to find the admitted body and frame. Two admitted anchors of one operation at distinct execution points remain distinct rows. A missing row, wrong document/form/member, foreign anchor, duplicate conflicting row, or name-only match returns a named typed outcome without a callable view. A source-declared anchor with no selected model member returns typed unavailable-witness rather than accepting a same-name model-member row; no new FSpec wire member or invented Exact operation key is used. | Test, Inspection |
-| FR-352-AC-11 | FSL checking/emission supplies one original application `NodeKey` and authored `Location` per emitted equality application occurrence, and original dimension-declaration, base-dimension-term and ordered conversion-edge-target `NodeKey`s for every selected quantity fact. Each row carries a full emitted structural node, selected producer document/context and its fact role; application rows also carry exact occurrence. The FR-353 join refuses absent, foreign, wrong-form, duplicate, conflicting or mismatched rows with a typed structural locus and bounded work. Neither `CheckedNodeId`, display name nor the general FR-352 type projection produces a missing key. FSV privately unwraps the already witnessed `UnitId` for a declared key or compound root terms and obtains a declared root from the retained path, without checking or minting identity in IR. No row is added to FSpec V2 wire. | Test, Inspection |
+| FR-352-AC-11 | FSL checking/emission supplies one original application `NodeKey` and authored `Location` per emitted equality application occurrence, and original dimension-declaration, base-dimension-term and ordered conversion-edge-target `NodeKey`s for every selected quantity fact. Each row carries a full emitted structural node, selected producer document/context and its fact role; application rows also carry exact occurrence. The FR-353 join refuses absent, foreign, wrong-form, duplicate, conflicting or mismatched rows with a typed structural locus and a bounded visit count. Neither `CheckedNodeId`, display name nor the general FR-352 type projection produces a missing key. FSV privately unwraps the already witnessed `UnitId` for a declared key or compound root terms and obtains a declared root from the retained path, without checking or minting identity in IR. No row is added to FSpec V2 wire. | Test, Inspection |
 | FR-352-AC-12 | IMPLEMENTED (IR-1324). For an admitted selected record with a plain `Collection<Integer>` member, the public record view returns a witnessed Exact `MemberId`, the original IR field identity and `Presence::Required`, and an Exact collection whose kind, integer element and cardinality bound equal the admitted member. Distinct sequence, set, bag and ordered-set kinds remain distinct, as do unbounded and `[0,3]` cardinality. The complete view can be formed from checked-package bytes and selected producer rows without a source recheck. | Test |
 | FR-352-AC-13 | IMPLEMENTED (IR-1324). An admitted selected record with a required collection field whose element type is an option alias returns an Exact `Collection<Option<Integer>>` with its admitted kind and bound and the inner Exact `Option<Integer>` intact. An optional collection field of native Integer reports `Presence::Optional` after consuming its outer presence layer and retains Exact `Collection<Integer>` with its kind and bound. A required `[1,1]` field typed by an admitted option alias retains Exact `Option<Integer>`. The already supported optional field of native String reports `Presence::Optional` and Exact `String`. No positive case uses an optional `[1,1]` field typed by an option value type or an `Option<Option<T>>` alias chain. | Test |
 | FR-352-AC-14 | IMPLEMENTED (IR-1324). A nested member reference to a witnessed record in a selected cyclic nominal graph retains `Composite` with that record's original Exact `NodeKey` and terminates without expanding the cycle. A missing, foreign, conflicting or wrong-form nested identity refuses with its native typed cause and first referenced declaration; an unrepresentable nested leaf refuses as `UnsupportedExactType`. Neither refusal exposes a partial record view. | Test |
-| FR-352-AC-15 | IMPLEMENTED (IR-1324). A selected record with a deep admitted chain of sequence member types, including an alternating sequence and option chain in which each option's inner target is a sequence rather than an option directly or through aliases, projects using bounded iterative work and a small host stack. At the exact work allowance it returns the complete view; one less refuses with typed work exhaustion, charged work and first uncharged member locus. Equal admitted inputs and allowances, including a package clone, return equal views or equal first stops. | Test |
-| FR-352-AC-16 | A complete IR-side selected source union row joins one admitted union by structural node, selected source authority and identity, source owner, original qualified declaration, FSL-issued type handle and settled key, and all sealed members with ordered final-emission payload `CheckedNodeId`s and corresponding `ValueType`s. An IR caller can inspect the validated settled key and ordered bindings; the general projection returns `Composite` with the type handle, including when it differs from the settled key. A projection at the exact finite allowance succeeds, one unit less exhausts with charged work, and equal reads of a package clone agree. This IR-side row test does not assert that FSL currently emits the row. | Test |
+| FR-352-AC-15 | IMPLEMENTED (IR-1324). A selected record with a deep admitted chain of sequence member types, including an alternating sequence and option chain in which each option's inner target is a sequence rather than an option directly or through aliases, projects using bounded iterative work and a small host stack. At the exact visit limit it returns the complete view; one less refuses with the `ExhaustedWork` cause, the visit count reached and the first refused member locus. Equal admitted inputs and limits, including a package clone, return equal views or equal first stops. | Test |
+| FR-352-AC-16 | A complete IR-side selected source union row joins one admitted union by structural node, selected source authority and identity, source owner, original qualified declaration, FSL-issued type handle and settled key, and all sealed members with ordered final-emission payload `CheckedNodeId`s and corresponding `ValueType`s. An IR caller can inspect the validated settled key and ordered bindings; the general projection returns `Composite` with the type handle, including when it differs from the settled key. A projection at the exact finite visit limit succeeds, one visit less refuses with the `ExhaustedWork` cause and the visit count reached, and equal reads of a package clone agree. This IR-side row test does not assert that FSL currently emits the row. | Test |
 | FR-352-AC-17 | A missing row or a bare union declaration key returns `UnavailableIdentityWitness`. A foreign or stale structural node or payload node, unselected or mismatched source, wrong declaration form or qualified name, duplicate union row, missing/reordered/extra member, wrong member identifier, settled-key owner or payload count refuses with a named typed outcome before `Composite` or a partial union view. A caller-created row is not authenticated as FSL output by the IR join. | Test |
 | FR-352-AC-18 | A complete IR-owned selected source tuple row joins the selected source, admitted tuple form and original qualified declaration, one FSL-issued `AdmittedComposite::key()` type handle, and every ordered zero-based position with its final emitted type node and opaque `ValueType`. Exact projection returns `Composite` of that handle and the complete ordered tuple view, with exact-limit and clone equality. Missing, foreign, duplicate, stale, wrong-form, reordered, changed-type or incomplete rows refuse at a typed structural locus with no partial view; a bare key and caller-created opaque values do not establish FSL producer authority. This IR-owned row qualification does not claim the final FSL producer supplies positions or satisfy FR-357's monitor closure. | Test |
-| FR-352-AC-19 | A selected source enum row with one FSL-issued declaration key, opaque `EnumShape`, and all case rows in admitted canonical order joins the selected source, original declaration, ordered flag, final declaration and enum-value nodes, case names, member keys and `VariantId`s at their exact ranks. Exact projection returns `Enum` of the supplied shape and a complete ordered view; exact allowance and package clone agree. Missing, foreign, duplicate, wrong-form, reordered, changed-case, changed-variant, extra or incomplete rows, or a case whose admitted source-map region belongs to another selected source, refuse with typed locus and no partial view; unrelated admitted nodes do not affect the result. The IR-owned fixture proves structural joins but does not authenticate a caller as FSL or satisfy FR-357 AC1-4/AC11. | Test |
-| FR-352-AC-20 | Implemented (IR-721 source collection prerequisite; IR-owned strict fixture). A selected collection row with final structural, base and element nodes and the checked complete `ValueType::Collection` joins admitted unbounded sequence, set, bag and ordered-set types and a bounded `[0,3]` sequence, preserving exact kind, element and cardinality. A requested node typed by each collection returns the supplied complete Exact value; a bounded collection node is distinct from its base. The exact work allowance succeeds, one less refuses with charged work and first uncharged locus, and a package clone agrees. This IR-owned fixture does not prove same-emission FSL producer authority or FR-357 closure. | Test |
+| FR-352-AC-19 | A selected source enum row with one FSL-issued declaration key, opaque `EnumShape`, and all case rows in admitted canonical order joins the selected source, original declaration, ordered flag, final declaration and enum-value nodes, case names, member keys and `VariantId`s at their exact ranks. Exact projection returns `Enum` of the supplied shape and a complete ordered view; exact visit limit and package clone agree. Missing, foreign, duplicate, wrong-form, reordered, changed-case, changed-variant, extra or incomplete rows, or a case whose admitted source-map region belongs to another selected source, refuse with typed locus and no partial view; unrelated admitted nodes do not affect the result. The IR-owned fixture proves structural joins but does not authenticate a caller as FSL or satisfy FR-357 AC1-4/AC11. | Test |
+| FR-352-AC-20 | Implemented (IR-721 source collection prerequisite; IR-owned strict fixture). A selected collection row with final structural, base and element nodes and the checked complete `ValueType::Collection` joins admitted unbounded sequence, set, bag and ordered-set types and a bounded `[0,3]` sequence, preserving exact kind, element and cardinality. A requested node typed by each collection returns the supplied complete Exact value; a bounded collection node is distinct from its base. The exact visit limit succeeds, one less refuses with the visit count reached and the first refused locus, and a package clone agrees. This IR-owned fixture does not prove same-emission FSL producer authority or FR-357 closure. | Test |
 | FR-352-AC-21 | Implemented (IR-721 source collection prerequisite; IR-owned strict fixture). Missing, foreign, duplicate, stale, wrong-form, changed-base, changed-element, changed-kind or changed-bound collection rows refuse with a named typed code at the first native node and no partial value. A collection with an unrepresentable or unwitnessed element retains the native unsupported-type or unavailable-witness refusal; a caller-created opaque element identity is not authenticated by the IR join. An unrelated unsupported declaration does not affect a selected collection read, and a map with no admitted collection type node is never fabricated as one. | Test |
-| FR-352-AC-22 | Implemented (IR-1360). A default-feature external consumer constructs a complete admitted fixture's witness through `from_stage_rows`, all five source joins and the checked public `with_admitted_type_rows`, using actual selected model-tuple and source-unit producer rows and one shared `NativeJoinBudget`. `validate_and_rebind` succeeds with an ample allowance; all rows, ordered payloads, opaque identities and both privately retained channels remain equal. Repeating against an admitted package clone gives an equal result and budget deltas. A genuinely obligation-free admitted package accepts an empty witness. | Test |
+| FR-352-AC-22 | Implemented (IR-1360). A default-feature external consumer constructs a complete admitted fixture's witness through `from_stage_rows`, all five source joins and the checked public `with_admitted_type_rows`, using actual selected model-tuple and source-unit producer rows and one shared `NativeJoinBudget`. `validate_and_rebind` succeeds with ample bounds; all rows, ordered payloads, opaque identities and both privately retained channels remain equal. Repeating against an admitted package clone gives an equal result and equal admitted visit counts. A genuinely obligation-free admitted package accepts an empty witness. | Test |
 | FR-352-AC-23 | Implemented (IR-1360). Omitting, in turn, a required declaration, unread effective field, source-family row, selected model-tuple acquisition row or source-unit acquisition row returns `IncompleteIdentityWitness` at the first missing native obligation during complete validation. The latter two cases exercise missing private-map entries through public acquisition, without a getter or unchecked mutation. Retaining only a valid subset or removing an entire family cannot shrink the package-derived domain. Each refusal returns no rebound witness and leaves the input unchanged. | Test |
 | FR-352-AC-24 | Implemented (IR-1360). A witness acquired for a foreign admitted selection is refused even when package/display names and local indexes collide. Changing a retained owner, selected document/source or structural/member reference also refuses with the defined native cause. Foreign rows in an otherwise unread family and foreign private-map entries are checked. A package clone remains accepted; arbitrary opaque keys gain no producer authentication. | Test, Inspection |
 | FR-352-AC-25 | A complete mixed-family witness succeeds at sufficient value, storage and discrete stage limits. A denied visit, value refusal or physical stop retains its original cause and publishes no rebound value. A second operation uses the same owner and sees storage still held by the first. Stage visit counts use checked arithmetic. | Test |
 | FR-352-AC-26 | Implemented (IR-1360). Complete-witness validation detects stale forms, missing/reordered/extra members, positions or cases inside a supplied row, wrong tuple/source-unit domains and cross-family identity conflicts with the existing typed causes. A fixture with two independent defects demonstrates binding-before-content-before-completeness ordering and the defined family/native order; the later defect never masks the first. All refusal paths preserve the immutable input. | Test |
 | FR-352-AC-27 | A nonempty witness is checked using borrowed retained facts. Returned shared handles reuse the backing lease. Newly allocated acquisition copy-on-write maps, copied names and binding provenance reserve their backing storage before growth. Owner-held scratch leases release on failure or completion without publication of partial results. | Test, Inspection |
-| FR-352-AC-28 | Implemented (IR-1360). A default-feature external consumer calls the checked public `with_admitted_type_rows` and single `validate_and_rebind` signatures with `&mut NativeJoinBudget`. The selected-type declaration projection uses the same checked admitted-type join; the old unchecked copy path is absent. The public surface exposes no private-map getter, unchecked rebind, completeness flag, wrapper or second validator. Full finite package-local checks use native admitted facts, terminate iteratively, perform no source parse, and acquire no FSL/runtime dependency or pin. Missing emitted declarations or unsupported native identity channels refuse truthfully rather than yielding a partial complete witness. | Test, Inspection |
+| FR-352-AC-28 | Implemented (IR-1360). A default-feature external consumer calls the checked public `with_admitted_type_rows` and single `validate_and_rebind` signatures with `&mut NativeJoinBudget`. The selected-type declaration projection uses the same checked admitted-type join; no unchecked copy path exists. The public surface exposes no private-map getter, unchecked rebind, completeness flag, wrapper or second validator. Full finite package-local checks use native admitted facts, terminate iteratively, perform no source parse, and acquire no FSL/runtime dependency or pin. Missing emitted declarations or unsupported native identity channels refuse truthfully rather than yielding a partial complete witness. | Test, Inspection |
 | FR-352-AC-29 | Checked admitted-type acquisition joins a selected model tuple and source-owned declared unit, preserving their complete private provenance and other witness families. Foreign nodes, wrong document or source, wrong tuple or unit form, changed owner or original declaration, compound UnitId, duplicate rows and handle conflicts retain their typed first native cause. Incremental calls share the caller Bounds and StorageBudget; interruption publishes no partial extension. An admitted package clone agrees. | Test |
 | FR-352-AC-30 | Direct projection of an admitted selected model variant type with its complete installed model enum shape returns ValueType::Enum, preserving order and opaque variants. A package clone agrees. The reached-model join and following projection share the original Bounds and StorageBudget, and a stop publishes no partial projection. A missing shape returns UnavailableIdentityWitness and identities from another admission refuse ForeignNode. A genuine FSL Tier emission and its declaration, case and shape rows exercise admission, row authentication, installation and direct projection. | Test |
 | FR-352-AC-31 | Joining the selected model tuple and model union witness rows (FSpec FR-830) returns the complete rows keyed by structural node, retaining for every tuple and union exactly the rows, cases and members the producer supplied: type handle, settled key, case rank, position, name, original case, member and payload as the producer's opaque identities, with the closure-edge count of every published positive vector. | Test |
@@ -676,7 +679,7 @@ and exact kernel-work accounting.
 | FR-352-AC-42 | A strict-admitted record field typed with a bounded Rational projects through the shared record-field projection to the Exact rational domain of its declared numerator and denominator intervals; as a model union payload an original type of another type refuses `MismatchedIdentityWitness` at the payload node, form `/model_unions/i/cases/j/payload/original_type`. | Test |
 | FR-352-AC-43 | A strict-admitted record field typed with a bounded profiled Text projects through the shared record-field projection to the Exact text type of its declared length bounds and profile; as a model union payload an original type of another type refuses `MismatchedIdentityWitness` at the payload node, form `/model_unions/i/cases/j/payload/original_type`. | Test |
 | FR-352-AC-44 | A strict-admitted record field typed with a carried Rational (a bounded Rational declared with a model unit) projects through the shared record-field projection to the Exact carried quantity of the unit's witnessed declared identity and the declared rational carrier domain; the field and a model union payload of the same declared type project one type, a `Duration` payload projects to the quantity of the model's `s` unit, and an original type naming another carrier domain or unit refuses `MismatchedIdentityWitness` at the payload node, form `/model_unions/i/cases/j/payload/original_type`; a record field of that type whose unit has no declared-unit identity row refuses `UnavailableIdentityWitness` at the unit node. | Test |
-| FR-352-AC-45 | Over FSpec FR-829-AC-1's `Call` model with the data members `r: Reference<Clock>`, `ra: Reference<A>` (`type A = Clock`), `maybe: Option<Reference<Clock>>` (an optional field), `refs: Sequence<Reference<Clock>>[0, 3]`, a tuple `(Boolean, Reference<Clock>)` position 1 and a model union case whose payload is `Reference<Clock>`, the shared record-field projection returns Exact `ClockReference` for `r`, `ra`, the tuple position and the union payload, `ClockReference` with `Presence::Optional` for `maybe`, and Exact `Sequence<ClockReference>[0, 3]` for `refs`; each projection completes with no identity witness row for the clock reference and never returns `UnavailableIdentityWitness` or `UnsupportedExactType` for it; no projection of a clock-reference member is `Reference(EffectiveId)`, and the object field `peer: Reference<Call>` still projects to `Reference(EffectiveId)`. A package clone gives equal views, and the exact work allowance succeeds while one unit less refuses with charged work at the first uncharged member. A tuple `(Clock, Reference<Clock>)` projects whole or not at all: its plain `Clock` position refuses `UnsupportedExactType` at the tuple node, form `tuple_position`, and no position of it is returned. | Test (TC-494) |
+| FR-352-AC-45 | Over FSpec FR-829-AC-1's `Call` model with the data members `r: Reference<Clock>`, `ra: Reference<A>` (`type A = Clock`), `maybe: Option<Reference<Clock>>` (an optional field), `refs: Sequence<Reference<Clock>>[0, 3]`, a tuple `(Boolean, Reference<Clock>)` position 1 and a model union case whose payload is `Reference<Clock>`, the shared record-field projection returns Exact `ClockReference` for `r`, `ra`, the tuple position and the union payload, `ClockReference` with `Presence::Optional` for `maybe`, and Exact `Sequence<ClockReference>[0, 3]` for `refs`; each projection completes with no identity witness row for the clock reference and never returns `UnavailableIdentityWitness` or `UnsupportedExactType` for it; no projection of a clock-reference member is `Reference(EffectiveId)`, and the object field `peer: Reference<Call>` still projects to `Reference(EffectiveId)`. A package clone gives equal views, and the exact visit limit succeeds while one visit less refuses with the visit count reached at the first refused member. A tuple `(Clock, Reference<Clock>)` projects whole or not at all: its plain `Clock` position refuses `UnsupportedExactType` at the tuple node, form `tuple_position`, and no position of it is returned. | Test (TC-494) |
 | FR-352-AC-46 | In the same model, a field typed `Clock` still returns `UnsupportedExactType` at the record node, form `model/record_value_type`, and a `Clock` model union payload is still retained as a Clock payload (AC-32); a model union payload whose original type names `Reference<Call>` for a `Reference<Clock>` payload node, or the clock-reference type for an object-reference payload node, refuses `MismatchedIdentityWitness` at the payload node, form `/model_unions/i/cases/j/payload/original_type`. The projection reads no value: a package whose model holds no place named by some snapshot reference projects the same `ClockReference` types, and the refusal of a reference to an unknown place, a removed place or a place of another declaration scope is FSL value admission's (FSL FR-230, FSL FR-106), not this read's. | Test (TC-494) |
 | FR-352-AC-47 | Direct projection of admitted standalone bounded_domain/text_bounds returns Exact Text with its inclusive minimum, maximum and profile, using the record-field route's text construction. Limits and cancellation are checked during decoding, owned results carry their leases, and typed stops are preserved. Bounds outside Exact's u64 length domain refuse UnsupportedExactType without narrowing. | Test |
 | FR-352-AC-48 | Direct projection preserves every admitted Option layer, including Option<Option<Boolean>>, witnessed bounded sequences of optional Booleans, and nested options of an authoritative reference. The result retains original requested node and outer semantic type. Iterative Option descent checks bounds and cancellation; each new wrapper reserves backing storage before allocation. Unsupported or unwitnessed children retain their typed cause and first child locus. Cycles stop within a finite stage/value limit without recursive stack growth or overflow. Inconsistent collection witnesses retain native mismatch. Deep acyclic alternating wrappers and shared child rows remain accepted. | Test |

@@ -19,7 +19,7 @@ use filament_contract_model::{
     SelectedSourcePopulation,
 };
 use filament_contract_model::{
-    CheckedCallableIdentity, CheckedCallableReadErrorCode, CheckedModelOperationMeter,
+    CheckedCallableIdentity, CheckedCallableReadErrorCode,
     CheckedSourceOperationReadErrorCode, ModelForm, SelectedOperationIdentity,
     SelectedOperationMemberErrorCode as OperationError, SelectedOperationMemberRow,
     SelectedOperationMembers, SelectedSourceOperationRow, SelectedSourceOperations,
@@ -2553,44 +2553,6 @@ fn a_source_anchor_reads_its_joined_row_and_is_unavailable_without_one() {
     );
 }
 
-struct SourceOperationMeter {
-    limit: u64,
-    consumed: u64,
-    first_denied: Option<u64>,
-}
-
-impl SourceOperationMeter {
-    fn new(limit: u64) -> Self {
-        Self {
-            limit,
-            consumed: 0,
-            first_denied: None,
-        }
-    }
-}
-
-impl CheckedModelOperationMeter for SourceOperationMeter {
-    fn remaining_work(&self) -> u64 {
-        self.limit.saturating_sub(self.consumed)
-    }
-
-    fn charge_work(&mut self, work: u64) -> bool {
-        if self.first_denied.is_some() {
-            return false;
-        }
-        match self.consumed.checked_add(work) {
-            Some(next) if next <= self.limit => {
-                self.consumed = next;
-                true
-            }
-            _ => {
-                self.first_denied = Some(work);
-                false
-            }
-        }
-    }
-}
-
 /// The body-independent source census reads the signature witness, in source
 /// order, and joins every operation to its selected anchor.
 #[trace("FR-367-AC-5", "FR-367-AC-8", "FR-368-AC-7")]
@@ -2687,17 +2649,15 @@ fn source_operation_signature_census_does_not_require_a_body() {
     )
     .expect("the source signature witness");
 
-    let mut meter = SourceOperationMeter::new(64);
     let census = package
-        .source_operations_with_meter(
+        .source_operations(
             &selected_objects,
             &selected_operations,
             &id("qualified:Order"),
-            &mut meter,
+            64,
         )
         .expect("a complete body-independent census");
     assert_eq!(census.work(), 9);
-    assert_eq!(meter.consumed, 9);
     assert_eq!(census.operations().len(), 2);
     let operation = &census.operations()[0];
     assert_eq!(operation.identity(), "Order::deposit");
@@ -2730,30 +2690,26 @@ fn source_operation_signature_census_does_not_require_a_body() {
     assert_eq!(query.anchor(), &quote_anchor);
     assert!(query.parameters().is_empty());
 
-    let mut short = SourceOperationMeter::new(8);
     let error = package
-        .source_operations_with_meter(
+        .source_operations(
             &selected_objects,
             &selected_operations,
             &id("qualified:Order"),
-            &mut short,
+            8,
         )
-        .expect_err("the denied signature charge returns no partial census");
+        .expect_err("the denied signature visit returns no partial census");
     assert_eq!(error.code, CheckedSourceOperationReadErrorCode::WorkLimit);
-    assert_eq!(short.consumed, 8);
     assert_eq!(error.work, 9);
-    assert_eq!(short.first_denied, Some(1));
 
     let missing = SelectedSourceOperations::from_stage_rows(&package, [], 0)
         .expect("an empty witness is a valid selected set");
-    let mut meter = SourceOperationMeter::new(64);
     assert_eq!(
         package
-            .source_operations_with_meter(
+            .source_operations(
                 &selected_objects,
                 &missing,
                 &id("qualified:Order"),
-                &mut meter,
+                64,
             )
             .expect_err("a declared operation without its anchor witness refuses")
             .code,

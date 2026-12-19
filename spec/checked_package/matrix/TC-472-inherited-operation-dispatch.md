@@ -52,7 +52,7 @@ with `InvalidValue` at
 `/checked_term_data/dispatch_tables/0/operation`, with no admitted package or
 partial dispatch view. Equal names and bare ancestry cannot authorize an
 unrelated family witness. Wrong-kind, unrelated-owner and cyclic redefinition targets cannot authorize
-the row. The valid multi-hop case succeeds at its measured exact reader work
-allowance; one unit below returns the existing typed reader exhaustion and
+the row. The valid multi-hop case succeeds at its measured exact reader visit
+limit; one unit below returns the existing `Incomplete` `Work` outcome and
 selected-model owner locus without admission. The implementation uses the
-bounded retained-model resolver and preserves consumed work.
+bounded retained-model resolver and preserves the visit count.

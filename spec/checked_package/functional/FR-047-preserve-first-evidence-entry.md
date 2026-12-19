@@ -141,7 +141,7 @@ reader validation, even if either document would fail later reading.
 [FR-038](./FR-038-consume-checked-package-v2.md) continues to own document
 recomputation, canonicality, dependency binding, feature admission and their
 existing refusal precedence. This requirement adds no reader refusal, cause,
-work charge or altered priority. An invalid first value still reaches the
+visit count or altered priority. An invalid first value still reaches the
 reader's ordinary outcome even when the rejected second value would admit.
 
 ### Resource behavior
@@ -156,7 +156,7 @@ packages, parsing document bytes or building a second lookup/model index.
 Retaining an `Arc` expresses sharing, not a package clone.
 
 An equal repeat or conflict retains no second entry or second value. A vacant
-insertion adds one entry. No new capacity limit, builder work meter, depth cap
+insertion adds one entry. No new capacity limit, builder visit limit, depth cap
 or caller-selected builder budget is introduced. Existing read limits bound
 reader work, not construction of caller-owned evidence. Input ownership
 conversions, key storage/error context and vacant entries may allocate;

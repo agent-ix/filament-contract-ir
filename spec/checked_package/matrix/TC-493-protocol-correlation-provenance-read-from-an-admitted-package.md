@@ -13,8 +13,8 @@ relationships:
 
 Verify [FR-378](../functional/FR-378-read-protocol-correlation-provenance-of-a-checked-package.md):
 the reader admits FSpec FR-831's `protocol_correlation_occurrences` rows,
-refuses each defect with FR-831's code, cause and pointer, charges the one
-native join budget as FR-831 states, and exposes the provenance through the
+refuses each defect with FR-831's code, cause and pointer, counts visits against the one
+native join context as FR-831 states, and exposes the provenance through the
 typed read. Scope: FR-378-AC-1 to FR-378-AC-5.
 
 ## Test Procedure
@@ -37,7 +37,7 @@ typed read. Scope: FR-378-AC-1 to FR-378-AC-5.
 ## Expected Results
 
 - Steps 1 to 3: the tables, refusals and capability FR-378-AC-1 to AC-3 state.
-- Step 4: admission at the exact limit and the first unpaid charge one unit
+- Step 4: admission at the exact limit and the first refused visit one unit
   less.
 - Step 5: the member written as given, and a pair that differs in the member
   alone.

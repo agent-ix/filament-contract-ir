@@ -44,7 +44,7 @@ use super::{
     RawSemanticNodeV2 as CheckedSemanticNodeV2, ValueForm, WorkMeter,
 };
 use crate::checked_package::common::{
-    count, node_pointer, Step as PointerStep, Trail, ValidationFailure,
+    count, Step as PointerStep, Trail, ValidationFailure,
 };
 use crate::checked_package::evidence::CheckedPackageEvidence;
 use crate::checked_package::shared::{
@@ -469,28 +469,23 @@ impl Referrer<'_> {
         form: &'static str,
     ) -> ValidationFailure {
         let (count, _) = at.layout(member);
-        if let Some(reader) = budget.reader_budget(form) {
-            let bytes = count.saturating_mul(std::mem::size_of::<PointerStep<'_>>());
-            if super::read_charge::ReadStorage::reserve(
-                reader,
-                bytes as u128,
-                super::read_charge::Site::new(PackageReadStage::Graph, self.position, form)
-                    .form("diagnostic"),
-            )
-            .is_err()
-            {
-                return reader.denial();
-            }
+        let reader = budget.reader_budget(form);
+        let bytes = count.saturating_mul(std::mem::size_of::<PointerStep<'_>>());
+        if super::read_charge::ReadStorage::reserve(
+            reader,
+            bytes as u128,
+            super::read_charge::Site::new(PackageReadStage::Graph, self.position, form)
+                .form("diagnostic"),
+        )
+        .is_err()
+        {
+            return reader.denial();
         }
         let steps = at.flat_steps(member, count);
         let path = super::stage_storage::Position::from(Trail::Base(&steps));
-        // `over` only borrows the existing budget; it does not reset caller
-        // work, first-denial records, or either success marker. This meter is
-        // used solely by the diagnostic factory, which makes no work charge.
-        let mut meter = match budget.reader_budget(form) {
-            Some(reader) => WorkMeter::over(reader),
-            None => WorkMeter::new(u64::MAX),
-        };
+        // `over` only borrows the read's context for the diagnostic factory,
+        // which makes no visit.
+        let mut meter = WorkMeter::over(budget.reader_budget(form));
         stage_storage::refuse(
             &mut meter,
             &Site::new(PackageReadStage::Graph, self.position, form, path),
@@ -829,9 +824,8 @@ impl Place<'_> {
         budget: &mut Budget<'_, '_>,
         form: &'static str,
     ) -> Result<(), ValidationFailure> {
-        let Some(reader) = budget.reader_budget(form) else {
-            return budget.charge_at(work, form, || self.pointer());
-        };
+        let reader = budget.reader_budget(form);
+        reader.bounds().poll().map_err(ValidationFailure::Stopped)?;
         if reader.visit(u128::from(work)) {
             return Ok(());
         }
@@ -849,27 +843,6 @@ impl Place<'_> {
         Err(super::read_charge::visit_denial(reader, path))
     }
 
-    /// The pointer of the term, built on demand.
-    fn pointer(&self) -> JsonPointer {
-        let mut chain = Vec::new();
-        let mut cursor = Some(self.step);
-        while let Some(at) = cursor {
-            let Some(step) = self.steps.get(at) else {
-                break;
-            };
-            chain.push(step.segment);
-            cursor = step.parent;
-        }
-        chain
-            .into_iter()
-            .rev()
-            .fold(node_pointer(self.position), |at, segment| match segment {
-                Segment::Body => at.key("body"),
-                Segment::Arguments(index) => at.key("arguments").index(index),
-                Segment::Members(index) => at.key("members").index(index),
-                Segment::Value => at.key("value"),
-            })
-    }
 }
 
 /// Queues `members` for the walk, last first, so they pop in order.

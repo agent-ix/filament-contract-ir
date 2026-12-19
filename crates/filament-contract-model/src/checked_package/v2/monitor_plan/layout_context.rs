@@ -3,10 +3,10 @@
 
 //! The runtime layout context of a selected monitor closure (FR-361).
 //!
-//! Every owned value is measured by a counting pass, paid as one container
-//! plus one storage unit per encoded byte, and only then allocated and
-//! written. The canonical writer's own scratch growth is paid through the
-//! same budget by its reservation hook.
+//! Every owned value is measured by a counting pass, its encoded bytes are
+//! leased from the caller's storage owner, and only then allocated and
+//! written. The canonical writer's own scratch growth is leased through the
+//! same owner by its reservation hook.
 
 use super::authority::{refusal, SelectedMonitorAuthorityErrorCode};
 use super::selected_type_closure::{

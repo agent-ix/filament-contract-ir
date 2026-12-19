@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Whole-read allocation accounting over actual existing TC-048 providers.
-//! The dedicated binary retains its own allocator; this binary already has
-//! allocation-counter's global allocator. Both use exactly the same oracle.
+//! Whole-read lease properties over actual existing TC-048 providers. Each
+//! registered input is read under the plain read's own context and checked
+//! for the properties the bounded read guarantees: the same outcome as the
+//! plain read, a lease held until the last handle drops, a workspace stop
+//! under any bound below it, and the cancellation and visit stops.
 
 #[path = "support/fspec_fma_inputs.rs"]
 mod fspec_fma_inputs;
@@ -13,32 +15,45 @@ pub(crate) mod fspec_inputs;
 mod fspec_option_inputs;
 #[path = "support/fspec_protocol_location_inputs.rs"]
 mod fspec_protocol_location_inputs;
+use crate::fspec_read_proof::{
+    assert_bounds_below_stop, assert_lease_properties, is_workspace_stop, Execution,
+    ReadViewScope,
+};
 use crate::support::fspec_text_inputs;
 #[path = "support/fspec_tuple_inputs.rs"]
 mod fspec_tuple_inputs;
-#[path = "support/read_allocation_proof.rs"]
-mod proof;
 use crate::support::checked_package::{
     canonical, evidence_for, index_fixture_node_ids, positive_operation_identities, settle,
     v2_all_families, v2_nominal,
 };
-#[cfg(feature = "test-support")]
 use filament_contract_model::CheckedPackageV2BudgetedReadResult as Budgeted;
 use filament_contract_model::{
-    initialize_operation_catalog, CheckedPackageEvidence, CheckedPackageRefusalCode as Code,
-    CheckedPackageV2, CheckedPackageV2ReadResult,
+    initialize_operation_catalog, CheckedPackageEvidence, CheckedPackageReadLimits,
+    CheckedPackageRefusalCode as Code, CheckedPackageV2, CheckedPackageV2ReadResult,
 };
 use ix_trace_rs::trace;
-use proof::{Counter, Expected};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-struct IntegrationCounter;
-impl Counter for IntegrationCounter {
-    fn measure(read: impl FnOnce()) -> u64 {
-        allocation_counter::measure(read).bytes_total
+/// What a registered input's plain read must return.
+#[derive(Clone, Copy)]
+enum Expected {
+    Admitted,
+    Refused(Code),
+    OriginalOracle(fn(&CheckedPackageV2ReadResult) -> bool),
+}
+
+fn generous_limits() -> CheckedPackageReadLimits {
+    CheckedPackageReadLimits {
+        bytes: 1 << 30,
+        nodes: 1 << 24,
+        edges: 1 << 26,
+        occurrences: 1 << 26,
+        diagnostics: 1 << 24,
+        work: 1 << 50,
     }
 }
+
 struct Case {
     label: String,
     bytes: Vec<u8>,
@@ -62,6 +77,64 @@ fn case(
 fn positive(label: impl Into<String>, wire: Value) -> Case {
     let evidence = evidence_for(&wire);
     case(label, wire, evidence, Expected::Admitted)
+}
+
+/// Reads `input` plainly, requires its registered outcome, and checks the lease
+/// properties of that read.
+fn assert_case(input: &Case) {
+    let limits = generous_limits();
+    let plain = CheckedPackageV2::read(&input.bytes, limits, &input.evidence);
+    match (&plain, input.expected) {
+        (CheckedPackageV2ReadResult::Admitted(_), Expected::Admitted) => {}
+        (CheckedPackageV2ReadResult::Refused(actual), Expected::Refused(code)) => assert_eq!(
+            actual.code, code,
+            "{}: genuine refusal input has its claimed code",
+            input.label
+        ),
+        (plain, Expected::OriginalOracle(predicate)) => assert!(
+            predicate(plain),
+            "{}: original driver predicate: {plain:?}",
+            input.label
+        ),
+        (plain, _) => panic!(
+            "{}: fixture outcome differs from its required class: {plain:?}",
+            input.label
+        ),
+    }
+    assert_lease_properties(
+        &input.label,
+        &input.bytes,
+        limits,
+        &input.evidence,
+        &plain,
+        ReadViewScope::Full,
+    );
+}
+
+/// Heap bytes the reading thread still holds after an admitted read, and the
+/// live bytes that read leases.
+fn net_heap_after_admitted_read(input: &Case) -> (i64, u64) {
+    initialize_operation_catalog().expect("catalog gate");
+    let limits = generous_limits();
+    // The first read initializes lazily built statics outside the measurement.
+    drop(Execution::for_reader(limits).read(&input.bytes, limits, &input.evidence, limits.work));
+    let execution = Execution::for_reader(limits);
+    let mut held = None;
+    let measured = allocation_counter::measure(|| {
+        let (result, budget) = execution.read(&input.bytes, limits, &input.evidence, limits.work);
+        drop(budget);
+        held = Some(result);
+    });
+    let result = held.expect("the read ran");
+    assert!(
+        matches!(result, Budgeted::Admitted(_)),
+        "{}: the measured read admits: {result:?}",
+        input.label
+    );
+    let live = execution.storage.live();
+    drop(result);
+    assert_eq!(execution.storage.live(), 0);
+    (measured.bytes_current, live)
 }
 
 #[trace("TC-048", "FR-038-AC-556")]
@@ -110,6 +183,8 @@ fn positive_named_raw_input_without_check_mode_refuses_malformed_wire() {
 
 /// The same wire and evidence preparation used by the original wide-bound
 /// native control. No additional normalization or replacement recipe.
+/// The same wire and evidence preparation used by the original wide-bound
+/// native control. No additional normalization or replacement recipe.
 fn wide_bounded_quantity_case() -> Case {
     let (wire, _, _, _) = crate::checked_package_v2_map_type::nested_bounded_quantity_wire();
     Case {
@@ -120,39 +195,28 @@ fn wide_bounded_quantity_case() -> Case {
     }
 }
 
-#[trace("TC-472", "FR-038-AC-511", "FR-038-AC-512")]
+#[trace("TC-472", "FR-038-AC-496", "FR-038-AC-511", "FR-038-AC-512")]
 #[test]
-fn original_wide_bounded_quantity_provider_is_accounted_within_the_bound_at_core_bounds() {
-    let input = wide_bounded_quantity_case();
-    proof::assert_read::<IntegrationCounter>(
-        &input.label,
-        &input.bytes,
-        &input.evidence,
-        input.expected,
-        proof::ReadViewScope::Full,
-    );
-    eprintln!("Original wide bounded-quantity builder: admitted; exact core accounting; no all-family FR-038-AC-516 or source-site census claim");
+fn original_wide_bounded_quantity_provider_holds_its_lease_at_core_bounds() {
+    assert_case(&wide_bounded_quantity_case());
 }
 
 /// The already registered all-families input contains one protocol body
 /// with thirteen direct children. It is not a chain of graph references.
-/// This covers AC-516's term-walk growth leg; its numeric families remain separate.
-#[cfg(feature = "test-support")]
+/// This covers AC-516's term-walk growth leg: the read is admitted at the
+/// smallest storage bound its walk stacks allow, and stops with a workspace
+/// limit, publishing no package, one byte below it.
 #[trace("TC-472", "FR-038-AC-511", "FR-038-AC-512", "FR-038-AC-516")]
 #[test]
-fn original_protocol_term_tree_prepays_each_reserved_walk_growth() {
-    use filament_contract_model::{
-        CheckedNodeId, CheckedPackageReadLimits, CheckedPackageV2BudgetedReadResult as Budgeted,
-        CheckedTerm, NativeBudgetResource, NativeJoinLocusSource, PackageReadStage,
-    };
+fn original_protocol_term_tree_walk_growth_stops_at_the_storage_bound() {
+    use filament_contract_model::{CheckedNodeId, CheckedTerm};
     let wire = v2_all_families();
     let nodes = wire["semantic_graph"]["nodes"]
         .as_array()
         .expect("original graph");
-    let (protocol, node) = nodes
+    let node = nodes
         .iter()
-        .enumerate()
-        .find(|(_, node)| node["semantic_form"] == "protocol_clause")
+        .find(|node| node["semantic_form"] == "protocol_clause")
         .expect("the original protocol clause");
     assert_eq!(
         node["body"]["arguments"]
@@ -167,23 +231,10 @@ fn original_protocol_term_tree_prepays_each_reserved_walk_growth() {
     let evidence = evidence_for(&wire);
     let limits = CheckedPackageReadLimits::bounded();
     let plain = crate::read_and_account(&bytes, limits, &evidence);
-    let (reference, events) = crate::fspec_read_proof::observe_native::<IntegrationCounter>(
-        &bytes,
-        &evidence,
-        limits,
-        limits.work,
-        u64::MAX,
-    );
-    let (CheckedPackageV2ReadResult::Admitted(plain), Budgeted::Admitted(checked)) =
-        (&plain, &reference.result)
-    else {
+    let CheckedPackageV2ReadResult::Admitted(plain) = &plain else {
         panic!("the original provider must admit");
     };
-    assert_eq!(
-        plain, checked,
-        "observer and budget preserve the complete original package"
-    );
-    let Some(CheckedTerm::Application { arguments, .. }) = checked.term(&id) else {
+    let Some(CheckedTerm::Application { arguments, .. }) = plain.term(&id) else {
         panic!("the retained protocol body is the original application");
     };
     assert_eq!(
@@ -196,147 +247,78 @@ fn original_protocol_term_tree_prepays_each_reserved_walk_growth() {
         "the first child has its own value child"
     );
 
-    let growths = events
-        .iter()
-        .enumerate()
-        .filter(|(_, event)| {
-            event.resource == NativeBudgetResource::ReadStorage
-                && event.admitted
-                && event.amount > 0
-                && event.allocation_class == Some("walker_growth")
-                && event.locus.is_some_and(|locus| {
-                    locus.form == "walk"
-                        && locus.source
-                            == NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, protocol)
-                })
-        })
-        .collect::<Vec<_>>();
-    // Instance/list IDs are not part of NativeBudgetEvent. Attribution is
-    // source-bound: state/temporal placement enqueue every child, with no
-    // SkipChildren, and filament-walk extends per child into one pending list.
-    // This admitted thirteen-child enter therefore requires capacities
-    // 4/8/16 in that list; the task stack has its separate full-capacity costs.
-    assert!(
-        growths.len() >= 6,
-        "one wide term walk needs both growing lists"
-    );
-    // At this enter the SDK's task list grows from four elements to the
-    // root frame plus thirteen children (fourteen). The first binding then
-    // needs fifteen elements, so that list doubles to twenty-eight.
-    // These are source-bound capacity patterns, not fabricated instance IDs.
-    let wide_patterns = growths
-        .windows(6)
-        .filter(|sequence| {
-            sequence[1].1.amount.checked_mul(2) == Some(sequence[2].1.amount)
-                && sequence[2].1.amount.checked_mul(2) == Some(sequence[3].1.amount)
-                && sequence[0].1.amount.checked_mul(14) == sequence[4].1.amount.checked_mul(4)
-                && sequence[4].1.amount.checked_mul(2) == Some(sequence[5].1.amount)
-        })
-        .count();
-    assert!(
-        wide_patterns > 0,
-        "actual full-capacity requests must match pending 4/8/16 and task 4/14/28 growth"
-    );
-    eprintln!("Source-bound wide-enter capacity patterns: {wide_patterns}; no list/invocation IDs are present in the events");
-    eprintln!("One existing all-families provider; protocol node {protocol}; thirteen typed children; {} actual growth requests. Per-walk attribution is source-bound, not invocation-tagged.", growths.len());
-    for (index, event) in &growths {
-        let (index, event) = (*index, **event);
-        eprintln!("Actual walker growth event {index}: {event:?}");
-        let exact_bound = event
-            .consumed_before
-            .checked_add(u64::try_from(event.amount).expect("bounded growth request"))
-            .expect("bounded cumulative read storage");
-        let (exact, exact_events) = crate::fspec_read_proof::observe_native::<IntegrationCounter>(
-            &bytes,
-            &evidence,
-            limits,
-            limits.work,
-            exact_bound,
-        );
-        assert_eq!(
-            exact_events.get(..=index),
-            events.get(..=index),
-            "the exact allowance admits the same complete event prefix"
-        );
-        let (short, short_events) = crate::fspec_read_proof::observe_native::<IntegrationCounter>(
-            &bytes,
-            &evidence,
-            limits,
-            limits.work,
-            exact_bound - 1,
-        );
-        assert_eq!(short_events.get(..index), events.get(..index));
-        let mut denied = event;
-        denied.admitted = false;
-        assert_eq!(
-            short_events.get(index),
-            Some(&denied),
-            "one below denies the actual full-size callback request"
-        );
-        assert_eq!(short.budget.first_unpaid_read_storage(), Some(event.amount));
-        assert_eq!(short.budget.denial_locus(), event.locus);
-        assert!(
-            matches!(
-                &short.result,
-                Budgeted::BudgetIncomplete(_) | Budgeted::Exhausted(_)
-            ),
-            "the denied growth returns no partial admitted package"
-        );
-        assert!(
-            !short_events[index + 1..].iter().any(|later| {
-                later.resource == NativeBudgetResource::ReadStorage
-                    && later.allocation_class == Some("walker_growth")
-                    && later.locus.is_some_and(|locus| locus.form == "walk")
-            }),
-            "no later walker allocation runs after the unpaid growth"
-        );
-        let (repeat, repeat_events) = crate::fspec_read_proof::observe_native::<IntegrationCounter>(
-            &bytes,
-            &evidence,
-            limits,
-            limits.work,
-            exact_bound - 1,
-        );
-        assert_eq!(short.result, repeat.result);
-        assert_eq!(
-            short.budget, repeat.budget,
-            "the entire fresh caller state repeats"
-        );
-        assert_eq!(short.requested, repeat.requested);
-        assert_eq!(short_events, repeat_events);
-        for observation in [exact, short, repeat] {
-            proof::drop_without_request::<IntegrationCounter>(observation);
+    let ample = Execution::for_reader(limits);
+    let (reference, budget) = ample.read(&bytes, limits, &evidence, limits.work);
+    drop(budget);
+    let live = ample.storage.live();
+    let Budgeted::Admitted(reference) = reference else {
+        panic!("the original provider admits under its own context");
+    };
+    // The smallest bound that admits: every bound below it stops.
+    let (mut stops, mut admits) = (live - 1, ample.storage.bound());
+    while admits - stops > 1 {
+        let middle = stops + (admits - stops) / 2;
+        let probe = Execution::with_storage_bound(limits, middle);
+        let (result, budget) = probe.read(&bytes, limits, &evidence, limits.work);
+        drop(budget);
+        match result {
+            Budgeted::Admitted(package) => {
+                assert!(
+                    package == reference,
+                    "an admitting bound preserves the package"
+                );
+                admits = middle;
+            }
+            result => {
+                assert!(
+                    is_workspace_stop(&result),
+                    "a bound below the peak stops with a workspace limit: {result:?}"
+                );
+                stops = middle;
+            }
         }
+        assert_eq!(probe.storage.live(), 0, "nothing stays live after the probe");
     }
-    proof::drop_without_request::<IntegrationCounter>(reference);
+    assert!(
+        admits >= live,
+        "the peak {admits} covers the {live} bytes the package holds"
+    );
+    let tight = Execution::with_storage_bound(limits, admits);
+    let (result, _) = tight.read(&bytes, limits, &evidence, limits.work);
+    assert!(matches!(result, Budgeted::Admitted(_)));
+    drop(result);
+    assert_eq!(tight.storage.live(), 0);
+    let below = Execution::with_storage_bound(limits, admits - 1);
+    let (result, _) = below.read(&bytes, limits, &evidence, limits.work);
+    assert!(is_workspace_stop(&result), "{result:?}");
+    drop(result);
+    assert_eq!(below.storage.live(), 0);
+    assert_bounds_below_stop("protocol term tree", &bytes, limits, &evidence, limits.work, live);
 }
 
-/// The heap a read requests beyond the read storage it charged does not grow
-/// with the rows of a workload or with the rational spellings it holds: the
-/// source fixture (a `discrete` delay, a random parameter, 520 listed
-/// parameters) and the model-owner fixture read at 20, 300 and 600 rows leave
-/// the same unpaid bytes, within the general bound.
+/// The heap an admitted read still holds is covered by its lease whatever the
+/// rows of a workload or the rational spellings it holds: the source fixture
+/// (a `discrete` delay, a random parameter, 520 listed parameters) and the
+/// model-owner fixture read at 20, 300 and 600 rows, whose lease grows with
+/// the rows it retains.
 #[trace("TC-472", "FR-038-AC-511")]
 #[test]
-fn unpaid_heap_of_workload_rows_and_rational_spellings_does_not_grow() {
+fn heap_held_for_workload_rows_and_rational_spellings_is_leased() {
     initialize_operation_catalog().expect("catalog gate");
-    let unpaid = |bytes: &[u8], evidence: &CheckedPackageEvidence| {
-        let read = proof::measure_read::<IntegrationCounter>(
+    let measure = |label: String, bytes: Vec<u8>, evidence: CheckedPackageEvidence| {
+        let input = Case {
+            label,
             bytes,
             evidence,
-            proof::generous_limits(),
-            u64::MAX,
-        );
+            expected: Expected::Admitted,
+        };
+        let (net, live) = net_heap_after_admitted_read(&input);
         assert!(
-            matches!(
-                read.result,
-                filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(_)
-            ),
-            "every fixture read is admitted"
+            net <= i64::try_from(live).expect("bounded live bytes"),
+            "{}: the admitted read holds {net} heap bytes over {live} leased bytes",
+            input.label
         );
-        let unpaid = proof::unpaid(&read);
-        proof::drop_without_request::<IntegrationCounter>(read);
-        unpaid
+        live
     };
     let source: Vec<u64> = [20, 300, 600]
         .map(|rows| {
@@ -344,7 +326,7 @@ fn unpaid_heap_of_workload_rows_and_rational_spellings_does_not_grow() {
                 crate::checked_package_v2_source_objects::probabilistic::accounting_fixture_of(
                     rows,
                 );
-            unpaid(&canonical(&wire), &evidence)
+            measure(format!("source/{rows}"), canonical(&wire), evidence)
         })
         .into();
     let owner: Vec<u64> = [20, 300, 600]
@@ -353,23 +335,17 @@ fn unpaid_heap_of_workload_rows_and_rational_spellings_does_not_grow() {
                 crate::checked_package_v2_probabilistic::accounting_fixture_of(rows);
             let evidence =
                 crate::support::checked_package::evidence_with_document(&wire, package, &document);
-            unpaid(&canonical(&wire), &evidence)
+            measure(format!("model-owner/{rows}"), canonical(&wire), evidence)
         })
         .into();
-    for (label, unpaid) in [("source", source), ("model-owner", owner)] {
+    for (label, leases) in [("source", source), ("model-owner", owner)] {
         assert!(
-            unpaid.iter().all(|bytes| *bytes <= proof::UNPAID_BOUND),
-            "{label}: {unpaid:?}"
-        );
-        assert!(
-            unpaid.windows(2).all(|pair| pair[0] == pair[1]),
-            "{label}: {unpaid:?}"
+            leases.windows(2).all(|pair| pair[0] < pair[1]),
+            "{label}: the lease grows with the rows the package retains: {leases:?}"
         );
     }
 }
 
-/// Reuses the exact builder dispatch of the existing catalogue admission
-/// test, including its model-document controls. No copied wire builders.
 fn positive_cases() -> Vec<Case> {
     let mut cases = vec![
         positive("TC048/all_families", v2_all_families()),
@@ -1447,37 +1423,41 @@ fn required_codes() -> BTreeSet<String> {
         .collect()
 }
 
+fn required_codes() -> BTreeSet<String> {
+    let source = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/crates/filament-contract-model/src/checked_package/shared.rs"
+    ))
+    .expect("public refusal source");
+    let syntax = syn::parse_file(&source).expect("public refusal enum syntax");
+    let enumeration = syntax
+        .items
+        .iter()
+        .find_map(|i| match i {
+            syn::Item::Enum(e) if e.ident == "CheckedPackageRefusalCode" => Some(e),
+            _ => None,
+        })
+        .expect("actual public code enum");
+    enumeration
+        .variants
+        .iter()
+        .map(|v| v.ident.to_string())
+        .collect()
+}
+
 #[trace("TC-472", "FR-038-AC-511")]
 #[test]
 fn every_registered_positive_and_refusal_is_a_genuine_public_input() {
     initialize_operation_catalog().expect("catalog gate");
     let mut seen = BTreeSet::new();
     let mut problems = Vec::new();
-    let mut native_providers = Vec::new();
     let (mut admitted, mut refused, mut stage_contracts) = (0, 0, 0);
     let mut positives = positive_cases();
     let (published, _) = fspec_cases();
     positives.extend(published);
     let refusals = refusal_cases();
     for input in positives.iter().chain(&refusals) {
-        let outcome =
-            CheckedPackageV2::read(&input.bytes, proof::generous_limits(), &input.evidence);
-        if input.label.starts_with("native/") {
-            let actual = match &outcome {
-                CheckedPackageV2ReadResult::Admitted(_) => "admitted",
-                CheckedPackageV2ReadResult::Refused(_) => "refused",
-                CheckedPackageV2ReadResult::Incomplete(_) => "incomplete",
-                CheckedPackageV2ReadResult::CatalogUnavailable(_) => "catalog_unavailable",
-                CheckedPackageV2ReadResult::Stopped(_) => "stopped",
-                CheckedPackageV2ReadResult::HostAllocationFailed(_) => "host_allocation_failed",
-            };
-            native_providers.push(json!({
-                "provider": input.label,
-                "expected": "admitted",
-                "actual": actual,
-                "reconciled": matches!(outcome, CheckedPackageV2ReadResult::Admitted(_)),
-            }));
-        }
+        let outcome = CheckedPackageV2::read(&input.bytes, generous_limits(), &input.evidence);
         match (&input.expected, &outcome) {
             (Expected::Admitted, CheckedPackageV2ReadResult::Admitted(_)) => {
                 admitted += 1;
@@ -1502,35 +1482,6 @@ fn every_registered_positive_and_refusal_is_a_genuine_public_input() {
         .cloned()
         .collect::<Vec<_>>();
     eprintln!("Registered candidates {}; confirmed admitted {}; confirmed refused {}; confirmed stage contracts {}; confirmed refusal-code classes {}",positives.len()+refusals.len(),admitted,refused,stage_contracts,seen.len());
-    let report = std::env::temp_dir().join(format!(
-        "ir1404-native-provider-outcomes-{}.json",
-        std::process::id()
-    ));
-    let native_admitted = native_providers
-        .iter()
-        .filter(|row| row["actual"] == "admitted")
-        .count();
-    let native_refused = native_providers
-        .iter()
-        .filter(|row| row["actual"] == "refused")
-        .count();
-    let native_unresolved = native_providers
-        .iter()
-        .filter(|row| row["reconciled"] != true)
-        .count();
-    std::fs::write(
-        &report,
-        serde_json::to_vec_pretty(&json!({
-            "scope": "registered original native builders; not an original-read-site census",
-            "providers": native_providers,
-            "admitted": native_admitted,
-            "refused": native_refused,
-            "unresolved": native_unresolved,
-        }))
-        .expect("native provider outcomes"),
-    )
-    .expect("write native provider outcome report");
-    eprintln!("Original native builders: admitted {native_admitted}; refused {native_refused}; unresolved {native_unresolved}; {}", report.display());
     assert!(
         problems.is_empty() && missing.is_empty(),
         "Fixture defects:\n{}\nPublic refusal codes with no genuine input provider: {missing:?}",
@@ -1547,34 +1498,28 @@ fn registered_cases() -> Vec<Case> {
         .collect()
 }
 
-/// A fast core tier over the very same real registry. Full boundary discovery
-/// remains a separate test; this tier does not claim normative sweep coverage.
-#[trace("TC-472", "FR-038-AC-511", "FR-038-AC-512")]
+/// Every registered input of the real corpus keeps its registered outcome
+/// under the plain read's context, holds its lease until the last handle
+/// drops, and stops under any storage bound below it.
+#[trace("TC-472", "FR-038-AC-496", "FR-038-AC-511", "FR-038-AC-512")]
 #[test]
-fn every_registered_input_is_accounted_within_the_bound_at_core_bounds() {
+fn every_registered_input_holds_and_releases_its_lease() {
     initialize_operation_catalog().expect("catalog gate");
     let cases = registered_cases();
     assert!(!cases.is_empty(), "the real registered corpus is nonempty");
-    eprintln!("Registry core tier: {} actual inputs; ample/exact/last-short/repeat; full-boundary proof=false", cases.len());
+    eprintln!("Registry: {} actual inputs", cases.len());
     for input in cases {
-        eprintln!("Registry core actual input: {}", input.label);
-        proof::assert_read::<IntegrationCounter>(
-            &input.label,
-            &input.bytes,
-            &input.evidence,
-            input.expected,
-            proof::ReadViewScope::Full,
-        );
+        eprintln!("Registry actual input: {}", input.label);
+        assert_case(&input);
     }
 }
 
-/// Keep the refusal-diagnostic accounting claim tied to the named FSpec
-/// cases that motivated it. These diagnostics are bounded independently of
-/// unrelated package bytes; they do not justify a charge at the failing site.
-#[cfg(feature = "test-support")]
-#[trace("TC-472", "FR-038-AC-511")]
+/// The named FSpec refusals hold their diagnostic under a lease: the read
+/// that refuses keeps its storage while the refusal lives, and a storage
+/// bound below it stops the read instead of returning a refusal.
+#[trace("TC-472", "FR-038-AC-496", "FR-038-AC-511")]
 #[test]
-fn named_fspec_refusal_diagnostics_stay_within_the_separate_bound() {
+fn named_fspec_refusal_diagnostics_hold_their_lease_until_dropped() {
     initialize_operation_catalog().expect("catalog gate");
     let named = [
         "OP-21",
@@ -1596,116 +1541,58 @@ fn named_fspec_refusal_diagnostics_stay_within_the_separate_bound() {
         named.len(),
         "each named FSpec refusal is registered exactly once"
     );
-    let maxima = std::thread::scope(|scope| {
-        let handles = selected
-            .into_iter()
-            .map(|input| {
-                scope.spawn(move || {
-                    let label = &input.label;
-                    let Expected::Refused(expected_code) = input.expected else {
-                        panic!("{label}: targeted case must be a refusal");
-                    };
-                    let observation = proof::measure_read::<IntegrationCounter>(
-                        &input.bytes,
-                        &input.evidence,
-                        proof::generous_limits(),
-                        u64::MAX,
-                    );
-                    let Budgeted::Refused(refusal) = &observation.result else {
-                        panic!(
-                            "{label}: selected FSpec input must refuse: {:?}",
-                            observation.result
-                        )
-                    };
-                    assert_eq!(refusal.code, expected_code, "{label}: refusal code");
-                    proof::accounted_refusal_diagnostic(label, &observation);
-                    let boundary_maximum =
-                        proof::every_request::<IntegrationCounter>(&input.bytes, &input.evidence);
-                    eprintln!(
-                        "Named FSpec refusal diagnostic boundaries: {label}; input_bytes={}; ample_unpaid_bytes={}; maximum_boundary_unpaid_bytes={boundary_maximum}",
-                        input.bytes.len(),
-                        proof::unpaid(&observation),
-                    );
-                    proof::drop_without_request::<IntegrationCounter>(observation);
-                    (input.label, boundary_maximum)
-                })
-            })
-            .collect::<Vec<_>>();
-        handles
-            .into_iter()
-            .map(|handle| {
-                handle
-                    .join()
-                    .expect("named refusal boundary proof succeeds")
-            })
-            .collect::<Vec<_>>()
-    });
-    let maximum_diagnostic_unpaid = maxima
-        .iter()
-        .map(|(_, maximum)| *maximum)
-        .max()
-        .expect("named FSpec refusal set is nonempty");
-    eprintln!(
-        "Maximum named FSpec refusal-diagnostic unpaid bytes across all boundaries: {maximum_diagnostic_unpaid}; independent bound: {}",
-        proof::REFUSAL_DIAGNOSTIC_UNPAID_BOUND,
-    );
-}
-
-#[trace("TC-472", "FR-038-AC-511")]
-#[test]
-fn the_actual_tc048_catalogue_and_refusal_corpus_is_accounted_within_the_bound() {
-    initialize_operation_catalog().expect("catalog gate");
-    // Every registered input still gets its ample, exact, repeated, and
-    // whole-read one-below checks. Exhaustive per-request refusal boundaries
-    // are covered by the focused FSpec diagnostic proof above.
-    for input in registered_cases() {
-        eprintln!("Registry full actual input: {}", input.label);
-        if input.label == "TC048/filament.op.collection.seq" {
-            proof::assert_read_with_unpaid_bound::<IntegrationCounter>(
-                &input.label,
-                &input.bytes,
-                &input.evidence,
-                input.expected,
-                proof::ReadViewScope::Full,
-                12_288,
-            );
-        } else {
-            proof::assert_read::<IntegrationCounter>(
-                &input.label,
-                &input.bytes,
-                &input.evidence,
-                input.expected,
-                proof::ReadViewScope::Full,
-            );
-        }
+    let limits = generous_limits();
+    for input in selected {
+        let label = &input.label;
+        let Expected::Refused(expected_code) = input.expected else {
+            panic!("{label}: targeted case must be a refusal");
+        };
+        let execution = Execution::for_reader(limits);
+        let (result, budget) = execution.read(&input.bytes, limits, &input.evidence, limits.work);
+        drop(budget);
+        let Budgeted::Refused(refusal) = &result else {
+            panic!("{label}: selected FSpec input must refuse: {result:?}");
+        };
+        assert_eq!(refusal.code, expected_code, "{label}: refusal code");
+        let live = execution.storage.live();
+        assert!(live > 0, "{label}: the refusal holds its diagnostic");
+        drop(result);
+        assert_eq!(execution.storage.live(), 0, "{label}");
+        assert_bounds_below_stop(label, &input.bytes, limits, &input.evidence, limits.work, live);
     }
 }
 
-#[trace("TC-472", "FR-038-AC-511")]
+/// Reads of one input on one storage owner each add the same lease while their
+/// packages live, and the owner returns to zero when they drop.
+#[trace("TC-472", "FR-038-AC-496", "FR-358-AC-4")]
 #[test]
-fn the_counter_observes_full_reallocation_requests_and_drop_separately() {
-    let requested = IntegrationCounter::measure(|| {
-        let mut values = Vec::<u8>::with_capacity(8);
-        values.extend([0; 8]);
-        values.reserve_exact(24);
-        drop(values);
-    });
-    assert_eq!(
-        requested, 40,
-        "8-byte initial allocation plus full32-byte replacement, ignoring frees"
-    );
-}
-
-#[trace("TC-472", "FR-038-AC-511")]
-#[test]
-fn repeated_reads_preserve_the_callers_storage_delta_with_the_integration_counter() {
+fn repeated_reads_on_one_owner_add_equal_leases_until_dropped() {
+    initialize_operation_catalog().expect("catalog gate");
     let value = v2_all_families();
-    proof::shared_budget_reads::<IntegrationCounter>(&canonical(&value), &evidence_for(&value));
+    let (bytes, evidence) = (canonical(&value), evidence_for(&value));
+    let limits = generous_limits();
+    let owner = Execution::for_reader(limits);
+    let mut packages = Vec::new();
+    let mut deltas = Vec::new();
+    for _ in 0..3 {
+        let before = owner.storage.live();
+        let (result, _) = owner.read(&bytes, limits, &evidence, limits.work);
+        assert!(matches!(result, Budgeted::Admitted(_)));
+        deltas.push(owner.storage.live() - before);
+        packages.push(result);
+    }
+    assert!(deltas[0] > 0);
+    assert!(
+        deltas.windows(2).all(|pair| pair[0] == pair[1]),
+        "each read of the same input leases the same bytes: {deltas:?}"
+    );
+    drop(packages);
+    assert_eq!(owner.storage.live(), 0);
 }
 
 /// Instrumentation returns the original structural and finite-work outcomes;
 /// it never substitutes generous limits before the driver's oracle sees them.
-#[trace("TC-472", "FR-038-AC-511", "FR-038-AC-512")]
+#[trace("TC-472", "FR-038-AC-495", "FR-038-AC-512")]
 #[test]
 fn original_read_boundary_preserves_structural_and_work_limits() {
     let wire = v2_all_families();
@@ -1742,7 +1629,7 @@ fn original_read_boundary_preserves_structural_and_work_limits() {
     assert_eq!(work_stop.limit, 0);
     assert!(
         work_stop.consumed > 0,
-        "the first attempted work charge is retained"
+        "the first attempted visit is retained"
     );
 
     let CheckedPackageV2ReadResult::Refused(malformed) = crate::read_and_account(
@@ -1755,8 +1642,8 @@ fn original_read_boundary_preserves_structural_and_work_limits() {
     assert_eq!(malformed.code, Code::MalformedWire);
 }
 
-/// The proof's extra reads and logging must not change an original driver's
-/// enclosing allocation oracle: it still observes precisely one public read.
+/// The proof's extra reads must not change an original driver's enclosing
+/// allocation oracle: it still observes precisely one public read.
 #[trace("TC-472", "FR-038-AC-511")]
 #[test]
 fn original_enclosing_allocator_observes_only_its_original_read() {
@@ -1820,11 +1707,12 @@ fn original_enclosing_allocator_observes_only_its_original_read() {
     );
 }
 
-/// A denied charge in the abstraction relation's arrays allocates nothing of
-/// its own: each array is charged at its exact length before serde sizes it.
+/// A storage bound below the abstraction relation's arrays stops the read with
+/// a workspace limit; each array is leased at its exact length before serde
+/// sizes it.
 #[trace("TC-472", "FR-038-AC-511")]
 #[test]
-fn an_abstraction_relation_denial_allocates_no_unpaid_array() {
+fn an_abstraction_relation_read_holds_and_releases_its_lease() {
     use crate::checked_package_v2_abstraction_relation as relation;
     initialize_operation_catalog().expect("catalog gate");
     let package = relation::relations(&[relation::rich()]);
@@ -1833,5 +1721,11 @@ fn an_abstraction_relation_denial_allocates_no_unpaid_array() {
         relation::IDENTITY,
         &relation::domain_document(),
     );
-    proof::every_request::<IntegrationCounter>(&canonical(&package), &evidence);
+    let input = Case {
+        label: "abstraction relation".into(),
+        bytes: canonical(&package),
+        evidence,
+        expected: Expected::Admitted,
+    };
+    assert_case(&input);
 }

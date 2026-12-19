@@ -1,142 +1,198 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Counting-allocator checks of the budget-charged strict read (FR-038-AC-511,
-//! TC-472): each complete public read requests no more than a fixed bound of
-//! heap bytes beyond what it charged to its caller's read storage, whatever
-//! the input size.
+//! Lease checks of the bounded strict read (FR-038-AC-496, FR-038-AC-511,
+//! TC-472) over a counting global allocator: the read reserves live storage
+//! before it requests heap, an admitted package or refusal holds its lease
+//! until the last handle drops, and the heap an admitted read still holds is
+//! covered by that lease, whatever the input size.
 //!
-//! Real request boundaries come from the public first-unpaid amount and locus;
-//! stage enumeration order is never treated as runtime order.
 //! `allocation_counter` measures on the reading thread and is armed only
 //! around the read.
 
 #[path = "it/support/checked_package.rs"]
 mod checked_package;
+#[path = "it/support/dependency_selection_inputs.rs"]
+mod dependency_selection_inputs;
+#[path = "it/support/fspec_read_proof.rs"]
+mod fspec_read_proof;
+#[path = "it/support/read_storage_inputs.rs"]
+mod read_storage_inputs;
 
 use checked_package::{
     canonical, evidence_for, family_key, node_id, positive_operation_identities, refresh_identity,
     settle, v2_all_families, v2_nominal,
 };
 use filament_contract_model::{
-    initialize_operation_catalog, CheckedPackageEvidence, CheckedPackageV2,
-    CheckedPackageV2BudgetedReadResult, CheckedPackageV2ReadResult,
+    initialize_operation_catalog, CheckedPackageEvidence, CheckedPackageLimit,
+    CheckedPackageReadLimits, CheckedPackageRefusalCode, CheckedPackageV2,
+    CheckedPackageV2BudgetedReadResult as Budgeted, CheckedPackageV2ReadResult as Plain,
+    NativeJoinLocus, NativeJoinLocusSource, NativeJoinVisitDenial, PackageReadStage,
+};
+use filament_exact::{PhysicalStop, Stop, StorageBudget, StorageClass};
+use fspec_read_proof::{
+    assert_bounds_below_stop, assert_budgeted_results_equal, assert_lease_properties,
+    is_workspace_stop, read_and_account, Execution, ReadViewScope,
 };
 use ix_trace_rs::trace;
-use std::cell::Cell;
 
-thread_local! {
-    /// Whether a ThreadCounter measurement is active on this thread.
-    static REQUESTED: Cell<bool> = const { Cell::new(false) };
+fn measure_fspec_read_requests(read: impl FnOnce()) -> u64 {
+    allocation_counter::measure(read).bytes_total
 }
 
-struct RestoreRequested(bool);
-
-impl Drop for RestoreRequested {
-    fn drop(&mut self) {
-        REQUESTED.with(|requested| requested.set(self.0));
+fn without_fspec_instrumentation<T>(operation: impl FnOnce() -> T) -> T {
+    let mut result = None;
+    allocation_counter::opt_out(|| {
+        result = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            operation,
+        )));
+    });
+    match result.expect("instrumentation runs once") {
+        Ok(value) => value,
+        Err(panic) => std::panic::resume_unwind(panic),
     }
 }
 
-#[path = "it/support/read_allocation_proof.rs"]
-mod read_allocation_proof;
-use read_allocation_proof::{
-    accounted, drop_without_request, every_request, generous_limits, measure_read, unpaid, Counter,
-    Expected, ReadViewScope, UNPAID_BOUND,
-};
-
-struct ThreadCounter;
-impl Counter for ThreadCounter {
-    fn measure(read: impl FnOnce()) -> u64 {
-        let previous = REQUESTED.with(|requested| requested.replace(true));
-        assert!(!previous, "ThreadCounter measurements cannot be nested");
-        let restore = RestoreRequested(previous);
-        let measured = allocation_counter::measure(read).bytes_total;
-        drop(restore);
-        measured
+fn generous_limits() -> CheckedPackageReadLimits {
+    CheckedPackageReadLimits {
+        bytes: 1 << 30,
+        nodes: 1 << 24,
+        edges: 1 << 26,
+        occurrences: 1 << 26,
+        diagnostics: 1 << 24,
+        work: 1 << 50,
     }
 }
 
-/// Whole-read accounting of a positive fixture, compared with the plain read
-/// through every derived view and every node's own lowering.
+/// Heap bytes the reading thread still holds after an admitted read, beyond
+/// what it held before.
+fn net_heap_after_admitted_read(
+    bytes: &[u8],
+    evidence: &CheckedPackageEvidence,
+    limits: CheckedPackageReadLimits,
+) -> (i64, u64) {
+    initialize_operation_catalog().expect("catalogue gate");
+    // The first read initializes lazily built statics outside the measurement.
+    drop(Execution::for_reader(limits).read(bytes, limits, evidence, limits.work));
+    let execution = Execution::for_reader(limits);
+    let mut held = None;
+    let measured = allocation_counter::measure(|| {
+        let (result, budget) = execution.read(bytes, limits, evidence, limits.work);
+        drop(budget);
+        held = Some(result);
+    });
+    let result = held.expect("the read ran");
+    assert!(
+        matches!(result, Budgeted::Admitted(_)),
+        "the measured read admits: {result:?}"
+    );
+    let live = execution.storage.live();
+    drop(result);
+    assert_eq!(execution.storage.live(), 0);
+    (measured.bytes_current, live)
+}
+
+/// An admitted read holds no heap its lease does not cover.
+fn assert_net_heap_within_lease(
+    label: &str,
+    bytes: &[u8],
+    evidence: &CheckedPackageEvidence,
+    limits: CheckedPackageReadLimits,
+) {
+    let (net, live) = net_heap_after_admitted_read(bytes, evidence, limits);
+    assert!(
+        net <= i64::try_from(live).expect("bounded live bytes"),
+        "{label}: the admitted read holds {net} heap bytes over {live} leased bytes"
+    );
+}
+
+/// Whole-read lease properties of a positive fixture, compared with the plain
+/// read through every derived view and every node's own lowering.
 fn whole_read(label: &str, bytes: &[u8], evidence: &CheckedPackageEvidence) {
-    read_allocation_proof::assert_read::<ThreadCounter>(
-        label,
-        bytes,
-        evidence,
-        Expected::Admitted,
-        ReadViewScope::Full,
-    );
+    whole_read_scoped(label, bytes, evidence, ReadViewScope::Full);
 }
 
-/// Whole-read accounting of an adverse shape, compared with the plain read by
-/// its complete retained outcome. AC-511 measures accounting on these shapes;
-/// AC-512's derived-view and per-node lowering equality is scoped to the TC-048
-/// corpus, whose reads keep the full comparison.
+/// Whole-read lease properties of an adverse shape, compared with the plain
+/// read by its complete retained outcome. AC-512's derived-view and per-node
+/// lowering equality is scoped to the TC-048 corpus, whose reads keep the full
+/// comparison.
 fn whole_read_adverse(label: &str, bytes: &[u8], evidence: &CheckedPackageEvidence) {
-    read_allocation_proof::assert_read::<ThreadCounter>(
-        label,
-        bytes,
-        evidence,
-        Expected::Admitted,
-        ReadViewScope::Core,
-    );
+    whole_read_scoped(label, bytes, evidence, ReadViewScope::Core);
 }
 
-#[trace("TC-472", "FR-038-AC-511")]
+fn whole_read_scoped(
+    label: &str,
+    bytes: &[u8],
+    evidence: &CheckedPackageEvidence,
+    views: ReadViewScope,
+) {
+    initialize_operation_catalog().expect("catalogue gate");
+    let limits = generous_limits();
+    let plain = CheckedPackageV2::read(bytes, limits, evidence);
+    assert!(
+        matches!(plain, Plain::Admitted(_)),
+        "{label}: the fixture admits: {plain:?}"
+    );
+    let report = assert_lease_properties(label, bytes, limits, evidence, &plain, views);
+    assert!(report.live > 0, "{label}: the package holds a lease");
+    drop(plain);
+    assert_net_heap_within_lease(label, bytes, evidence, limits);
+}
+
+#[trace("TC-472", "FR-038-AC-496", "FR-038-AC-511")]
 #[test]
-fn whole_read_small_package_has_no_unpaid_allocation() {
+fn whole_read_small_package_holds_its_lease_until_dropped() {
     let value = v2_all_families();
     whole_read("all families", &canonical(&value), &evidence_for(&value));
 }
 
-#[trace("TC-472", "FR-038-AC-511")]
+#[trace("TC-472", "FR-038-AC-496", "FR-038-AC-511")]
 #[test]
-fn whole_read_over_one_mebibyte_has_no_unpaid_allocation() {
+fn whole_read_over_one_mebibyte_holds_its_lease_until_dropped() {
     let value = v2_all_families();
     let (bytes, _) = checked_package::v2_reference_chain(4000);
     assert!(bytes.len() > 1 << 20);
     whole_read_adverse("over1MiB sequence", &bytes, &evidence_for(&value));
 }
 
-/// Reads one package shape at growing sizes. At every size the unpaid heap is
-/// within the fixed bound, and the largest input leaves no more unpaid heap
-/// than the smallest, so no per-byte or per-node leak passes.
-fn assert_unpaid_does_not_grow(shape: &str, inputs: Vec<(usize, Vec<u8>, CheckedPackageEvidence)>) {
-    let mut unpaid_by_size = Vec::new();
+/// Reads one package shape at growing sizes. At every size the admitted read's
+/// retained heap is covered by its lease, and the lease per input byte of the
+/// largest input is no more than the smallest's, so no per-byte or per-node
+/// growth passes.
+fn assert_lease_does_not_outgrow_input(
+    shape: &str,
+    inputs: Vec<(usize, Vec<u8>, CheckedPackageEvidence)>,
+) {
+    let limits = generous_limits();
+    let mut leases = Vec::new();
     for (size, bytes, evidence) in &inputs {
-        let read = measure_read::<ThreadCounter>(bytes, evidence, generous_limits(), u64::MAX);
+        let (net, live) = net_heap_after_admitted_read(bytes, evidence, limits);
         assert!(
-            matches!(read.result, CheckedPackageV2BudgetedReadResult::Admitted(_)),
-            "{shape} of size {size} admits"
+            net <= i64::try_from(live).expect("bounded live bytes"),
+            "{shape} of size {size} holds {net} heap bytes over {live} leased bytes"
         );
-        let unpaid = unpaid(&read);
-        assert!(
-            unpaid <= UNPAID_BOUND,
-            "{shape} of size {size} ({} bytes) requests {unpaid} unpaid bytes, over the fixed bound {UNPAID_BOUND}",
-            bytes.len()
-        );
-        unpaid_by_size.push(unpaid);
-        drop_without_request::<ThreadCounter>(read);
+        leases.push((u128::from(live), bytes.len() as u128));
     }
     let (smallest, largest) = (&inputs[0], &inputs[inputs.len() - 1]);
     assert!(
         largest.1.len() > 16 * smallest.1.len(),
         "{shape} inputs span a wide range of sizes"
     );
+    let (small_lease, small_bytes) = leases[0];
+    let (large_lease, large_bytes) = leases[leases.len() - 1];
     assert!(
-        unpaid_by_size[unpaid_by_size.len() - 1] <= unpaid_by_size[0],
-        "{shape}: unpaid heap grows with input size: {unpaid_by_size:?}"
+        large_lease * small_bytes <= small_lease * large_bytes,
+        "{shape}: the lease per input byte grows with input size: {leases:?}"
     );
 }
 
 #[trace("TC-472", "FR-038-AC-511")]
 #[test]
-fn unpaid_read_memory_does_not_grow_with_input_size() {
+fn retained_heap_stays_within_the_lease_as_input_size_grows() {
     let value = v2_all_families();
     let evidence = evidence_for(&value);
     initialize_operation_catalog().expect("catalogue gate");
-    assert_unpaid_does_not_grow(
+    assert_lease_does_not_outgrow_input(
         "reference chain",
         [50, 200, 800, 3200]
             .into_iter()
@@ -146,7 +202,7 @@ fn unpaid_read_memory_does_not_grow_with_input_size() {
             })
             .collect(),
     );
-    assert_unpaid_does_not_grow(
+    assert_lease_does_not_outgrow_input(
         "string member",
         [1 << 10, 1 << 16, 1 << 20]
             .into_iter()
@@ -158,152 +214,25 @@ fn unpaid_read_memory_does_not_grow_with_input_size() {
     );
 }
 
-#[trace("TC-472", "FR-038-AC-511")]
-#[test]
-fn whole_read_each_actual_request_is_prepaid() {
-    let value = v2_all_families();
-    every_request::<ThreadCounter>(&canonical(&value), &evidence_for(&value));
-}
-
 #[trace("TC-472", "FR-358-AC-12", "FR-038-AC-511")]
 #[test]
-fn retained_json_payload_requests_are_charged_before_allocation() {
+fn retained_json_payloads_are_leased_with_the_package() {
     initialize_operation_catalog().expect("catalogue gate");
     let input = read_storage_inputs::retained_literal_payloads(10_000);
-    let limits = generous_limits();
-    let (reference, events) = fspec_read_proof::observe_native::<ThreadCounter>(
-        &input.bytes,
-        &input.evidence,
-        limits,
-        u64::MAX,
-        u64::MAX,
-    );
-    assert!(
-        matches!(
-            &reference.result,
-            CheckedPackageV2BudgetedReadResult::Admitted(_)
-        ),
-        "the retained-payload package admits: {:?}",
-        reference.result
-    );
-    accounted("retained JSON payloads", &reference);
-    let request = events
-        .iter()
-        .filter(|event| {
-            event.resource == filament_contract_model::NativeBudgetResource::ReadStorage
-                && event.locus.is_some_and(|locus| {
-                    locus.form == "json_payload"
-                        && locus.source
-                            == filament_contract_model::NativeJoinLocusSource::PackageRead(
-                                filament_contract_model::PackageReadStage::Retained,
-                                0,
-                            )
-                })
-                && event.amount > u128::from(UNPAID_BOUND)
-        })
-        .max_by_key(|event| event.amount)
-        .copied()
-        .expect("a retained JSON payload reservation exceeds the unpaid bound");
-    assert!(request.admitted);
-    let amount = u64::try_from(request.amount).expect("bounded storage request");
-    let short_limit = request
-        .consumed_before
-        .checked_add(amount - 1)
-        .expect("short request boundary fits");
-    let short = measure_read::<ThreadCounter>(&input.bytes, &input.evidence, limits, short_limit);
-    assert_eq!(
-        short.budget.first_unpaid_read_storage(),
-        Some(request.amount),
-        "one byte short refuses before the retained JSON allocation"
-    );
-    assert_eq!(short.budget.denial_locus(), request.locus);
-    assert_eq!(
-        short.budget.read_storage_consumed(),
-        request.consumed_before
-    );
-    accounted("retained JSON payloads, one byte short", &short);
-    let short_unpaid = unpaid(&short);
-    assert!(
-        short_unpaid < amount,
-        "the denied {amount}-byte retained JSON request is not allocated"
-    );
-    assert!(
-        !matches!(
-            short.result,
-            CheckedPackageV2BudgetedReadResult::Admitted(_)
-        ),
-        "the denied retained JSON request cannot admit the package"
-    );
-    drop_without_request::<ThreadCounter>(short);
-    drop_without_request::<ThreadCounter>(reference);
+    whole_read_adverse("retained JSON payloads", &input.bytes, &input.evidence);
 }
 
 #[trace("TC-472", "FR-358-AC-12", "FR-038-AC-511")]
 #[test]
-fn body_location_walk_allocator_requests_are_charged_before_request() {
+fn body_location_walks_are_leased_with_the_package() {
     initialize_operation_catalog().expect("catalogue gate");
     let input = read_storage_inputs::body_location_walks(128);
-    let limits = generous_limits();
-    let (reference, events) = fspec_read_proof::observe_native::<ThreadCounter>(
-        &input.bytes,
-        &input.evidence,
-        limits,
-        u64::MAX,
-        u64::MAX,
-    );
-    assert!(
-        matches!(
-            &reference.result,
-            CheckedPackageV2BudgetedReadResult::Admitted(_)
-        ),
-        "the many-function body-location package admits: {:?}",
-        reference.result
-    );
-    accounted("many-function body locations", &reference);
-    let is_body_storage_request = |event: &&filament_contract_model::NativeBudgetEvent| {
-        event.resource == filament_contract_model::NativeBudgetResource::ReadStorage
-            && event.locus.is_some_and(|locus| {
-                locus.form == "checked_term_data"
-                    && matches!(
-                        locus.source,
-                        filament_contract_model::NativeJoinLocusSource::PackageRead(
-                            filament_contract_model::PackageReadStage::CheckedTermData,
-                            _
-                        )
-                    )
-            })
-    };
-    let request = events
-        .iter()
-        .filter(is_body_storage_request)
-        .min_by_key(|event| (std::cmp::Reverse(event.amount), event.consumed_before))
-        .copied()
-        .expect("body-location validation makes a read-storage reservation");
-    assert!(request.admitted);
-    let amount = u64::try_from(request.amount).expect("bounded body-location request");
-    let short_limit = request
-        .consumed_before
-        .checked_add(amount - 1)
-        .expect("short request boundary fits");
-    let short = measure_read::<ThreadCounter>(&input.bytes, &input.evidence, limits, short_limit);
-    assert_eq!(
-        short.budget.first_unpaid_read_storage(),
-        Some(request.amount),
-        "one byte short refuses before the body-location allocation"
-    );
-    assert_eq!(short.budget.denial_locus(), request.locus);
-    accounted("many-function body locations, one byte short", &short);
-    assert!(
-        unpaid(&short) < amount,
-        "the denied {amount}-byte body-location request is not allocated"
-    );
-    drop_without_request::<ThreadCounter>(short);
-    drop_without_request::<ThreadCounter>(reference);
+    whole_read_adverse("many-function body locations", &input.bytes, &input.evidence);
 }
 
 #[trace("TC-472", "FR-038-AC-512")]
 #[test]
-fn malformed_first_fault_and_exact_budget_match_the_public_reader() {
+fn malformed_first_fault_is_the_plain_reads_under_a_lease() {
     initialize_operation_catalog().expect("catalogue gate");
     let base = v2_all_families();
     let evidence = evidence_for(&base);
@@ -313,24 +242,19 @@ fn malformed_first_fault_and_exact_budget_match_the_public_reader() {
     let mut missing = base.clone();
     missing.as_object_mut().expect("object").remove("name");
     missing["diagnostics"] = serde_json::json!(null);
+    let limits = generous_limits();
     for bytes in [
         b"{\"name\":\"first\",\"name\":\"duplicate\"}".to_vec(),
         b"not json".to_vec(),
         canonical(&unknown),
         canonical(&missing),
     ] {
-        let reference =
-            measure_read::<ThreadCounter>(&bytes, &evidence, generous_limits(), u64::MAX);
-        let plain = CheckedPackageV2::read(&bytes, generous_limits(), &evidence);
-        let (
-            CheckedPackageV2ReadResult::Refused(expected),
-            CheckedPackageV2BudgetedReadResult::Refused(actual),
-        ) = (&plain, &reference.result)
-        else {
-            panic!(
-                "malformed input must refuse: {plain:?}/{:?}",
-                reference.result
-            );
+        let plain = CheckedPackageV2::read(&bytes, limits, &evidence);
+        let execution = Execution::for_reader(limits);
+        let (result, budget) = execution.read(&bytes, limits, &evidence, limits.work);
+        drop(budget);
+        let (Plain::Refused(expected), Budgeted::Refused(actual)) = (&plain, &result) else {
+            panic!("malformed input must refuse: {plain:?}/{result:?}");
         };
         assert_eq!(
             actual, expected,
@@ -340,57 +264,37 @@ fn malformed_first_fault_and_exact_budget_match_the_public_reader() {
             !actual.loci.is_empty(),
             "refusal retains ordered primary locations"
         );
-        accounted("malformed/refused", &reference);
-        let exact = measure_read::<ThreadCounter>(
+        drop(result);
+        assert_eq!(execution.storage.live(), 0);
+        assert_lease_properties(
+            "malformed/refused",
             &bytes,
+            limits,
             &evidence,
-            generous_limits(),
-            reference.budget.read_storage_consumed(),
+            &plain,
+            ReadViewScope::Full,
         );
-        assert_eq!(exact.result, reference.result);
-        accounted("exact malformed refusal", &exact);
-        drop_without_request::<ThreadCounter>(exact);
-        drop_without_request::<ThreadCounter>(reference);
     }
 }
 
-#[trace("TC-472", "FR-038-AC-511")]
+#[trace("TC-472", "FR-038-AC-614", "FR-358-AC-13")]
 #[test]
-fn even_a_warm_catalogs_first_owned_request_is_denied_before_allocation() {
+fn a_zero_storage_bound_stops_a_warm_read_before_any_lease_is_held() {
     initialize_operation_catalog().expect("catalogue gate");
     let value = v2_all_families();
     let bytes = canonical(&value);
     let evidence = evidence_for(&value);
+    let limits = generous_limits();
     for _ in 0..2 {
-        let stopped = measure_read::<ThreadCounter>(&bytes, &evidence, generous_limits(), 0);
-        assert_eq!(stopped.requested, 0);
-        assert_eq!(stopped.budget.read_storage_consumed(), 0);
-        let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(outcome) = &stopped.result else {
-            panic!(
-                "zero-cost pointer-free denial is affordable: {:?}",
-                stopped.result
-            );
+        let stopped = Execution::with_storage_bound(limits, 0);
+        let (result, budget) = stopped.read(&bytes, limits, &evidence, limits.work);
+        let Budgeted::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { bound, .. })) = &result
+        else {
+            panic!("a zero bound is a workspace stop, never a refusal: {result:?}");
         };
-        assert_eq!(
-            outcome.denied.resource,
-            filament_contract_model::PackageReadResource::ReadStorage
-        );
-        assert!(outcome.denied.amount > 0);
-        assert_eq!(outcome.limit, 0);
-        assert_eq!(
-            outcome.consumed,
-            u64::try_from(outcome.denied.amount).expect("catalog request")
-        );
-        assert!(outcome.path.is_none());
-        assert_eq!(
-            stopped
-                .budget
-                .denial_locus()
-                .expect("denial locus")
-                .form,
-            "operation_catalog"
-        );
-        drop_without_request::<ThreadCounter>(stopped);
+        assert_eq!(*bound, 0);
+        drop((result, budget));
+        assert_eq!(stopped.storage.live(), 0);
     }
 }
 
@@ -399,6 +303,7 @@ fn even_a_warm_catalogs_first_owned_request_is_denied_before_allocation() {
 fn duplicate_member_precedes_a_later_out_of_range_number() {
     initialize_operation_catalog().expect("catalogue gate");
     let evidence = CheckedPackageEvidence::new();
+    let limits = generous_limits();
     for (index, bytes) in [
         br#"{"name":"first","name":"duplicate"}"#.as_slice(),
         br#"{"name":"first","name":"duplicate","later":1e999}"#.as_slice(),
@@ -406,41 +311,35 @@ fn duplicate_member_precedes_a_later_out_of_range_number() {
     .into_iter()
     .enumerate()
     {
-        let read = measure_read::<ThreadCounter>(bytes, &evidence, generous_limits(), u64::MAX);
-        let CheckedPackageV2BudgetedReadResult::Refused(ref refusal) = read.result else {
-            panic!("duplicate member must refuse: {:?}", read.result);
-        };
-        // AC-512: the fault named is the first the shared reader detects. It
-        // detects a repeated name when its object closes, so a later
-        // out-of-range number in the same object is read, and named, first.
+        let plain = CheckedPackageV2::read(bytes, limits, &evidence);
+        // The fault named is the first the shared reader detects. It detects
+        // a repeated name when its object closes, so a later out-of-range
+        // number in the same object is read, and named, first.
         let expected = if index == 0 {
-            filament_contract_model::CheckedPackageRefusalCode::DuplicateMember
+            CheckedPackageRefusalCode::DuplicateMember
         } else {
-            filament_contract_model::CheckedPackageRefusalCode::MalformedWire
+            CheckedPackageRefusalCode::MalformedWire
+        };
+        let Plain::Refused(refusal) = &plain else {
+            panic!("duplicate member must refuse: {plain:?}");
         };
         assert_eq!(refusal.code, expected);
-        read_allocation_proof::assert_read::<ThreadCounter>(
+        assert_lease_properties(
             "duplicate first fault",
             bytes,
+            limits,
             &evidence,
-            Expected::Refused(expected),
+            &plain,
             ReadViewScope::Full,
         );
-        accounted("first byte-stream fault", &read);
-        drop_without_request::<ThreadCounter>(read);
     }
 }
-
-#[path = "it/support/read_storage_inputs.rs"]
-mod read_storage_inputs;
 
 #[trace("TC-472", "FR-038-AC-511")]
 #[test]
 fn whole_read_chain_100000() {
     let input = read_storage_inputs::chain_100000();
-    // A large graph of shallow reference terms is not a single deep term
-    // walk. Keep its normal stage/class endpoint proof; it does not designate
-    // every per-node initial walker reservation as repeated stack growth.
+    // A large graph of shallow reference terms is not a single deep term walk.
     whole_read_adverse("chain_100000", &input.bytes, &input.evidence);
 }
 
@@ -490,174 +389,129 @@ fn whole_read_two_selected_documents_512k() {
     whole_read_adverse("selected_models_two_512k", &input.bytes, &input.evidence);
 }
 
-/// Destructor accounting is independent of the still-red during-call proof.
-#[trace("TC-472", "FR-038-AC-511")]
+/// Bytes requested while the outcome of a read drops.
+fn requested_by_drop(result: Budgeted) -> u64 {
+    measure_fspec_read_requests(|| drop(result))
+}
+
+/// A returned outcome releases its storage when it drops and requests nothing
+/// further, whether it was admitted, refused or stopped.
+#[trace("TC-472", "FR-038-AC-511", "FR-038-AC-496")]
 #[test]
-fn returned_admitted_refused_and_denied_outcomes_drop_without_allocating() {
+fn returned_admitted_refused_and_stopped_outcomes_drop_without_allocating() {
     initialize_operation_catalog().expect("catalog gate");
     let value = v2_all_families();
     let bytes = canonical(&value);
     let evidence = evidence_for(&value);
-    let admitted = measure_read::<ThreadCounter>(&bytes, &evidence, generous_limits(), u64::MAX);
-    assert!(matches!(
-        admitted.result,
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    drop_without_request::<ThreadCounter>(admitted);
-    let refused =
-        measure_read::<ThreadCounter>(b"not JSON", &evidence, generous_limits(), u64::MAX);
-    assert!(matches!(
-        refused.result,
-        CheckedPackageV2BudgetedReadResult::Refused(_)
-    ));
-    drop_without_request::<ThreadCounter>(refused);
-    let denied = measure_read::<ThreadCounter>(&bytes, &evidence, generous_limits(), 0);
-    assert!(denied.budget.first_unpaid_read_storage().is_some());
-    drop_without_request::<ThreadCounter>(denied);
+    let limits = generous_limits();
+    let execution = Execution::for_reader(limits);
+    let (admitted, _) = execution.read(&bytes, limits, &evidence, limits.work);
+    assert!(matches!(admitted, Budgeted::Admitted(_)));
+    let live = execution.storage.live();
+    assert!(live > 0);
+    assert_eq!(requested_by_drop(admitted), 0);
+    assert_eq!(execution.storage.live(), 0);
+    let (refused, _) = execution.read(b"not JSON", limits, &evidence, limits.work);
+    assert!(matches!(refused, Budgeted::Refused(_)));
+    assert_eq!(requested_by_drop(refused), 0);
+    assert_eq!(execution.storage.live(), 0);
+    let short = Execution::with_storage_bound(limits, live - 1);
+    let (stopped, _) = short.read(&bytes, limits, &evidence, limits.work);
+    assert!(is_workspace_stop(&stopped), "{stopped:?}");
+    assert_eq!(requested_by_drop(stopped), 0);
+    assert_eq!(short.storage.live(), 0);
 }
 
-#[trace("TC-472", "FR-038-AC-511")]
-#[test]
-fn the_one_short_outcome_itself_has_no_unpaid_allocation() {
-    initialize_operation_catalog().expect("catalog gate");
-    let value = v2_all_families();
-    let bytes = canonical(&value);
-    let evidence = evidence_for(&value);
-    let reference = measure_read::<ThreadCounter>(&bytes, &evidence, generous_limits(), u64::MAX);
-    assert!(matches!(
-        reference.result,
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    let required = reference.budget.read_storage_consumed();
-    assert!(required > 0);
-    let short = measure_read::<ThreadCounter>(&bytes, &evidence, generous_limits(), required - 1);
-    assert!(matches!(
-        short.result,
-        CheckedPackageV2BudgetedReadResult::BudgetIncomplete(_)
-            | CheckedPackageV2BudgetedReadResult::Exhausted(_)
-    ));
-    assert!(short.budget.first_unpaid_read_storage().is_some());
-    accounted("one short whole-read outcome", &short);
-    drop_without_request::<ThreadCounter>(short);
-    drop_without_request::<ThreadCounter>(reference);
-}
-
+/// Sufficient bounds, whether exactly the visits the read makes or above it,
+/// give the original views and lowering of every node.
 #[trace("TC-472", "FR-038-AC-511", "FR-038-AC-512")]
 #[test]
-fn exact_and_above_native_budgets_preserve_the_original_model_views_and_lowering() {
+fn sufficient_visit_and_storage_bounds_preserve_the_original_model_views_and_lowering() {
     let wire = v2_all_families();
     let bytes = canonical(&wire);
     let evidence = evidence_for(&wire);
     let limits = generous_limits();
-    let reference = read_allocation_proof::measure_at::<ThreadCounter>(
-        &bytes,
-        &evidence,
-        limits,
-        u64::MAX,
-        u64::MAX,
-    );
-    let CheckedPackageV2BudgetedReadResult::Admitted(package) = &reference.result else {
+    let reference = Execution::for_reader(limits);
+    let (result, budget) = reference.read(&bytes, limits, &evidence, u64::MAX);
+    let Budgeted::Admitted(package) = &result else {
         panic!("the original all-families fixture must admit");
     };
     assert!(
         package.selected_model_packages().next().is_some(),
         "genuine selected model views execute"
     );
-    let work = reference.budget.visits();
-    let storage = reference.budget.read_storage_consumed();
-    for (work, storage) in [
-        (work, storage),
+    let visits = budget.visits();
+    assert!(visits > 0);
+    for (visit_limit, storage) in [
         (
-            work.checked_add(1).expect("above work"),
-            storage.checked_add(1).expect("above read storage"),
+            visits,
+            StorageBudget::new(StorageClass::Workspace, limits.bytes.saturating_mul(32)),
+        ),
+        (
+            visits.checked_add(1).expect("above visits"),
+            StorageBudget::new(StorageClass::Workspace, u64::MAX),
         ),
     ] {
-        let sufficient = read_allocation_proof::measure_at::<ThreadCounter>(
-            &bytes, &evidence, limits, work, storage,
+        let sufficient = Execution {
+            bounds: Execution::for_reader(limits).bounds,
+            storage,
+        };
+        let (again, _) = sufficient.read(&bytes, limits, &evidence, visit_limit);
+        // The shared oracle executes every node's kind/term/model/operation
+        // views, population projections, lowering result and canonical bytes.
+        assert_budgeted_results_equal(
+            &result,
+            &again,
+            "original all-families sufficient bounds",
         );
-        // Shared oracle executes every node's kind/term/model/operation views,
-        // population projections, lowering result and canonical output bytes.
-        fspec_read_proof::assert_budgeted_results_equal(
-            &reference.result,
-            &sufficient.result,
-            "original all-families exact/above views",
-        );
-        assert_eq!(reference.requested, sufficient.requested);
-        drop_without_request::<ThreadCounter>(sufficient);
     }
-    drop_without_request::<ThreadCounter>(reference);
 }
 
-#[cfg(feature = "test-support")]
-#[trace("TC-472", "FR-038-AC-511")]
-#[test]
-fn full_native_boundaries_cover_seeded_work_on_the_original_genuine_package() {
-    use filament_contract_model::{
-        NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
-    };
-    let value = v2_all_families();
-    let bytes = canonical(&value);
-    let evidence = evidence_for(&value);
+/// The visit limits below a read's need stop it as incomplete for `work`;
+/// the limit equal to its need admits the same outcome.
+fn assert_visit_limits(label: &str, bytes: &[u8], evidence: &CheckedPackageEvidence) {
+    initialize_operation_catalog().expect("catalogue gate");
     let limits = generous_limits();
-    let mut seed = NativeJoinBudget::new(u64::MAX, u64::MAX);
-    let locus = NativeJoinLocus {
-        source: NativeJoinLocusSource::Package,
-        form: "prior_caller_charge",
-    };
-    seed.accounted_charge(NativeJoinChargeKind::Work, 3, locus)
-        .expect("prior work");
-    seed.accounted_charge(NativeJoinChargeKind::Storage, 2, locus)
-        .expect("prior logical storage");
-    let reference =
-        fspec_read_proof::measure_seeded(&bytes, &evidence, limits, seed.read_proof_snapshot());
-    assert!(
-        matches!(
-            reference.result,
-            CheckedPackageV2BudgetedReadResult::Admitted(_)
-        ),
-        "the original genuine package must admit"
-    );
-    let (_, results, complete) = fspec_read_proof::full_native_boundaries(
-        &bytes,
-        limits,
-        &evidence,
-        &reference,
-        &[],
-        Some(&seed),
-    );
-    assert_eq!(complete["prior_work"], 3);
-    assert!(complete["work"].as_u64().expect("actual work") > 3);
-    assert!(
-        results.iter().any(|row| row["resource"] == "Work"),
-        "real selected Work denials executed"
-    );
-    assert!(results
-        .iter()
-        .filter(|row| row["resource"] == "Work")
-        .all(|row| row["denial"]["resource"] == "Work"
-            && row["denial"]["entire_repeat_budget_equal"] == true));
-    assert_eq!(seed.visits(), 3);
-    assert_eq!(seed.consumed().storage, 2);
-    drop_without_request::<ThreadCounter>(reference);
+    let plain = CheckedPackageV2::read(bytes, limits, evidence);
+    let reference = Execution::for_reader(limits);
+    let (result, budget) = reference.read(bytes, limits, evidence, u64::MAX);
+    let visits = budget.visits();
+    assert!(visits > 0, "{label}: the read reaches discrete visits");
+    drop((result, budget));
+    for limit in [0, visits / 2, visits - 1] {
+        let execution = Execution::for_reader(limits);
+        let (result, budget) = execution.read(bytes, limits, evidence, limit);
+        let Budgeted::Incomplete(incomplete) = &result else {
+            panic!("{label}: a visit limit of {limit} of {visits} is incomplete: {result:?}");
+        };
+        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
+        assert_eq!(incomplete.limit, limit);
+        assert!(budget.visit_denial().is_some());
+        assert!(budget.visits() <= limit);
+        drop((result, budget));
+        assert_eq!(execution.storage.live(), 0, "{label}: nothing stays live");
+    }
+    let exact = Execution::for_reader(limits);
+    let (result, budget) = exact.read(bytes, limits, evidence, visits);
+    assert!(budget.visit_denial().is_none(), "{label}");
+    assert_eq!(budget.visits(), visits);
+    match (&plain, &result) {
+        (Plain::Admitted(a), Budgeted::Admitted(b)) => assert_eq!(a, b),
+        (Plain::Refused(a), Budgeted::Refused(b)) => assert_eq!(a, b),
+        other => panic!("{label}: exact visit limit preserves the outcome: {other:?}"),
+    }
 }
 
-#[trace("TC-472", "FR-038-AC-511")]
+#[trace("TC-472", "FR-038-AC-508", "FR-358-AC-4")]
 #[test]
-fn counted_exact_and_denied_work_budgets_cover_a_genuine_package() {
+fn visit_limits_below_the_need_are_incomplete_for_work_on_a_genuine_package() {
     let value = v2_all_families();
-    assert!(
-        read_allocation_proof::work_denials::<ThreadCounter>(
-            "genuine",
-            &canonical(&value),
-            &evidence_for(&value)
-        ),
-        "the genuine input reaches work charges"
-    );
+    assert_visit_limits("genuine", &canonical(&value), &evidence_for(&value));
 }
 
-#[trace("TC-472", "FR-038-AC-511")]
+#[trace("TC-472", "FR-038-AC-508", "FR-358-AC-18")]
 #[test]
-fn counted_exact_and_denied_work_budgets_cover_a_malformed_body() {
+fn visit_limits_below_the_need_are_incomplete_before_a_malformed_body_refusal() {
     let mut value = v2_all_families();
     let node = value["semantic_graph"]["nodes"]
         .as_array_mut()
@@ -670,80 +524,84 @@ fn counted_exact_and_denied_work_budgets_cover_a_malformed_body() {
     let evidence = evidence_for(&value);
     let result = CheckedPackageV2::read(&bytes, generous_limits(), &evidence);
     assert!(
-        matches!(result,CheckedPackageV2ReadResult::Refused(ref refusal) if refusal.code==filament_contract_model::CheckedPackageRefusalCode::InvalidSemanticGraph),
+        matches!(result, Plain::Refused(ref refusal) if refusal.code == CheckedPackageRefusalCode::InvalidSemanticGraph),
         "genuine malformed-body first fault: {result:?}"
     );
-    assert!(
-        read_allocation_proof::work_denials::<ThreadCounter>("malformed body", &bytes, &evidence),
-        "malformed body reaches work charges before refusal"
-    );
+    assert_visit_limits("malformed body", &bytes, &evidence);
 }
 
-#[trace("TC-472", "FR-038-AC-511")]
+/// A second read on the same storage owner sees the memory the first still
+/// holds, and the read's own leases are released when it stops.
+#[trace("TC-472", "FR-038-AC-496", "FR-358-AC-13")]
 #[test]
-fn consecutive_reads_charge_each_delta_to_the_same_caller_budget() {
+fn a_read_sees_the_storage_other_leases_hold() {
+    initialize_operation_catalog().expect("catalog gate");
     let value = v2_all_families();
-    read_allocation_proof::shared_budget_reads::<ThreadCounter>(
-        &canonical(&value),
-        &evidence_for(&value),
+    let bytes = canonical(&value);
+    let evidence = evidence_for(&value);
+    let limits = generous_limits();
+    let bound = 1_u64 << 32;
+    let owner = Execution::with_storage_bound(limits, bound);
+    let (first, _) = owner.read(&bytes, limits, &evidence, limits.work);
+    assert!(matches!(first, Budgeted::Admitted(_)));
+    let held = owner.storage.live();
+    assert!(held > 0);
+    let (second, _) = owner.read(&bytes, limits, &evidence, limits.work);
+    assert!(matches!(second, Budgeted::Admitted(_)));
+    let both = owner.storage.live();
+    assert!(both > held, "the second read adds to the first's lease");
+    drop(first);
+    assert_eq!(
+        owner.storage.live(),
+        both - held,
+        "dropping the first releases exactly its own lease"
     );
+    drop(second);
+    assert_eq!(owner.storage.live(), 0);
+
+    let (first, _) = owner.read(&bytes, limits, &evidence, limits.work);
+    let fill = owner
+        .storage
+        .reserve(bound - held - (held - 1))
+        .expect("the owner has room for the filler");
+    let nearly_full = owner.storage.live();
+    let (second, _) = owner.read(&bytes, limits, &evidence, limits.work);
+    assert!(
+        is_workspace_stop(&second),
+        "the second read finds {} free bytes and needs {held}: {second:?}",
+        bound - nearly_full
+    );
+    drop(second);
+    assert_eq!(
+        owner.storage.live(),
+        nearly_full,
+        "the stopped read leaves the first read's lease and the filler alone"
+    );
+    drop(fill);
+    drop(first);
+    assert_eq!(owner.storage.live(), 0);
 }
 
-#[path = "it/support/fspec_read_proof.rs"]
-mod fspec_read_proof;
-use fspec_read_proof::read_and_account;
-use fspec_read_proof::read_and_account as fixture_read;
-
-fn measure_fspec_read_requests(read: impl FnOnce()) -> u64 {
-    if REQUESTED.with(Cell::get) {
-        allocation_counter::measure(read).bytes_total
-    } else {
-        <ThreadCounter as Counter>::measure(read)
-    }
-}
-
-fn without_fspec_instrumentation<T>(operation: impl FnOnce() -> T) -> T {
-    let previous = REQUESTED.with(|requested| requested.replace(false));
-    let restore = RestoreRequested(previous);
-    let mut result = None;
-    allocation_counter::opt_out(|| {
-        result = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-            operation,
-        )));
-    });
-    drop(restore);
-    match result {
-        Some(Ok(value)) => value,
-        Some(Err(panic)) => std::panic::resume_unwind(panic),
-        None => unreachable!("opt-out closure always records its result"),
-    }
-}
-
-#[trace("TC-472", "FR-038-AC-511")]
-#[test]
-fn original_dedicated_counter_observes_only_its_original_read() {
-    let wire = v2_all_families();
-    let bytes = canonical(&wire);
-    let evidence = evidence_for(&wire);
-    let limits = filament_contract_model::CheckedPackageReadLimits::bounded();
+fn assert_read_with_original_counter(bytes: &[u8], evidence: &CheckedPackageEvidence) {
+    let limits = CheckedPackageReadLimits::bounded();
     let mut wrapped = None;
-    let measured = <ThreadCounter as Counter>::measure(|| {
-        wrapped = Some(read_and_account(&bytes, limits, &evidence));
+    let measured = measure_fspec_read_requests(|| {
+        wrapped = Some(read_and_account(bytes, limits, evidence));
     });
     let mut original = None;
-    let expected = <ThreadCounter as Counter>::measure(|| {
-        original = Some(CheckedPackageV2::read(&bytes, limits, &evidence));
+    let expected = measure_fspec_read_requests(|| {
+        original = Some(CheckedPackageV2::read(bytes, limits, evidence));
     });
     assert_eq!(wrapped, original);
     assert_eq!(
         measured, expected,
         "proof instrumentation does not alter the original allocator oracle"
     );
-    let with_drop = <ThreadCounter as Counter>::measure(|| {
-        drop(read_and_account(&bytes, limits, &evidence));
+    let with_drop = measure_fspec_read_requests(|| {
+        drop(read_and_account(bytes, limits, evidence));
     });
-    let original_drop = <ThreadCounter as Counter>::measure(|| {
-        drop(CheckedPackageV2::read(&bytes, limits, &evidence));
+    let original_drop = measure_fspec_read_requests(|| {
+        drop(CheckedPackageV2::read(bytes, limits, evidence));
     });
     assert_eq!(
         with_drop, original_drop,
@@ -751,391 +609,156 @@ fn original_dedicated_counter_observes_only_its_original_read() {
     );
 }
 
-#[cfg(feature = "test-support")]
+#[trace("TC-472", "FR-038-AC-511")]
+#[test]
+fn original_dedicated_counter_observes_only_its_original_read() {
+    let wire = v2_all_families();
+    assert_read_with_original_counter(&canonical(&wire), &evidence_for(&wire));
+}
+
 #[path = "it/support/canonical_class_denial.rs"]
 mod canonical_class_denial;
 
-#[trace("TC-472", "FR-038-AC-511")]
+/// The work limit at which a read stops at `path` with its first denial at
+/// `locus`: the read is incomplete for `work`, publishes its pointer under a
+/// lease, and a storage bound below that lease stops it instead.
+fn assert_work_denial(
+    label: &str,
+    bytes: &[u8],
+    evidence: &CheckedPackageEvidence,
+    work: u64,
+    path: &str,
+    locus: NativeJoinLocus,
+) {
+    initialize_operation_catalog().expect("catalogue gate");
+    let limits = CheckedPackageReadLimits {
+        work,
+        ..generous_limits()
+    };
+    let execution = Execution::for_reader(limits);
+    let (result, budget) = execution.read(bytes, limits, evidence, work);
+    let Budgeted::Incomplete(outcome) = &result else {
+        panic!("{label}: the work control must be incomplete: {result:?}");
+    };
+    assert_eq!(outcome.limit_kind, CheckedPackageLimit::Work);
+    assert_eq!(outcome.limit, work);
+    assert_eq!(outcome.consumed, work + 1);
+    assert_eq!(
+        outcome.path.as_ref().map(|pointer| pointer.as_str()),
+        Some(path),
+        "{label}"
+    );
+    assert_eq!(
+        budget.denial_locus(),
+        Some(locus),
+        "{label}: preserve the caller's inherited first-denial locus"
+    );
+    assert_eq!(
+        budget.visit_denial(),
+        Some(NativeJoinVisitDenial { visits: 1 })
+    );
+    assert_eq!(budget.visits(), work);
+    let live = execution.storage.live();
+    assert!(live > 0, "{label}: the pointer is held under a lease");
+    drop(budget);
+    let again = Execution::for_reader(limits).read(bytes, limits, evidence, work).0;
+    assert_eq!(again, result, "{label}: the work denial repeats");
+    drop(again);
+    drop(result);
+    assert_eq!(execution.storage.live(), 0);
+    assert_bounds_below_stop(label, bytes, limits, evidence, work, live);
+    let plain = CheckedPackageV2::read(bytes, limits, evidence);
+    assert_lease_properties(label, bytes, limits, evidence, &plain, ReadViewScope::Core);
+}
+
+#[trace("TC-472", "FR-038-AC-496", "FR-358-AC-18")]
 #[test]
-fn nominal_validation_work_denial_prepays_its_original_body_pointer() {
+fn nominal_validation_work_denial_holds_its_original_body_pointer() {
     // The work limit that lands the denial on the nominal body pointer. Join
-    // stage 4 (edge existence) now pays 1 + dependencies per in-stage node of
-    // this four-node fixture (2 + 1 + 1 + 1 = 5) before the nominal join, so
-    // the same denial point sits 5 units higher than before stage 4 existed.
+    // stage 4 (edge existence) pays 1 + dependencies per in-stage node of
+    // this four-node fixture (2 + 1 + 1 + 1 = 5) before the nominal join.
     const WORK: u64 = 13 + 5;
-    use filament_contract_model::{
-        NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource, PackageReadResource,
-        PackageReadStage,
-    };
     let wire = v2_nominal();
-    let bytes = canonical(&wire);
-    let evidence = evidence_for(&wire);
-    let limits = generous_limits();
-    let ample = read_allocation_proof::measure_at::<ThreadCounter>(
-        &bytes,
-        &evidence,
-        limits,
+    assert_work_denial(
+        "nominal body",
+        &canonical(&wire),
+        &evidence_for(&wire),
         WORK,
-        u64::MAX,
+        "/semantic_graph/nodes/2/body",
+        NativeJoinLocus {
+            source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0),
+            form: "dependency_order",
+        },
     );
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(outcome) = &ample.result else {
-        panic!(
-            "the original Work control must return its affordable diagnostic: {:?}",
-            ample.result
-        );
-    };
-    assert_eq!(outcome.denied.resource, PackageReadResource::Work);
-    assert_eq!(outcome.denied.amount, 1);
-    assert_eq!(outcome.limit, WORK);
-    assert_eq!(outcome.consumed, WORK + 1);
-    let path = outcome.path.as_ref().expect("original body pointer");
-    assert_eq!(path.as_str(), "/semantic_graph/nodes/2/body");
-    let locus = NativeJoinLocus {
-        source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0),
-        form: "dependency_order",
-    };
-    assert_eq!(
-        ample.budget.denial_locus(),
-        Some(locus),
-        "preserve the caller's inherited first-denial locus"
-    );
-    let denied = ample.budget.visit_denial().expect("first unpaid Work");
-    assert_eq!(denied.kind, NativeJoinChargeKind::Work);
-    assert_eq!(denied.amount, 1);
-    assert!(ample.budget.first_unpaid_read_storage().is_none());
-    let paid = ample.budget.read_storage_consumed();
-    let pointer_bytes = u64::try_from(path.as_str().len()).expect("bounded pointer");
-    let prefix = paid
-        .checked_sub(pointer_bytes)
-        .expect("actual prefix before the only outcome pointer");
-    let exact =
-        read_allocation_proof::measure_at::<ThreadCounter>(&bytes, &evidence, limits, WORK, paid);
-    assert_eq!(exact.result, ample.result);
-    assert_eq!(exact.requested, ample.requested);
-    let short = read_allocation_proof::measure_at::<ThreadCounter>(
-        &bytes,
-        &evidence,
-        limits,
-        WORK,
-        paid - 1,
-    );
-    let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = &short.result else {
-        panic!(
-            "one below the actual diagnostic request must exhaust: {:?}",
-            short.result
-        );
-    };
-    assert_eq!(exhausted.denied, outcome.denied);
-    assert_eq!(exhausted.configured_bound, WORK);
-    assert_eq!(exhausted.locus, locus);
-    assert!(exhausted.pending.is_none());
-    assert_eq!(short.budget.visit_denial(), Some(denied));
-    assert!(
-        short.budget.first_unpaid_read_storage().is_none(),
-        "the original Work denial remains first when its diagnostic storage is denied"
-    );
-    assert_eq!(
-        short.requested, prefix,
-        "the denied pointer makes no allocation request"
-    );
-    assert_eq!(short.budget.read_storage_consumed(), prefix);
-    let repeated = read_allocation_proof::measure_at::<ThreadCounter>(
-        &bytes,
-        &evidence,
-        limits,
-        WORK,
-        paid - 1,
-    );
-    assert_eq!(repeated.result, short.result);
-    assert_eq!(repeated.budget, short.budget);
-    assert_eq!(repeated.requested, short.requested);
-    for observation in [ample, exact, short, repeated] {
-        drop_without_request::<ThreadCounter>(observation);
-    }
 }
 
-#[path = "it/support/dependency_selection_inputs.rs"]
-mod dependency_selection_inputs;
+fn importer_with_dependency() -> (Vec<u8>, CheckedPackageEvidence) {
+    let dependency_wire =
+        dependency_selection_inputs::dependency_selection_package("test/geometry");
+    let (_, dependency) = checked_package::admitted_dependency(&dependency_wire);
+    let mut importer = dependency_selection_inputs::dependency_selection_package("test/importer");
+    importer["lock"]["dependency_selections"] = serde_json::json!([{"identity":"test/geometry"}]);
+    let bytes = canonical(&importer);
+    let mut evidence = evidence_for(&importer);
+    evidence
+        .insert_dependency_package("test/geometry", dependency)
+        .expect("dependency");
+    (bytes, evidence)
+}
 
-#[trace("TC-472", "FR-038-AC-511")]
+#[trace("TC-472", "FR-038-AC-496", "FR-358-AC-18")]
 #[test]
-fn imported_nominals_work_denial_prepays_original_graph_pointer() {
-    // The work limit that lands the denial on the imported graph pointer.
+fn imported_nominals_work_denial_holds_its_original_graph_pointer() {
     // Join stage 4 (edge existence) pays 1 unit for this fixture's one
-    // in-stage node before the imported nominal walk, so the same denial
-    // point sits 1 unit higher than before stage 4 existed.
+    // in-stage node before the imported nominal walk.
     const WORK: u64 = 5 + 1;
-    use filament_contract_model::{
-        NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource, PackageReadResource,
-        PackageReadStage,
-    };
-    let dependency_wire =
-        dependency_selection_inputs::dependency_selection_package("test/geometry");
-    let (_, dependency) = checked_package::admitted_dependency(&dependency_wire);
-    let mut importer = dependency_selection_inputs::dependency_selection_package("test/importer");
-    importer["lock"]["dependency_selections"] = serde_json::json!([{"identity":"test/geometry"}]);
-    let bytes = canonical(&importer);
-    let mut evidence = evidence_for(&importer);
-    evidence
-        .insert_dependency_package("test/geometry", dependency)
-        .expect("dependency");
-    let limits = generous_limits();
-    let ample = read_allocation_proof::measure_at::<ThreadCounter>(
+    let (bytes, evidence) = importer_with_dependency();
+    assert_work_denial(
+        "imported nominals",
         &bytes,
         &evidence,
-        limits,
         WORK,
-        u64::MAX,
+        "/semantic_graph/nodes",
+        NativeJoinLocus {
+            source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0),
+            form: "dependency_order",
+        },
     );
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(outcome) = &ample.result else {
-        panic!(
-            "the original Work control must return its affordable diagnostic: {:?}",
-            ample.result
-        );
-    };
-    assert_eq!(outcome.denied.resource, PackageReadResource::Work);
-    assert_eq!(outcome.denied.amount, 1);
-    assert_eq!(outcome.limit, WORK);
-    assert_eq!(outcome.consumed, WORK + 1);
-    let path = outcome.path.as_ref().expect("original body pointer");
-    assert_eq!(path.as_str(), "/semantic_graph/nodes");
-    let locus = NativeJoinLocus {
-        source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0),
-        form: "dependency_order",
-    };
-    assert_eq!(
-        ample.budget.denial_locus(),
-        Some(locus),
-        "preserve the caller's inherited first-denial locus"
-    );
-    let denied = ample.budget.visit_denial().expect("first unpaid Work");
-    assert_eq!(denied.kind, NativeJoinChargeKind::Work);
-    assert_eq!(denied.amount, 1);
-    assert!(ample.budget.first_unpaid_read_storage().is_none());
-    let paid = ample.budget.read_storage_consumed();
-    let pointer_bytes = u64::try_from(path.as_str().len()).expect("bounded pointer");
-    let prefix = paid
-        .checked_sub(pointer_bytes)
-        .expect("actual prefix before the only outcome pointer");
-    let exact =
-        read_allocation_proof::measure_at::<ThreadCounter>(&bytes, &evidence, limits, WORK, paid);
-    assert_eq!(exact.result, ample.result);
-    assert_eq!(exact.requested, ample.requested);
-    let short = read_allocation_proof::measure_at::<ThreadCounter>(
-        &bytes,
-        &evidence,
-        limits,
-        WORK,
-        paid - 1,
-    );
-    let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = &short.result else {
-        panic!(
-            "one below the actual diagnostic request must exhaust: {:?}",
-            short.result
-        );
-    };
-    assert_eq!(exhausted.denied, outcome.denied);
-    assert_eq!(exhausted.configured_bound, WORK);
-    assert_eq!(exhausted.locus, locus);
-    assert!(exhausted.pending.is_none());
-    assert_eq!(short.budget.visit_denial(), Some(denied));
-    assert!(
-        short.budget.first_unpaid_read_storage().is_none(),
-        "the original Work denial remains first when its diagnostic storage is denied"
-    );
-    assert_eq!(
-        short.requested, prefix,
-        "the denied pointer makes no allocation request"
-    );
-    assert_eq!(short.budget.read_storage_consumed(), prefix);
-    let repeated = read_allocation_proof::measure_at::<ThreadCounter>(
-        &bytes,
-        &evidence,
-        limits,
-        WORK,
-        paid - 1,
-    );
-    assert_eq!(repeated.result, short.result);
-    assert_eq!(repeated.budget, short.budget);
-    assert_eq!(repeated.requested, short.requested);
-    for observation in [ample, exact, short, repeated] {
-        drop_without_request::<ThreadCounter>(observation);
-    }
-    let zero =
-        read_allocation_proof::measure_at::<ThreadCounter>(&bytes, &evidence, limits, WORK, 0);
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(zero_outcome) = &zero.result else {
-        panic!(
-            "zero storage denies the earlier pointer-free catalog reservation: {:?}",
-            zero.result
-        );
-    };
-    assert_eq!(
-        zero_outcome.denied.resource,
-        PackageReadResource::ReadStorage
-    );
-    assert_eq!(zero_outcome.limit, 0);
-    assert!(zero_outcome.path.is_none());
-    let first_storage = zero
-        .budget
-        .first_unpaid_read_storage()
-        .expect("first catalog storage request");
-    assert_eq!(zero_outcome.denied.amount, first_storage);
-    assert_eq!(
-        zero_outcome.consumed,
-        u64::try_from(first_storage).expect("bounded catalog reservation")
-    );
-    assert_eq!(zero.budget.read_storage_consumed(), 0);
-    assert_eq!(zero.requested, 0);
-    let zero_repeat =
-        read_allocation_proof::measure_at::<ThreadCounter>(&bytes, &evidence, limits, WORK, 0);
-    assert_eq!(zero_repeat.result, zero.result);
-    assert_eq!(zero_repeat.budget, zero.budget);
-    assert_eq!(zero_repeat.requested, zero.requested);
-    drop_without_request::<ThreadCounter>(zero);
-    drop_without_request::<ThreadCounter>(zero_repeat);
 }
 
-#[trace("TC-472", "FR-038-AC-511")]
+#[trace("TC-472", "FR-038-AC-496", "FR-358-AC-18")]
 #[test]
-fn dependency_closure_work_denial_prepays_original_lock_pointer() {
-    use filament_contract_model::{
-        NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource, PackageReadResource,
-        PackageReadStage,
-    };
-    let dependency_wire =
-        dependency_selection_inputs::dependency_selection_package("test/geometry");
-    let (_, dependency) = checked_package::admitted_dependency(&dependency_wire);
-    let mut importer = dependency_selection_inputs::dependency_selection_package("test/importer");
-    importer["lock"]["dependency_selections"] = serde_json::json!([{"identity":"test/geometry"}]);
-    let bytes = canonical(&importer);
-    let mut evidence = evidence_for(&importer);
-    evidence
-        .insert_dependency_package("test/geometry", dependency)
-        .expect("dependency");
-    let limits = generous_limits();
-    let ample =
-        read_allocation_proof::measure_at::<ThreadCounter>(&bytes, &evidence, limits, 1, u64::MAX);
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(outcome) = &ample.result else {
-        panic!(
-            "the original Work1 control must return its affordable diagnostic: {:?}",
-            ample.result
-        );
-    };
-    assert_eq!(outcome.denied.resource, PackageReadResource::Work);
-    assert_eq!(outcome.denied.amount, 1);
-    assert_eq!(outcome.limit, 1);
-    assert_eq!(outcome.consumed, 2);
-    let path = outcome.path.as_ref().expect("original body pointer");
-    assert_eq!(path.as_str(), "/lock/dependency_selections/0");
-    let locus = NativeJoinLocus {
-        source: NativeJoinLocusSource::PackageRead(PackageReadStage::Lock, 0),
-        form: "dependencies",
-    };
-    assert_eq!(
-        ample.budget.denial_locus(),
-        Some(locus),
-        "preserve the caller's inherited first-denial locus"
+fn dependency_closure_work_denial_holds_its_original_lock_pointer() {
+    let (bytes, evidence) = importer_with_dependency();
+    assert_work_denial(
+        "dependency closure",
+        &bytes,
+        &evidence,
+        1,
+        "/lock/dependency_selections/0",
+        NativeJoinLocus {
+            source: NativeJoinLocusSource::PackageRead(PackageReadStage::Lock, 0),
+            form: "dependencies",
+        },
     );
-    let denied = ample.budget.visit_denial().expect("first unpaid Work");
-    assert_eq!(denied.kind, NativeJoinChargeKind::Work);
-    assert_eq!(denied.amount, 1);
-    assert!(ample.budget.first_unpaid_read_storage().is_none());
-    let paid = ample.budget.read_storage_consumed();
-    let pointer_bytes = u64::try_from(path.as_str().len()).expect("bounded pointer");
-    let prefix = paid
-        .checked_sub(pointer_bytes)
-        .expect("actual prefix before the only outcome pointer");
-    let exact =
-        read_allocation_proof::measure_at::<ThreadCounter>(&bytes, &evidence, limits, 1, paid);
-    assert_eq!(exact.result, ample.result);
-    assert_eq!(exact.requested, ample.requested);
-    let short =
-        read_allocation_proof::measure_at::<ThreadCounter>(&bytes, &evidence, limits, 1, paid - 1);
-    let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = &short.result else {
-        panic!(
-            "one below the actual diagnostic request must exhaust: {:?}",
-            short.result
-        );
-    };
-    assert_eq!(exhausted.denied, outcome.denied);
-    assert_eq!(exhausted.configured_bound, 1);
-    assert_eq!(exhausted.locus, locus);
-    assert!(exhausted.pending.is_none());
-    assert_eq!(short.budget.visit_denial(), Some(denied));
-    assert!(
-        short.budget.first_unpaid_read_storage().is_none(),
-        "the original Work denial remains first when its diagnostic storage is denied"
-    );
-    assert_eq!(
-        short.requested, prefix,
-        "the denied pointer makes no allocation request"
-    );
-    assert_eq!(short.budget.read_storage_consumed(), prefix);
-    let repeated =
-        read_allocation_proof::measure_at::<ThreadCounter>(&bytes, &evidence, limits, 1, paid - 1);
-    assert_eq!(repeated.result, short.result);
-    assert_eq!(repeated.budget, short.budget);
-    assert_eq!(repeated.requested, short.requested);
-    for observation in [ample, exact, short, repeated] {
-        drop_without_request::<ThreadCounter>(observation);
-    }
-    let zero = read_allocation_proof::measure_at::<ThreadCounter>(&bytes, &evidence, limits, 1, 0);
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(zero_outcome) = &zero.result else {
-        panic!(
-            "zero storage denies the earlier pointer-free catalog reservation: {:?}",
-            zero.result
-        );
-    };
-    assert_eq!(
-        zero_outcome.denied.resource,
-        PackageReadResource::ReadStorage
-    );
-    assert_eq!(zero_outcome.limit, 0);
-    assert!(zero_outcome.path.is_none());
-    let first_storage = zero
-        .budget
-        .first_unpaid_read_storage()
-        .expect("first catalog storage request");
-    assert_eq!(zero_outcome.denied.amount, first_storage);
-    assert_eq!(
-        zero_outcome.consumed,
-        u64::try_from(first_storage).expect("bounded catalog reservation")
-    );
-    assert_eq!(zero.budget.read_storage_consumed(), 0);
-    assert_eq!(zero.requested, 0);
-    let zero_repeat =
-        read_allocation_proof::measure_at::<ThreadCounter>(&bytes, &evidence, limits, 1, 0);
-    assert_eq!(zero_repeat.result, zero.result);
-    assert_eq!(zero_repeat.budget, zero.budget);
-    assert_eq!(zero_repeat.requested, zero.requested);
-    drop_without_request::<ThreadCounter>(zero);
-    drop_without_request::<ThreadCounter>(zero_repeat);
 }
 
-#[trace("TC-472", "FR-038-AC-511")]
+#[trace("TC-472", "FR-038-AC-496", "FR-038-AC-511")]
 #[test]
-fn nonidentifier_enum_member_refusal_is_paid_before_construction() {
+fn nonidentifier_enum_member_refusal_holds_its_diagnostic_lease() {
+    initialize_operation_catalog().expect("catalogue gate");
     let mut wire = v2_nominal();
     wire["semantic_graph"]["nodes"][0]["body"]["value"] = serde_json::json!("Gold Plus");
     let bytes = canonical(&wire);
     let evidence = evidence_for(&wire);
-    let observation = read_allocation_proof::measure_at::<ThreadCounter>(
-        &bytes,
-        &evidence,
-        generous_limits(),
-        u64::MAX,
-        u64::MAX,
-    );
-    let CheckedPackageV2BudgetedReadResult::Refused(refusal) = &observation.result else {
-        panic!(
-            "nonidentifier scalar enum must refuse: {:?}",
-            observation.result
-        );
+    let limits = generous_limits();
+    let execution = Execution::for_reader(limits);
+    let (result, budget) = execution.read(&bytes, limits, &evidence, limits.work);
+    drop(budget);
+    let Budgeted::Refused(refusal) = &result else {
+        panic!("nonidentifier scalar enum must refuse: {result:?}");
     };
-    assert_eq!(
-        refusal.code,
-        filament_contract_model::CheckedPackageRefusalCode::InvalidSemanticGraph
-    );
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidSemanticGraph);
     assert!(refusal.cause.is_none());
     assert_eq!(refusal.loci.len(), 1);
     assert_eq!(
@@ -1148,91 +771,36 @@ fn nonidentifier_enum_member_refusal_is_paid_before_construction() {
     assert!(refusal.document_pointer.is_none());
     assert!(refusal.extension_detail.is_none());
     assert!(refusal.protocol_detail.is_none());
-    let paid = observation.budget.read_storage_consumed();
-    let exact = read_allocation_proof::measure_at::<ThreadCounter>(
+    let live = execution.storage.live();
+    assert!(live > 0, "the refusal holds its diagnostic");
+    drop(result);
+    assert_eq!(execution.storage.live(), 0);
+    // One byte below the diagnostic's lease the read is stopped: no refusal
+    // is constructed without its storage.
+    assert_bounds_below_stop(
+        "nonidentifier enum refusal",
         &bytes,
+        limits,
         &evidence,
-        generous_limits(),
-        u64::MAX,
-        paid,
+        limits.work,
+        live,
     );
-    assert_eq!(exact.result, observation.result);
-    assert_eq!(exact.requested, observation.requested);
-    let short = read_allocation_proof::measure_at::<ThreadCounter>(
+    let plain = CheckedPackageV2::read(&bytes, limits, &evidence);
+    assert_lease_properties(
+        "nonidentifier enum refusal",
         &bytes,
+        limits,
         &evidence,
-        generous_limits(),
-        u64::MAX,
-        paid - 1,
+        &plain,
+        ReadViewScope::Core,
     );
-    let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = &short.result else {
-        panic!(
-            "the complete refusal must be denied before construction: {:?}",
-            short.result
-        );
-    };
-    assert_eq!(
-        exhausted.denied.resource,
-        filament_contract_model::PackageReadResource::ReadStorage
-    );
-    assert_eq!(exhausted.configured_bound, paid - 1);
-    assert_eq!(
-        exhausted.pending,
-        Some(filament_contract_model::CheckedPackagePendingOutcome::Refused(refusal.code))
-    );
-    let request = short
-        .budget
-        .first_unpaid_read_storage()
-        .expect("actual complete refusal request");
-    assert_eq!(exhausted.denied.amount, request);
-    assert_eq!(u128::from(short.requested) + request, u128::from(paid));
-    assert_eq!(
-        exhausted.locus.source,
-        filament_contract_model::NativeJoinLocusSource::PackageRead(
-            filament_contract_model::PackageReadStage::Graph,
-            0
-        )
-    );
-    assert_eq!(exhausted.locus.form, "diagnostic");
-    let prefix = short.requested;
-    // No remaining diagnostic storage: the same semantic refusal remains pending,
-    // and neither its pointer nor record/location is constructed.
-    let zero_diagnostic = read_allocation_proof::measure_at::<ThreadCounter>(
-        &bytes,
-        &evidence,
-        generous_limits(),
-        u64::MAX,
-        prefix,
-    );
-    let CheckedPackageV2BudgetedReadResult::Exhausted(zero_outcome) = &zero_diagnostic.result
-    else {
-        panic!("zero diagnostic storage must exhaust");
-    };
-    assert_eq!(zero_outcome.pending, exhausted.pending);
-    assert_eq!(zero_outcome.denied, exhausted.denied);
-    assert_eq!(zero_outcome.configured_bound, prefix);
-    assert_eq!(zero_outcome.locus, exhausted.locus);
-    assert_eq!(zero_diagnostic.requested, prefix);
-    let repeated = read_allocation_proof::measure_at::<ThreadCounter>(
-        &bytes,
-        &evidence,
-        generous_limits(),
-        u64::MAX,
-        paid - 1,
-    );
-    assert_eq!(repeated.result, short.result);
-    assert_eq!(repeated.budget, short.budget);
-    assert_eq!(repeated.requested, short.requested);
-    for observed in [observation, exact, short, zero_diagnostic, repeated] {
-        drop_without_request::<ThreadCounter>(observed);
-    }
 }
 
-/// A call whose callee function binds `parameters` pays for the declared
+/// A call whose callee function binds `parameters` holds the declared
 /// parameter types it checks the call's arguments against (FR-347).
 #[trace("TC-472", "FR-038-AC-511")]
 #[test]
-fn function_call_parameter_check_has_no_unpaid_allocation() {
+fn function_call_parameter_check_is_leased() {
     initialize_operation_catalog().expect("catalogue gate");
     let reference = |key: &str| serde_json::json!({"term": "reference", "target": node_id(key)});
     let literal = |type_key: &str, kind: &str, value: &str| serde_json::json!({"term": "literal", "type": node_id(type_key), "value_kind": kind, "value": value});
@@ -1270,31 +838,14 @@ fn function_call_parameter_check_has_no_unpaid_allocation() {
         .expect("arguments")
         .push(reference("parameter/0"));
     settle(&mut package);
-    let observation = read_allocation_proof::measure_at::<ThreadCounter>(
+    whole_read_adverse(
+        "function call parameter check",
         &canonical(&package),
         &evidence_for(&package),
-        generous_limits(),
-        u64::MAX,
-        u64::MAX,
     );
-    assert!(
-        matches!(
-            observation.result,
-            CheckedPackageV2BudgetedReadResult::Admitted(_)
-        ),
-        "the parameter-bound call admits: {:?}",
-        observation.result
-    );
-    accounted("function call parameter check", &observation);
-    drop_without_request::<ThreadCounter>(observation);
 }
 
-/// A protocol-location sidecar row decodes its origin without an unpaid
-/// tagged-map buffer or an unpaid declaration-name string (FR-322-AC-289).
-#[trace("TC-472", "FR-038-AC-511")]
-#[test]
-fn protocol_location_origin_has_no_unpaid_allocation() {
-    initialize_operation_catalog().expect("catalogue gate");
+fn protocol_location_package(row: impl FnOnce(&mut serde_json::Value)) -> serde_json::Value {
     let mut package = positive_operation_identities();
     let call = package["semantic_graph"]["nodes"]
         .as_array()
@@ -1303,83 +854,58 @@ fn protocol_location_origin_has_no_unpaid_allocation() {
         .find(|node| node["node_tag"] == "expression" && node["body"]["term"] == "application")
         .expect("the fixture's local application");
     let (application, occurrence) = (call["node_id"].clone(), call["occurrences"][0].clone());
-    package["checked_term_data"] = serde_json::json!({
-        "equality_decisions": [],
-        "protocol_locations": [{
-            "application": application, "occurrence": occurrence, "term_ordinal": 0,
-            "location": {"origin": {"kind": "type_declaration", "name": "Example"}, "path": []}
-        }],
-        "dispatch_tables": [], "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
-    });
-    refresh_identity(&mut package);
-    let observation = read_allocation_proof::measure_at::<ThreadCounter>(
-        &canonical(&package),
-        &evidence_for(&package),
-        generous_limits(),
-        u64::MAX,
-        u64::MAX,
-    );
-    assert!(
-        matches!(
-            observation.result,
-            CheckedPackageV2BudgetedReadResult::Admitted(_)
-        ),
-        "the protocol-location sidecar admits: {:?}",
-        observation.result
-    );
-    read_allocation_proof::accounted("protocol location origin", &observation);
-    let storage = observation.budget.read_storage_consumed();
-    drop_without_request::<ThreadCounter>(observation);
-    let short = read_allocation_proof::measure_at::<ThreadCounter>(
-        &canonical(&package),
-        &evidence_for(&package),
-        generous_limits(),
-        u64::MAX,
-        storage - 1,
-    );
-    read_allocation_proof::accounted("protocol location origin, one byte short", &short);
-    drop_without_request::<ThreadCounter>(short);
-}
-
-/// A refused protocol-location row pays for its refusal diagnostic before it
-/// is built (FR-322-AC-289).
-#[trace("TC-472", "FR-038-AC-511")]
-#[test]
-fn protocol_location_refusals_have_no_unpaid_allocation() {
-    initialize_operation_catalog().expect("catalogue gate");
-    let mut package = positive_operation_identities();
-    let call = package["semantic_graph"]["nodes"]
-        .as_array()
-        .expect("nodes")
-        .iter()
-        .find(|node| node["node_tag"] == "expression" && node["body"]["term"] == "application")
-        .expect("the fixture's local application");
-    let (application, occurrence) = (call["node_id"].clone(), call["occurrences"][0].clone());
-    let mut row = serde_json::json!({
+    let mut location = serde_json::json!({
         "application": application, "occurrence": occurrence, "term_ordinal": 0,
         "location": {"origin": {"kind": "type_declaration", "name": "Example"}, "path": []}
     });
-    row["occurrence"]["ordinal"] = serde_json::json!(999);
+    row(&mut location);
     package["checked_term_data"] = serde_json::json!({
-        "equality_decisions": [], "protocol_locations": [row],
+        "equality_decisions": [],
+        "protocol_locations": [location],
         "dispatch_tables": [], "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []
     });
     refresh_identity(&mut package);
-    let observation = read_allocation_proof::measure_at::<ThreadCounter>(
+    package
+}
+
+/// A protocol-location sidecar row decodes its origin under the read's leases
+/// (FR-322-AC-289).
+#[trace("TC-472", "FR-038-AC-511")]
+#[test]
+fn protocol_location_origin_is_leased() {
+    initialize_operation_catalog().expect("catalogue gate");
+    let package = protocol_location_package(|_| {});
+    whole_read_adverse(
+        "protocol location origin",
         &canonical(&package),
         &evidence_for(&package),
-        generous_limits(),
-        u64::MAX,
-        u64::MAX,
     );
+}
+
+/// A refused protocol-location row holds its refusal diagnostic under a lease
+/// (FR-322-AC-289).
+#[trace("TC-472", "FR-038-AC-496", "FR-038-AC-511")]
+#[test]
+fn protocol_location_refusals_hold_their_diagnostic_lease() {
+    initialize_operation_catalog().expect("catalogue gate");
+    let package = protocol_location_package(|row| {
+        row["occurrence"]["ordinal"] = serde_json::json!(999);
+    });
+    let bytes = canonical(&package);
+    let evidence = evidence_for(&package);
+    let limits = generous_limits();
+    let plain = CheckedPackageV2::read(&bytes, limits, &evidence);
     assert!(
-        matches!(
-            observation.result,
-            CheckedPackageV2BudgetedReadResult::Refused(_)
-        ),
-        "the unmapped occurrence refuses: {:?}",
-        observation.result
+        matches!(plain, Plain::Refused(_)),
+        "the unmapped occurrence refuses: {plain:?}"
     );
-    read_allocation_proof::accounted("protocol location refusal", &observation);
-    drop_without_request::<ThreadCounter>(observation);
+    let report = assert_lease_properties(
+        "protocol location refusal",
+        &bytes,
+        limits,
+        &evidence,
+        &plain,
+        ReadViewScope::Core,
+    );
+    assert!(report.live > 0, "the refusal holds its diagnostic");
 }

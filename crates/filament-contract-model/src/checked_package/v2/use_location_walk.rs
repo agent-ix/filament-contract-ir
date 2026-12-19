@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! One prepaid root extractor and multiplicity-preserving walk for use locations.
+//! One root extractor and multiplicity-preserving walk for use locations.
 
 use super::body_locations::is_term;
 use super::{
@@ -9,7 +9,7 @@ use super::{
 use ix_trace_rs::implements;
 use std::cmp::Ordering;
 
-/// Borrowed first-unpaid position in the consuming-use operation.
+/// Borrowed position in the consuming-use operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckedUseLocationLocus {
     /// Root lookup or setup storage.
@@ -24,22 +24,44 @@ pub enum CheckedUseLocationLocus {
     Path(usize),
 }
 
+/// The admission a use-location traversal runs under: discrete visits, the
+/// caller's cancellation, and live scratch storage that stays reserved until
+/// it is released.
 pub(super) trait Charge {
     type Error;
-    fn work(&mut self, at: CheckedUseLocationLocus, amount: u64) -> Result<(), Self::Error>;
+    /// Admits `visits` discrete visits at `at` before they are made.
+    fn visit(&mut self, at: CheckedUseLocationLocus, visits: u64) -> Result<(), Self::Error>;
+    /// Reserves `bytes` of live storage at `at` before it is allocated.
     fn storage(&mut self, at: CheckedUseLocationLocus, bytes: usize) -> Result<(), Self::Error>;
-    // Additive original-owner clients distinguish initialized LEN from the
-    // historical reader's original reservation policy.
-    fn store(&mut self, _: CheckedUseLocationLocus, _: usize, _: usize) -> Result<(), Self::Error> {
-        Ok(())
-    }
-    fn clear(&mut self, _: CheckedUseLocationLocus, _: usize) -> Result<(), Self::Error> {
-        Ok(())
+    /// Returns `bytes` of an earlier reservation whose block was freed.
+    fn release(&mut self, bytes: usize);
+    /// The failure of an allocation of `bytes` the allocator could not provide.
+    fn unavailable(&mut self, bytes: usize) -> Self::Error;
+    /// Observes cancellation at `at` without admitting a visit.
+    fn poll(&mut self, at: CheckedUseLocationLocus) -> Result<(), Self::Error> {
+        self.visit(at, 0)
     }
 }
 
 pub(super) fn count(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+/// An empty vector with room for exactly `capacity` items, reserved first.
+#[implements("FR-038-AC-659")]
+pub(super) fn reserved<T, C: Charge>(
+    capacity: usize,
+    at: CheckedUseLocationLocus,
+    cost: &mut C,
+) -> Result<Vec<T>, C::Error> {
+    let bytes = capacity.saturating_mul(std::mem::size_of::<T>());
+    cost.storage(at, bytes)?;
+    let mut values = Vec::new();
+    if values.try_reserve_exact(capacity).is_err() {
+        cost.release(bytes);
+        return Err(cost.unavailable(bytes));
+    }
+    Ok(values)
 }
 
 #[implements("FR-038-AC-659")]
@@ -49,13 +71,34 @@ pub(super) fn push<T, C: Charge>(
     at: CheckedUseLocationLocus,
     cost: &mut C,
 ) -> Result<(), C::Error> {
-    cost.work(at, 1)?;
-    if values.len() == values.capacity() {
-        let capacity = values.capacity().saturating_mul(2).max(4);
-        cost.storage(at, capacity.saturating_mul(std::mem::size_of::<T>()))?;
-        values.reserve_exact(capacity - values.len());
-    }
+    cost.visit(at, 1)?;
+    grow(values, 1, at, cost)?;
     values.push(value);
+    Ok(())
+}
+
+/// Makes room for `additional` items, reserving the new block before the
+/// allocator is asked and returning the former block's reservation after.
+#[implements("FR-038-AC-659")]
+pub(super) fn grow<T, C: Charge>(
+    values: &mut Vec<T>,
+    additional: usize,
+    at: CheckedUseLocationLocus,
+    cost: &mut C,
+) -> Result<(), C::Error> {
+    let required = values.len().saturating_add(additional);
+    if required <= values.capacity() {
+        return Ok(());
+    }
+    let capacity = values.capacity().saturating_mul(2).max(4).max(required);
+    let bytes = capacity.saturating_mul(std::mem::size_of::<T>());
+    let former = values.capacity().saturating_mul(std::mem::size_of::<T>());
+    cost.storage(at, bytes)?;
+    if values.try_reserve_exact(capacity - values.len()).is_err() {
+        cost.release(bytes);
+        return Err(cost.unavailable(bytes));
+    }
+    cost.release(former);
     Ok(())
 }
 
@@ -69,8 +112,7 @@ pub(super) fn cmp_ids<C: Charge>(
 ) -> Result<Ordering, C::Error> {
     use crate::checked_package::shared::NodeComparisonEvent;
     a.cmp_metered(b, &mut |event| match event {
-        NodeComparisonEvent::Work(units) => cost.work(at, u64::try_from(units).unwrap_or(u64::MAX)),
-        NodeComparisonEvent::Store(bytes) => cost.store(at, 1, bytes),
+        NodeComparisonEvent::Step => cost.poll(at),
         NodeComparisonEvent::Reserve(bytes) => cost.storage(at, bytes),
     })
 }
@@ -96,13 +138,15 @@ impl<'a> Graph<'a> {
         index: &'a super::graph_storage::GraphIndex<'a>,
         cost: &mut C,
     ) -> Result<Self, C::Error> {
-        cost.work(CheckedUseLocationLocus::Root, count(nodes.len()))?;
-        cost.storage(
-            CheckedUseLocationLocus::Root,
-            nodes.len().saturating_mul(std::mem::size_of::<Node<'_>>()),
-        )?;
-        let nodes: Vec<_> = nodes.collect();
-        Ok(Self { nodes, index, name })
+        let at = CheckedUseLocationLocus::Root;
+        cost.visit(at, count(nodes.len()))?;
+        let mut held = reserved(nodes.len(), at, cost)?;
+        held.extend(nodes);
+        Ok(Self {
+            nodes: held,
+            index,
+            name,
+        })
     }
 
     #[implements("FR-038-AC-659")]
@@ -112,10 +156,7 @@ impl<'a> Graph<'a> {
         at: CheckedUseLocationLocus,
         cost: &mut C,
     ) -> Result<bool, C::Error> {
-        cost.work(
-            at,
-            count(id.package.len()).saturating_add(count(self.name.len())),
-        )?;
+        cost.visit(at, 1)?;
         Ok(id.package.as_ref() == self.name)
     }
 
@@ -137,7 +178,7 @@ impl<'a> Graph<'a> {
         right: usize,
         cost: &mut C,
     ) -> Result<Ordering, C::Error> {
-        cost.work(CheckedUseLocationLocus::Root, 3)?;
+        cost.visit(CheckedUseLocationLocus::Root, 1)?;
         match (self.index.rank_at(left), self.index.rank_at(right)) {
             (Some(left), Some(right)) => Ok(left.cmp(&right)),
             _ => cmp_ids(
@@ -157,12 +198,12 @@ pub(super) fn binding<'a, C: Charge>(
     wanted: &str,
     cost: &mut C,
 ) -> Result<Option<&'a CheckedTerm>, C::Error> {
-    cost.work(CheckedUseLocationLocus::Root, 1)?;
+    cost.visit(CheckedUseLocationLocus::Root, 1)?;
     let CheckedTerm::Aggregate { members, .. } = term else {
         return Ok(None);
     };
     for member in members {
-        cost.work(CheckedUseLocationLocus::Root, 1)?;
+        cost.visit(CheckedUseLocationLocus::Root, 1)?;
         if let CheckedTerm::Binding { name, value, .. } = member {
             let text = match name.kind() {
                 CheckedBindingNameKind::Body => "body",
@@ -171,10 +212,6 @@ pub(super) fn binding<'a, C: Charge>(
                 CheckedBindingNameKind::Clause => "clause",
                 CheckedBindingNameKind::Other(text) => text,
             };
-            cost.work(
-                CheckedUseLocationLocus::Root,
-                count(text.len()).saturating_add(count(wanted.len())),
-            )?;
             if text == wanted {
                 return Ok(Some(value));
             }
@@ -214,21 +251,15 @@ fn operation<C: Charge>(
     identity: &str,
     cost: &mut C,
 ) -> Result<bool, C::Error> {
-    cost.work(CheckedUseLocationLocus::Root, 1)?;
+    cost.visit(CheckedUseLocationLocus::Root, 1)?;
     let held = match term {
         CheckedTerm::Application { operation, .. } => operation.identity(),
         _ => None,
     };
-    if let Some(held) = held {
-        cost.work(
-            CheckedUseLocationLocus::Root,
-            count(held.len()).saturating_add(count(identity.len())),
-        )?;
-    }
     Ok(held == Some(identity))
 }
 
-/// Prepay control-operation comparisons before using the shared body term set.
+/// Admits the visit of a node before testing it against the shared body term set.
 #[implements("FR-038-AC-658")]
 #[implements("FR-038-AC-659")]
 pub(super) fn expression_term<C: Charge>(
@@ -237,14 +268,7 @@ pub(super) fn expression_term<C: Charge>(
     at: CheckedUseLocationLocus,
     cost: &mut C,
 ) -> Result<bool, C::Error> {
-    cost.work(at, 1)?;
-    if let (CheckedNodeKind::Expression(_), CheckedTerm::Application { operation, .. }) =
-        (kind, term)
-    {
-        if let Some(identity) = operation.identity() {
-            cost.work(at, count(identity.len()).saturating_mul(3))?;
-        }
-    }
+    cost.visit(at, 1)?;
     Ok(is_term(kind, term))
 }
 
@@ -293,14 +317,13 @@ impl<'a> Walk<'a> {
 
     #[implements("FR-038-AC-663")]
     pub(super) fn empty<C: Charge>(graph: &Graph<'a>, cost: &mut C) -> Result<Self, C::Error> {
-        cost.work(CheckedUseLocationLocus::Root, count(graph.nodes.len()))?;
-        cost.storage(
-            CheckedUseLocationLocus::Root,
-            graph.nodes.len().saturating_mul(std::mem::size_of::<u64>()),
-        )?;
+        let at = CheckedUseLocationLocus::Root;
+        cost.visit(at, count(graph.nodes.len()))?;
+        let mut active = reserved(graph.nodes.len(), at, cost)?;
+        active.resize(graph.nodes.len(), 0);
         Ok(Self {
             pending: Vec::new(),
-            active: vec![0; graph.nodes.len()],
+            active,
             epoch: 1,
             mode: Mode::Expression,
         })
@@ -317,12 +340,12 @@ impl<'a> Walk<'a> {
         cost: &mut C,
     ) -> Result<(), C::Error> {
         let at = CheckedUseLocationLocus::Root;
-        cost.work(at, count(self.pending.len()).saturating_add(1))?;
+        cost.visit(at, count(self.pending.len()).saturating_add(1))?;
         self.pending.clear();
         if let Some(epoch) = self.epoch.checked_add(1) {
             self.epoch = epoch;
         } else {
-            cost.work(at, count(self.active.len()))?;
+            cost.visit(at, count(self.active.len()))?;
             self.active.fill(0);
             self.epoch = 1;
         }
@@ -343,7 +366,7 @@ impl<'a> Walk<'a> {
         cost: &mut C,
     ) -> Result<Step, C::Error> {
         while !self.pending.is_empty() {
-            cost.work(CheckedUseLocationLocus::Root, 1)?;
+            cost.visit(CheckedUseLocationLocus::Root, 1)?;
             let Some(task) = self.pending.pop() else {
                 return Ok(Step::End);
             };
@@ -351,7 +374,7 @@ impl<'a> Walk<'a> {
                 Task::Exit(position) => self.active[position] = 0,
                 Task::Enter(position) => {
                     let at = CheckedUseLocationLocus::Node(position);
-                    cost.work(at, 1)?;
+                    cost.visit(at, 1)?;
                     if self.active[position] == self.epoch {
                         return Ok(Step::Cycle(position));
                     }
@@ -377,7 +400,7 @@ impl<'a> Walk<'a> {
                     }
                 }
                 Task::Term(term) => {
-                    cost.work(CheckedUseLocationLocus::Root, 1)?;
+                    cost.visit(CheckedUseLocationLocus::Root, 1)?;
                     match term {
                         CheckedTerm::Reference { target } => {
                             if !graph.local(target, CheckedUseLocationLocus::Root, cost)? {
@@ -457,7 +480,7 @@ impl Root<'_> {
         graph: &Graph<'_>,
         cost: &mut C,
     ) -> Result<Ordering, C::Error> {
-        cost.work(CheckedUseLocationLocus::Root, 2)?;
+        cost.visit(CheckedUseLocationLocus::Root, 1)?;
         Ok(graph
             .compare(self.position, other.position, cost)?
             .then(self.occurrence.cmp(&other.occurrence))
@@ -494,7 +517,7 @@ pub(super) fn roots<'a, C: Charge>(
 ) -> Result<Vec<Root<'a>>, RootsError<C::Error>> {
     let mut owners = Vec::new();
     for (declaration, occurrence, region, position) in names {
-        cost.work(CheckedUseLocationLocus::Root, 1)?;
+        cost.visit(CheckedUseLocationLocus::Root, 1)?;
         push(
             &mut owners,
             (declaration, occurrence, region, position),
@@ -503,7 +526,7 @@ pub(super) fn roots<'a, C: Charge>(
         )?;
     }
     let order = sort_indices(owners.len(), cost, |a, b, cost| {
-        cost.work(CheckedUseLocationLocus::Root, 1)?;
+        cost.visit(CheckedUseLocationLocus::Root, 1)?;
         Ok(graph
             .compare(owners[a].3, owners[b].3, cost)?
             .then(owners[a].1.cmp(&owners[b].1)))
@@ -761,14 +784,13 @@ pub(super) fn roots<'a, C: Charge>(
     let order = sort_indices(roots.len(), cost, |a, b, cost| {
         roots[a].compare(&roots[b], graph, cost)
     })?;
-    cost.storage(
-        CheckedUseLocationLocus::Root,
-        roots.len().saturating_mul(std::mem::size_of::<Root<'_>>()),
-    )?;
-    Ok(order.into_iter().map(|at| roots[at]).collect())
+    let at = CheckedUseLocationLocus::Root;
+    let mut ordered = reserved(roots.len(), at, cost)?;
+    ordered.extend(order.into_iter().map(|at| roots[at]));
+    Ok(ordered)
 }
 
-/// Stable natural merge sort with prepaid storage and fallible comparisons.
+/// Stable natural merge sort with leased storage and fallible comparisons.
 #[implements("FR-038-AC-659", "FR-358-AC-12")]
 pub(super) fn sort_indices<C: Charge>(
     len: usize,
@@ -776,12 +798,10 @@ pub(super) fn sort_indices<C: Charge>(
     compare: impl FnMut(usize, usize, &mut C) -> Result<Ordering, C::Error>,
 ) -> Result<Vec<usize>, C::Error> {
     let at = CheckedUseLocationLocus::Root;
-    cost.work(at, count(len))?;
-    let bytes = len.saturating_mul(std::mem::size_of::<usize>());
-    cost.storage(at, bytes)?;
-    let order: Vec<_> = (0..len).collect();
-    cost.storage(at, bytes)?;
-    let buffer = Vec::with_capacity(len);
+    cost.visit(at, count(len))?;
+    let mut order = reserved(len, at, cost)?;
+    order.extend(0..len);
+    let buffer = reserved(len, at, cost)?;
     sort_prepared_indices(order, buffer, cost, compare)
 }
 
@@ -817,7 +837,6 @@ pub(super) fn sort_prepared_values<T: Copy, C: Charge>(
         if mid == len {
             return Ok(order);
         }
-        cost.clear(at, buffer.len())?;
         buffer.clear();
         let mut base = 0;
         let mut merged_runs = 0;
@@ -826,16 +845,14 @@ pub(super) fn sort_prepared_values<T: Copy, C: Charge>(
             let mut left = base;
             let mut right = mid;
             while left < mid || right < end {
-                cost.work(at, 1)?;
+                cost.visit(at, 1)?;
                 if right == end
                     || (left < mid
                         && compare(order[left], order[right], cost)? != Ordering::Greater)
                 {
-                    cost.store(at, 1, std::mem::size_of::<T>())?;
                     buffer.push(order[left]);
                     left += 1;
                 } else {
-                    cost.store(at, 1, std::mem::size_of::<T>())?;
                     buffer.push(order[right]);
                     right += 1;
                 }
@@ -853,7 +870,7 @@ pub(super) fn sort_prepared_values<T: Copy, C: Charge>(
     }
 }
 
-/// Prepare an ascending run, reversing only a fully funded strict descent.
+/// Prepare an ascending run, reversing only a strict descent.
 #[implements("FR-038-AC-597", "FR-038-AC-663", "FR-038-AC-669")]
 fn ordered_run_end<T: Copy, C: Charge>(
     order: &mut [T],
@@ -866,11 +883,11 @@ fn ordered_run_end<T: Copy, C: Charge>(
         return Ok(end);
     }
     let at = CheckedUseLocationLocus::Root;
-    cost.work(at, 1)?;
+    cost.visit(at, 1)?;
     let descending = compare(order[start], order[end], cost)?.is_gt();
     end += 1;
     while end < order.len() {
-        cost.work(at, 1)?;
+        cost.visit(at, 1)?;
         let next = compare(order[end - 1], order[end], cost)?;
         if (descending && !next.is_gt()) || (!descending && next.is_gt()) {
             break;
@@ -879,11 +896,10 @@ fn ordered_run_end<T: Copy, C: Charge>(
     }
     if descending {
         // Only strict descents can reverse: equal keys must keep their
-        // original order. Fund both scalar writes before each swap.
+        // original order.
         let (mut left, mut right) = (start, end - 1);
         while left < right {
-            cost.work(at, 2)?;
-            cost.store(at, 2, std::mem::size_of::<T>().saturating_mul(2))?;
+            cost.visit(at, 1)?;
             order.swap(left, right);
             left += 1;
             right -= 1;

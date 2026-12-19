@@ -382,7 +382,7 @@ pub(super) fn validate_imported_sources(
         let key = &nodes[expected.position].node_id;
         let original = source_index.find_using(|(id, role, ordinal), original| {
             let at = Locus::Source(original);
-            cost.work(at, 3)?;
+            cost.visit(at, 3)?;
             Ok(walk::cmp_ids(id, key, at, &mut cost)?
                 .then(role.cmp(&super::CheckedOccurrenceRole::Claim))
                 .then(ordinal.cmp(&0)))
@@ -395,7 +395,7 @@ pub(super) fn validate_imported_sources(
         }
     }
     for row in uses {
-        cost.work(Locus::Root, 1)?;
+        cost.visit(Locus::Root, 1)?;
         if row.root.occurrence != 0
             || row.root.slot != super::CheckedUseLocationSlot::StateCondition
         {
@@ -409,7 +409,7 @@ pub(super) fn validate_imported_sources(
         };
         let mut expected_index = None;
         for (candidate, expected) in imported.iter().enumerate() {
-            cost.work(Locus::Root, 1)?;
+            cost.visit(Locus::Root, 1)?;
             if expected.position == position {
                 expected_index = Some(candidate);
                 break;
@@ -420,7 +420,7 @@ pub(super) fn validate_imported_sources(
         };
         let original = source_index.find_using(|(id, role, ordinal), original| {
             let at = Locus::Source(original);
-            cost.work(at, 3)?;
+            cost.visit(at, 3)?;
             Ok(walk::cmp_ids(id, &row.application, at, &mut cost)?
                 .then(role.cmp(&row.occurrence.role))
                 .then(ordinal.cmp(&row.occurrence.ordinal)))

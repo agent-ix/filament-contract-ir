@@ -99,7 +99,7 @@ FR-350's encoding rules; no frozen byte vector or digest is used.
    a foreign trigger's valid map does not satisfy the selected cell. Maps admit
    one entry per atom and instance, so repeated/disagreeing rows have no request
    form. Require all provided map entries, including unused foreign-trigger
-   maps, to be charged. Project an aggregate atom and require
+   maps, to be counted. Project an aggregate atom and require
    `tl-projection-formula`; an integer interval without an upper bound or above
    `u32::MAX` returns native-premise `interval`.
 6. **Fixed sample (AC-4).** Project a fixed-sample subject with a nanosecond
@@ -154,7 +154,7 @@ FR-350's encoding rules; no frozen byte vector or digest is used.
     Exercise FSL's exact/one-short `lineage` limit, not retired native
     predecessor-byte budgets; the stopped result is incomplete with no Boolean.
 11. **Limits (AC-8).** Require `TlLimits::default()` to equal FR-350's
-    defaults. For each limit and each operation that charges it, compute the
+    defaults. For each limit and each operation that counts it, compute the
     expected count `n` from the operation's inputs by FR-350's Limits table
     (for example `request.positions.len()`, all provided valuation-map entries, the owner-read
     formula's node count, the cause-list length, or the largest checked byte

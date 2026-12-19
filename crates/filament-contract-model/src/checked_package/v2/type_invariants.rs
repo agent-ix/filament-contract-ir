@@ -705,10 +705,6 @@ impl CheckedPackageV2 {
         budget: &mut B,
     ) -> Result<Option<super::LeasedVec<BorrowedTypeInvariantForm<'_>>>, CheckedReferenceTraversalError<B::Error>>
     {
-        let locus = NativeJoinLocus {
-            source: NativeJoinLocusSource::Package,
-            form: "type_invariant_forms",
-        };
         traversal_budget::poll(&*budget).map_err(CheckedReferenceTraversalError::Budget)?;
         let Some(rows) = self.wire.type_invariant_forms.as_deref() else {
             return Ok(None);

@@ -11,7 +11,7 @@
 use super::charged::arc_bytes;
 use super::view::View;
 use super::{
-    units, Budget, ModelRefusal, SelectionFailure, SelectionRefusal, DOCUMENT_BYTES_PER_WORK,
+    Budget, ModelRefusal, SelectionFailure, SelectionRefusal,
 };
 use crate::checked_package::common::{pointer_from_steps, Step};
 use crate::checked_package::shared::{
@@ -25,10 +25,9 @@ use std::sync::Arc;
 /// FR-322 step 1's admission checks over the document supplied under the
 /// selected identity: it reads, holds no number without an exact RFC 8785
 /// spelling, and carries the selected identity as its own `package.identity`.
-/// Reading is charged to the work counter before it starts, one unit per
-/// [`DOCUMENT_BYTES_PER_WORK`] bytes, so a document too large for the limit
-/// is `incomplete` at its root and is never read; every reservation the
-/// reader makes, and the retained `Arc`, are charged to read storage first.
+/// The read is one discrete visit at the document's root; bytes past the
+/// reader's limit are refused before they are held. Every reservation the
+/// reader makes, and the retained `Arc`, are reserved from read storage first.
 pub(super) fn admit_document(
     identity: &str,
     supplied: Option<&[u8]>,
@@ -44,31 +43,26 @@ pub(super) fn admit_document(
         )
         .into());
     };
-    budget.charge_form(
-        units(bytes.len().div_ceil(DOCUMENT_BYTES_PER_WORK)),
-        "model_document",
-    )?;
+    budget.charge_form(1, "model_document")?;
     // Bytes past the reader's limit are the read's `incomplete` for `bytes`;
     // a number past the double range has no exact RFC 8785 spelling, so the
     // read names it by pointer and text and it is refused as any other
     // inexact number is.
     let limit = budget.bytes;
-    let reading = match budget.reader_budget("model_document") {
-        Some(storage) => {
-            let before = storage.read_allocation_mark();
-            let result = filament_canonical::read_with_reservation(
-                bytes,
-                limit,
-                &mut ReadStorageReservation(storage),
+    let reading = {
+        let storage = budget.reader_budget("model_document");
+        let before = storage.read_allocation_mark();
+        let result = filament_canonical::read_with_reservation(
+            bytes,
+            limit,
+            &mut ReadStorageReservation(storage),
+        );
+        if let Ok(document) = &result {
+            storage.release_read_scratch(
+                before.saturating_add(filament_exact::length_amount(document.retained_bytes())),
             );
-            if let Ok(document) = &result {
-                storage.release_read_scratch(
-                    before.saturating_add(filament_exact::length_amount(document.retained_bytes())),
-                );
-            }
-            result
         }
-        None => filament_canonical::read(bytes, limit),
+        result
     };
     let reading = match reading {
         Ok(reading) => reading,

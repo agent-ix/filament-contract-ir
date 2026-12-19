@@ -43,7 +43,7 @@ impl SelectedExactIdentities {
 
     /// Join model-tuple and source-unit producer rows to their admitted facts.
     ///
-    /// The slices and receiver are borrowed. Every retained copy is precharged;
+    /// The slices and receiver are borrowed. Every retained copy holds a storage lease;
     /// a failed operation returns no extension. Opaque identities remain claims
     /// of the selecting producer, not identities authenticated by this API.
     pub fn with_admitted_type_rows(

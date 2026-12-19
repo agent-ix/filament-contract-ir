@@ -117,7 +117,7 @@ in supplied order with its typed located cause, without exposing a prefix or
 substitute reference. A package admission failure, including a lowered root
 without a represented node, is returned before the query and is never
 repaired by a supplied guard list. A post-admission body inconsistency or
-exhausted work limit SHALL return the existing typed view error without a
+reached visit limit SHALL return the existing typed view error without a
 partial result. Querying SHALL leave all five FR-330 fields,
 complete canonical value, selected profile and application forward closure unchanged.
 The optional direct-narrow rule of FR-049 remains application plus optional

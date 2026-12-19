@@ -181,7 +181,9 @@ fn compare_ids(
     stage_storage::work(meter, site, 1)?;
     left.cmp_metered(right, &mut |event| match event {
         NodeComparisonEvent::Reserve(bytes) => stage_storage::reserve(meter, site, bytes),
-        NodeComparisonEvent::Work(_) | NodeComparisonEvent::Store(_) => Ok(()),
+        NodeComparisonEvent::Step => {
+            meter.budget_mut().bounds().poll().map_err(ValidationFailure::Stopped)
+        }
     })
 }
 

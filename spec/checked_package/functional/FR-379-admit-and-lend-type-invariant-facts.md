@@ -52,14 +52,14 @@ The authored clause list is checked even for event types whose clauses are
 not retained as model members. A state-machine transition guard is the string id of a clause in the machine (FR-208), so
 the referenced clause SHALL name `filament`. Other spellings are
 not aliases for the checked language. Existing declaration-refusal order
-and cumulative read charging still apply.
+and the read's visit limit still apply.
 
-The reader SHALL fund every row, selected declaration, inheritance edge,
-identity comparison and retained reference before its work or retention through the
-strict read's existing cumulative FR-358 budget. No table creates a new
-allowance. The public funded read SHALL borrow original admitted row and body
+The reader SHALL count one visit for every row, selected declaration, inheritance edge
+and identity comparison against the strict read's visit limit, and reserve live bytes for every retained reference
+before retaining it, under the caller's `Bounds` and `StorageBudget` of FR-358. No table creates a new
+allowance. The public read SHALL borrow original admitted row and body
 data, return `None` for unavailable facts and `Some` for a complete table,
-including an empty one, and preserve original cancellation and first denial.
+including an empty one, and return the original `Stop` unchanged on cancellation or a denied reservation.
 It SHALL NOT require a source graph, copy a second expression graph or grant
 new observation or object-read permissions.
 

@@ -56,7 +56,7 @@ model-owned node.
 
 The reader SHALL classify every supplied row before it reports. The reader reports
 the first reason in the reason order of FSL FR-390-AC-67, at the `Package`
-locus with no partial view and no meter charge. Foreign comes first: a row
+locus with no partial view and no visit counted. Foreign comes first: a row
 whose `source_authority` is the authority of no `SourceOwner` in the package.
 Unknown comes next: a row whose `structural_node` is not a source-declared
 object type, or whose `source_identity` disagrees with that node's
@@ -71,7 +71,8 @@ over the package's dispatch tables, which refuses with
 name, `MismatchedIdentityWitness` being the FR-352 outcome for a stale or
 mismatched stage row.
 
-`SelectedSourceObjects::from_stage_rows` SHALL stay unmetered; the metered
+`SelectedSourceObjects::from_stage_rows` SHALL stay unmetered, with its API
+unchanged: it takes no `Bounds`, `StorageBudget` or visit limit. The bounded
 probabilistic join is the separate method `join_probabilistic` of
 [FR-369](./FR-369-read-probabilistic-nodes-and-their-four-forms.md).
 

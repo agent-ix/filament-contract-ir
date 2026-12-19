@@ -28,6 +28,8 @@ pub(super) const MAX_SAFE: u64 = 9_007_199_254_740_991;
 pub(super) struct Retained {
     pub(super) roots: Vec<RetainedRoot>,
     pub(super) intervals: Vec<Option<(usize, usize)>>,
+    /// The live reservation of `roots` and `intervals`.
+    _storage: Option<filament_exact::StorageLease>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -65,7 +67,7 @@ fn find_named<'n, 'a, C: Charge>(
 ) -> Result<(Option<&'n Named<'a>>, bool), C::Error> {
     let (mut low, mut high) = (0, names.len());
     while low < high {
-        cost.work(Locus::Root, 2)?;
+        cost.visit(Locus::Root, 1)?;
         let mid = low + (high - low) / 2;
         if (names[mid].position, names[mid].occurrence) < (position, occurrence) {
             low = mid + 1;
@@ -73,7 +75,7 @@ fn find_named<'n, 'a, C: Charge>(
             high = mid;
         }
     }
-    cost.work(Locus::Root, 6)?;
+    cost.visit(Locus::Root, 1)?;
     let next = names.get(low);
     let before = low.checked_sub(1).and_then(|at| names.get(at));
     let any = next.is_some_and(|name| name.position == position)
@@ -95,13 +97,21 @@ impl Charge for Admission<'_, '_> {
     type Error = ValidationFailure;
     #[implements("FR-038-AC-659")]
     #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
-    fn work(&mut self, at: Locus, amount: u64) -> Result<(), Self::Error> {
-        stage_storage::work(self.meter, &admission_site(at), amount)
+    fn visit(&mut self, at: Locus, visits: u64) -> Result<(), Self::Error> {
+        stage_storage::work(self.meter, &admission_site(at), visits)
     }
     #[implements("FR-038-AC-659")]
     #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn storage(&mut self, at: Locus, bytes: usize) -> Result<(), Self::Error> {
         stage_storage::reserve(self.meter, &admission_site(at), bytes)
+    }
+    fn release(&mut self, bytes: usize) {
+        self.meter
+            .budget_mut()
+            .release_read_allocation(bytes as u64);
+    }
+    fn unavailable(&mut self, bytes: usize) -> Self::Error {
+        stage_storage::unavailable(bytes)
     }
 }
 #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
@@ -232,7 +242,6 @@ pub(super) fn shape(
             let valid = match ordinal {
                 CheckedKeyOrdinal::Safe(value) => *value <= MAX_SAFE,
                 CheckedKeyOrdinal::BeyondSafe(text) => {
-                    stage_storage::work(meter, &data_site(index, at), walk::count(text.len()))?;
                     intake_beyond_safe_ordinal(text)
                 }
             };
@@ -245,7 +254,7 @@ pub(super) fn shape(
 }
 
 /// Intake only the received decimal ordinal spelling; graph and source joins
-/// remain outside this marker. The caller pays the complete text inspection.
+/// remain outside this marker.
 #[string_edge]
 #[implements("FR-038-AC-656")]
 fn intake_beyond_safe_ordinal(text: &str) -> bool {
@@ -254,7 +263,8 @@ fn intake_beyond_safe_ordinal(text: &str) -> bool {
         && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// Apply the independent captured delta after prepaying all inspection/copy work.
+/// Apply the independent captured delta, reserving every block it grows
+/// before it is allocated and returning the bytes of the entries it drops.
 #[implements("FR-038-AC-657")]
 #[implements("FR-038-AC-659")]
 #[implements("FR-358-AC-12")]
@@ -266,42 +276,56 @@ pub(super) fn delta<C: Charge>(
     cost: &mut C,
 ) -> Result<bool, C::Error> {
     let at = Locus::Path(row);
-    cost.work(at, 1)?;
+    cost.visit(at, 1)?;
     let Some(keep) = usize::try_from(location.up)
         .ok()
         .and_then(|up| path.len().checked_sub(up))
     else {
         return Ok(false);
     };
-    cost.work(at, location.up)?;
-    cost.work(at, walk::count(location.down.len()))?;
-    for entry in &location.down {
-        if let CheckedKeyOrdinal::BeyondSafe(text) = entry {
-            cost.work(at, walk::count(text.len()))?;
-        }
-    }
+    cost.visit(at, location.up)?;
+    cost.visit(at, walk::count(location.down.len()))?;
     if let (Some(first), Some(removed)) = (location.down.first(), path.get(keep)) {
         if first == removed {
             return Ok(false);
         }
     }
     let required = keep.saturating_add(location.down.len());
-    if required > path.capacity() {
-        let capacity = path.capacity().saturating_mul(2).max(4).max(required);
-        cost.storage(
-            at,
-            capacity.saturating_mul(std::mem::size_of::<CheckedKeyOrdinal>()),
-        )?;
-        path.reserve_exact(capacity - path.len());
-    }
+    walk::grow(path, required.saturating_sub(path.len()), at, cost)?;
+    let dropped: usize = path[keep..].iter().map(ordinal_bytes).sum();
     path.truncate(keep);
+    cost.release(dropped);
     for entry in &location.down {
-        if let CheckedKeyOrdinal::BeyondSafe(text) = entry {
-            cost.storage(at, text.len())?;
-        }
-        path.push(entry.clone());
+        path.push(copy_ordinal(entry, at, cost)?);
     }
     Ok(true)
+}
+
+/// The heap a retained ordinal holds beyond its enum slot.
+fn ordinal_bytes(entry: &CheckedKeyOrdinal) -> usize {
+    match entry {
+        CheckedKeyOrdinal::Safe(_) => 0,
+        CheckedKeyOrdinal::BeyondSafe(text) => text.len(),
+    }
+}
+
+/// A copy of `entry` whose text block is reserved before it is allocated.
+fn copy_ordinal<C: Charge>(
+    entry: &CheckedKeyOrdinal,
+    at: Locus,
+    cost: &mut C,
+) -> Result<CheckedKeyOrdinal, C::Error> {
+    let CheckedKeyOrdinal::BeyondSafe(text) = entry else {
+        return Ok(entry.clone());
+    };
+    cost.storage(at, text.len())?;
+    let mut copy = String::new();
+    if copy.try_reserve_exact(text.len()).is_err() {
+        cost.release(text.len());
+        return Err(cost.unavailable(text.len()));
+    }
+    copy.push_str(text);
+    Ok(CheckedKeyOrdinal::BeyondSafe(copy.into_boxed_str()))
 }
 
 #[implements("FR-038-AC-658")]
@@ -354,22 +378,19 @@ fn expected_ordinals<C: Charge>(
     cost: &mut C,
 ) -> Result<Vec<u64>, C::Error> {
     let order = walk::sort_indices(rows.len(), cost, |a, b, cost| {
-        cost.work(Locus::Root, 6)?;
+        cost.visit(Locus::Root, 1)?;
         Ok(resolved[a]
             .count_key(&rows[a])
             .cmp(&resolved[b].count_key(&rows[b]))
             .then(a.cmp(&b)))
     })?;
-    cost.work(Locus::Root, walk::count(rows.len()))?;
-    cost.storage(
-        Locus::Root,
-        rows.len().saturating_mul(std::mem::size_of::<u64>()),
-    )?;
-    let mut expected = vec![0; rows.len()];
+    cost.visit(Locus::Root, walk::count(rows.len()))?;
+    let mut expected = walk::reserved(rows.len(), Locus::Root, cost)?;
+    expected.resize(rows.len(), 0);
     let mut previous = None;
     let mut first = 0;
     for (sorted, original) in order.into_iter().enumerate() {
-        cost.work(Locus::Row(original), 7)?;
+        cost.visit(Locus::Row(original), 1)?;
         let key = resolved[original].count_key(&rows[original]);
         if previous != Some(key) {
             first = sorted;
@@ -389,7 +410,7 @@ fn cmp_root<C: Charge>(
     graph: &Graph<'_>,
     cost: &mut C,
 ) -> Result<Ordering, C::Error> {
-    cost.work(Locus::Root, 2)?;
+    cost.visit(Locus::Root, 1)?;
     Ok(graph
         .compare(root.position, position, cost)?
         .then(root.occurrence.cmp(&row.root.occurrence))
@@ -430,7 +451,7 @@ fn source_region<C: Charge>(
 ) -> Result<(bool, bool), C::Error> {
     let original = index.find_using(|(id, role, ordinal), original| {
         let at = Locus::Source(original);
-        cost.work(at, 3)?;
+        cost.visit(at, 1)?;
         Ok(walk::cmp_ids(id, &row.application, at, cost)?
             .then(role.cmp(&row.occurrence.role))
             .then(ordinal.cmp(&row.occurrence.ordinal)))
@@ -452,14 +473,7 @@ fn source_region<C: Charge>(
         return Ok((true, false));
     }
     for region in &entry.regions {
-        cost.work(at, 1)?;
-        cost.work(
-            at,
-            walk::count(region.source.authority.len())
-                .saturating_add(walk::count(region.source.identity.len()))
-                .saturating_add(walk::count(row.region.source.authority.len()))
-                .saturating_add(walk::count(row.region.source.identity.len())),
-        )?;
+        cost.visit(at, 1)?;
         if region == &row.region {
             return Ok((true, true));
         }
@@ -500,7 +514,7 @@ fn selected_pair<C: Charge>(
     };
     let original = index.find_using(|(id, role, ordinal), original| {
         let at = Locus::Source(original);
-        cost.work(at, 3)?;
+        cost.visit(at, 1)?;
         Ok(walk::cmp_ids(id, &formula.application, at, cost)?
             .then(role.cmp(&formula.occurrence.role))
             .then(ordinal.cmp(&formula.occurrence.ordinal)))
@@ -544,12 +558,12 @@ fn has_captured_interval<C: Charge>(
 ) -> Result<bool, C::Error> {
     let tail = index.at_or_after_using(|(id, _, _), original| {
         let at = Locus::Source(original);
-        cost.work(at, 1)?;
+        cost.visit(at, 1)?;
         walk::cmp_ids(id, application, at, cost)
     })?;
     for &((id, _, _), original) in tail {
         let at = Locus::Source(original);
-        cost.work(at, 3)?;
+        cost.visit(at, 1)?;
         if walk::cmp_ids(id, application, at, cost)? != Ordering::Equal {
             break;
         }
@@ -595,8 +609,9 @@ pub(super) fn validate<Body>(
         own_claim_rows,
         imported,
     } = input;
+    let scratch_mark = meter.budget_mut().read_allocation_mark();
     let mut cost = Admission { meter };
-    cost.work(
+    cost.visit(
         Locus::Root,
         walk::count(
             wire.temporal_clause_names
@@ -630,7 +645,7 @@ pub(super) fn validate<Body>(
     )?;
     let mut named = Vec::new();
     for (declaration, occurrence, region, eligible) in names(wire, own_claim_rows) {
-        cost.work(Locus::Root, 1)?;
+        cost.visit(Locus::Root, 1)?;
         if let Some(position) = graph.find(declaration, &mut cost)? {
             walk::push(
                 &mut named,
@@ -649,12 +664,12 @@ pub(super) fn validate<Body>(
     for imported in imported {
         let position = imported.position;
         let node = &wire.semantic_graph.nodes[position];
-        cost.work(Locus::Node(position), 1)?;
+        cost.visit(Locus::Node(position), 1)?;
         let source_index = indexes
             .sources
             .find_using(|(id, role, ordinal), original| {
                 let at = Locus::Source(original);
-                cost.work(at, 3)?;
+                cost.visit(at, 1)?;
                 Ok(walk::cmp_ids(id, &node.node_id, at, &mut cost)?
                     .then(role.cmp(&CheckedOccurrenceRole::Claim))
                     .then(ordinal.cmp(&0)))
@@ -683,18 +698,16 @@ pub(super) fn validate<Body>(
         }
     }
     let order = walk::sort_indices(named.len(), &mut cost, |a, b, cost| {
-        cost.work(Locus::Root, 2)?;
+        cost.visit(Locus::Root, 1)?;
         Ok((named[a].position, named[a].occurrence).cmp(&(named[b].position, named[b].occurrence)))
     })?;
-    cost.work(Locus::Root, walk::count(named.len()))?;
-    cost.storage(
-        Locus::Root,
-        named.len().saturating_mul(std::mem::size_of::<Named<'_>>()),
-    )?;
-    let named: Vec<_> = order.into_iter().map(|at| named[at]).collect();
+    cost.visit(Locus::Root, walk::count(named.len()))?;
+    let mut ordered = walk::reserved(named.len(), Locus::Root, &mut cost)?;
+    ordered.extend(order.into_iter().map(|at| named[at]));
+    let named = ordered;
     let mut resolved = Vec::new();
     for (index, row) in rows.iter().enumerate() {
-        cost.work(Locus::Row(index), 1)?;
+        cost.visit(Locus::Row(index), 1)?;
         let owner = graph.find(&row.root.declaration, &mut cost)?;
         let application = graph.find(&row.application, &mut cost)?;
         walk::push(
@@ -723,7 +736,7 @@ pub(super) fn validate<Body>(
         Err(RootsError::Cycle(at)) => return Err(cycle(cost.meter, at)),
     };
     let formula_order = walk::sort_indices(rows.len(), &mut cost, |a, b, cost| {
-        cost.work(Locus::Root, 4)?;
+        cost.visit(Locus::Root, 1)?;
         Ok((
             resolved[a].owner,
             rows[a].root.occurrence,
@@ -750,7 +763,7 @@ pub(super) fn validate<Body>(
             );
             let (mut low, mut high) = (0, formula_order.len());
             while low < high {
-                cost.work(Locus::Root, 4)?;
+                cost.visit(Locus::Root, 1)?;
                 let mid = low + (high - low) / 2;
                 let at = formula_order[mid];
                 let held = (
@@ -766,7 +779,7 @@ pub(super) fn validate<Body>(
                 }
             }
             if let Some(&at) = formula_order.get(low) {
-                cost.work(Locus::Root, 4)?;
+                cost.visit(Locus::Root, 1)?;
                 if (
                     resolved[at].owner,
                     rows[at].root.occurrence,
@@ -805,36 +818,22 @@ pub(super) fn validate<Body>(
         walk::push(&mut roots, root, Locus::Root, &mut cost)?;
         walk::push(&mut joins, join, Locus::Root, &mut cost)?;
     }
-    cost.work(Locus::Root, walk::count(roots.len()))?;
-    cost.storage(
-        Locus::Root,
-        roots
-            .len()
-            .saturating_mul(std::mem::size_of::<RetainedRoot>()),
-    )?;
-    let mut retained: Vec<_> = roots
-        .iter()
-        .map(|root| RetainedRoot {
-            position: root.position,
-            occurrence: root.occurrence,
-            slot: root.slot,
-            first: usize::MAX,
-            end: 0,
-        })
-        .collect();
-    cost.work(Locus::Root, walk::count(roots.len()))?;
-    cost.storage(
-        Locus::Root,
-        roots.len().saturating_mul(std::mem::size_of::<bool>()),
-    )?;
-    let mut covered = vec![false; roots.len()];
-    cost.work(Locus::Root, walk::count(rows.len()))?;
-    cost.storage(
-        Locus::Root,
-        rows.len()
-            .saturating_mul(std::mem::size_of::<Option<(usize, usize)>>()),
-    )?;
-    let mut intervals: Vec<Option<(usize, usize)>> = vec![None; rows.len()];
+    cost.visit(Locus::Root, walk::count(roots.len()))?;
+    let mut retained = walk::reserved(roots.len(), Locus::Root, &mut cost)?;
+    retained.extend(roots.iter().map(|root| RetainedRoot {
+        position: root.position,
+        occurrence: root.occurrence,
+        slot: root.slot,
+        first: usize::MAX,
+        end: 0,
+    }));
+    cost.visit(Locus::Root, walk::count(roots.len()))?;
+    let mut covered = walk::reserved(roots.len(), Locus::Root, &mut cost)?;
+    covered.resize(roots.len(), false);
+    cost.visit(Locus::Root, walk::count(rows.len()))?;
+    let mut intervals: Vec<Option<(usize, usize)>> =
+        walk::reserved(rows.len(), Locus::Root, &mut cost)?;
+    intervals.resize(rows.len(), None);
     let mut sites: Vec<(usize, u64, u64, usize, usize)> = Vec::new();
     let expected = expected_ordinals(rows, &resolved, &mut cost)?;
     let mut active: Option<(usize, State)> = None;
@@ -842,7 +841,7 @@ pub(super) fn validate<Body>(
     let mut previous: Option<(usize, u64)> = None;
     for (row_index, row) in rows.iter().enumerate() {
         let at = array().index(row_index);
-        cost.work(Locus::Row(row_index), 1)?;
+        cost.visit(Locus::Row(row_index), 1)?;
         let owner = resolved[row_index].owner;
         let valid_owner = owner.is_some_and(|owner| supported(graph.nodes[owner].kind))
             && graph.local(&row.root.declaration, Locus::Row(row_index), &mut cost)?;
@@ -884,7 +883,7 @@ pub(super) fn validate<Body>(
             return Err(invalid(cost.meter, row_index, at.key("root").key("slot")));
         };
         let root = &roots[root_index];
-        cost.work(Locus::Row(row_index), 1)?;
+        cost.visit(Locus::Row(row_index), 1)?;
         if retained[root_index].first == usize::MAX {
             retained[root_index].first = row_index;
         }
@@ -899,7 +898,7 @@ pub(super) fn validate<Body>(
             }
         }
         previous = Some((root_index, row.visit));
-        cost.work(Locus::Row(row_index), 1)?;
+        cost.visit(Locus::Row(row_index), 1)?;
         let Some(application) = resolved[row_index].application else {
             return Err(invalid(cost.meter, row_index, at.key("application")));
         };
@@ -915,13 +914,7 @@ pub(super) fn validate<Body>(
         if !occurrence {
             return Err(invalid(cost.meter, row_index, at.key("occurrence")));
         }
-        cost.work(
-            Locus::Row(row_index),
-            walk::count(root.region.source.authority.len())
-                .saturating_add(walk::count(root.region.source.identity.len()))
-                .saturating_add(walk::count(row.region.source.authority.len()))
-                .saturating_add(walk::count(row.region.source.identity.len())),
-        )?;
+        cost.visit(Locus::Row(row_index), 1)?;
         if !region
             || row.region.source != root.region.source
             || row.region.start < root.region.start
@@ -979,7 +972,7 @@ pub(super) fn validate<Body>(
         if matches!(row.root.slot, Slot::TemporalInterval { .. }) {
             if let Some(formula_index) = joins[root_index] {
                 let formula = &rows[formula_index];
-                cost.work(Locus::Row(row_index), 2)?;
+                cost.visit(Locus::Row(row_index), 1)?;
                 if resolved[formula_index].application != Some(application) {
                     return Err(invalid(cost.meter, row_index, at.key("application")));
                 }
@@ -1015,12 +1008,12 @@ pub(super) fn validate<Body>(
                     )? {
                         return Err(invalid(cost.meter, row_index, at.key("region")));
                     }
-                    cost.work(Locus::Source(source), 1)?;
+                    cost.visit(Locus::Source(source), 1)?;
                     let source_ordinal = captured.source_ordinal;
                     let key = (owner, row.root.occurrence, source_ordinal);
                     let (mut low, mut high) = (0, sites.len());
                     while low < high {
-                        cost.work(Locus::Row(row_index), 3)?;
+                        cost.visit(Locus::Row(row_index), 1)?;
                         let mid = low + (high - low) / 2;
                         let held = sites[mid];
                         if (held.0, held.1, held.2) < key {
@@ -1029,7 +1022,7 @@ pub(super) fn validate<Body>(
                             high = mid
                         }
                     }
-                    cost.work(Locus::Row(row_index), 5)?;
+                    cost.visit(Locus::Row(row_index), 1)?;
                     if let Some(held) = sites
                         .get(low)
                         .filter(|held| (held.0, held.1, held.2) == key)
@@ -1042,7 +1035,7 @@ pub(super) fn validate<Body>(
                             ));
                         }
                     } else {
-                        cost.work(Locus::Row(row_index), walk::count(sites.len() - low))?;
+                        cost.visit(Locus::Row(row_index), walk::count(sites.len() - low))?;
                         walk::push(
                             &mut sites,
                             (owner, row.root.occurrence, source_ordinal, source, pair),
@@ -1059,7 +1052,7 @@ pub(super) fn validate<Body>(
                 missing = true
             }
         }
-        cost.work(Locus::Row(row_index), 1)?;
+        cost.visit(Locus::Row(row_index), 1)?;
         if row.term_ordinal != expected[row_index] {
             return Err(invalid(cost.meter, row_index, at.key("term_ordinal")));
         }
@@ -1079,7 +1072,7 @@ pub(super) fn validate<Body>(
         }
     }
     for (index, root) in roots.iter().enumerate() {
-        cost.work(Locus::Root, 1)?;
+        cost.visit(Locus::Root, 1)?;
         if covered[index] {
             continue;
         }
@@ -1094,25 +1087,32 @@ pub(super) fn validate<Body>(
         return Err(invalid(cost.meter, 0, array()));
     }
     for root in &mut retained {
-        cost.work(Locus::Root, 1)?;
+        cost.visit(Locus::Root, 1)?;
         if root.first == usize::MAX {
             root.first = 0;
         }
     }
     let order = walk::sort_indices(retained.len(), &mut cost, |a, b, cost| {
-        cost.work(Locus::Root, 3)?;
+        cost.visit(Locus::Root, 1)?;
         Ok(retained[a].key().cmp(&retained[b].key()))
     })?;
-    cost.work(Locus::Root, walk::count(retained.len()))?;
-    cost.storage(
-        Locus::Root,
-        retained
-            .len()
-            .saturating_mul(std::mem::size_of::<RetainedRoot>()),
-    )?;
+    cost.visit(Locus::Root, walk::count(retained.len()))?;
+    let mut roots = walk::reserved(retained.len(), Locus::Root, &mut cost)?;
+    roots.extend(order.into_iter().map(|at| retained[at]));
+    // Everything this read reserved beyond the two retained tables was scratch.
+    let bytes = |capacity: usize, size: usize| capacity.saturating_mul(size) as u64;
+    let kept = bytes(roots.capacity(), std::mem::size_of::<RetainedRoot>())
+        + bytes(
+            intervals.capacity(),
+            std::mem::size_of::<Option<(usize, usize)>>(),
+        );
+    let budget = cost.meter.budget_mut();
+    budget.release_read_scratch(scratch_mark + kept);
+    let storage = budget.take_read_allocation(kept);
     Ok(Retained {
-        roots: order.into_iter().map(|at| retained[at]).collect(),
+        roots,
         intervals,
+        _storage: Some(storage),
     })
 }
 

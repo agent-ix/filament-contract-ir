@@ -114,14 +114,7 @@ pub(super) fn same<C: Charge>(
     at: Locus,
     cost: &mut C,
 ) -> Result<bool, C::Error> {
-    cost.work(
-        at,
-        3_u64
-            .saturating_add(walk::count(a.source.authority.len()))
-            .saturating_add(walk::count(a.source.identity.len()))
-            .saturating_add(walk::count(b.source.authority.len()))
-            .saturating_add(walk::count(b.source.identity.len())),
-    )?;
+    cost.visit(at, 1)?;
     Ok(a == b)
 }
 
@@ -135,7 +128,7 @@ pub(super) fn validate_maps<Body>(
 ) -> Result<(), ValidationFailure> {
     let mut cost = super::use_locations::Admission { meter };
     for (j, entry) in wire.source_map.iter().enumerate() {
-        cost.work(Locus::Source(j), 1)?;
+        cost.visit(Locus::Source(j), 1)?;
         let Some(pairs) = &entry.temporal_intervals else {
             continue;
         };
@@ -146,7 +139,7 @@ pub(super) fn validate_maps<Body>(
         let position = index.find_using(&entry.node_id, |_, a, b| {
             walk::cmp_ids(a, b, Locus::Source(j), &mut cost)
         })?;
-        cost.work(Locus::Source(j), 3)?;
+        cost.visit(Locus::Source(j), 3)?;
         if entry.role != CheckedOccurrenceRole::Expression
             || !position.is_some_and(|at| {
                 kinds[at] == CheckedNodeKind::Temporal(TemporalForm::Formula)
@@ -158,7 +151,7 @@ pub(super) fn validate_maps<Body>(
         let mut previous = None;
         for (k, pair) in pairs.iter().enumerate() {
             let at = root.index(k);
-            cost.work(Locus::Source(j), 1)?;
+            cost.visit(Locus::Source(j), 1)?;
             let mut selected = None;
             for (r, region) in entry.regions.iter().enumerate() {
                 if same(region, &pair.operator_region, Locus::Source(j), &mut cost)? {
@@ -183,14 +176,7 @@ pub(super) fn validate_maps<Body>(
                 return Err(invalid(cost.meter, j, at));
             }
             previous = Some(selected);
-            // Equality work pays source comparison as well as the scalar bounds below.
-            let _ = same(
-                &pair.region,
-                &pair.operator_region,
-                Locus::Source(j),
-                &mut cost,
-            )?;
-            cost.work(Locus::Source(j), 5)?;
+            cost.visit(Locus::Source(j), 1)?;
             if pair.region.source != pair.operator_region.source
                 || pair.region.start >= pair.region.end
                 || pair.region.start < pair.operator_region.start

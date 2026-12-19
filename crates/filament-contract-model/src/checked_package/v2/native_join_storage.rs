@@ -3,16 +3,14 @@
 
 use super::exact_projection::{
     charge_native_work, ExactTypeProjectionError, SelectedExactDeclarationRow,
-    SelectedExactFieldRow, SelectedExactIdentity, SelectedSourceCollectionRow,
+    SelectedExactFieldRow, SelectedSourceCollectionRow,
     SelectedSourceEnumRow, SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow,
 };
 use super::{CheckedNodeId, CheckedNodePathSegment, NativeJoinBudget};
 use filament_exact::{
-    Bounds, EffectiveId, EnumShape, LimitKind, MemberId, MemberOwner, Needed, PhysicalStop, QuantityCarrier, Stop,
+    Bounds, EffectiveId, EnumShape, LimitKind, Needed, PhysicalStop, QuantityCarrier, Stop,
     StorageBox, StorageBudget, StorageLease, UnitId, ValueType,
 };
-use std::collections::BTreeMap;
-use std::sync::Arc;
 
 /// Admit an IR-owned text buffer using the caller's text dimension.
 pub(super) fn check_text_bytes(bounds: &Bounds, length: usize) -> Result<(), Stop> {
@@ -379,10 +377,6 @@ impl<T: IdentityRow> IdentityRows<T> {
         self.values().map(IdentityRow::node)
     }
 
-    pub(super) fn len(&self) -> usize {
-        self.0.len()
-    }
-
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -420,9 +414,6 @@ impl<T> std::ops::Deref for RowClaim<'_, T> {
 pub(super) struct IdentityRowEdit<T>(LeasedVec<StorageBox<Leased<T>>>);
 
 impl<T: IdentityRow> IdentityRowEdit<T> {
-    pub(super) fn get(&self, id: &CheckedNodeId) -> Option<&T> {
-        self.0.binary_search_by(|row| row.node().cmp(id)).ok().map(|index| &***(&self.0[index]))
-    }
     pub(super) fn values(&self) -> impl Iterator<Item = &T> {
         self.0.iter().map(|row| &***row)
     }
@@ -945,18 +936,6 @@ pub(super) fn copy_field_row(row: &SelectedExactFieldRow, owner: &StorageBudget)
         field_original_identity,
         member_id: row.member_id.clone(),
     }, lease))
-}
-
-fn length(value: usize) -> u128 {
-    u128::try_from(value).unwrap_or(u128::MAX)
-}
-
-/// One owned text buffer assembled from borrowed parts, including its container.
-pub(super) fn text_parts(parts: &[&str]) -> u128 {
-    parts
-        .iter()
-        .try_fold(1_u128, |units, part| units.checked_add(length(part.len())))
-        .unwrap_or(u128::MAX)
 }
 
 pub(super) fn preflight_enum_shape(

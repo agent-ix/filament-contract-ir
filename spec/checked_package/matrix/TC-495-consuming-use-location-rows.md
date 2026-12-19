@@ -42,7 +42,7 @@ The typed writer and reader preserve selected occurrence, region and path
 facts without rank inference. Every malformed or inconsistent row refuses
 at its provider-specified locus; missing coverage never admits. All slots
 derive from the one multiplicity-preserving admission walk; typed reads may
-reuse its paid immutable root/row facts without repeating graph validation.
-Boundaries report attempted work and the first unpaid locus, never a
+reuse its admitted immutable root/row facts without repeating graph validation.
+Boundaries report the typed stop or the visit denial and its first locus, never a
 partial view, and cursor failure is fused. Existing body locations retain
 their closed origin and traversal.

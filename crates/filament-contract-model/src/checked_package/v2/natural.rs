@@ -3,7 +3,6 @@
 use super::stage_storage::{Position, Site};
 use super::WorkMeter;
 use crate::checked_package::common::ValidationFailure;
-use crate::checked_package::shared::JsonPointer;
 use filament_exact::Integer;
 use ix_trace_rs::implements;
 use std::cmp::Ordering;

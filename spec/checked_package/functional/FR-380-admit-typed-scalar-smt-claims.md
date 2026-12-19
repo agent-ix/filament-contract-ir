@@ -136,9 +136,9 @@ cause and locus with no partial successful view. A failure for one selected
 item SHALL NOT shift another request index or rewrite another item's facts.
 An admitted but unsupported term SHALL NOT disappear from accounting.
 
-IR SHALL charge typed projection to the existing caller-owned IR read/work/
-allocation limits, honor cancellation and retain incomplete/exhausted or host
-allocation failures distinctly from unsupported semantics. Limits SHALL NOT
+IR SHALL run typed projection under the existing caller-owned IR `Bounds`, `StorageBudget` and
+visit limits, honor cancellation, and return an `Incomplete` visit outcome and each typed `Stop`
+(cancellation, value limit, storage bound, allocation failure) distinctly from unsupported semantics. Limits SHALL NOT
 change original Integer domains or definitions. Solver process budgets belong
 to CG; symbolic encoding, exact model decoding, native replay, certificate
 checking and final settlement belong to FSL. No IR solver launcher, evaluator,

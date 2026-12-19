@@ -1699,17 +1699,13 @@ fn selected_variant_member_type(
     match case.payload.as_ref() {
         Some(payload) => {
             let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
-            let member_type = match budget.reader_budget("member_type") {
-                Some(reader_budget) => owner.package.element_type_runtime(payload, reader_budget),
-                None => return Err(budget.reader_denial()),
-            };
+            let member_type =
+                owner.package.element_type_runtime(payload, budget.reader_budget("member_type"));
             member_type.map_err(|_| budget.reader_denial())
         }
         None => {
             let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
-            let Some(reader) = budget.reader_budget("member_type") else {
-                return Err(budget.reader_denial());
-            };
+            let reader = budget.reader_budget("member_type");
             reader.bounds().poll().map_err(ValidationFailure::Stopped)?;
             let (id, lease) = copy_node(type_id, reader.storage()).map_err(ValidationFailure::Stopped)?;
             Ok(Some(Leased::new((MemberType::Variant(id), lease))))
@@ -1742,10 +1738,8 @@ fn selected_tuple_member_type(
         return Ok(None);
     };
     let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
-    let member_type = match budget.reader_budget("member_type") {
-        Some(reader_budget) => owner.package.element_type_runtime(type_ref, reader_budget),
-        None => return Err(budget.reader_denial()),
-    };
+    let member_type =
+        owner.package.element_type_runtime(type_ref, budget.reader_budget("member_type"));
     member_type.map_err(|_| budget.reader_denial())
 }
 

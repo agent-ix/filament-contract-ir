@@ -72,4 +72,4 @@ from the shared V2 fixture. No FSpec vector is copied into this repository.
   is named.
 - Every reader rule is mutation-checked: deleting its check fails a test.
 
-The owner-charge observation controls run with `--features test-support`; their passive callbacks are preallocated and inspect the actual original ledger without changing its state. Other default-feature declaration and probabilistic behavior controls remain available.
+Default-feature declaration and probabilistic behavior controls run without optional features.

@@ -102,14 +102,9 @@ fn encode_node_ref(
     ) {
         Ok(_) => Ok(output.bytes),
         Err(filament_canonical::Error::ReservationDenied { .. }) => Err(storage.borrow().denial()),
-        Err(filament_canonical::Error::Allocation { .. }) => Err(
-            ValidationFailure::HostAllocation(super::CheckedPackageHostAllocationFailed {
-                stage: site.stage,
-                locus: site.locus(),
-                requested: u64::try_from(last_admitted.get()).unwrap_or(u64::MAX),
-                consumed: storage.borrow().read_storage_consumed(),
-            }),
-        ),
+        Err(filament_canonical::Error::Allocation { .. }) => {
+            Err(super::read_charge::allocation_failed(last_admitted.get()))
+        }
         Err(_) => Err(ValidationFailure::refused(
             CheckedPackageRefusalCode::MalformedWire,
             at.pointer(),

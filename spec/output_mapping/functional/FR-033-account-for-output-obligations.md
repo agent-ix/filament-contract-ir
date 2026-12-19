@@ -29,7 +29,7 @@ repairing, or approximating its disposition.
 - One target-neutral mapper whose exact profile equals the request profile.
 - One mapper candidate per requested obligation containing deterministic fragment
   bytes, local byte regions, exact dependencies, one disposition, conditions,
-  causes, independently typed adequacy references, and charged work.
+  causes, independently typed adequacy references, and the stage's work count.
 
 ## Outputs
 

@@ -73,10 +73,10 @@ outside the rules of FSpec FR-640 that need no other node:
   `value` member; a quantity whose spelling is no exact rational stays
   `malformed_wire`.
 
-A workload weight of 0 is admitted. The strict V2 reader SHALL charge one
-validation visit of the caller's budget for each node and for each support,
-weight or delay member, SHALL make that charge ahead of inspecting the member,
-and SHALL stop at the first uncharged member with no partial view.
+A workload weight of 0 is admitted. The strict V2 reader SHALL count one
+validation visit against the caller's visit limit for each node and for each support,
+weight or delay member, SHALL count that visit ahead of inspecting the member,
+and SHALL stop at the first member whose visit is denied with no partial view.
 
 A `node_tag` outside the closed vocabulary keeps the decoder's existing
 `unsupported_node_tag` refusal.
@@ -144,7 +144,7 @@ failure with `invalid_package` and cause `invalid-value`, at the failing member:
   the unit (FSpec FR-640 Reader rule 5, FR-415), and the delay's time
   quantities are then typed at that source's unit.
 
-The identity-row join is the metered method
+The identity-row join is the bounded method
 `SelectedSourceObjects::join_probabilistic(&self, enums: &[SelectedSourceEnumRow],
 budget: &mut NativeJoinBudget) -> Result<(), SelectedSourceObjectError>`, which a caller runs after
 `SelectedSourceObjects::from_stage_rows`
@@ -194,9 +194,10 @@ whose declaration names another type, operation or reward, or whose `clause`
 is another kind, belongs to no reward and is refused at the `expression`
 that names it, as a selected reward's function owned by another operation is.
 
-`join_probabilistic` SHALL enforce the discrete FR-358 visit allowance on the
-caller's shared `NativeJoinBudget`
-([FR-358](./FR-358-compose-native-identity-join-budget.md)): one
+`join_probabilistic` SHALL run under the caller's `NativeJoinBudget`
+([FR-358](./FR-358-compose-native-identity-join-budget.md)), which carries one
+Exact `Bounds`, one live `StorageBudget` and the discrete visit limit of the
+join. The join SHALL enforce that visit limit, counting one
 visit per node met in ascending node-id order, per operation reference joined,
 per operation entry read, per parameter entry of the operation read, per
 supertype edge read, per support value checked, per enumeration row met and per case compared
@@ -210,13 +211,13 @@ of its traversal lists, exact numbers and arithmetic scratch with the caller's
 `StorageBudget` before allocation. It SHALL release scratch on departure from
 the join. A diagnostic pointer SHALL be allocated only when needed and its
 lease SHALL follow the pointer through the last clone. A denied visit SHALL stop the
-join with `SelectedSourceObjectErrorCode::Incomplete` at the first uncharged
-member, the budget recording the FR-358 first unpaid kind, amount and locus.
+join with `SelectedSourceObjectErrorCode::Incomplete` at the first member whose
+visit is denied, the context recording the FR-358 visit denial and its locus.
 Bounded value, physical and cancellation stops SHALL return the original
 `Stop` with `SelectedSourceObjectErrorCode::Stopped` and no partial view.
 `Ok(())` SHALL mean the four typed reads of the package,
 `delay_distributions`, `random_parameters`, `rewards` and `workloads`, are
-joined, and the budget's last success delta SHALL be what the join charged.
+joined, and the context's visit count SHALL include exactly the visits the join admitted.
 
 The strict V2 reader SHALL decide the read of a reward by following the
 dependencies of its function through functions, values and the expressions
@@ -227,8 +228,8 @@ other kind, among them every `state` node, the `pre_read`, `presence_read`,
 `value_read`, `deref`, `query` and `reachability` expressions, a `model` node
 and a parameter the function does not list.
 
-The strict V2 reader SHALL charge, ahead of the work and as the validation visits of the
-caller's budget, one visit for each `probabilistic` node, one for each
+The strict V2 reader SHALL count, ahead of the work and as the validation visits against the
+caller's visit limit, one visit for each `probabilistic` node, one for each
 workload row, one for each supertype edge followed to find a workload's
 inherited operations, one for each node the walk of a reward's function
 reaches, and one for each node of the graph scanned for the root of a delay's
@@ -292,7 +293,7 @@ is not typed at the unit of the `dense` time source of the model's `timed_model`
 root, as FSpec FR-640 states "Time quantities are in the timed model's time
 unit".
 
-The join SHALL charge one validation visit, at the value's pointer and ahead of
+The join SHALL count one validation visit, at the value's pointer and ahead of
 inspecting it, for each support value and for each delay parameter member it
 checks.
 
@@ -342,7 +343,7 @@ QSL-2310.
 | FR-369-AC-2 | A probabilistic node with a missing member, an extra member, members out of order, a `declaration`, an `owner`, a `recursion_group`, no or two occurrences, an occurrence of another role, a binding of another term kind, or a short or extended support row or workload weights row refuses `malformed_wire` at the failing member. | Test |
 | FR-369-AC-3 | An empty support, a repeated support value (a Boolean one included), a zero support or discrete weight, a zero or negative rate, a negative workload weight, a negative delay time quantity, a weight not in lowest terms, an unknown delay family and delay parameters that do not match the family refuse `invalid_package`/`invalid-value`; a zero workload weight is admitted. | Test |
 | FR-369-AC-4 | An unknown `node_tag`, and a form outside the probabilistic family, still fail decode with the existing error. | Test |
-| FR-369-AC-5 | The reader charges one work unit for each node and for each row of a support, a workload weights list or a discrete delay list, and a budget one unit short of the total is denied at the first uncharged row. | Test |
+| FR-369-AC-5 | The reader counts one visit for each node and for each row of a support, a workload weights list or a discrete delay list, and a visit limit one short of the total denies the first visit that exceeds it, returning `Incomplete` at that row. | Test |
 | FR-369-AC-6 | An operation reference of each form whose `declaring` node is no `model` node, or which names an operation that node does not declare, refuses `invalid_package`/`invalid-value` at the member; a package whose references all name declared operations is admitted. | Test |
 | FR-369-AC-7 | A `random_parameter` whose `parameter` is not a parameter of the operation, or whose support value has another literal kind than the parameter's type, refuses `invalid_package`/`invalid-value` at the member. | Test |
 | FR-369-AC-8 | A `workload` that omits an operation of its model, repeats one (also through another declaring model), lists its rows out of order, names an operation the declaring node lacks, or names a `model` that is no model node refuses `invalid_package`/`invalid-value` at the member; a workload covering every operation in order is admitted. | Test |
@@ -354,12 +355,12 @@ QSL-2310.
 | FR-369-AC-14 | A support value of a declared integer type given as text, a quantity in another unit than the parameter's, and a quantity given as an integer refuse `invalid_package`/`invalid-value` at the value. | Test |
 | FR-369-AC-15 | A workload on an object-type model is admitted when it names the model's own operations and those it inherits through supertypes of supertypes; one that omits the model's own operation although the model has supertypes, one that omits an inherited operation, and one that names a model that is no ancestor refuse `invalid_package`/`invalid-value` at the member. For FSpec FR-640-AC-15, a workload whose `model` references the selected package's `model_root` is admitted when its rows name all and only that package's operations, once each and in ascending (`declaring` node id, `operation` name) order, including equal operation names declared by unrelated types; a missing operation or a row from another selected package refuses `invalid_package`/`invalid-value` at the missing row collection or foreign `declaring` target. | Test (TC-476) |
 | FR-369-AC-16 | A `reward` whose function reaches a `pre_read`, `presence_read`, `value_read`, `deref`, `query` or `reachability` expression, a `state` node, a `model` node, or a parameter it does not list refuses `invalid_package`/`invalid-value` at `expression`; one that reaches a constant is admitted. | Test |
-| FR-369-AC-17 | The strict read charges one validation visit for each node scanned for a delay's `dense` root and one for each supertype edge followed for a workload: the work grows by at least the nodes added before the root and the edges added to the chain. | Test |
+| FR-369-AC-17 | The strict read counts one validation visit for each node scanned for a delay's `dense` root and one for each supertype edge followed for a workload: the visit count grows by at least the nodes added before the root and the edges added to the chain. | Test |
 | FR-369-AC-18 | A support value that is no member of its parameter's declared type refuses `invalid_package`/`invalid-value` (at the literal, and at the literal's `value` member for a misspelt rational or quantity): outside `Int[lo, hi]` or `Rational[n1, n2; d1, d2]` (also for a quantity over one), a non-canonical integer or rational spelling (`+5`, `05`, `2/4`, `3/1`, `+1`, `01`, `1/0`), a text not in the normal form of `nfc`, `nfd`, `nfkc` or `nfkd`, or a text whose length is outside `Text[min, max; profile]` (scalars as written, bytes under `binary-utf8`); the bounds themselves and a text in normal form with a length in range are admitted, and two spellings of one value refuse at the second. | Test |
 | FR-369-AC-19 | A `reward` whose function has a `body` binding whose root has another type than `value_type` refuses `ill_typed`/`type-mismatch` at the function by FR-322 "Results"; a body of that type is admitted. The AC pins that existing comparison for a reward with a `body`; it does not cover the bodyless clause function FR-640 describes (see Planned). | Test |
-| FR-369-AC-20 | The strict read charges one validation visit for each support value at the value's pointer: a budget exists that stops the read as incomplete at exactly the value of each row. | Test |
+| FR-369-AC-20 | The strict read counts one validation visit for each support value at the value's pointer: a visit limit exists that stops the read as incomplete at exactly the value of each row. | Test |
 | FR-369-AC-21 | A delay quantity, of `uniform_interval` or `discrete`, typed at another unit than the `dense` source's refuses `invalid_package`/`invalid-value` at the quantity; quantities in the source's unit are admitted. | Test |
-| FR-369-AC-22 | The strict read charges one validation visit for each delay quantity of a `discrete` list at the quantity's pointer: a budget exists that stops the read as incomplete at exactly the delay of each row. | Test |
+| FR-369-AC-22 | The strict read counts one validation visit for each delay quantity of a `discrete` list at the quantity's pointer: a visit limit exists that stops the read as incomplete at exactly the delay of each row. | Test |
 | FR-369-AC-23 | A `random_parameter` of a Boolean parameter with `boolean` support literals `true` and `false`, and one of a declared enumeration parameter with `enum` support literals typed at that declaration and naming its cases, are admitted and read back with their supports. | Test |
 | FR-369-AC-24 | A Boolean parameter's support value given as the text `"true"`, as the number `1`, as an integer literal or as an `enum` literal, and an enumeration parameter's support value that names an unknown case, differs from a case in letter case, is typed at another enumeration, is a Boolean literal or is a text literal refuse `invalid_package`/`invalid-value` at the value. A support value of a variant type with a payload case (a union), for its payload case and its nullary case alike, refuses `ill_typed`/`operator-ineligible` at the literal's `type`, by the reader's general literal check before the join. | Test |
 | FR-369-AC-25 | A package of a unit with no selected model that declares `object O { d: Clock; operation step() modifies self.d; }`, `object Other { n: Integer; operation poke(k: Int[1, 3]) modifies self.n; }` and `time O dense unit ms;`, holding a `delay_distribution` on `O::step`, a `discrete` one on `Other::poke` with times typed at `ms`, a `random_parameter` of `Other::poke`'s `k` with support `1`, `3`, a `workload` on `O`, and a `reward` `cost` on `Other::poke` returning `k` with `value_type` the `Int[1, 3]` node, its `expression` the function carrying the unit's `SourceOwner`, `declaration` `["Other", "poke", "reward", "cost"]` at ordinal 0, `clause` `"reward"` and `parameters` `[k]`, each operation reference's `declaring` (the workload's `model`) a source `model`/`object_type` node, is admitted by the strict read and by the identity-row join, and the typed read gives each declaration keyed by its node, the reward with its name `cost`, its value type and that function. The package and that typed read are the checked-in golden pair of TC-484: the reward's function id must equal the declared-node id `{package, ["Other", "poke", "reward", "cost"], 0}` built independently of the reader, and the typed read must equal the golden one. | Test (TC-484) |

@@ -91,8 +91,8 @@ validation caps, the caller's `&mut NativeJoinBudget` and the caller's
 - a borrowed read of the checked time source giving its kind, and a retained
   borrowed IR `CheckedRational` period for a tick source, from which the
   row's `time_source` is built (FSL names these reads);
-- charging of every FSL selection, strict-read and canonical-value allocation
-  to the caller's `NativeJoinBudget` before it is made.
+- reservation of every FSL selection, strict-read and canonical-value allocation
+  from the caller's `NativeJoinBudget` storage owner before it is made.
 
 FR-361-AC-6 depends on this seam.
 
@@ -148,7 +148,7 @@ producer.
 
 A refusal SHALL return `SelectedMonitorTypeClosureError` with
 `code: SelectedMonitorTypeClosureErrorCode::Authority(SelectedMonitorAuthorityErrorCode)`,
-the first native locus and charged work, and no closure, receipt or context.
+the first native locus and visit count, and no closure, receipt or context.
 
 ## Behavior
 
@@ -213,22 +213,26 @@ Locus: `ForeignEmission` and `ClauseMismatch` at the plan root node;
 occurrence. Equal clause names, labels, numeric indices or equal package
 contents SHALL NOT satisfy any check.
 
-### Charging
+### Visits and storage
 
-Every inspected identity, component and binding SHALL be charged as work
+Every inspected identity, component and binding SHALL be counted as one visit
 before inspection under FR-358. The receipt borrows its byte values and SHALL
-charge no storage for them. Each owned layout-context value SHALL charge one
-container plus one storage unit per encoded byte before allocation. IR's own
-charges SHALL use these loci:
+reserve no storage for them. Each owned layout-context value SHALL reserve live
+storage for its container and encoded bytes before allocation, and the lease
+SHALL be held by the value until it drops. IR's own visits and reservations
+SHALL use these loci:
 
-| Charge | Locus source | Form |
+| Step | Locus source | Form |
 | --- | --- | --- |
 | `ForeignEmission`, `ClauseMismatch` and `OccurrenceMismatch` inspections, before the occurrence is resolved | `NativeJoinLocusSource::MonitorAuthority` | `"selected_authority"` |
 | `TimeSourceMismatch` inspections, after the occurrence resolves to index `k` in `clocks()` | `MonitorSeed(k)` | `"selected_authority"` |
 | Layout-context values, including the writer scratch of their canonical encodings | `MonitorSeed(k)` | `"selected_layout_context"` |
 | Clock-binding value | `MonitorSeed(k)` | `"selected_clock_binding"` |
- The exact allowance SHALL succeed and one unit below it SHALL refuse
-at the first unpaid charge with no receipt.
+
+The exact visit limit SHALL succeed and one visit below it SHALL refuse at the
+first refused visit with no receipt. A denied storage reservation SHALL return
+its original typed `Stop`, release every temporary lease and return no receipt
+or context.
 
 ### Ownership boundary
 
@@ -243,7 +247,7 @@ helper call closure.
 | ID | Criteria | Verification |
 | --- | --- | --- |
 | FR-361-AC-1 | An IR-owned strict admitted Timed monitor package with two claim occurrences of one clause and a row naming the second occurrence returns a closure whose receipt holds that occurrence, its own clock read and the row's exact byte slices; a row naming the first returns the first. Dense and tick sources with equal and different exact periods give the specified success or `TimeSourceMismatch`. | Test |
-| FR-361-AC-2 | Each of an independent strict read of equal package bytes, another package, a different clause, an absent ordinal, a configured clock, a dense row against a tick source and a different exact period returns its named `SelectedMonitorAuthorityErrorCode` at the stated locus, with charged work and no closure. Paired defects show the stated authority check order; a model-row defect beside an authority defect reports the model row, and an authority defect beside a source-row or equality defect reports the authority. `try_new` returns `SelectedMonitorAuthorityRowError` with component `Occurrence`, `OrderValue` or `ProgressAssociation` for a non-Claim role, an empty order value and an empty association value. | Test |
+| FR-361-AC-2 | Each of an independent strict read of equal package bytes, another package, a different clause, an absent ordinal, a configured clock, a dense row against a tick source and a different exact period returns its named `SelectedMonitorAuthorityErrorCode` at the stated locus, with the visit count and no closure. Paired defects show the stated authority check order; a model-row defect beside an authority defect reports the model row, and an authority defect beside a source-row or equality defect reports the authority. `try_new` returns `SelectedMonitorAuthorityRowError` with component `Occurrence`, `OrderValue` or `ProgressAssociation` for a non-Claim role, an empty order value and an empty association value. | Test |
 | FR-361-AC-3 | (Layout context implemented.) The root, entry and clause keys equal the plan's resolved structural keys. `package_lock()` and `occurrence()` are byte-equal to the corresponding member bytes of the admitted input. `profile()` and `clock_binding()` for dense and tick sources equal independently written expected RFC 8785 values with exactly the specified members; changing the model, tick operation, unit, period, source kind or profile each changes `clock_binding()`. | Test |
 | FR-361-AC-4 | The read preserves independent authority, clause, occurrence and resolved monitor-selection visit limits at MonitorAuthority and MonitorSeed(k), with their original forms and order. Its owned layout context, clock binding and diagnostic backing allocations use the original caller StorageBudget. A value, cancellation or allocation stop publishes no partial receipt, and the equivalent package clone yields the same complete value. | Test |
 | FR-361-AC-5 | API and dependency inspection shows `SelectedMonitorClosureRows::authority` is a required field, the row has private fields and one fallible constructor and borrows its byte values, the model crate gains no FSL, observation or runtime dependency, no byte value is decoded or re-encoded, no raw input buffer is retained, and no `PlanId`, digest or second identity appears. | Inspection |

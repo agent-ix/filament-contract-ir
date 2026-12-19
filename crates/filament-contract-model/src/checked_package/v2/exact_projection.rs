@@ -1933,7 +1933,7 @@ impl SelectedExactIdentities {
         self.source_unions.values()
     }
 
-    /// Join complete source-owned record rows to this package under a finite allowance.
+    /// Join complete source-owned record rows to this package under the caller's visit limit.
     ///
     /// The join checks admitted structural facts. It does not authenticate
     /// caller-created opaque Exact keys or member value types as FSL output.
@@ -2054,7 +2054,7 @@ impl SelectedExactIdentities {
         self.source_records.values()
     }
 
-    /// Join complete source tuple rows under a finite allowance.
+    /// Join complete source tuple rows under the caller's visit limit.
     ///
     /// This checks structural correspondence; opaque Exact values remain FSL
     /// producer claims and are not authenticated by this join.

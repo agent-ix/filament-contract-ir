@@ -2361,11 +2361,10 @@ fn map_value_path_matches(
     }
     let compare = |left: &CheckedNodeId, right: &CheckedNodeId, meter: &mut WorkMeter| {
         left.cmp_metered(right, &mut |event| match event {
-            NodeComparisonEvent::Work(work) => {
-                stage_storage::work(meter, &site, u64::try_from(work).unwrap_or(u64::MAX))
+            NodeComparisonEvent::Step => {
+                meter.budget_mut().bounds().poll().map_err(ValidationFailure::Stopped)
             }
             NodeComparisonEvent::Reserve(bytes) => meter.reserve(bytes),
-            NodeComparisonEvent::Store(_) => Ok(()),
         })
     };
     for (segment, target) in path[2..].iter().zip(targets) {

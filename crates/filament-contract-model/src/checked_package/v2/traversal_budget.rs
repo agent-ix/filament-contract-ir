@@ -182,9 +182,7 @@ fn compare_projected<B: CheckedTraversalBudget + ?Sized>(
         // Keep both reservations live until then.
         drop(previous.take());
         match event {
-            NodeComparisonEvent::Work(_) | NodeComparisonEvent::Store(_) => {
-                budget.bounds().poll().map_err(Into::into)
-            }
+            NodeComparisonEvent::Step => budget.bounds().poll().map_err(Into::into),
             NodeComparisonEvent::Reserve(bytes) => {
                 let incoming = reserve(budget, bytes, locus)?;
                 previous = Some(std::mem::replace(&mut storage, incoming));
@@ -214,7 +212,7 @@ pub(super) fn node_position<B: CheckedTraversalBudget + ?Sized>(
         poll(&*budget).map_err(CheckedNodeComparisonError::Budget)?;
         match segment {
             CheckedNodePathSegment::Operand(_) => slots = true,
-            CheckedNodePathSegment::Dependency { package: name, .. } => {
+            CheckedNodePathSegment::Dependency { .. } => {
                 poll(&*budget).map_err(CheckedNodeComparisonError::Budget)?;
                 foreign = true;
             }

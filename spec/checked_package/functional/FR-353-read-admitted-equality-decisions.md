@@ -32,8 +32,8 @@ as that decision.
 
 - An admitted package, the full structural `CheckedNodeId` of the equality
   `expression`/`application` node, one occurrence belonging to that node,
-  and the caller's mutable `NativeJoinBudget` with finite work and logical
-  storage allowances shared with native selected-identity joins.
+  and the caller's mutable `NativeJoinBudget` carrying its Exact `Bounds`, live
+  `StorageBudget` and discrete visit limit, shared with native selected-identity joins.
 - An equality decision from the same checking stage that produced the package,
   carried into package admission under an authoritative producer contract.
   The producer decision identifies the package, equality application node,
@@ -161,9 +161,9 @@ structural facts and joined FSL-stage identities to FSV-owned operand
 `UnitTable`, and the compared enum's filtered `EnumMemberIndex`. It SHALL
 preserve the FSL-issued identities, original operand and member order, enum
 cases/ranks/ordered flag, unit dimensions, canonical root terms/exponents and
-conversion data exactly. The read SHALL charge each visited type, witness,
-unit, conversion edge and enum member before use and return typed exhaustion
-without a partial descriptor or admitted value. The read SHALL NOT derive an
+conversion data exactly. The read SHALL count each visited type, witness,
+unit, conversion edge and enum member as one visit before use and return the
+visit-limit refusal without a partial descriptor or admitted value. The read SHALL NOT derive an
 Exact identity from a structural node or name, infer a schedule from the
 operation catalog, run semantic type checking, or treat a general FR-352
 `project_exact_type` call as a substitute for a missing witness. Mapping an
@@ -172,9 +172,9 @@ does not select a new semantic type, conversion or comparison plan.
 The IR read SHALL include FSV descriptor materialization in the caller's
 bounded execution context, passing the same immutable Exact `Bounds` and
 live `StorageBudget` to FSV. Native join visit limits count only inspections
-performed by Contract IR; they do not count or price Exact operations.
+performed by Contract IR; they do not count Exact operations.
 It SHALL preserve FSV's stable typed materialization code and first failing
-locus on exhaustion, arithmetic failure or admitted `UnitId` form failure.
+locus on a value-limit refusal, arithmetic failure or admitted `UnitId` form failure.
 Contract IR SHALL preserve a typed Exact `Stop` and the original FSV locus.
 Temporary diagnostic storage and retained decision storage SHALL be admitted
 before allocation, with the storage reservation following the retained result.
@@ -224,15 +224,16 @@ identity and occurrence, before exposing any schedule or operand value. An
 unknown or foreign node,
 non-application node, non-equality application, ineligible operation, and
 occurrence not owned by that application SHALL each have a
-distinct typed refusal. The reader SHALL charge every inspected application,
-operand and retained decision entry against the
-finite shared work budget before inspection. IR-owned decision and row material
-and typed refusal payloads SHALL charge logical storage before allocation.
+distinct typed refusal. The reader SHALL count every inspected application,
+operand and retained decision entry as a visit against the
+finite shared visit limit before inspection. IR-owned decision and row material
+and typed refusal payloads SHALL reserve live storage before allocation.
 When full materialization-cause storage is unavailable, a bounded typed code
 and original FSV locus SHALL remain available without owning the cause.
-Exhaustion SHALL return the attempted work or storage charge and first failing
-locus when its diagnostic floor is affordable; zero storage SHALL return a
-fixed-size typed refusal without an owned locus. Repeated reads and reads
+A visit-limit refusal SHALL return the attempted visits and first failing
+locus as fixed-size metadata; a storage denial SHALL return the original
+`Stop::Physical(WorkspaceLimit)` and an allocator failure the original
+`Stop::Physical(Allocation)`, each without an owned locus. Repeated reads and reads
 from an equal clone SHALL return equal complete views or equal typed refusals,
 without reparsing wire or source documents or changing package equality.
 

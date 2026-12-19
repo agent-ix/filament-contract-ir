@@ -47,9 +47,8 @@ use super::model_fields::{
     DeclarationIndex, DeclaredNode, FieldTables, RecordBinderTypes, Selected,
 };
 use super::{
-    BudgetStop, CheckedNodeOwner, CheckedNodeTag, CheckedSemanticNodeV2, CheckedTerm,
-    NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
-    PackageReadResource, PackageReadStage, ValidationFailure, WorkMeter,
+    CheckedNodeOwner, CheckedNodeTag, CheckedSemanticNodeV2, CheckedTerm, NativeJoinBudget,
+    NativeJoinLocus, NativeJoinLocusSource, PackageReadStage, ValidationFailure, WorkMeter,
 };
 use crate::checked_package::evidence::CheckedPackageEvidence;
 use crate::checked_package::shared::{
@@ -1648,40 +1647,29 @@ pub(super) enum RuntimeTypeBudgetDenied {
     Stopped(filament_exact::Stop),
 }
 
-/// Caller-owned charges for the bounded member-type resolver used by funded reads.
+/// Caller-owned admission for the bounded member-type resolver used by funded reads.
 pub(super) trait MemberTypeTraversalCost {
     /// The original caller error.
     type Error;
 
-    /// Admit inspection work before it is performed.
-    fn work(&mut self, units: u128) -> Result<(), Self::Error>;
-    /// Work inside a legacy resolver step, measured separately by funded reads.
-    fn detail_work(&mut self, units: u128) -> Result<(), Self::Error> {
-        self.work(units)
-    }
-    fn text_length(&mut self, bytes: usize) -> Result<(), Self::Error> {
-        self.detail_work(bytes as u128 + 1)
-    }
-    /// Admit owned logical storage and byte lengths before retaining or copying values.
-    fn storage(&mut self, logical_units: u128, owned_bytes: u128) -> Result<(), Self::Error>;
-    /// Admit the original pre-growth reservation request.
+    /// Admit one discrete resolver step before it is performed.
+    fn visit(&mut self) -> Result<(), Self::Error>;
+    /// Observe the caller's cancellation inside a resolver step.
+    fn poll(&mut self) -> Result<(), Self::Error>;
+    /// Check a text length against the caller's value limits.
+    fn text_length(&mut self, bytes: usize) -> Result<(), Self::Error>;
+    /// Reserve live storage before a block of `bytes` is allocated.
     fn reserve(&mut self, bytes: usize) -> Result<(), Self::Error>;
 
     /// Release temporary allocation when the corresponding buffer is dropped.
-    fn release(&mut self, _bytes: usize) {}
+    fn release(&mut self, bytes: usize);
 
     fn grow<T>(&mut self, list: &mut Vec<T>, capacity: usize) -> Result<(), Self::Error>;
 
     fn compare_text(&mut self, left: &str, right: &str) -> Result<std::cmp::Ordering, Self::Error> {
-        let mut left = left.bytes();
-        let mut right = right.bytes();
-        loop {
-            self.detail_work(1)?;
-            match (left.next(), right.next()) {
-                (Some(left), Some(right)) if left == right => {}
-                (left, right) => return Ok(left.cmp(&right)),
-            }
-        }
+        self.text_length(left.len())?;
+        self.text_length(right.len())?;
+        Ok(left.cmp(right))
     }
 
     fn lookup<'a, T>(
@@ -1689,22 +1677,14 @@ pub(super) trait MemberTypeTraversalCost {
         table: &'a SortedMap<Box<str>, T>,
         name: &str,
     ) -> Result<Option<&'a T>, Self::Error> {
-        self.detail_work(1)?;
+        self.poll()?;
         table.get_using(|key| self.compare_text(key, name))
     }
 
-    fn clone_node(
-        &mut self,
-        node: &CheckedNodeId,
-        extra_logical: u128,
-        fixed_bytes: usize,
-    ) -> Result<CheckedNodeId, Self::Error> {
-        let components = node.path.len() as u128 + 1;
-        self.detail_work(components)?;
-        let logical = super::native_join_storage::node(node).saturating_add(extra_logical);
+    /// A copy of `node`, its path block reserved before the copy is made.
+    fn clone_node(&mut self, node: &CheckedNodeId) -> Result<CheckedNodeId, Self::Error> {
+        self.poll()?;
         let path_bytes = node_id_bytes(node);
-        self.detail_work(components)?;
-        self.storage(logical, fixed_bytes as u128 + path_bytes as u128)?;
         if path_bytes != 0 {
             self.reserve(path_bytes)?;
         }
@@ -1741,19 +1721,19 @@ impl<'a> NativeMemberTypeCost<'a> {
 impl MemberTypeTraversalCost for NativeMemberTypeCost<'_> {
     type Error = RuntimeTypeBudgetDenied;
 
-    fn work(&mut self, units: u128) -> Result<(), Self::Error> {
+    fn visit(&mut self) -> Result<(), Self::Error> {
         if let Some(budget) = self.budget.as_deref_mut() {
             if let Err(stop) = budget.bounds().poll() {
                 return Err(self.stopped(stop));
             }
-            if !budget.visit(units) {
+            if !budget.visit(1) {
                 return Err(RuntimeTypeBudgetDenied::Visits);
             }
         }
         Ok(())
     }
 
-    fn detail_work(&mut self, _units: u128) -> Result<(), Self::Error> {
+    fn poll(&mut self) -> Result<(), Self::Error> {
         if let Some(budget) = self.budget.as_ref() {
             if let Err(stop) = budget.bounds().poll() {
                 return Err(self.stopped(stop));
@@ -1767,10 +1747,6 @@ impl MemberTypeTraversalCost for NativeMemberTypeCost<'_> {
             super::native_join_storage::check_text_bytes(budget.bounds(), bytes)
                 .map_err(|stop| self.stopped(stop))?;
         }
-        Ok(())
-    }
-
-    fn storage(&mut self, _logical: u128, _bytes: u128) -> Result<(), Self::Error> {
         Ok(())
     }
 
@@ -1818,7 +1794,7 @@ fn search_type_names<T: AsRef<str>, C: MemberTypeTraversalCost>(
 ) -> Result<Result<usize, usize>, C::Error> {
     use std::cmp::Ordering;
 
-    cost.detail_work(1)?;
+    cost.poll()?;
     let (mut low, mut high) = (0, names.len());
     while low < high {
         let mid = low + (high - low) / 2;
@@ -1836,7 +1812,7 @@ fn grow_type_list<T, C: MemberTypeTraversalCost>(
     cost: &mut C,
 ) -> Result<(), C::Error> {
     if list.len() == list.capacity() {
-        cost.detail_work(list.len() as u128 + 1)?;
+        cost.poll()?;
         cost.grow(list, list.capacity().saturating_mul(2).max(4))?;
     }
     Ok(())
@@ -1847,21 +1823,8 @@ fn copy_declaration_text<C: MemberTypeTraversalCost>(
     cost: &mut C,
 ) -> Result<Arc<str>, C::Error> {
     cost.text_length(value.len())?;
-    cost.storage(0, value.len() as u128)?;
     cost.reserve(arc_str_bytes(value.len()))?;
     Ok(value.into())
-}
-
-fn runtime_text_storage(value: &str) -> u128 {
-    super::native_join_storage::text_parts(&[value])
-}
-
-fn runtime_declaration_storage(identity: &str, form: DeclarationForm, node: &str) -> u128 {
-    runtime_text_storage(identity)
-        .saturating_add(runtime_text_storage(form.tag()))
-        .saturating_add(runtime_text_storage(form.form()))
-        .saturating_add(runtime_text_storage(node))
-        .saturating_add(1)
 }
 
 impl<'w, 'b> Budget<'w, 'b> {
@@ -1958,9 +1921,7 @@ impl<'w, 'b> Budget<'w, 'b> {
         form: &'static str,
     ) -> Result<(), ValidationFailure> {
         let locus = self.locus(form);
-        if let Some(budget) = self.meter.budget_mut() {
-            budget.set_active_locus(Some(locus));
-        }
+        self.meter.budget_mut().set_active_locus(Some(locus));
         super::stage_storage::work(
             self.meter,
             &super::stage_storage::Site::new(
@@ -1982,9 +1943,7 @@ impl<'w, 'b> Budget<'w, 'b> {
         at: impl FnOnce() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
         let locus = self.locus(form);
-        if let Some(budget) = self.meter.budget_mut() {
-            budget.set_active_locus(Some(locus));
-        }
+        self.meter.budget_mut().set_active_locus(Some(locus));
         self.meter.charge(work, at)
     }
 
@@ -1997,9 +1956,7 @@ impl<'w, 'b> Budget<'w, 'b> {
         at: impl Into<super::stage_storage::Position<'p>>,
     ) -> Result<(), ValidationFailure> {
         let locus = self.locus(form);
-        if let Some(budget) = self.meter.budget_mut() {
-            budget.set_active_locus(Some(locus));
-        }
+        self.meter.budget_mut().set_active_locus(Some(locus));
         super::stage_storage::work(
             self.meter,
             &super::stage_storage::Site::new(self.stage, self.index, form, at),
@@ -2019,9 +1976,7 @@ impl<'w, 'b> Budget<'w, 'b> {
             return Ok(());
         }
         let locus = self.locus(form);
-        if let Some(budget) = self.meter.budget_mut() {
-            budget.set_active_locus(Some(locus));
-        }
+        self.meter.budget_mut().set_active_locus(Some(locus));
         super::stage_storage::reserve(
             self.meter,
             &super::stage_storage::Site::new(
@@ -2035,25 +1990,18 @@ impl<'w, 'b> Budget<'w, 'b> {
     }
 
     /// The caller's budget with its locus set to the reader's reservation of
-    /// this stage, when there is one.
-    pub(super) fn reader_budget(&mut self, form: &'static str) -> Option<&mut NativeJoinBudget> {
+    /// this stage.
+    pub(super) fn reader_budget(&mut self, form: &'static str) -> &mut NativeJoinBudget {
         let locus = self.locus(form);
-        let budget = self.meter.budget_mut()?;
+        let budget = self.meter.budget_mut();
         budget.set_active_locus(Some(locus));
-        Some(budget)
+        budget
     }
 
     /// The stop of a denial the shared reader's reservation just met: no
     /// pointer, as the request belongs to the reader's own heap.
     pub(super) fn reader_denial(&mut self) -> ValidationFailure {
-        match self.meter.budget_mut() {
-            Some(budget) => read_storage_denial(budget, None),
-            None => ValidationFailure::Budget(BudgetStop {
-                resource: PackageReadResource::ReadStorage,
-                amount: 0,
-                path: None,
-            }),
-        }
+        super::budgeted_read::denial(self.meter.budget_mut())
     }
 
     /// An empty list with room for `capacity` items, requested first.
@@ -2062,8 +2010,12 @@ impl<'w, 'b> Budget<'w, 'b> {
         capacity: usize,
         form: &'static str,
     ) -> Result<Vec<T>, ValidationFailure> {
-        self.request(capacity.saturating_mul(std::mem::size_of::<T>()), form)?;
-        Ok(Vec::with_capacity(capacity))
+        let bytes = capacity.saturating_mul(std::mem::size_of::<T>());
+        self.request(bytes, form)?;
+        let mut list = Vec::new();
+        list.try_reserve_exact(capacity)
+            .map_err(|_| super::stage_storage::unavailable(bytes))?;
+        Ok(list)
     }
 
     /// Appends `item`, growing the list to twice its capacity (at least four
@@ -2076,8 +2028,10 @@ impl<'w, 'b> Budget<'w, 'b> {
     ) -> Result<(), ValidationFailure> {
         if list.len() == list.capacity() {
             let target = list.capacity().saturating_mul(2).max(4);
-            self.request(target.saturating_mul(std::mem::size_of::<T>()), form)?;
-            list.reserve_exact(target - list.len());
+            let bytes = target.saturating_mul(std::mem::size_of::<T>());
+            self.request(bytes, form)?;
+            list.try_reserve_exact(target - list.len())
+                .map_err(|_| super::stage_storage::unavailable(bytes))?;
         }
         list.push(item);
         Ok(())
@@ -2131,21 +2085,6 @@ impl<'w, 'b> Budget<'w, 'b> {
         )?;
         Ok(std::sync::Arc::from(text))
     }
-}
-
-/// The stop a denied read-storage charge ends the read with.
-fn read_storage_denial(budget: &NativeJoinBudget, path: Option<JsonPointer>) -> ValidationFailure {
-    if let Some(stop) = budget.read_stop() {
-        return ValidationFailure::Stopped(stop.clone());
-    }
-    let (resource, amount) = budget
-        .first_unpaid_resource()
-        .unwrap_or((PackageReadResource::ReadStorage, 0));
-    ValidationFailure::Budget(BudgetStop {
-        resource,
-        amount,
-        path,
-    })
 }
 
 pub(super) fn units(len: usize) -> u64 {
@@ -2845,28 +2784,20 @@ impl DomainModel {
         type_ref: &SelectedTypeRef,
         cost: &mut C,
     ) -> Result<Option<MemberType>, C::Error> {
-        cost.storage(
-            2,
-            (size_of::<Vec<&str>>() + size_of::<Vec<SelectedValueLayer>>()) as u128,
-        )?;
         let mut current = type_ref;
         let mut seen: Vec<&str> = Vec::new();
         let mut layers = Vec::new();
         let mut clock_reference = false;
         let mut clock_map = false;
         while let SelectedTypeRef::Declared(name) = current {
-            cost.work(1)?;
+            cost.visit()?;
             let Some(definition) = cost.lookup(&self.collection_types, name)? else {
                 break;
             };
-            // Native joins charged the name and entry together, including on a
-            // repeat. Only the new entry's borrowed reference occupies bytes.
-            cost.storage(runtime_text_storage(name).saturating_add(1), 0)?;
             let Err(at) = search_type_names(&seen, name, cost)? else {
                 return Ok(None);
             };
-            cost.detail_work((seen.len() - at) as u128 + 1)?;
-            cost.storage(0, size_of::<&str>() as u128)?;
+            cost.poll()?;
             grow_type_list(&mut seen, cost)?;
             seen.insert(at, name);
             match definition {
@@ -2875,8 +2806,7 @@ impl DomainModel {
                         SelectedTypeDefinition::Sequence(_) => SelectedValueLayer::Sequence,
                         _ => SelectedValueLayer::Option,
                     };
-                    cost.detail_work(1)?;
-                    cost.storage(1, size_of::<SelectedValueLayer>() as u128)?;
+                    cost.poll()?;
                     grow_type_list(&mut layers, cost)?;
                     layers.push(layer);
                     current = inner;
@@ -2902,7 +2832,6 @@ impl DomainModel {
         drop(seen);
         cost.release(seen_bytes);
         let leaf = if clock_reference {
-            cost.storage(1, size_of::<MemberType>() as u128)?;
             Some(MemberType::ClockReference)
         } else {
             self.element_type_leaf(current, cost)?
@@ -2920,17 +2849,15 @@ impl DomainModel {
             return Ok(matches!(element, MemberType::Clock).then_some(element));
         }
         while !layers.is_empty() {
-            cost.detail_work(1)?;
+            cost.poll()?;
             let Some(layer) = layers.pop() else { break };
             let wrapper_bytes = size_of::<MemberType>();
             element = match layer {
                 SelectedValueLayer::Option => {
-                    cost.storage(2, wrapper_bytes as u128)?;
                     cost.reserve(wrapper_bytes)?;
                     MemberType::Option(Box::new(element))
                 }
                 SelectedValueLayer::Sequence => {
-                    cost.storage(2, wrapper_bytes as u128)?;
                     cost.reserve(wrapper_bytes)?;
                     MemberType::Collection {
                         kind: CollectionKind::Sequence,
@@ -2997,13 +2924,11 @@ impl DomainModel {
         } else {
             [DURATION_RESOLVED_PREFIX, UNIT_PREFIX, "", "s"]
         };
-        // Compute the single buffer's footprint from borrowed parts. Both its
-        // inspection and ownership are payable before construction or lookup.
-        let key_storage = super::native_join_storage::text_parts(&parts);
+        // The single key buffer is admitted and reserved from its borrowed
+        // parts before it is constructed.
         let bytes = parts.iter().map(|part| part.len()).sum::<usize>();
-        cost.work(1)?;
+        cost.visit()?;
         cost.text_length(bytes)?;
-        cost.storage(key_storage, (size_of::<String>() + bytes) as u128)?;
         cost.reserve(bytes)?;
         let key = parts.concat();
         let found = cost.lookup(&self.unit_refs, &key);
@@ -3017,19 +2942,14 @@ impl DomainModel {
         type_ref: &SelectedTypeRef,
         cost: &mut C,
     ) -> Result<Option<MemberType>, C::Error> {
-        cost.work(1)?;
-        let member_bytes = size_of::<MemberType>();
+        cost.visit()?;
         let type_ref = match type_ref {
             SelectedTypeRef::Map(_, _) => return Ok(None),
             SelectedTypeRef::Unit(name) => {
                 let Some(node) = cost.lookup(&self.unit_refs, name)? else {
                     return Ok(None);
                 };
-                return Ok(Some(MemberType::Quantity(cost.clone_node(
-                    node,
-                    1,
-                    member_bytes,
-                )?)));
+                return Ok(Some(MemberType::Quantity(cost.clone_node(node)?)));
             }
             SelectedTypeRef::Native(native) => {
                 let scalar: fn() -> MemberType = match native {
@@ -3047,17 +2967,12 @@ impl DomainModel {
                         let Some(node) = self.duration_unit_node(cost)? else {
                             return Ok(None);
                         };
-                        return Ok(Some(MemberType::Quantity(cost.clone_node(
-                            node,
-                            1,
-                            member_bytes,
-                        )?)));
+                        return Ok(Some(MemberType::Quantity(cost.clone_node(node)?)));
                     }
                     NativeTypeRef::Rational | NativeTypeRef::Decimal | NativeTypeRef::Text => {
                         return Ok(None)
                     }
                 };
-                cost.storage(1, member_bytes as u128)?;
                 return Ok(Some(scalar()));
             }
             SelectedTypeRef::Declared(name) => name.as_ref(),
@@ -3068,27 +2983,20 @@ impl DomainModel {
             };
             return Ok(Some(match bounds {
                 ValueBounds::Integer(range) => {
-                    cost.storage(1, member_bytes as u128)?;
                     MemberType::IntRange(*range)
                 }
                 ValueBounds::Decimal(bounds) => {
-                    cost.storage(1, member_bytes as u128)?;
                     MemberType::DecimalRange(*bounds)
                 }
                 ValueBounds::Rational(bounds, None) => {
-                    cost.storage(1, member_bytes as u128)?;
                     MemberType::RationalRange(*bounds)
                 }
                 ValueBounds::Rational(bounds, Some(unit)) => {
-                    MemberType::CarriedRational(*bounds, cost.clone_node(unit, 1, member_bytes)?)
+                    MemberType::CarriedRational(*bounds, cost.clone_node(unit)?)
                 }
                 ValueBounds::Text(bounds) => {
                     let bytes = bounds.profile.len();
                     cost.text_length(bytes)?;
-                    cost.storage(
-                        runtime_text_storage(&bounds.profile).saturating_add(1),
-                        member_bytes as u128 + bytes as u128,
-                    )?;
                     if bytes != 0 {
                         cost.reserve(bytes)?;
                     }
@@ -3131,13 +3039,7 @@ impl DomainModel {
         node: &str,
         cost: &mut C,
     ) -> Result<CheckedNodeId, C::Error> {
-        // The native logical charge has always covered the complete declaration.
-        // Owned bytes and reservations follow the distinct path and text allocations.
         let texts = [form.tag(), form.form(), node];
-        cost.storage(
-            runtime_declaration_storage(&self.identity, form, node),
-            (size_of::<MemberType>() + texts.len() * size_of::<CheckedNodePathSegment>()) as u128,
-        )?;
         let mut path = Vec::new();
         cost.grow(&mut path, texts.len())?;
         for text in texts {
@@ -3380,7 +3282,7 @@ impl DomainModel {
         };
         let element = match slot.decimal {
             Some(bounds) => {
-                cost.detail_work(1)?;
+                cost.poll()?;
                 Some(MemberType::DecimalRange(bounds))
             }
             None => self.element_type_with_cost(type_ref, cost)?,
@@ -4210,10 +4112,6 @@ impl Owner<'_> {
     }
 }
 
-/// How many bytes of a domain package document one work unit covers.
-/// Informational tuning: nothing but the reader's own `work` limit reads it.
-const DOCUMENT_BYTES_PER_WORK: usize = 1024;
-
 /// A step 1 refusal and the member of the selection row it is about
 /// (`None`: the row itself).
 #[derive(Debug, Eq, PartialEq)]
@@ -4253,7 +4151,7 @@ impl SelectionRefusal {
         let identity = node
             .and_then(|node| node.get("identity"))
             .and_then(View::as_str);
-        budget.charge(1_u64.saturating_add(identity.map_or(0, |value| units(value.len()))))?;
+        budget.charge(1)?;
         let declaration_identity = identity
             .map(|identity| budget.text(identity, "declarations"))
             .transpose()?;
@@ -4355,11 +4253,6 @@ impl SelectionFailure {
     /// The public diagnostic is reserved separately when this fault is projected.
     fn bare_charged(refusal: ModelRefusal, budget: &mut Budget<'_, '_>) -> Self {
         if let Err(stop) = budget.request(std::mem::size_of::<SelectionRefusal>(), "diagnostic") {
-            if let Some(reader) = budget.reader_budget("diagnostic") {
-                reader.set_pending(Some(super::CheckedPackagePendingOutcome::Refused(
-                    refusal.code,
-                )));
-            }
             return Self::Limit(stop);
         }
         Self::Refused(Box::new(SelectionRefusal::at(
@@ -7551,16 +7444,7 @@ fn imported_operation_positions<'v>(
         budget.charge(1)?;
         let mut found = None;
         for clause in clauses.iter() {
-            budget.charge(
-                1_u64
-                    .saturating_add(entry.as_str().map_or(0, |id| units(id.len())))
-                    .saturating_add(
-                        clause
-                            .get("clauseId")
-                            .and_then(View::as_str)
-                            .map_or(0, |id| units(id.len())),
-                    ),
-            )?;
+            budget.charge(1)?;
             if entry.as_str().is_some()
                 && clause.get("clauseId").and_then(View::as_str) == entry.as_str()
             {
@@ -7703,15 +7587,7 @@ fn semantic_ir_object_type<'v>(
         defects.context(clause);
         let base = [Segment::Name("clauses"), Segment::Index(index)];
         let id = clause.get("clauseId").and_then(View::as_str);
-        let identity_bytes = clause
-            .get("identity")
-            .and_then(View::as_str)
-            .map_or(0, |identity| units(identity.len()));
-        budget.charge(
-            identity_bytes
-                .saturating_add(units(node.len()))
-                .saturating_add(id.map_or(0, |id| units(id.len()))),
-        )?;
+        budget.charge(1)?;
         let identity = identity_of(clause, node, &base, defects, budget)?;
         if !id.is_some_and(|id| is_member_name(id) && identity.rsplit('/').next() == Some(id)) {
             defects.push(

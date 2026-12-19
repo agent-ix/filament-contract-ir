@@ -67,9 +67,6 @@ pub(in crate::checked_package) trait ReadStorage {
     /// Check a borrowed path spelling against the caller's value limits.
     fn node_id_text(&mut self, _text: &str) -> Result<(), Denied> { Ok(()) }
 
-    /// Live bytes the read holds, including temporary blocks.
-    fn live_read_bytes(&self) -> u64;
-
     /// Admits `bytes` of heap about to be requested at `site`, or refuses.
     fn reserve(&mut self, bytes: u128, site: Site) -> Result<(), Denied>;
 
@@ -118,11 +115,6 @@ impl ReadStorage for NativeJoinBudget {
     fn node_id_text(&mut self, text: &str) -> Result<(), Denied> {
         super::native_join_storage::check_text_bytes(self.bounds(), text.len())
             .map_err(|stop| { self.record_read_stop(stop); Denied })
-    }
-
-    #[implements("FSpec-FR-330-AC-17")]
-    fn live_read_bytes(&self) -> u64 {
-        self.read_allocation_mark()
     }
 
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {

@@ -549,10 +549,6 @@ struct Storage<'x, 'm, 'b> {
 }
 
 impl ReadStorage for Storage<'_, '_, '_> {
-    #[implements("FSpec-FR-330-AC-17")]
-    fn live_read_bytes(&self) -> u64 {
-        self.shared.meter.borrow().live_read_bytes()
-    }
 
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
         ReadStorage::known_name(&**self.shared.meter.borrow(), text)
