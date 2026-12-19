@@ -255,6 +255,28 @@ return a fixed-size typed refusal with no owned node or form.
 Successful reads record their work and storage delta. No local equality work
 limit or compatibility entry point is permitted.
 
+### Live storage and stage limits
+
+The shared resource context SHALL contain the caller's Exact `Bounds` and
+`StorageBudget`, with independent finite structural visit counters only where
+the stage owns a discrete visit limit. A reader, a type projection, and native
+joins SHALL borrow the same owner storage allowance. Check semantic value and
+raw size limits separately from storage. Cancellation is a direct typed stop.
+Temporary allocation leases SHALL release on drop and rollback on failure.
+Retained package, index, witness, row and diagnostic data SHALL retain the
+lease for its backing allocation with shared ownership until the last owner
+drops. Reserve before allocating, growing, copying, or publishing. Transfer
+the lease to the retained owner without a second reservation. A denied
+reservation or physical allocation failure SHALL publish no partial result.
+Caller-visible interruption metadata SHALL preserve the typed stop including
+configured limits and distinguish workspace denial from allocation failure.
+
+These live storage rules replace cumulative storage charge counters, kernel
+work counters, event replay and funding hooks. Independent discrete stage
+inspection and closure-edge limits, ordered structural checks and the native
+first-failure loci remain in force.
+
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |

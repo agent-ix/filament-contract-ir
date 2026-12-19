@@ -90,6 +90,18 @@ totals, including when the admitted package is cloned. A refused charge SHALL
 not increase the corresponding consumed counter; prior admitted charges remain
 visible and no success delta is reported for the refused operation.
 
+### Bounded runtime storage
+
+Use the same caller-owned Exact `Bounds` and `StorageBudget` through all runtime
+projection and closure reads. Poll cancellation throughout the work, preserve
+the independent stage inspection limits, and reserve each temporary and
+retained allocation before growth or copy. Temporary leases release on return
+or failure; retained data and owned diagnostic payloads transfer their leases
+to the returned owner. Shared handles use the backing allocation's lease.
+On denial or allocation failure return a typed stop and no partial runtime
+view. The live storage rule supersedes cumulative storage accounting.
+
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |

@@ -7283,6 +7283,32 @@ the minimum the read uses.
   divisor, each asking the full size of every limb block it requests before
   requesting it; comparison and sign tests allocate nothing.
 
+### Bounded reader admission
+
+The strict reader and every nested read SHALL use one caller-owned Exact
+`Bounds` and one owner-local `StorageBudget`, including any catalog-bound
+structural classification retry. Poll cancellation at entry and during decoding
+and validation. Enforce raw byte and node limits during decoding, before growth,
+and enforce semantic value limits when decoding the value. Within each operation
+the order is entry cancellation, raw and structural size admission, semantic
+value admission, workspace reservation, physical allocation, then structural
+validation. A bound on a result not yet computed SHALL be checked when the
+result size is known. A typed Exact `Stop` terminates that read, including an
+opaque-law retry. A successful classification-only retry SHALL NOT replace an
+earlier stop or admit a package.
+
+Reserve live bytes before each allocation or growth. Temporary decoder, index,
+validation, and diagnostic builders SHALL release their leases on drop or
+rollback, and transfer the lease for retained graph, key, index, and diagnostic
+data to the published owner. Shared backing allocations SHALL share a lease
+until their final owner drops. A failed admission SHALL publish no partial
+package. Independent discrete validation-visit limits and structural
+validation precedence remain in force. The cumulative allocation/event and
+kernel work accounting clauses in this requirement are superseded by these
+live storage and semantic admission rules. Package wire members and identities
+are unchanged.
+
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |

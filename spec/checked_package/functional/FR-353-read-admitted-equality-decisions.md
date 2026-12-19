@@ -242,6 +242,16 @@ the read returning FSV's opaque value. FSV SHALL own construction of its
 without calling `TypeEnvironment::check_equality`. The model crate SHALL
 acquire no dependency on FSL, its checker or evaluator.
 
+### Bounded equality materialization
+
+The IR-side equality reader SHALL pass its caller's `Bounds` and
+`StorageBudget` to the FSV admitted decision mint. It SHALL preserve the typed
+`Stop` and shall not turn cancellation or storage denial into an equality
+verdict. Structural decision entry and witness inspection bounds remain
+discrete stage limits. Temporary join data is leased until its destruction;
+the complete returned decision retains the leases for its owned data.
+
+
 ## Acceptance Criteria
 
 The positive equality cases below have the selected FSL-stage witnesses

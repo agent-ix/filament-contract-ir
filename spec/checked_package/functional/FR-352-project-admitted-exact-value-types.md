@@ -614,6 +614,20 @@ that an allocation failure can already be represented without allocation.
 No compatibility wrapper, pin, new wire identity, copied producer artifact or
 alternate FSL-side validator is introduced by this requirement.
 
+### Bounded projection and identity joins
+
+Every Exact construction or traversal in a type projection and the selected
+identity joins SHALL use the caller's `Bounds` and `StorageBudget`. Preserve
+the discrete stage inspection limits wherever they protect a structural
+operation. A kernel `Stop` (including cancellation) is a typed interruption
+before publication. Reserve storage for temporary worklists and retained
+maps, keys, rows, and diagnostic payloads before growth, release temporary
+leases on return or refusal, and transfer retained leases to the returned
+owner. Shared handles to already retained allocations share the existing
+lease. The live storage rules of FR-358 supersede cumulative storage charges
+and exact kernel-work accounting.
+
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
