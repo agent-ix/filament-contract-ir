@@ -171,14 +171,14 @@ impl CheckedPackageV2 {
             limit: work_limit,
         };
         cx.charge(1, JsonPointer::root)
-            .map_err(|_| failure(Code::WorkLimit, cx.consumed()))?;
+            .map_err(|_| failure(Code::WorkLimit, cx.attempted()))?;
         let node = match self.node(context) {
             Some(node) => node,
             None => {
                 let mut selected_package = context.package.as_ref() == self.name();
                 for model in self.models.selected_models() {
                     cx.charge(1, JsonPointer::root)
-                        .map_err(|_| failure(Code::WorkLimit, cx.consumed()))?;
+                        .map_err(|_| failure(Code::WorkLimit, cx.attempted()))?;
                     selected_package |= model.identity.as_ref() == context.package.as_ref();
                 }
                 return Err(failure(
@@ -200,7 +200,7 @@ impl CheckedPackageV2 {
         let mut declarations = BTreeMap::new();
         for (key, declared) in self.models.selected_declarations() {
             cx.charge(1, JsonPointer::root)
-                .map_err(|_| failure(Code::WorkLimit, cx.consumed()))?;
+                .map_err(|_| failure(Code::WorkLimit, cx.attempted()))?;
             if declared.selection == owner.selection && eligible(declared.form) {
                 declarations
                     .entry(declared.node.as_ref())
@@ -213,7 +213,7 @@ impl CheckedPackageV2 {
         let names = if let Some(declared) = persistence {
             budget
                 .charge(super::model_members::units(declared.operations.len()))
-                .map_err(|_| failure(Code::WorkLimit, budget.work()))?;
+                .map_err(|_| failure(Code::WorkLimit, budget.attempted()))?;
             declared
                 .operations
                 .iter()
@@ -222,14 +222,14 @@ impl CheckedPackageV2 {
         } else {
             model
                 .operation_candidate_names(owner.node, &mut budget)
-                .map_err(|_| failure(Code::WorkLimit, budget.work()))?
+                .map_err(|_| failure(Code::WorkLimit, budget.attempted()))?
         };
         let mut operations = Vec::new();
         for name in names {
             let resolved = if let Some(declared) = persistence {
                 budget
                     .charge(super::model_members::units(declared.operations.len()))
-                    .map_err(|_| failure(Code::WorkLimit, budget.work()))?;
+                    .map_err(|_| failure(Code::WorkLimit, budget.attempted()))?;
                 declared
                     .operations
                     .iter()
@@ -252,7 +252,7 @@ impl CheckedPackageV2 {
                     continue;
                 }
                 Err(ModelFailure::Limit(_)) => {
-                    return Err(failure(Code::WorkLimit, budget.work()));
+                    return Err(failure(Code::WorkLimit, budget.attempted()));
                 }
             };
             let declaring_name = declaration
@@ -268,7 +268,7 @@ impl CheckedPackageV2 {
             for parameter in &declaration.parameters {
                 budget
                     .charge(1)
-                    .map_err(|_| failure(Code::WorkLimit, budget.work()))?;
+                    .map_err(|_| failure(Code::WorkLimit, budget.attempted()))?;
                 parameters.push(CheckedOperationParameter {
                     name: parameter
                         .name
@@ -283,7 +283,7 @@ impl CheckedPackageV2 {
             let result = if let Some(result) = &declaration.result {
                 budget
                     .charge(1)
-                    .map_err(|_| failure(Code::WorkLimit, budget.work()))?;
+                    .map_err(|_| failure(Code::WorkLimit, budget.attempted()))?;
                 Some(
                     model
                         .slot_type(result)

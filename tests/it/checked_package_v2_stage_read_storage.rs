@@ -230,6 +230,13 @@ fn smallest(high: u64, admits: impl Fn(u64) -> bool) -> u64 {
 fn second_selected_model_document_is_leased_and_denied_at_its_reservations() {
     let input = two_selected_models_input();
     let plain = CheckedPackageV2::read(&input.bytes, limits(), &input.evidence);
+    assert!(
+        matches!(
+            plain,
+            filament_contract_model::CheckedPackageV2ReadResult::Admitted(_)
+        ),
+        "the two-model package admits: {plain:?}"
+    );
     let report = assert_lease_properties(
         "two selected models",
         &input.bytes,
@@ -288,8 +295,8 @@ fn visit_limit_at_second_document(input: &ReadInput) -> (u64, u128) {
 fn second_selected_model_visits_are_admitted_before_its_document_is_leased() {
     let input = two_selected_models_input();
     let (limit, visits) = visit_limit_at_second_document(&input);
-    // One unit for each started 1024 bytes of the 512 KiB document.
-    assert_eq!(visits, 512);
+    // The document is one visit whatever its length; its bytes are storage.
+    assert_eq!(visits, 1);
     let reaches = |bound: u64| {
         let execution = Execution::with_storage_bound(limits(), bound);
         let (result, _) = execution.read(&input.bytes, limits(), &input.evidence, limit);

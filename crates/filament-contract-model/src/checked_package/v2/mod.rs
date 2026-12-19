@@ -2020,6 +2020,13 @@ impl<'b> ReadContext<'b> {
         self.source.budget().visits()
     }
 
+    /// Visits admitted so far plus those of the denied step, if any.
+    pub(super) fn attempted(&self) -> u64 {
+        let budget = self.source.budget();
+        let denied = budget.visit_denial().map_or(0, |denial| denial.visits);
+        u64::try_from(u128::from(budget.visits()).saturating_add(denied)).unwrap_or(u64::MAX)
+    }
+
     /// Visits still admissible.
     pub(super) fn limit(&self) -> u64 {
         let budget = self.source.budget();

@@ -450,7 +450,7 @@ fn sufficient_visit_and_storage_bounds_preserve_the_original_model_views_and_low
     for (visit_limit, storage) in [
         (
             visits,
-            StorageBudget::new(StorageClass::Workspace, limits.bytes.saturating_mul(32)),
+            StorageBudget::new(StorageClass::Workspace, limits.storage_bound()),
         ),
         (
             visits.checked_add(1).expect("above visits"),

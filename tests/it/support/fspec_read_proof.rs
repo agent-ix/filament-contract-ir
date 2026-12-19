@@ -53,7 +53,7 @@ pub(crate) struct Execution {
 impl Execution {
     /// The context the unbudgeted read builds for `limits`.
     pub(crate) fn for_reader(limits: CheckedPackageReadLimits) -> Self {
-        Self::with_storage_bound(limits, limits.bytes.saturating_mul(32))
+        Self::with_storage_bound(limits, limits.storage_bound())
     }
 
     /// The unbudgeted read's value limits over a storage owner bounded at

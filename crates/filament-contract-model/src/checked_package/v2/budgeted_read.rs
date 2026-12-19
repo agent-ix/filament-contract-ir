@@ -296,7 +296,8 @@ impl CheckedPackageV2 {
     ///
     /// Equivalent to [`Self::read_with_budget`] under a context of its own:
     /// `limits.work` validation visits, value limits derived from
-    /// `limits.bytes`, and a storage owner bounded at 32 times `limits.bytes`.
+    /// `limits.bytes`, and a storage owner bounded at
+    /// [`CheckedPackageReadLimits::storage_bound`].
     pub fn read(
         bytes: &[u8],
         limits: CheckedPackageReadLimits,
@@ -380,7 +381,10 @@ fn budgeted_outcome(
         ValidationFailure::Incomplete(incomplete) => {
             CheckedPackageV2BudgetedReadResult::Incomplete(incomplete)
         }
-        ValidationFailure::Stopped(stop) => CheckedPackageV2BudgetedReadResult::Stopped(stop),
+        ValidationFailure::Stopped(stop) => {
+            budget.record_stop(&stop);
+            CheckedPackageV2BudgetedReadResult::Stopped(stop)
+        }
     }
 }
 

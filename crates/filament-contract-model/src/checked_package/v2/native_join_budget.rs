@@ -67,7 +67,7 @@ impl JoinExecution {
         };
         Self {
             bounds: Bounds::new(values, Cancel::new()),
-            storage: StorageBudget::new(StorageClass::Workspace, limits.bytes.saturating_mul(32)),
+            storage: StorageBudget::new(StorageClass::Workspace, limits.storage_bound()),
         }
     }
 }
@@ -318,10 +318,18 @@ impl NativeJoinBudget {
         self.read_stop.as_ref()
     }
 
+    /// Record the read's first stop at the active locus.
     pub(super) fn record_read_stop(&mut self, stop: Stop) {
         if self.read_stop.is_none() {
+            self.denied_locus = self.denied_locus.or(self.active_locus);
             self.read_stop = Some(stop);
         }
+    }
+
+    /// Record a stop raised outside the read's own reservations, such as a
+    /// leased result's, at the active locus.
+    pub(super) fn record_stop(&mut self, stop: &Stop) {
+        self.record_read_stop(stop.clone());
     }
 
     pub(super) fn poll_read(&mut self) -> bool {
@@ -331,7 +339,7 @@ impl NativeJoinBudget {
         match self.execution.bounds.poll() {
             Ok(()) => true,
             Err(stop) => {
-                self.read_stop = Some(stop);
+                self.record_read_stop(stop);
                 false
             }
         }

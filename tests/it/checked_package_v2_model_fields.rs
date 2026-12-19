@@ -10522,7 +10522,7 @@ fn clock_reference_record_fields_project_to_exact_clock_reference_without_a_witn
         budget.denial_locus(),
         Some(filament_contract_model::NativeJoinLocus {
             source: filament_contract_model::NativeJoinLocusSource::GraphNode(5),
-            form: "record_field_result"
+            form: "exact_projection_type"
         })
     );
 }

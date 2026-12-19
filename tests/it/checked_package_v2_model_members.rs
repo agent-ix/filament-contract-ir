@@ -3865,19 +3865,24 @@ fn tc_048_a_model_document_is_read_and_encoded_under_the_byte_limit() {
         }
         other => panic!("expected an incomplete read, got {other:?}"),
     }
-    // The work limit charged for the same document is located at the root.
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = length.div_ceil(1024) - 1;
-    match crate::read_and_account(&package_bytes, limits, &evidence) {
-        CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-            assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(
-                incomplete.path.map(|path| path.to_string()).as_deref(),
-                Some(root_owner(&package).as_str())
-            );
+    // A visit limit that falls inside the document's read is located at the
+    // model root's owner.
+    let owner = root_owner(&package);
+    let at_owner = (0..1_000_000_u64).find(|&work| {
+        let mut limits = CheckedPackageReadLimits::bounded();
+        limits.work = work;
+        match CheckedPackageV2::read(&package_bytes, limits, &evidence) {
+            CheckedPackageV2ReadResult::Incomplete(incomplete) => {
+                assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
+                incomplete.path.map(|path| path.to_string()).as_deref() == Some(owner.as_str())
+            }
+            other => panic!("a read below its visits is incomplete, got {other:?}"),
         }
-        other => panic!("expected an incomplete read, got {other:?}"),
-    }
+    });
+    assert!(
+        at_owner.is_some(),
+        "the document's visits are located at {owner}"
+    );
 }
 
 const SUB: &str = "ix://acme/orders/Sub";

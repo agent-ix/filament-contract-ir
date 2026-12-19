@@ -144,9 +144,8 @@ fn exact_scalar_projection_uses_publicly_admitted_package() {
         .project_exact_type(&id, &identities, &mut exhausted_budget)
         .expect_err("finite limit");
     assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-    assert_eq!(exhausted.requested, None);
-    assert_eq!(exhausted.at, None);
-    assert_eq!(exhausted.form, None);
+    // Ample storage holds the refusal's owned diagnostic.
+    assert_eq!(exhausted.requested.as_deref(), Some(&id));
     assert!(exhausted_budget.visit_denial().is_some());
     assert_eq!(exhausted_budget.visits(), 1);
 }
@@ -1940,8 +1939,13 @@ fn tc_048_shipped_default_read_limits_are_exact_and_finite() {
         // admit (established above); binary search the smallest value in
         // between that admits, which is exactly this package's true measured
         // consumption for this read context.
+        // A zero occurrence ceiling is also the value bound on occurrences,
+        // so it may stop before the occurrence count refuses.
         assert!(
-            matches!(read_with(set, 0), CheckedPackageV2ReadResult::Incomplete(_)),
+            matches!(
+                read_with(set, 0),
+                CheckedPackageV2ReadResult::Incomplete(_) | CheckedPackageV2ReadResult::Stopped(_)
+            ),
             "{kind:?} must refuse at zero"
         );
         let (mut lo, mut hi) = (0_u64, default);

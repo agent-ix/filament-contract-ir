@@ -1347,8 +1347,13 @@ fn unsupported_nested_bounded_quantities_refuse_without_comparing_cold_payloads(
         assert_eq!(cold_budget.visit_denial(), ordinary_budget.visit_denial());
         assert_eq!(cold_budget.denial_locus(), ordinary_budget.denial_locus());
         assert_eq!(cold_budget.visit_denial(), None);
-        assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
-        assert!(workspace_limited(&error.stop));
+        // The refusal needs no storage of its own; a diagnostic the bound
+        // cannot hold is left out and the refusal keeps its code.
+        assert_eq!(
+            error.code,
+            ExactTypeProjectionErrorCode::UnsupportedExactType
+        );
+        assert_eq!((error.stop.clone(), error.requested.clone()), (None, None));
         assert_eq!(cold_budget.storage().bound(), limit);
         drop((error, control));
         assert_eq!(cold_budget.storage().live(), 0);
@@ -1526,8 +1531,13 @@ fn unsupported_nested_compound_quantities_refuse_without_comparing_cold_exponent
         assert_eq!(short.visit_denial(), ordinary_budget.visit_denial());
         assert_eq!(short.denial_locus(), ordinary_budget.denial_locus());
         assert_eq!(short.visit_denial(), None);
-        assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
-        assert!(workspace_limited(&error.stop));
+        // The refusal needs no storage of its own; a diagnostic the bound
+        // cannot hold is left out and the refusal keeps its code.
+        assert_eq!(
+            error.code,
+            ExactTypeProjectionErrorCode::UnsupportedExactType
+        );
+        assert_eq!((error.stop.clone(), error.requested.clone()), (None, None));
         assert_eq!(short.storage().bound(), limit);
         drop(error);
         assert_eq!(short.storage().live(), 0);

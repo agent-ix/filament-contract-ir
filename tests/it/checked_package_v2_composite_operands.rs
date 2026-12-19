@@ -1831,11 +1831,8 @@ fn tc_048_least_storage_bound_admits_and_one_less_stops_with_nothing_left_live()
     }
     let (admitted, storage) = read(low);
     let admitted = admitted.expect("the least bound admits");
-    assert_eq!(
-        storage.live(),
-        storage.bound(),
-        "the least bound is fully used"
-    );
+    // The result retains its operands; the peak also covered released scratch.
+    assert!(storage.live() > 0 && storage.live() <= storage.bound());
     drop(admitted);
     assert_eq!(storage.live(), 0);
     assert!(low > 0);

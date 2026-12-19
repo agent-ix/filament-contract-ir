@@ -113,6 +113,13 @@ impl CheckedPackageReadLimits {
             work: 1_000_000,
         }
     }
+
+    /// The live storage bound a plain read holds itself to: 64 times
+    /// `bytes`, which covers the retained document, its decoded tables and
+    /// the scratch of the largest validation phase.
+    pub const fn storage_bound(&self) -> u64 {
+        self.bytes.saturating_mul(64)
+    }
 }
 
 /// A named discrete limit in the closed I04 incomplete outcome.
