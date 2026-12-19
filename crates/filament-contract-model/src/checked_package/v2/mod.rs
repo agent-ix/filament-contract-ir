@@ -354,6 +354,7 @@ pub(in crate::checked_package) use retained_index::{
     source_index as retained_source_positions, PositionIndex,
 };
 use source_map::validate_source_map_entries;
+use stage_storage::ScratchVec;
 use structural::{validate_derived_type_shapes, validate_selected_type_bounds};
 use temporal::{
     validate_hyperproperties, validate_temporal, validate_timed_bounds_reduced, TemporalContext,
@@ -3524,7 +3525,7 @@ fn validate_domain_packages(
         models.push(model);
         documents.push(document);
     }
-    Ok((models, documents))
+    Ok((cx.retained(models), cx.retained(documents)))
 }
 
 /// [`validate_node_id_charged`] under the read's own context, at the graph
@@ -4863,8 +4864,8 @@ fn validate_graph<'w>(
         .with_ranks(structural_keys, cx)?;
     let repeated_id = index.first_repeat();
     let mut kinds = cx.vec(graph.nodes.len())?;
-    let mut references: Vec<Vec<BodyReference>> = cx.vec(graph.nodes.len())?;
-    let mut reference_paths: Vec<Vec<JsonPointer>> = cx.vec(graph.nodes.len())?;
+    let mut references: ScratchVec<Vec<BodyReference>> = cx.vec(graph.nodes.len())?;
+    let mut reference_paths: ScratchVec<Vec<JsonPointer>> = cx.vec(graph.nodes.len())?;
     let mut body_terms = cx.vec(graph.nodes.len())?;
     let mut terms = cx.vec(graph.nodes.len())?;
     // Each frame node's typed body, read once here and joined by the frame step.
@@ -5426,7 +5427,14 @@ fn validate_graph<'w>(
     )?;
     extension::validate(wire, &kinds, &terms, &index, evidence, &owners, cx)?;
     let declarations = owners.index_charged(&mut Budget::node(cx, 0))?;
-    frame::validate_frame_semantics(frames, &graph.nodes, &kinds, &index, &owners, cx)?;
+    frame::validate_frame_semantics(
+        cx.retained(frames),
+        &graph.nodes,
+        &kinds,
+        &index,
+        &owners,
+        cx,
+    )?;
     let imported_sources = state::validate_state(
         &graph.nodes,
         &kinds,
@@ -5852,11 +5860,12 @@ fn validate_graph<'w>(
             .get(position)
             .copied()
             .ok_or_else(|| refuse(CheckedPackageRefusalCode::InvalidSemanticGraph, at("body")))?;
+        let successors = cx.retained(lowering_successors);
         cx.push(
             &mut lowering_facts,
             lower::LoweringNodeFacts {
                 terms: Ok(terms),
-                successors: lowering_successors,
+                successors,
             },
         )?;
     }
@@ -5889,12 +5898,12 @@ fn validate_graph<'w>(
     Ok(ValidatedGraph {
         imported_sources,
         index,
-        kinds,
+        kinds: cx.retained(kinds),
         schedulability_claim_index,
         monitor_plan_index,
-        terms: admitted_terms,
+        terms: cx.retained(admitted_terms),
         declarations,
-        lowering_facts,
+        lowering_facts: cx.retained(lowering_facts),
         source_map_index: source_map_index.into_inner(),
         own_claim_rows,
     })
@@ -5972,9 +5981,9 @@ fn reference_requires_cycle_edge(
 /// charged at the member that carried the edge (`edge_pointer`).
 #[implements("FR-038-AC-638")]
 #[implements("FR-322-AC-659")]
-fn validate_recursion<'p>(
+fn validate_recursion<'p, Edges: AsRef<[(usize, EdgeSite)]>>(
     nodes: &[RawSemanticNodeV2],
-    adjacency: &[Vec<(usize, EdgeSite)>],
+    adjacency: &[Edges],
     cx: &mut ReadContext,
     edge_position: &dyn Fn(usize, EdgeSite) -> stage_storage::Position<'p>,
 ) -> Result<(), ValidationFailure> {
@@ -5984,8 +5993,8 @@ fn validate_recursion<'p>(
     let mut low = cx.filled(size, 0_usize)?;
     let mut on_stack = cx.filled(size, false)?;
     let mut stack = cx.vec(size)?;
-    let mut calls: Vec<(usize, usize)> = cx.vec(size)?;
-    let mut component: Vec<usize> = cx.vec(size)?;
+    let mut calls: ScratchVec<(usize, usize)> = cx.vec(size)?;
+    let mut component: ScratchVec<usize> = cx.vec(size)?;
     let mut next = 0_usize;
     for root in 0..size {
         if order.get(root) != Some(&UNVISITED) {
@@ -6003,7 +6012,7 @@ fn validate_recursion<'p>(
         while let Some((vertex, edge)) = calls.last().copied() {
             let successor = adjacency
                 .get(vertex)
-                .and_then(|edges| edges.get(edge))
+                .and_then(|edges| edges.as_ref().get(edge))
                 .copied();
             if let Some((successor, site)) = successor {
                 let charged = stage_storage::work(
@@ -6070,9 +6079,9 @@ fn validate_recursion<'p>(
                 }
             }
             let cyclic = component.len() > 1
-                || adjacency
-                    .get(vertex)
-                    .is_some_and(|edges| edges.iter().any(|(target, _)| *target == vertex));
+                || adjacency.get(vertex).is_some_and(|edges| {
+                    edges.as_ref().iter().any(|(target, _)| *target == vertex)
+                });
             if cyclic {
                 let body_walk_cycle = component.iter().all(|member| {
                     nodes.get(*member).is_some_and(|node| {
@@ -6188,7 +6197,7 @@ fn validate_capabilities(
     };
     let entries = &wire.capability_report;
     // The reported capabilities, ascending by feature then position.
-    let mut reported: Vec<(&str, usize, CheckedCapabilityDisposition)> =
+    let mut reported: ScratchVec<(&str, usize, CheckedCapabilityDisposition)> =
         stage_storage::vec(cx, &site(0), entries.len())?;
     reported.extend(
         entries.iter().enumerate().map(|(index, capability)| {
@@ -6270,7 +6279,7 @@ fn validate_diagnostics(
         ));
     }
     // The graph's node ids, ascending, when any detail names one.
-    let mut nodes: Vec<&CheckedNodeId> = Vec::new();
+    let mut nodes: ScratchVec<&CheckedNodeId> = ScratchVec::default();
     if wire
         .diagnostics
         .entries

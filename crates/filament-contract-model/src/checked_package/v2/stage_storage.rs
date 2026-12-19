@@ -355,17 +355,19 @@ pub(super) fn reserve_items<T>(
 }
 
 /// An empty vector with room for exactly `capacity` items, charged first.
+/// The vector owns the lease of its block and returns it when dropped.
 pub(super) fn vec<T>(
     cx: &mut ReadContext<'_>,
     site: &Site<'_>,
     capacity: usize,
-) -> Result<Vec<T>, ValidationFailure> {
-    reserve_items::<T>(cx, site, capacity)?;
-    Ok(Vec::with_capacity(capacity))
+) -> Result<ScratchVec<T>, ValidationFailure> {
+    scratch_vec(cx, site, capacity)
 }
 
-/// A fixed-capacity temporary reader table. The reservation follows its
-/// actual backing block, so repeated row-local checks return their storage.
+/// A reader table that owns the lease of its backing block. The lease
+/// follows the block as the read context grows it and is returned to the
+/// caller's storage owner when the table is dropped, so row-local scratch
+/// holds storage only while it is live.
 #[derive(Debug)]
 pub(super) struct ScratchVec<T> {
     items: Vec<T>,
@@ -396,6 +398,22 @@ impl<T> std::ops::Deref for ScratchVec<T> {
 impl<T> std::ops::DerefMut for ScratchVec<T> {
     fn deref_mut(&mut self) -> &mut Vec<T> {
         &mut self.items
+    }
+}
+
+impl<T> AsRef<[T]> for ScratchVec<T> {
+    fn as_ref(&self) -> &[T] {
+        &self.items
+    }
+}
+
+/// A vector whose block is charged to the read's retained storage elsewhere.
+impl<T> From<Vec<T>> for ScratchVec<T> {
+    fn from(items: Vec<T>) -> Self {
+        Self {
+            items,
+            _lease: None,
+        }
     }
 }
 
@@ -452,8 +470,26 @@ impl<T> IntoIterator for ScratchVec<T> {
 }
 
 impl<T> ScratchVec<T> {
+    pub(super) fn leased(items: Vec<T>, lease: StorageLease) -> Self {
+        Self {
+            items,
+            _lease: Some(lease),
+        }
+    }
+
+    pub(super) fn into_parts(self) -> (Vec<T>, Option<StorageLease>) {
+        (self.items, self._lease)
+    }
+
+    /// The vector and the lease of its block, for growth by the read context.
+    pub(super) fn parts_mut(&mut self) -> (&mut Vec<T>, &mut Option<StorageLease>) {
+        (&mut self.items, &mut self._lease)
+    }
+
+    /// Appends `item` within the reserved block; growth goes through the
+    /// read context, which reserves the larger block first.
     pub(super) fn push(&mut self, item: T) {
-        assert!(
+        debug_assert!(
             self.items.len() < self.items.capacity(),
             "reader scratch was sized before use"
         );

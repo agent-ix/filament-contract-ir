@@ -738,7 +738,7 @@ impl<Body> Graph<'_, Body> {
             };
             positions.push(*ty);
         }
-        Ok(Some(positions))
+        Ok(Some(cx.retained(positions)))
     }
 }
 
@@ -1254,6 +1254,7 @@ pub(super) fn validate<Body>(
                 return Err(site.shape(1, cx));
             }
         }
+        let (entries, _entries_lease) = entries.into_parts();
         let entries = entries
             .try_into()
             .unwrap_or_else(|_| unreachable!("four admitted entries"));
@@ -1265,11 +1266,11 @@ pub(super) fn validate<Body>(
             gap,
             rate,
             uncertainty,
-            buffers,
+            buffers: cx.retained(buffers),
             activation_capacity: cx.boxed_str(activation_capacity)?,
         });
     }
-    Ok(plans)
+    Ok(cx.retained(plans))
 }
 
 /// The root's dependency set includes body targets and its State semantic type.

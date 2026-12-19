@@ -6,6 +6,7 @@
 use super::graph_storage::GraphIndex;
 use super::protocol_body::{binding_value, listed_targets};
 use super::source_map::ValidatedSources;
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     CheckedNodeKind, CheckedPackageV2, CheckedTerm, PackageReadStage, ProtocolForm,
@@ -506,8 +507,8 @@ pub(super) fn admit(
     let storage = site(0, root());
     let mut seen_rows = stage_storage::vec(cx, &storage, rows.len())?;
     let mut seen_targets = stage_storage::vec(cx, &storage, rows.len())?;
-    let mut by_target: Vec<(Target, u64)> = stage_storage::vec(cx, &storage, rows.len())?;
-    let mut by_position: Vec<(u64, Target)> = stage_storage::vec(cx, &storage, rows.len())?;
+    let mut by_target: ScratchVec<(Target, u64)> = stage_storage::vec(cx, &storage, rows.len())?;
+    let mut by_position: ScratchVec<(u64, Target)> = stage_storage::vec(cx, &storage, rows.len())?;
     let mut joins = stage_storage::vec(cx, &storage, rows.len())?;
     let mut previous: Option<(Owner, u64)> = None;
     for (index, row) in rows.iter().enumerate() {
@@ -571,7 +572,7 @@ pub(super) fn admit(
         joins.push(joined);
     }
     admission.coverage(&seen_targets, cx)?;
-    Ok(joins)
+    Ok(cx.retained(joins))
 }
 
 fn uncovered(

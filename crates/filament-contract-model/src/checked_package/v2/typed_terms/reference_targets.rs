@@ -133,6 +133,7 @@ impl<'a, V: FnMut(&'a CheckedNodeId)> Cost<'a> for Legacy<'_, V> {
 struct ReadOwned<'m, 'b, V> {
     cx: &'m mut super::super::ReadContext<'b>,
     visitor: V,
+    stack_storage: Option<StorageLease>,
 }
 impl<'a, 'b, V> Cost<'a> for ReadOwned<'_, 'b, V>
 where
@@ -153,7 +154,9 @@ where
 
     #[implements("FR-038-AC-511", "FR-358-AC-12", "FR-358-AC-13")]
     fn push(&mut self, stack: &mut Vec<Pending<'a>>, next: Pending<'a>) -> Result<(), Self::Error> {
-        self.cx.push(stack, next)
+        self.cx.room_leased(stack, &mut self.stack_storage, 1)?;
+        stack.push(next);
+        Ok(())
     }
 }
 
@@ -166,7 +169,15 @@ pub(super) fn read_owned<'a, 'b>(
         &mut super::super::ReadContext<'b>,
     ) -> Result<(), crate::checked_package::common::ValidationFailure>,
 ) -> Result<(), crate::checked_package::common::ValidationFailure> {
-    walk(term, Mode::References, &mut ReadOwned { cx, visitor })
+    walk(
+        term,
+        Mode::References,
+        &mut ReadOwned {
+            cx,
+            visitor,
+            stack_storage: None,
+        },
+    )
 }
 
 struct Bounded<'b, B: CheckedTraversalBudget + ?Sized, V> {

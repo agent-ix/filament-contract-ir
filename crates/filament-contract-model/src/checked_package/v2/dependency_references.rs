@@ -38,6 +38,7 @@
 use super::model_members::{Budget, SortedMap};
 use super::native_join_budget::PackageReadStage;
 use super::read_charge::ReadStorage;
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     CheckedDependencySelection, CheckedNodeKind, CheckedNodeTag, CheckedPackageV2, CheckedTerm,
@@ -130,14 +131,14 @@ pub(super) struct SuppliedDependencies<'e> {
 }
 
 /// One selected graph's structural tokens and corresponding node positions.
-type SelectedStructuralGraph<'e> = (&'e str, &'e CheckedPackageV2, Vec<(usize, usize)>);
+type SelectedStructuralGraph<'e> = (&'e str, &'e CheckedPackageV2, ScratchVec<(usize, usize)>);
 
 /// Per-read cross-document equality lookup. Tokens are interned across all
 /// selected graphs and the importing graph from shallow structural descriptors.
 pub(super) struct StructuralImportIndex<'e> {
-    importer: Vec<usize>,
+    importer: ScratchVec<usize>,
     /// Each selected package, with its `(token, position)` pairs in token order.
-    selected: Vec<SelectedStructuralGraph<'e>>,
+    selected: ScratchVec<SelectedStructuralGraph<'e>>,
 }
 
 impl<'e> StructuralImportIndex<'e> {
@@ -163,7 +164,7 @@ impl<'e> SuppliedDependencies<'e> {
     pub(super) fn packages(
         &self,
         cx: &mut ReadContext,
-    ) -> Result<Vec<&'e CheckedPackageV2>, ValidationFailure> {
+    ) -> Result<ScratchVec<&'e CheckedPackageV2>, ValidationFailure> {
         let mut packages = cx.vec(self.packages.len())?;
         packages.extend(self.packages.iter().map(|entry| entry.package));
         Ok(packages)
@@ -202,7 +203,8 @@ impl<'e> SuppliedDependencies<'e> {
         // One order over the importer and every selected graph, so equal keys
         // of different documents share a token. The tables below are plain
         // integers, so the order itself ends with this call.
-        let mut lists: Vec<&[std::sync::Arc<CheckedNodeId>]> = cx.vec(self.packages.len() + 1)?;
+        let mut lists: ScratchVec<&[std::sync::Arc<CheckedNodeId>]> =
+            cx.vec(self.packages.len() + 1)?;
         lists.push(importer_keys);
         lists.extend(
             self.packages

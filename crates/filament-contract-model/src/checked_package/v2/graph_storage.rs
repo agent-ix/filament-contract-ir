@@ -11,6 +11,7 @@
 use super::checked_json::CheckedJson;
 use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
 use super::read_charge::{self, Denied, ReadStorage, Site};
+use super::stage_storage::ScratchVec;
 use super::term_view::{NodeIdRead, TermNode};
 use super::ReadContext;
 use crate::checked_package::common::{node_pointer, ValidationFailure};
@@ -310,20 +311,35 @@ impl<'b> ReadContext<'b> {
     }
 
     /// An empty vector with room for exactly `capacity` items, charged first.
-    pub(super) fn vec<T>(&mut self, capacity: usize) -> Result<Vec<T>, ValidationFailure> {
+    /// The vector owns the lease of its block and returns it when dropped.
+    pub(super) fn vec<T>(&mut self, capacity: usize) -> Result<ScratchVec<T>, ValidationFailure> {
         let bytes = read_charge::allocation_size::<T>(capacity)?;
         self.reserve_items::<T>(capacity)?;
+        let lease = self.budget_mut().take_read_allocation(bytes as u64);
         let mut items = Vec::new();
         if items.try_reserve_exact(capacity).is_err() {
-            self.release(bytes as u64);
             return Err(read_charge::allocation_failed(bytes));
         }
-        Ok(items)
+        Ok(ScratchVec::leased(items, lease))
+    }
+
+    /// Moves `items` into a structure the read retains: its lease joins the
+    /// read's retained storage.
+    pub(super) fn retained<T>(&mut self, items: ScratchVec<T>) -> Vec<T> {
+        let (items, lease) = items.into_parts();
+        if let Some(lease) = lease {
+            self.budget_mut().keep_read_allocation(lease);
+        }
+        items
     }
 
     /// Appends `item`, growing a full vector to double its capacity (at
     /// least four) after charging that whole new block.
-    pub(super) fn push<T>(&mut self, items: &mut Vec<T>, item: T) -> Result<(), ValidationFailure> {
+    pub(super) fn push<T>(
+        &mut self,
+        items: &mut ScratchVec<T>,
+        item: T,
+    ) -> Result<(), ValidationFailure> {
         self.room(items, 1)?;
         items.push(item);
         Ok(())
@@ -331,25 +347,36 @@ impl<'b> ReadContext<'b> {
 
     /// Makes room in `items` for `additional` more, growing to the larger of
     /// the needed length and double the capacity (at least four), charging
-    /// the whole new block before it is requested.
+    /// the whole new block before it is requested. The new block's lease
+    /// replaces the old one, which is released.
     pub(super) fn room<T>(
         &mut self,
+        items: &mut ScratchVec<T>,
+        additional: usize,
+    ) -> Result<(), ValidationFailure> {
+        let (vector, lease) = items.parts_mut();
+        self.room_leased(vector, lease, additional)
+    }
+
+    /// [`Self::room`] for a vector whose block lease `lease` is held beside it.
+    pub(super) fn room_leased<T>(
+        &mut self,
         items: &mut Vec<T>,
+        lease: &mut Option<filament_exact::StorageLease>,
         additional: usize,
     ) -> Result<(), ValidationFailure> {
         let needed = items.len().saturating_add(additional);
         if needed <= items.capacity() {
             return Ok(());
         }
-        let old_bytes = read_charge::allocation_size::<T>(items.capacity())?;
         let target = needed.max(items.capacity().saturating_mul(2)).max(4);
         let new_bytes = read_charge::allocation_size::<T>(target)?;
         self.reserve_items::<T>(target)?;
+        let grown = self.budget_mut().take_read_allocation(new_bytes as u64);
         if items.try_reserve_exact(target - items.len()).is_err() {
-            self.release(new_bytes as u64);
             return Err(read_charge::allocation_failed(new_bytes));
         }
-        self.release(old_bytes as u64);
+        *lease = Some(grown);
         Ok(())
     }
 
@@ -357,7 +384,7 @@ impl<'b> ReadContext<'b> {
     /// read context; `false` when an equal item was already there.
     pub(super) fn insert_sorted<T: Ord>(
         &mut self,
-        items: &mut Vec<T>,
+        items: &mut ScratchVec<T>,
         item: T,
     ) -> Result<bool, ValidationFailure> {
         match items.binary_search(&item) {
@@ -413,7 +440,7 @@ impl<'b> ReadContext<'b> {
     /// the copy and the room for it are charged before they are made.
     pub(super) fn insert_id(
         &mut self,
-        items: &mut Vec<CheckedNodeId>,
+        items: &mut ScratchVec<CheckedNodeId>,
         id: &CheckedNodeId,
     ) -> Result<bool, ValidationFailure> {
         let Err(at) = self.search_ids(items, id)? else {
@@ -429,7 +456,7 @@ impl<'b> ReadContext<'b> {
     /// `items` unless one is there; the room for it is charged first.
     pub(super) fn insert_owned_id(
         &mut self,
-        items: &mut Vec<CheckedNodeId>,
+        items: &mut ScratchVec<CheckedNodeId>,
         id: CheckedNodeId,
     ) -> Result<bool, ValidationFailure> {
         let Err(at) = self.search_ids(items, &id)? else {
@@ -461,9 +488,20 @@ impl<'b> ReadContext<'b> {
         &mut self,
         count: usize,
         value: T,
-    ) -> Result<Vec<T>, ValidationFailure> {
+    ) -> Result<ScratchVec<T>, ValidationFailure> {
         let mut items = self.vec(count)?;
         items.resize(count, value);
+        Ok(items)
+    }
+
+    /// A vector of `count` values made by `value`, charged first.
+    pub(super) fn filled_with<T>(
+        &mut self,
+        count: usize,
+        value: impl FnMut() -> T,
+    ) -> Result<ScratchVec<T>, ValidationFailure> {
+        let mut items = self.vec(count)?;
+        items.resize_with(count, value);
         Ok(items)
     }
 
@@ -506,7 +544,7 @@ impl<'b> ReadContext<'b> {
     pub(super) fn copy_slice<T: Clone>(
         &mut self,
         items: &[T],
-    ) -> Result<Vec<T>, ValidationFailure> {
+    ) -> Result<ScratchVec<T>, ValidationFailure> {
         let mut copy = self.vec(items.len())?;
         copy.extend_from_slice(items);
         Ok(copy)
@@ -789,7 +827,8 @@ impl<'g> GraphIndex<'g> {
         ids: impl ExactSizeIterator<Item = &'g CheckedNodeId>,
         cx: &mut ReadContext,
     ) -> Result<Self, ValidationFailure> {
-        let mut entries = cx.vec::<(&CheckedNodeId, usize)>(ids.len())?;
+        let entries = cx.vec::<(&CheckedNodeId, usize)>(ids.len())?;
+        let mut entries = cx.retained(entries);
         entries.extend(ids.enumerate().map(|(position, id)| (id, position)));
         // Native-ordered input needs no second ordering pass. Prove that
         // once, retaining the same native comparator and scratch owner.
@@ -802,6 +841,7 @@ impl<'g> GraphIndex<'g> {
         }
         if !sorted {
             let buffer = cx.vec::<(&CheckedNodeId, usize)>(entries.len())?;
+            let buffer = cx.retained(buffer);
             let bytes = buffer
                 .capacity()
                 .saturating_mul(std::mem::size_of::<(&CheckedNodeId, usize)>());
@@ -818,6 +858,7 @@ impl<'g> GraphIndex<'g> {
             cx.release(bytes as u64);
         }
         let walked = cx.filled(entries.len(), 0_u32)?;
+        let walked = cx.retained(walked);
         let bytes = entries
             .capacity()
             .saturating_mul(std::mem::size_of::<(&CheckedNodeId, usize)>())
@@ -846,7 +887,8 @@ impl<'g> GraphIndex<'g> {
         let Some(table) = table else {
             return Ok(self);
         };
-        let mut ranks = cx.vec(structural_keys.len())?;
+        let ranks = cx.vec(structural_keys.len())?;
+        let mut ranks = cx.retained(ranks);
         let bytes = ranks
             .capacity()
             .saturating_mul(std::mem::size_of::<usize>());
@@ -1046,13 +1088,13 @@ impl<'a, 'g> IntoIterator for &'a GraphIndex<'g> {
 pub(super) struct SortedTable<K, V> {
     /// Held as the caller's charged vector: dropping duplicates leaves its
     /// capacity, since shrinking would request a block the caller did not charge.
-    entries: Vec<(K, V)>,
+    entries: ScratchVec<(K, V)>,
 }
 
 impl<K, V> Default for SortedTable<K, V> {
     fn default() -> Self {
         Self {
-            entries: Vec::new(),
+            entries: ScratchVec::default(),
         }
     }
 }
@@ -1101,7 +1143,11 @@ impl<K: Ord, V> SortedTable<K, V> {
     /// Builds the table from `entries` held in an exact-capacity vector the
     /// caller charged. Of entries with one key, the one `tie` orders first
     /// is kept. The sort is in place (never a stable sort's scratch block).
-    pub(super) fn from_vec(mut entries: Vec<(K, V)>, tie: impl Fn(&V, &V) -> Ordering) -> Self {
+    pub(super) fn from_vec(
+        entries: impl Into<ScratchVec<(K, V)>>,
+        tie: impl Fn(&V, &V) -> Ordering,
+    ) -> Self {
+        let mut entries = entries.into();
         entries.sort_unstable_by(|left, right| {
             left.0.cmp(&right.0).then_with(|| tie(&left.1, &right.1))
         });
@@ -1163,7 +1209,7 @@ pub(super) fn first_repeat<K: Ord>(
 /// Visited marks over node positions that a repeated walk reuses: each walk
 /// starts a new generation instead of clearing or rebuilding the table.
 pub(super) struct Stamps {
-    marks: Vec<u32>,
+    marks: ScratchVec<u32>,
     generation: u32,
 }
 
@@ -1308,7 +1354,7 @@ mod chain_walk_tests {
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut cx = ReadContext::over(&mut budget);
-            let mut items: Vec<u64> = Vec::new();
+            let mut items: super::ScratchVec<u64> = super::ScratchVec::default();
             let mut outcome = Vec::new();
             let mut stopped = false;
             for item in [5_u64, 1, 9, 5, 3, 1, 7] {
@@ -1327,7 +1373,7 @@ mod chain_walk_tests {
             outcome.unwrap(),
             [true, true, true, false, true, false, true]
         );
-        assert_eq!(items, [1, 3, 5, 7, 9]);
+        assert_eq!(items[..], [1, 3, 5, 7, 9]);
         let needed = smallest_unstopped(|limit| run(limit).2);
         assert!(needed > 0);
         assert!(run(needed).0.is_some());

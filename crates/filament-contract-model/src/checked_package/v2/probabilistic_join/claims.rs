@@ -7,6 +7,7 @@
 //!
 //! Implements: FR-377 "Behavior".
 
+use crate::checked_package::v2::stage_storage::ScratchVec;
 use filament_exact::Integer as Exact;
 use ix_trace_rs::implements;
 
@@ -44,8 +45,8 @@ struct Timed<'a> {
 
 /// The probabilistic nodes and timed roots by selected model, built once.
 struct Index<'a> {
-    rows: Vec<Row<'a>>,
-    timed: Vec<Timed<'a>>,
+    rows: ScratchVec<Row<'a>>,
+    timed: ScratchVec<Timed<'a>>,
 }
 
 /// The identity of the selected model a model node or model root belongs to.
@@ -73,7 +74,7 @@ impl<'a> Index<'a> {
             .iter()
             .filter(|kind| matches!(kind, CheckedNodeKind::Probabilistic(_)))
             .count();
-        let mut rows: Vec<Row<'a>> = stage_storage::vec(cx, &site, probabilistic)?;
+        let mut rows: ScratchVec<Row<'a>> = stage_storage::vec(cx, &site, probabilistic)?;
         for (rank, &position) in join.by_id.iter().enumerate() {
             let class = match join.kinds[position] {
                 CheckedNodeKind::Probabilistic(ProbabilisticForm::Reward) => REWARD,
@@ -101,7 +102,7 @@ impl<'a> Index<'a> {
             .iter()
             .filter(|kind| **kind == CheckedNodeKind::TimedModel(TimedModelForm::Model))
             .count();
-        let mut timed: Vec<Timed<'a>> = stage_storage::vec(cx, &site, roots)?;
+        let mut timed: ScratchVec<Timed<'a>> = stage_storage::vec(cx, &site, roots)?;
         for &position in &join.by_id {
             if join.kinds[position] != CheckedNodeKind::TimedModel(TimedModelForm::Model) {
                 continue;
@@ -750,7 +751,7 @@ enum Measure {
 struct Parse<'c, 'm, 'b, 'j, 'a> {
     check: &'c Check<'j, 'a>,
     cx: &'m mut ReadContext<'b>,
-    items: Vec<Item<'a>>,
+    items: ScratchVec<Item<'a>>,
     reads_reward: bool,
     /// The probability a confidence's `indifference` must keep clear of 0 and 1.
     theta: Option<&'a CheckedTerm>,

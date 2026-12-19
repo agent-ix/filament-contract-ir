@@ -33,6 +33,7 @@ use super::model_members::{MemberKind, ModelOwners, ModelRefusal, Resolved};
 use super::natural::{compare_rationals, coprime};
 use super::operation_catalog::OperationCatalog;
 use super::operations::resolve_family;
+use super::stage_storage::ScratchVec;
 // These validators consume the strict decoder's authenticated typed table.
 use super::structural::typed_admitted_reference as typed_reference;
 use super::{
@@ -91,7 +92,7 @@ pub(in crate::checked_package) fn references_refused_node(
     refused_target: impl Fn(&CheckedNodeId) -> bool,
     cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
-    let mut pending: Vec<TermNode<'_>> = cx.vec(1)?;
+    let mut pending: ScratchVec<TermNode<'_>> = cx.vec(1)?;
     pending.push(term);
     while let Some(term) = pending.pop() {
         if let Some(TermView::Reference { target }) = term.view() {
@@ -665,7 +666,7 @@ pub(super) fn validate_temporal(
     // the unit its `claim_names` row states, after those rows pass (the
     // `claim_names` step ran earlier), and a body wrapper reads the clock of
     // the clause that references it.
-    let mut wrapper_clocks: Vec<(&CheckedNodeId, ClauseClock<'_>)> = cx.vec(0)?;
+    let mut wrapper_clocks: ScratchVec<(&CheckedNodeId, ClauseClock<'_>)> = cx.vec(0)?;
     for &position in index.values() {
         if graph.kinds.get(position)
             != Some(&CheckedNodeKind::Claim(super::ClaimForm::Hyperproperty))
@@ -1236,7 +1237,7 @@ fn member_binding<'a>(members: &'a [CheckedTerm], wanted: &str) -> Option<&'a Ch
 /// one visit of each node and edge.
 struct ClauseScratch {
     /// The formula nodes some clause has reached.
-    covered: Vec<bool>,
+    covered: ScratchVec<bool>,
     wrapper: Vec<bool>,
     clean: Vec<bool>,
 }
@@ -1264,8 +1265,8 @@ impl ClauseScratch {
         }
         Ok(Self {
             covered: cx.filled(nodes, false)?,
-            wrapper,
-            clean,
+            wrapper: cx.retained(wrapper),
+            clean: cx.retained(clean),
         })
     }
 }
@@ -1404,7 +1405,7 @@ pub(super) fn wrapper_slot_scope<B>(
 ) -> Result<Vec<usize>, ValidationFailure> {
     stamps.next();
     let mut pending = cx.vec(1)?;
-    let mut slots: Vec<(&str, Option<usize>, usize)> = cx.vec(1)?;
+    let mut slots: ScratchVec<(&str, Option<usize>, usize)> = cx.vec(1)?;
     stamps.insert(formula);
     cx.push(&mut pending, formula)?;
     while let Some(position) = pending.pop() {
@@ -1436,7 +1437,7 @@ pub(super) fn wrapper_slot_scope<B>(
     for (_, _, position) in slots {
         scope.push(position);
     }
-    Ok(scope)
+    Ok(cx.retained(scope))
 }
 
 /// Whether the formula `reference` reaches, through `dependencies`, a slot
@@ -2012,7 +2013,7 @@ fn aggregate_clock_units<'b>(
     cx: &mut ReadContext,
 ) -> Result<Vec<(&'b CheckedNodeId, ClauseClock<'b>)>, ValidationFailure> {
     let rows = bindings.unwrap_or(&[]);
-    let mut keyed: Vec<(&CheckedNodeId, ClauseClock<'_>, usize)> = cx.vec(rows.len())?;
+    let mut keyed: ScratchVec<(&CheckedNodeId, ClauseClock<'_>, usize)> = cx.vec(rows.len())?;
     for (at, row) in rows.iter().enumerate() {
         let unit = match &row.clock {
             ClockConfiguration::TimestampedEvent { timestamp_unit } => {
@@ -2036,7 +2037,7 @@ fn aggregate_clock_units<'b>(
         .filter(|(at, row)| *at == 0 || keyed[*at - 1].0 != row.0)
         .count();
     // One entry per clause, in id order: the clock its rows share, else none.
-    let mut units: Vec<(&CheckedNodeId, ClauseClock<'_>)> = cx.vec(clauses)?;
+    let mut units: ScratchVec<(&CheckedNodeId, ClauseClock<'_>)> = cx.vec(clauses)?;
     for (declaration, clock, _) in keyed {
         match units.last_mut() {
             Some((last, shared)) if *last == declaration => {
@@ -2047,7 +2048,7 @@ fn aggregate_clock_units<'b>(
             _ => units.push((declaration, clock)),
         }
     }
-    Ok(units)
+    Ok(cx.retained(units))
 }
 
 /// Whether a bound's type path is the clock's timestamp unit
@@ -3364,14 +3365,14 @@ fn formula_intervals(
     stamps: &mut Stamps,
 ) -> Result<FormulaReach, ValidationFailure> {
     stamps.next();
-    let mut pending: Vec<usize> = cx.vec(graph.nodes.len())?;
+    let mut pending: ScratchVec<usize> = cx.vec(graph.nodes.len())?;
     if let Some(start) = root
         .and_then(typed_reference)
         .and_then(|target| graph.index.get(target).copied())
     {
         cx.push(&mut pending, start)?;
     }
-    let mut reached: Vec<usize> = cx.vec(graph.nodes.len())?;
+    let mut reached: ScratchVec<usize> = cx.vec(graph.nodes.len())?;
     let mut intervals = cx.vec(graph.nodes.len())?;
     while let Some(position) = pending.pop() {
         if graph.kinds.get(position) != Some(&CheckedNodeKind::Temporal(TemporalForm::Formula))
@@ -3407,7 +3408,10 @@ fn formula_intervals(
         pending[first..].reverse();
     }
     reached.sort_unstable();
-    Ok(FormulaReach { intervals, reached })
+    Ok(FormulaReach {
+        intervals: cx.retained(intervals),
+        reached: cx.retained(reached),
+    })
 }
 
 #[cfg(test)]

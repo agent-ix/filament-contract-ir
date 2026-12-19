@@ -4,6 +4,7 @@
 
 use super::graph_storage::GraphIndex;
 use super::model_members::{Budget, ModelOwners};
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{
     node_id_clone_bytes, node_path, refuse_at, refuse_unlocated, Path, Position, Refusal,
 };
@@ -1556,7 +1557,7 @@ fn validate_protocol_declaration_names(
 ) -> Result<(), ValidationFailure> {
     // Declared names in order, each with whether a protocol holds it.
     cx.at_node(0, "protocol");
-    let mut holders: Vec<(&[Box<str>], bool)> = cx.vec(
+    let mut holders: ScratchVec<(&[Box<str>], bool)> = cx.vec(
         nodes
             .iter()
             .filter(|node| node.declaration.is_some())
@@ -1690,7 +1691,7 @@ fn control_positions(
             children.push(position);
         }
     });
-    Ok(children)
+    Ok(cx.retained(children))
 }
 
 fn declaration_defect(
@@ -1996,7 +1997,7 @@ impl MemberCheck<'_> {
     ) -> Result<bool, ValidationFailure> {
         let mut pending = cx.vec(1)?;
         pending.push(type_id);
-        let mut visited: Vec<usize> = Vec::new();
+        let mut visited: ScratchVec<usize> = ScratchVec::default();
         while let Some(type_id) = pending.pop() {
             node_work(cx, self.position)?;
             let Some(&position) = self.index.get(type_id) else {
@@ -2356,7 +2357,7 @@ impl std::fmt::Display for Numeral<'_> {
 
 fn collect_type_children<'a>(
     term: &'a CheckedTerm,
-    pending: &mut Vec<&'a CheckedNodeId>,
+    pending: &mut ScratchVec<&'a CheckedNodeId>,
     cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     match term {
@@ -2843,7 +2844,7 @@ fn check_control_prefix(
                 }
             }
             let mut previous: Option<&str> = None;
-            let mut labels: Vec<&str> = cx.vec(records.len())?;
+            let mut labels: ScratchVec<&str> = cx.vec(records.len())?;
             for record in records {
                 let label = argument_text(record, 0).expect("validated label");
                 if !cx.insert_sorted(&mut labels, label)? {
@@ -3546,7 +3547,7 @@ fn validate_protocol_declaration_paths(
 ) -> Result<(), ValidationFailure> {
     cx.at_node(0, "protocol");
     let mut expected = cx.filled(nodes.len(), None)?;
-    let mut pending = Vec::new();
+    let mut pending = ScratchVec::default();
     for &clause in index.values() {
         if kinds.get(clause) != Some(&CheckedNodeKind::Protocol(ProtocolForm::ProtocolClause)) {
             continue;
@@ -3728,7 +3729,7 @@ fn collect_protocol_membership(
     cx.at_node(0, "protocol");
     let mut owners = cx.filled(nodes.len(), None)?;
     let mut repeated = cx.filled(nodes.len(), false)?;
-    let mut pending = Vec::new();
+    let mut pending = ScratchVec::default();
     for &clause in index.values() {
         if kinds.get(clause) != Some(&CheckedNodeKind::Protocol(ProtocolForm::ProtocolClause)) {
             continue;
@@ -3796,7 +3797,7 @@ fn collect_protocol_membership(
         }
     }
 
-    Ok((owners, repeated))
+    Ok((cx.retained(owners), cx.retained(repeated)))
 }
 
 /// Resolve a protocol fairness target at its temporal reader-order position.
@@ -4099,7 +4100,7 @@ fn external_temporal_fairness_references(
             }
         }
     }
-    Ok(references)
+    Ok(cx.retained(references))
 }
 
 fn fairness_target(
@@ -4222,9 +4223,9 @@ fn validate_protocol_fairness_target(
 /// reused by every search of it, so a search costs only what it visits.
 struct CommitScratch {
     generation: u32,
-    seen: Vec<u32>,
+    seen: ScratchVec<u32>,
     /// The generation a verdict was recorded in, and the verdict.
-    taken: Vec<(u32, bool)>,
+    taken: ScratchVec<(u32, bool)>,
 }
 
 impl CommitScratch {
@@ -4317,7 +4318,7 @@ fn validate_compensation_commit_position(
         return Ok(());
     };
     cx.at_node(0, "protocol");
-    let mut parents: Vec<Option<usize>> = cx.filled(check.nodes.len(), None)?;
+    let mut parents: ScratchVec<Option<usize>> = cx.filled(check.nodes.len(), None)?;
     for &position in check.index.values() {
         if check.kinds[position] != CheckedNodeKind::Protocol(ProtocolForm::Control) {
             continue;
@@ -4429,7 +4430,7 @@ fn check_clause(
         )?);
     }
     // Binders introduced: the subject, the trigger when present, each capture.
-    let mut readable_names: Vec<&str> = cx.vec(2 + captures.len())?;
+    let mut readable_names: ScratchVec<&str> = cx.vec(2 + captures.len())?;
     let mut introduce = |position: usize, expected: usize, cx: &mut ReadContext| {
         let actual = check.terms[position]
             .as_ref()
@@ -4619,13 +4620,13 @@ struct ProtocolScope<'a, 'b> {
     check: &'a MemberCheck<'b>,
     arguments: &'a [CheckedTerm],
     validated: &'a [Option<(&'a str, &'a [CheckedTerm])>],
-    model_population_positions: Vec<usize>,
-    c0: Vec<usize>,
+    model_population_positions: ScratchVec<usize>,
+    c0: ScratchVec<usize>,
     activation: Option<usize>,
-    captures: Vec<usize>,
+    captures: ScratchVec<usize>,
     /// Where each node was introduced as a binder, by node position.
-    known: Vec<Vec<ProtocolBinderOrigin>>,
-    fact_roles: Vec<Option<usize>>,
+    known: ScratchVec<ScratchVec<ProtocolBinderOrigin>>,
+    fact_roles: ScratchVec<Option<usize>>,
 }
 
 impl<'a, 'b> ProtocolScope<'a, 'b> {
@@ -4664,7 +4665,8 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
             c0.push(trigger);
         }
         c0.extend(captures.iter().copied());
-        let mut known: Vec<Vec<ProtocolBinderOrigin>> = cx.filled(check.nodes.len(), Vec::new())?;
+        let mut known: ScratchVec<ScratchVec<ProtocolBinderOrigin>> =
+            cx.filled_with(check.nodes.len(), ScratchVec::default)?;
         let mut model_population_positions = cx.vec(0)?;
         for (position, node) in check.nodes.iter().enumerate() {
             node_work(cx, check.position)?;
@@ -4872,10 +4874,10 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
         let mut pending = cx.vec(1)?;
         pending.push(SlotWalk::Term(term, None));
         // Nodes entered, with the local scope each was entered in.
-        let mut visited: Vec<(usize, Option<usize>)> = Vec::new();
+        let mut visited: ScratchVec<(usize, Option<usize>)> = ScratchVec::default();
         let mut locals = SlotLocals::default();
-        let mut arm_binders: Vec<usize> = Vec::new();
-        let mut reads: Vec<usize> = Vec::new();
+        let mut arm_binders: ScratchVec<usize> = ScratchVec::default();
+        let mut reads: ScratchVec<usize> = ScratchVec::default();
         let mut state_read = None;
         while let Some(item) = pending.pop() {
             node_work(cx, owner)?;
@@ -5160,7 +5162,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
         };
         let mut pending = cx.vec(1)?;
         pending.push(root);
-        let mut visited: Vec<usize> = Vec::new();
+        let mut visited: ScratchVec<usize> = ScratchVec::default();
         while let Some(position) = pending.pop() {
             node_work(cx, owner)?;
             if !cx.insert_sorted(&mut visited, position)?
@@ -5261,7 +5263,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
         };
         let mut pending = cx.vec(1)?;
         pending.push(root);
-        let mut visited: Vec<usize> = Vec::new();
+        let mut visited: ScratchVec<usize> = ScratchVec::default();
         while let Some(position) = pending.pop() {
             node_work(cx, owner)?;
             if !cx.insert_sorted(&mut visited, position)?
@@ -5879,7 +5881,7 @@ enum SlotWalk<'a> {
 /// dense node indices, so the order is the numeric order a position map
 /// would iterate in.
 #[derive(Default)]
-struct PositionSet(Vec<usize>);
+struct PositionSet(ScratchVec<usize>);
 
 impl PositionSet {
     /// The union of `parts`, in a block sized for their total length.
@@ -5938,8 +5940,8 @@ enum SlotKey<'a> {
 /// is one sorted exact block grown only after the growth is charged.
 #[derive(Default)]
 struct SlotLocals<'a> {
-    nodes: Vec<(Option<usize>, SlotLocal<'a>)>,
-    entered: Vec<(SlotKey<'a>, usize)>,
+    nodes: ScratchVec<(Option<usize>, SlotLocal<'a>)>,
+    entered: ScratchVec<(SlotKey<'a>, usize)>,
 }
 
 enum SlotLocal<'a> {
@@ -6103,11 +6105,11 @@ fn compensation_binders<'a>(
     binders.push(
         group_value(argument(args, 12).expect("recovery"), "binder").expect("recovery binder"),
     );
-    Ok(binders)
+    Ok(cx.retained(binders))
 }
 
 fn causal_edge(
-    edges: &mut [Vec<usize>],
+    edges: &mut [ScratchVec<usize>],
     from: usize,
     to: usize,
     position: usize,
@@ -6157,10 +6159,10 @@ fn guard_never_exits(
     cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let visible = binding_value(args, "visible").expect("validated visible");
-    let mut atoms: Vec<GuardAtom<'_>> = cx.vec(listed_targets(visible).count())?;
+    let mut atoms: ScratchVec<GuardAtom<'_>> = cx.vec(listed_targets(visible).count())?;
     atoms.extend(listed_targets(visible).map(GuardAtom::Node));
-    let mut program = Vec::new();
-    let mut compiled = Vec::new();
+    let mut program = ScratchVec::default();
+    let mut compiled = ScratchVec::default();
     let guard = binding_value(args, "guard").expect("validated guard");
     let mut pending = cx.vec(1)?;
     pending.push((guard, None, false));
@@ -6319,7 +6321,7 @@ fn check_clause_causality(
         .expect("validated clause root");
     cx.at_node(root, "protocol");
     let mut preorder = cx.vec(check.nodes.len())?;
-    let mut order: Vec<Option<usize>> = cx.filled(check.nodes.len(), None)?;
+    let mut order: ScratchVec<Option<usize>> = cx.filled(check.nodes.len(), None)?;
     let mut pending = cx.vec(1)?;
     pending.push(root);
     while let Some(position) = pending.pop() {
@@ -6337,7 +6339,8 @@ fn check_clause_causality(
             cx.push(&mut pending, child)?;
         }
     }
-    let mut edges: Vec<Vec<usize>> = cx.filled(preorder.len() * 2, Vec::new())?;
+    let mut edges: ScratchVec<ScratchVec<usize>> =
+        cx.filled_with(preorder.len() * 2, ScratchVec::default)?;
     let port =
         |position: usize, exit: bool| order[position].map(|index| index * 2 + usize::from(exit));
     let cross_port =
@@ -6401,7 +6404,7 @@ fn check_clause_causality(
                         .flat_map(|term| members(term).into_iter().flatten())
                         .filter_map(text_value)
                 };
-                let mut joined: Vec<&str> = cx.vec(joined_labels().count())?;
+                let mut joined: ScratchVec<&str> = cx.vec(joined_labels().count())?;
                 joined.extend(joined_labels());
                 joined.sort_unstable();
                 for (branch, &child) in branches.iter().zip(&children) {
@@ -6543,7 +6546,7 @@ fn check_clause_causality(
     }
 
     let mut colors = cx.filled(edges.len(), 0_u8)?;
-    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut stack: ScratchVec<(usize, usize)> = ScratchVec::default();
     for start in 0..edges.len() {
         if colors[start] != 0 {
             continue;
@@ -6851,7 +6854,7 @@ fn observe_regions(
     }
     let mut region = cx.filled(kinds.len(), None)?;
     let mut seen = cx.filled(kinds.len(), false)?;
-    let mut pending: Vec<(usize, Option<usize>)> = cx.vec(0)?;
+    let mut pending: ScratchVec<(usize, Option<usize>)> = cx.vec(0)?;
     for &position in index.values() {
         if control(position) && !held[position] {
             cx.push(&mut pending, (position, None))?;
@@ -6878,7 +6881,7 @@ fn observe_regions(
             }
         }
     }
-    Ok(Some(region))
+    Ok(Some(cx.retained(region)))
 }
 
 /// FSpec FR-466 check 7 and FR-465 check 6: an `attempt`, `effect`, `send`,

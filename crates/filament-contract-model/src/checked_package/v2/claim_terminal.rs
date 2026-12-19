@@ -8,6 +8,7 @@ use super::frame::StepGraph;
 use super::graph_storage::GraphIndex;
 use super::model_members::DeclarationForm;
 use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
+use super::stage_storage::ScratchVec;
 use super::structural::{reference_type_target_ref, typed_parameter_binding};
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2,
@@ -186,10 +187,10 @@ fn self_reads<'g>(
 ) -> Result<Vec<&'g CheckedNodeId>, ValidationFailure> {
     // Wire IDs are flat, so ordering them never allocates; the tables are
     // charged sorted slices of borrowed IDs.
-    let mut seen: Vec<&CheckedNodeId> = Vec::new();
-    let mut pending: Vec<&CheckedNodeId> = Vec::new();
+    let mut seen: ScratchVec<&CheckedNodeId> = ScratchVec::default();
+    let mut pending: ScratchVec<&CheckedNodeId> = ScratchVec::default();
     cx.push(&mut pending, condition)?;
-    let mut reads: Vec<&CheckedNodeId> = Vec::new();
+    let mut reads: ScratchVec<&CheckedNodeId> = ScratchVec::default();
     while let Some(key) = pending.pop() {
         if !cx.insert_sorted(&mut seen, key)? {
             continue;
@@ -215,7 +216,7 @@ fn self_reads<'g>(
             pending.extend(node.dependencies.iter());
         }
     }
-    Ok(reads)
+    Ok(cx.retained(reads))
 }
 
 fn claim_occurrences(

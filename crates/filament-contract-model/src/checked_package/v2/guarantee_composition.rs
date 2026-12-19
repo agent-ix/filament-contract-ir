@@ -47,6 +47,7 @@ use super::guarantee_terms::{granularity_spelling, kind_spelling};
 use super::model_members::{Budget, MemberKind, ModelOwners, ModelRefusal, Resolved};
 use super::native_join_budget::PackageReadStage;
 use super::rust_spelling::is_rust_path;
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Path, Site as ChargeSite};
 use super::state::resolve_operation;
 use super::term_view::TermNode;
@@ -112,7 +113,7 @@ impl GuaranteeBody {
         environment_targets(&self.environment, &mut targets);
         targets.sort_unstable();
         targets.dedup();
-        Ok(targets)
+        Ok(cx.retained(targets))
     }
 }
 impl CompositionBody {
@@ -133,7 +134,7 @@ impl CompositionBody {
         environment_targets(&self.environment, &mut targets);
         targets.sort_unstable();
         targets.dedup();
-        Ok(targets)
+        Ok(cx.retained(targets))
     }
 }
 
@@ -1016,7 +1017,7 @@ fn clause_is_liveness(
     };
     let mut pending = cx.vec(1)?;
     pending.push((formula, false));
-    let mut seen = Vec::new();
+    let mut seen = ScratchVec::default();
     while let Some((term, negative)) = pending.pop() {
         stage_storage::work(
             cx,
@@ -1204,7 +1205,7 @@ fn check_composition_operations<Body: super::model_members::EmptyAggregateBody>(
             wanted.push((at, &supply.context, supply.operation.as_ref()));
         }
     }
-    let mut foreign: Vec<ForeignOperations<'_>> = Vec::new();
+    let mut foreign: ScratchVec<ForeignOperations<'_>> = ScratchVec::default();
     for (at, context, operation) in wanted {
         if let Some((_, package, position)) = places.context(context) {
             let context_model =
@@ -1234,7 +1235,7 @@ fn check_composition_operations<Body: super::model_members::EmptyAggregateBody>(
                 if let Some(index) = foreign.iter().position(|(p, _)| p.name() == package.name()) {
                     &mut foreign[index].1
                 } else {
-                    cx.push(&mut foreign, (package, Vec::new()))?;
+                    cx.push(&mut foreign, (package, ScratchVec::default()))?;
                     &mut foreign.last_mut().expect("just inserted package").1
                 };
             cx.push(group, (at, context, position, operation))?;
@@ -1247,7 +1248,7 @@ fn check_composition_operations<Body: super::model_members::EmptyAggregateBody>(
 }
 
 type ForeignOperation<'a> = (Path<'static>, &'a CheckedNodeId, usize, &'a str);
-type ForeignOperations<'a> = (&'a CheckedPackageV2, Vec<ForeignOperation<'a>>);
+type ForeignOperations<'a> = (&'a CheckedPackageV2, ScratchVec<ForeignOperation<'a>>);
 
 fn check_foreign_operations(
     package: &CheckedPackageV2,

@@ -165,7 +165,7 @@ impl AbstractionBody {
         }
         targets.sort_unstable();
         targets.dedup();
-        Ok(targets)
+        Ok(cx.retained(targets))
     }
 
     fn view_count(&self) -> usize {
@@ -344,10 +344,9 @@ impl<'a, 'b> Parse<'a, 'b> {
         }
     }
     fn vec<T>(&self, count: usize) -> Result<Vec<T>, Defect> {
-        self.cx
-            .borrow_mut()
-            .vec(count)
-            .map_err(|stop| self.budget(stop))
+        let mut cx = self.cx.borrow_mut();
+        let items = cx.vec(count).map_err(|stop| self.budget(stop))?;
+        Ok(cx.retained(items))
     }
 }
 

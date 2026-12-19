@@ -10,6 +10,7 @@ use super::model_members::{
 };
 use super::native_join_budget::NativeJoinBudget;
 use super::read_charge::{self, Site};
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Refusal};
 use super::TermNode;
 use super::{
@@ -2116,7 +2117,9 @@ fn canonical_value_bytes(
     if encoded.is_err() {
         return Ok(None);
     }
-    let mut bytes: Vec<u8> = stage_storage::vec(cx, &site, count.0)?;
+    // The writer grows the block through the read's own storage.
+    let bytes = stage_storage::vec(cx, &site, count.0)?;
+    let mut bytes: Vec<u8> = cx.retained(bytes);
     let mut charges = stage_storage::WriterCharges::new(cx, site);
     let encoded =
         filament_canonical::encode_with_reservation(&mut bytes, value, limits, &mut charges);
@@ -2272,7 +2275,7 @@ fn guard_part_constraint_start(part: &CheckedTerm) -> usize {
 
 #[ix_trace_rs::string_edge]
 fn extend_place_slots<'a>(
-    slots: &mut Vec<&'a CheckedNodeId>,
+    slots: &mut ScratchVec<&'a CheckedNodeId>,
     constraint: &'a CheckedTerm,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
@@ -2521,7 +2524,7 @@ fn term_key<'g>(
     active: &mut [bool],
     cx: &mut ReadContext,
     at: WorkAt<'_>,
-) -> Result<Option<Vec<OrderPart<'g>>>, ValidationFailure> {
+) -> Result<Option<ScratchVec<OrderPart<'g>>>, ValidationFailure> {
     enum Visit<'g> {
         Term(&'g CheckedTerm),
         Atom(OrderPart<'g>),
@@ -2531,8 +2534,8 @@ fn term_key<'g>(
         return Ok(None);
     };
     let terms: &'g [Option<CheckedTerm>] = graph.terms;
-    let mut key: Vec<OrderPart<'g>> = Vec::new();
-    let mut pending: Vec<Visit<'g>> = cx.vec(1)?;
+    let mut key: ScratchVec<OrderPart<'g>> = ScratchVec::default();
+    let mut pending: ScratchVec<Visit<'g>> = cx.vec(1)?;
     pending.push(Visit::Term(term));
     let outcome = 'walk: {
         while let Some(visit) = pending.pop() {
@@ -2635,8 +2638,8 @@ fn term_key<'g>(
 /// Gives a key `more` parts, charged first.
 fn append<'g>(
     cx: &mut ReadContext,
-    key: &mut Vec<OrderPart<'g>>,
-    more: Vec<OrderPart<'g>>,
+    key: &mut ScratchVec<OrderPart<'g>>,
+    more: ScratchVec<OrderPart<'g>>,
 ) -> Result<(), ValidationFailure> {
     cx.room(key, more.len())?;
     key.extend(more);
@@ -2656,12 +2659,13 @@ fn place_path_key<'g>(
     graph: &Graph<'g>,
     place: usize,
     cx: &mut ReadContext,
-) -> Result<Option<Vec<OrderPart<'g>>>, ValidationFailure> {
+) -> Result<Option<ScratchVec<OrderPart<'g>>>, ValidationFailure> {
     let terms: &'g [Option<CheckedTerm>] = graph.terms;
     let body = need!(terms.get(place).and_then(Option::as_ref));
     let steps = need!(bound(body, 1).map(typed_members));
     // At most five parts a step, between the opening and closing marks.
-    let mut key: Vec<OrderPart<'g>> = cx.vec(steps.len().saturating_mul(5).saturating_add(2))?;
+    let mut key: ScratchVec<OrderPart<'g>> =
+        cx.vec(steps.len().saturating_mul(5).saturating_add(2))?;
     key.push(OrderPart::Start);
     for step in steps {
         match need!(path_step_kind(step)) {
@@ -2724,7 +2728,7 @@ impl<'g> KeyWork<'_, 'g, '_> {
         &mut self,
         term: Option<&'g CheckedTerm>,
         shape: Shape,
-    ) -> Result<Option<Vec<OrderPart<'g>>>, ValidationFailure> {
+    ) -> Result<Option<ScratchVec<OrderPart<'g>>>, ValidationFailure> {
         match shape {
             Shape::Term => term_key(self.graph, term, self.active, self.cx, self.at),
             Shape::Quantity => match quantity_key(term, self.cx, self.at)? {
@@ -2741,7 +2745,7 @@ impl<'g> KeyWork<'_, 'g, '_> {
     /// Appends the key of `term` to `key`; `false` when it has none.
     fn extend(
         &mut self,
-        key: &mut Vec<OrderPart<'g>>,
+        key: &mut ScratchVec<OrderPart<'g>>,
         term: Option<&'g CheckedTerm>,
         shape: Shape,
     ) -> Result<bool, ValidationFailure> {
@@ -2756,18 +2760,21 @@ impl<'g> KeyWork<'_, 'g, '_> {
 
     fn push(
         &mut self,
-        key: &mut Vec<OrderPart<'g>>,
+        key: &mut ScratchVec<OrderPart<'g>>,
         part: OrderPart<'g>,
     ) -> Result<(), ValidationFailure> {
         self.cx.push(key, part)
     }
 
-    fn inner(&mut self, position: usize) -> Result<Option<Vec<OrderPart<'g>>>, ValidationFailure> {
+    fn inner(
+        &mut self,
+        position: usize,
+    ) -> Result<Option<ScratchVec<OrderPart<'g>>>, ValidationFailure> {
         let graph = self.graph;
         let terms: &'g [Option<CheckedTerm>] = graph.terms;
         let body = need!(terms.get(position).and_then(Option::as_ref));
         let kind = need!(graph.kinds.get(position));
-        let mut key: Vec<OrderPart<'g>> = Vec::new();
+        let mut key: ScratchVec<OrderPart<'g>> = ScratchVec::default();
         macro_rules! got {
             ($call:expr) => {
                 if !$call? {
@@ -2894,7 +2901,7 @@ fn structural_order_key<'g>(
     active: &mut [bool],
     cx: &mut ReadContext,
     at: WorkAt<'_>,
-) -> Result<Option<Vec<OrderPart<'g>>>, ValidationFailure> {
+) -> Result<Option<ScratchVec<OrderPart<'g>>>, ValidationFailure> {
     KeyWork {
         graph,
         active,
@@ -2936,7 +2943,7 @@ fn search_id_refs(
     Ok(Err(lower))
 }
 fn insert_id_ref<'a>(
-    rows: &mut Vec<&'a CheckedNodeId>,
+    rows: &mut ScratchVec<&'a CheckedNodeId>,
     target: &'a CheckedNodeId,
     cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
@@ -2994,8 +3001,8 @@ fn identity_depth<'a>(
         next: usize,
         depth: usize,
     }
-    let mut pending: Vec<Frame<'a>> = Vec::new();
-    let mut depths: Vec<(*const CheckedNodeId, usize)> = Vec::new();
+    let mut pending: ScratchVec<Frame<'a>> = ScratchVec::default();
+    let mut depths: ScratchVec<(*const CheckedNodeId, usize)> = ScratchVec::default();
     let mut maximum = 0;
     for id in ids {
         if let Ok(position) = depths.binary_search_by_key(&std::ptr::from_ref(id), |row| row.0) {
@@ -3072,7 +3079,7 @@ fn source_order_keys<'a>(
     let regions = source_map.iter().fold(0_usize, |sum, entry| {
         sum.saturating_add(entry.regions.len())
     });
-    let mut keys: Vec<(&CheckedNodeId, SourceOrderKey<'_>)> = cx.vec(regions)?;
+    let mut keys: ScratchVec<(&CheckedNodeId, SourceOrderKey<'_>)> = cx.vec(regions)?;
     for (at, entry) in source_map.iter().enumerate() {
         cx.at_row("source_map", at);
         for region in &entry.regions {
@@ -3090,7 +3097,7 @@ fn source_order_keys<'a>(
             .then(left.1.cmp(&right.1))
     });
     keys.dedup_by(|later, earlier| order.compare_bounded(later.0, earlier.0).is_eq());
-    Ok(keys)
+    Ok(cx.retained(keys))
 }
 
 struct OrderAt<'a> {
@@ -3109,7 +3116,7 @@ fn check_reference_order<'g>(
     active: &mut [bool],
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let mut previous: Option<(SourceOrderKey<'_>, Vec<OrderPart<'g>>)> = None;
+    let mut previous: Option<(SourceOrderKey<'_>, ScratchVec<OrderPart<'g>>)> = None;
     for (index, member) in members.iter().enumerate() {
         let member_at = at.base.key("members").index(index + first_index);
         let nested = Trail::Base(at.nested.unwrap_or(&[]));
@@ -3291,9 +3298,9 @@ fn check_clock_predicates<'g>(
 ) -> Result<Vec<&'g CheckedNodeId>, ValidationFailure> {
     let terms: &'g [Option<CheckedTerm>] = graph.terms;
     let predicate_form = CheckedNodeKind::Expression(ExpressionForm::ClockPredicate);
-    let mut named = Vec::new();
+    let mut named = ScratchVec::default();
     // The positions on the reference path a key walk is on.
-    let mut active: Vec<bool> = Vec::new();
+    let mut active: ScratchVec<bool> = ScratchVec::default();
     for &position in graph.index.values() {
         if graph.kinds.get(position) != Some(&predicate_form) {
             continue;
@@ -3338,12 +3345,12 @@ fn check_clock_predicates<'g>(
                     predicate_at,
                 ));
             }
-            let mut part_key = Vec::new();
+            let mut part_key = ScratchVec::default();
             cx.push(
                 &mut part_key,
                 graph.index.resolved_at(predicate, structural_keys),
             )?;
-            let mut previous_constraint: Option<Vec<OrderPart<'g>>> = None;
+            let mut previous_constraint: Option<ScratchVec<OrderPart<'g>>> = None;
             for (index, member) in typed_members(part).iter().enumerate().skip(1) {
                 let member_at = part_at.key("members").index(index);
                 let target = graph.target(
@@ -3382,10 +3389,10 @@ fn check_clock_predicates<'g>(
                     return Err(not_above(cx, part_at));
                 }
             }
-            previous_part = Some(part_key);
+            previous_part = Some(cx.retained(part_key));
         }
     }
-    Ok(named)
+    Ok(cx.retained(named))
 }
 
 /// Resolve a clause's model subject, leaving trace subjects without a model join.
@@ -3728,7 +3735,7 @@ pub(super) fn validate_models<'a>(
         .values()
         .filter(|&&position| kinds.get(position) == Some(&CheckedNodeKind::TimedModel(Form::Model)))
         .count();
-    let mut roots: Vec<usize> = cx.vec(root_count)?;
+    let mut roots: ScratchVec<usize> = cx.vec(root_count)?;
     // Each root names itself and every member node of its bindings.
     let mut named = root_count;
     for &position in index.values() {
@@ -3923,7 +3930,7 @@ pub(super) fn validate_models<'a>(
                     let children = bound(body, member_index)
                         .map(typed_members)
                         .unwrap_or_default();
-                    let mut seen_places: Vec<(&CheckedNodeId, &CheckedTerm)> =
+                    let mut seen_places: ScratchVec<(&CheckedNodeId, &CheckedTerm)> =
                         cx.vec(children.len())?;
                     for (child_index, child) in children.iter().enumerate() {
                         let at = binding_at(position, member_index)
@@ -4292,7 +4299,7 @@ pub(super) fn validate_models<'a>(
                         at.key("members").index(0).key("value").key("target"),
                     )?;
                     let first_constraint = guard_part_constraint_start(part);
-                    let mut slots = Vec::new();
+                    let mut slots = ScratchVec::default();
 
                     for (constraint_index, constraint) in typed_members(part)
                         .iter()
@@ -4355,7 +4362,7 @@ pub(super) fn validate_models<'a>(
                 } else {
                     1
                 };
-                let mut slots = Vec::new();
+                let mut slots = ScratchVec::default();
 
                 for (bound_index, constraint) in bound(body, bounds_index)
                     .map(typed_members)
@@ -4414,10 +4421,10 @@ pub(super) fn validate_models<'a>(
     for &root in &roots {
         let body = graph.body(cx, root)?;
         let guards = bound(body, 5).map(typed_members).unwrap_or_default();
-        let mut anchors: Vec<&CheckedNodeId> = cx.vec(guards.len())?;
-        let mut used_constraints: Vec<&CheckedNodeId> = Vec::new();
+        let mut anchors: ScratchVec<&CheckedNodeId> = cx.vec(guards.len())?;
+        let mut used_constraints: ScratchVec<&CheckedNodeId> = ScratchVec::default();
         let listed = bound(body, 8).map(typed_members).unwrap_or_default();
-        let mut listed_constraints: Vec<&CheckedNodeId> =
+        let mut listed_constraints: ScratchVec<&CheckedNodeId> =
             cx.vec(listed.iter().filter_map(typed_target).count())?;
         listed_constraints.extend(listed.iter().filter_map(typed_target));
         let mut listed_order = paid_id_order(

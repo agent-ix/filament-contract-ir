@@ -4,6 +4,7 @@
 //! Typed clock configuration rows for temporal and compensation declarations.
 
 use super::graph_storage::GraphIndex;
+use super::stage_storage::ScratchVec;
 use super::term_view::TermNode;
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole, CheckedPackageLockV2,
@@ -620,7 +621,7 @@ fn is_await_node(
 /// that shape lists no variables; the hyperproperty step owns its refusal.
 struct HyperNode<'t> {
     position: usize,
-    variables: Vec<&'t str>,
+    variables: ScratchVec<&'t str>,
     finite: bool,
     wrapper: Option<usize>,
 }
@@ -633,7 +634,7 @@ fn hyper_nodes<'t>(
     cx: &mut ReadContext,
 ) -> Result<Vec<HyperNode<'t>>, ValidationFailure> {
     use super::{CheckedTerm, LiteralKind};
-    let mut hypers: Vec<HyperNode<'t>> = cx.vec(0)?;
+    let mut hypers: ScratchVec<HyperNode<'t>> = cx.vec(0)?;
     for (position, kind) in kinds.iter().enumerate() {
         if *kind != CheckedNodeKind::Claim(super::ClaimForm::Hyperproperty) {
             continue;
@@ -700,7 +701,7 @@ fn hyper_nodes<'t>(
             },
         )?;
     }
-    Ok(hypers)
+    Ok(cx.retained(hypers))
 }
 
 /// Validate row coverage before per-node joins and compare names before kinds.
@@ -750,7 +751,7 @@ pub(super) fn validate<B>(
     }
     // A finite-domain hyperproperty joins its body profile to the lock before any
     // row is read.
-    let mut finite_profiles: Vec<(usize, Option<TemporalProfile>)> = cx.vec(hypers.len())?;
+    let mut finite_profiles: ScratchVec<(usize, Option<TemporalProfile>)> = cx.vec(hypers.len())?;
     for hyper in hypers.iter().filter(|hyper| hyper.finite) {
         let profile = finite_profile(
             hyper.position,
@@ -769,7 +770,7 @@ pub(super) fn validate<B>(
             .ok()
             .map(|at| &hypers[at])
     };
-    let mut wrappers: Vec<usize> = cx.vec(hypers.len())?;
+    let mut wrappers: ScratchVec<usize> = cx.vec(hypers.len())?;
     for hyper in &hypers {
         if let Some(wrapper) = hyper.wrapper {
             cx.push(&mut wrappers, wrapper)?;
@@ -778,16 +779,16 @@ pub(super) fn validate<B>(
     wrappers.sort_unstable();
     let is_wrapper = |position: usize| wrappers.binary_search(&position).is_ok();
     let traces_of = |position: usize| hyper_of(position).map(|hyper| hyper.variables.as_slice());
-    let mut seen: Vec<(usize, u64, usize)> = cx.vec(rows.len())?;
+    let mut seen: ScratchVec<(usize, u64, usize)> = cx.vec(rows.len())?;
     let mut previous: Option<(super::graph_storage::ResolvedKey<'_>, u64, usize)> = None;
     let mut resolved = cx.vec(rows.len())?;
     // Coverage is in node order, whereas rows are in structural-key order.
     // Retain each original first row index without rescanning the row table.
     let row_index_site = super::natural::site(cx, super::stage_storage::Path::root());
     super::natural::work_at(cx, row_index_site, super::count(nodes.len()))?;
-    let mut first_rows: Vec<Option<usize>> = cx.filled(nodes.len(), None)?;
+    let mut first_rows: ScratchVec<Option<usize>> = cx.filled(nodes.len(), None)?;
     // The first row's `source_unit` of each clause node, by node position.
-    let mut clause_units: Vec<(
+    let mut clause_units: ScratchVec<(
         usize,
         &Option<crate::checked_package::shared::CheckedSourceRef>,
     )> = cx.vec(rows.len())?;

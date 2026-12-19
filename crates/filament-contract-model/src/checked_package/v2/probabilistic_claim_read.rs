@@ -323,7 +323,7 @@ impl Reader<'_, '_, '_> {
         for member in members(term) {
             ids.push(self.id(member)?);
         }
-        Ok(ids)
+        Ok(self.cx.retained(ids))
     }
 
     fn exact(&mut self, term: &CheckedTerm) -> Read<ProbabilisticExact> {
@@ -497,7 +497,7 @@ impl Reader<'_, '_, '_> {
                         operation: operation.into(),
                     });
                 }
-                ProbabilisticScheduler::Every(every)
+                ProbabilisticScheduler::Every(self.cx.retained(every))
             }
         };
         let over = value(body, 6);

@@ -5,6 +5,7 @@
 //! FR-322-AC-461): one source interval covering the whole declaration, under
 //! the source of the occurrence's own `source_map` region and containing it.
 
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Site};
 use super::{CheckedNodeId, CheckedOccurrenceRole, ReadContext};
 use crate::checked_package::common::ValidationFailure;
@@ -14,7 +15,7 @@ pub(super) type Key<'a> = (&'a CheckedNodeId, &'a CheckedOccurrenceRole, u64);
 
 /// The source-map entries of a package by (node, role, ordinal), ascending.
 pub(super) struct SourceEntries<'a> {
-    keys: Vec<(Key<'a>, usize)>,
+    keys: ScratchVec<(Key<'a>, usize)>,
     entries: &'a [CheckedSourceMapEntry],
 }
 
@@ -27,7 +28,7 @@ impl<'a> SourceEntries<'a> {
         site: &Site<'_>,
         cx: &mut ReadContext,
     ) -> Result<Self, ValidationFailure> {
-        let mut keys: Vec<(Key<'a>, usize)> = Vec::new();
+        let mut keys: ScratchVec<(Key<'a>, usize)> = ScratchVec::default();
         if needed {
             keys = stage_storage::vec(cx, site, entries.len())?;
             keys.extend(

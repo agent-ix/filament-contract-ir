@@ -5,6 +5,7 @@
 
 use super::graph_storage::{GraphIndex, ResolvedKey, SortedTable};
 use super::native_join_budget::PackageReadStage;
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Path, Position, Refusal, Site};
 use super::{
     CheckedLiteralRead, CheckedNodeId, CheckedNodeKind, CheckedPackageV2, CheckedSemanticNodeV2,
@@ -509,14 +510,14 @@ pub(super) fn validate_carrier<Body>(
         .enumerate()
         .filter(|(p, _)| claim(kinds[*p]))
         .count();
-    let mut occurrences: Vec<(usize, Vec<(u64, usize)>)> = cx.vec(claims)?;
+    let mut occurrences: ScratchVec<(usize, Vec<(u64, usize)>)> = cx.vec(claims)?;
     for (p, node) in nodes.iter().enumerate().filter(|(p, _)| claim(kinds[*p])) {
         let held = node
             .occurrences
             .iter()
             .filter(|occurrence| occurrence.role == CheckedOccurrenceRole::Claim)
             .count();
-        let mut by_ordinal: Vec<(u64, usize)> = cx.vec(held)?;
+        let mut by_ordinal: ScratchVec<(u64, usize)> = cx.vec(held)?;
         for (position, occurrence) in node.occurrences.iter().enumerate() {
             let at = Path::root()
                 .key("semantic_graph")
@@ -530,10 +531,10 @@ pub(super) fn validate_carrier<Body>(
             }
         }
         by_ordinal.sort_unstable();
-        occurrences.push((p, by_ordinal));
+        occurrences.push((p, cx.retained(by_ordinal)));
     }
     let mut joined = cx.vec(rows.map_or(0, <[CheckedSchedulabilityClaimRow]>::len))?;
-    let mut seen: Vec<(ResolvedKey<'_>, u64)> = Vec::new();
+    let mut seen: ScratchVec<(ResolvedKey<'_>, u64)> = ScratchVec::default();
     let mut previous: Option<(ResolvedKey<'_>, u64)> = None;
     for (i, row) in rows.unwrap_or_default().iter().enumerate() {
         cx.at_row("schedulability_claims", i);
@@ -621,7 +622,7 @@ pub(super) fn validate_carrier<Body>(
         }
     }
     cx.restore_site(caller);
-    Ok(joined)
+    Ok(cx.retained(joined))
 }
 
 /// Validate the task-set and operation relations after timed-model and claim
@@ -1105,10 +1106,10 @@ fn claim_order(
     cx: &mut ReadContext,
 ) -> Result<Vec<usize>, ValidationFailure> {
     let claims = index.values().filter(|&&p| claim(kinds[p])).count();
-    let mut order: Vec<usize> = cx.vec(claims)?;
+    let mut order: ScratchVec<usize> = cx.vec(claims)?;
     order.extend(index.values().copied().filter(|&p| claim(kinds[p])));
     order.sort_unstable_by_key(|&p| index.resolved_at(p, structural_keys));
-    Ok(order)
+    Ok(cx.retained(order))
 }
 
 /// Records a task's integer priority in the sorted set of the claim:
@@ -1117,7 +1118,7 @@ fn claim_order(
 /// grows under the read context.
 fn record_priority(
     term: &CheckedTerm,
-    priorities: &mut Vec<filament_exact::Integer>,
+    priorities: &mut ScratchVec<filament_exact::Integer>,
     cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let CheckedTerm::Literal {
@@ -1356,7 +1357,7 @@ pub(super) fn validate_bodies<Body>(
             }
             common_unit = Some(type_id);
         }
-        let mut priorities: Vec<filament_exact::Integer> = Vec::new();
+        let mut priorities: ScratchVec<filament_exact::Integer> = ScratchVec::default();
         for (i, task) in tasks.iter().enumerate() {
             let task_at = task_at.key("value").key("members").index(i);
             let b = |j| admitted_bound(task, j);
@@ -1950,7 +1951,7 @@ mod tests {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut outcome = Some(Vec::with_capacity(terms.len()));
             let mut stopped = false;
-            let mut priorities = Vec::new();
+            let mut priorities = ScratchVec::default();
             {
                 let mut cx = ReadContext::over(&mut budget);
                 cx.at_node(3, "claim");

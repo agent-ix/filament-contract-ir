@@ -18,6 +18,7 @@ use super::operation_catalog::{
     CatalogLeafSource, CatalogResult, FamilyClass, OperationCatalog, OperationCatalogEntry,
 };
 use super::stage_storage;
+use super::stage_storage::ScratchVec;
 use super::structural::{
     typed_aggregate, typed_reference, typed_union_type_body, typed_union_value_body, UnionMember,
 };
@@ -152,7 +153,7 @@ impl OperationWire {
                 },
             });
         }
-        Ok(copied)
+        Ok(cx.retained(copied))
     }
     fn copy_mode(
         mode: Option<&OperationModeWire>,
@@ -184,7 +185,7 @@ impl OperationWire {
                 path.push(cx.boxed_str(segment)?);
             }
             leaves.push(OperationLeafWire {
-                path,
+                path: cx.retained(path),
                 laws: Self::copy_laws(&leaf.laws, cx)?,
                 mode: Self::copy_mode(leaf.mode.as_ref(), cx)?,
             });
@@ -206,7 +207,7 @@ impl OperationWire {
             laws,
             mode,
             member: record.member.clone(),
-            leaves,
+            leaves: cx.retained(leaves),
             member_ids,
         }))
     }
@@ -271,7 +272,7 @@ impl OperationWire {
                     definition: definition(&law.definition, cx)?,
                 });
             }
-            Ok(Some(laws))
+            Ok(Some(cx.retained(laws)))
         }
         let member = match self.member_node() {
             Some(member) => Some(need!(CheckedOperationMember::from_validated_node(
@@ -302,7 +303,10 @@ impl OperationWire {
         for constraint in &entry.constraints {
             constraints.push(CheckedOperationConstraint {
                 kind: constraint.kind,
-                operands: cx.copy_slice(&constraint.operands)?,
+                operands: {
+                    let operands = cx.copy_slice(&constraint.operands)?;
+                    cx.retained(operands)
+                },
                 family: constraint
                     .family
                     .as_deref()
@@ -317,7 +321,7 @@ impl OperationWire {
                 path.push(cx.boxed_str(segment)?);
             }
             leaves.push(CheckedOperationLeaf {
-                path,
+                path: cx.retained(path),
                 laws: need!(laws(&leaf.laws, cx)?),
                 mode: match leaf.mode.as_ref() {
                     Some(value) => Some(need!(mode(value, cx)?)),
@@ -337,8 +341,8 @@ impl OperationWire {
             },
             laws: need!(laws(&self.laws, cx)?),
             member,
-            constraints,
-            leaves,
+            constraints: cx.retained(constraints),
+            leaves: cx.retained(leaves),
         };
         cx.reserve(std::mem::size_of::<CheckedOperationRecord>())?;
         Ok(Some(CheckedOperationViews {
@@ -347,7 +351,7 @@ impl OperationWire {
             projection_field,
             member_declaration,
             mode: mode_view,
-            law_definitions,
+            law_definitions: cx.retained(law_definitions),
         }))
     }
 }
@@ -407,7 +411,7 @@ pub(super) fn validate_operations(
     owners: &ModelOwners<'_>,
     dependencies: &SuppliedDependencies<'_>,
     cx: &mut ReadContext,
-) -> Result<Vec<(usize, CheckedOperationViews)>, ValidationFailure> {
+) -> Result<ScratchVec<(usize, CheckedOperationViews)>, ValidationFailure> {
     let catalog = order.catalog;
     cx.restore_site(None);
     let flat_index = FlatWireIndex::new(order.wire_index, cx)?;
@@ -421,7 +425,7 @@ pub(super) fn validate_operations(
     let references = DependencyReferences::new(dependencies);
     let scoped_domains =
         super::timed_model::scoped_guard_domain_index(terms, kinds, order.wire_index, cx)?;
-    let mut admitted_views = Vec::new();
+    let mut admitted_views = ScratchVec::default();
     // Temporal placement precedes every operation refusal, including one at
     // a structurally earlier node (FR-038-AC-67).
     for &position in order.wire_index.values() {
@@ -628,7 +632,7 @@ fn one_alias_one_type(
     terms: &[Option<CheckedTerm>],
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let mut labelled: Vec<((&str, &str), &CheckedNodeId, usize)> = Vec::new();
+    let mut labelled: ScratchVec<((&str, &str), &CheckedNodeId, usize)> = ScratchVec::default();
     for (position, term) in terms.iter().enumerate() {
         let Some(CheckedTerm::Application { operation, .. }) = term else {
             continue;
@@ -878,11 +882,11 @@ fn literal_defect<'t>(
     }
     // Each term waits with the step that reached it, so a path is built only
     // for the one refusal that names it.
-    let mut steps: Vec<Step> = cx.vec(1)?;
+    let mut steps: ScratchVec<Step> = cx.vec(1)?;
     steps.push(Step::BODY);
-    let mut pending: Vec<(&'t CheckedTerm, usize)> = cx.vec(1)?;
+    let mut pending: ScratchVec<(&'t CheckedTerm, usize)> = cx.vec(1)?;
     pending.push((root, 0));
-    let mut native: Vec<(bool, usize)> = Vec::new();
+    let mut native: ScratchVec<(bool, usize)> = ScratchVec::default();
     while let Some((term, path)) = pending.pop() {
         if let CheckedTerm::Literal {
             type_id,
@@ -1007,8 +1011,8 @@ fn literal_defect<'t>(
             }
         }
         let child = |cx: &mut ReadContext,
-                     steps: &mut Vec<Step>,
-                     pending: &mut Vec<(&'t CheckedTerm, usize)>,
+                     steps: &mut ScratchVec<Step>,
+                     pending: &mut ScratchVec<(&'t CheckedTerm, usize)>,
                      term: &'t CheckedTerm,
                      key: &'static str,
                      index: Option<usize>|
@@ -1492,7 +1496,7 @@ fn is_model_deref_argument(argument: &CheckedTerm, graph: &Graph<'_>) -> bool {
 /// Structural forwarding already reserved by one application's operation check.
 #[derive(Default)]
 struct StructuralTypes {
-    resolved: Vec<(usize, (usize, CheckedNodeKind))>,
+    resolved: ScratchVec<(usize, (usize, CheckedNodeKind))>,
 }
 
 /// Shared accounting state while one application checks operands and leaves.
@@ -1578,8 +1582,8 @@ impl StructuralTypes {
         let Some(mut position) = graph.index.get(type_id).copied() else {
             return Ok(None);
         };
-        let mut walked = Vec::new();
-        let mut seen = Vec::new();
+        let mut walked = ScratchVec::default();
+        let mut seen = ScratchVec::default();
         let resolved = loop {
             if let Ok(at) = self
                 .resolved
@@ -1935,10 +1939,10 @@ fn sequence_function_level(
 /// across clauses, reserved once and charged to the read context, and the nodes
 /// that are hyper body wrappers.
 struct ClauseLeaves<'g> {
-    roots: Vec<(&'g CheckedTerm, usize)>,
-    pending: Vec<&'g CheckedNodeId>,
+    roots: ScratchVec<(&'g CheckedTerm, usize)>,
+    pending: ScratchVec<&'g CheckedNodeId>,
     /// The clause (plus one) that last visited each formula position.
-    stamp: Vec<usize>,
+    stamp: ScratchVec<usize>,
     /// The `body` wrapper node of every `claim`/`hyperproperty` node.
     wrappers: Vec<&'g CheckedNodeId>,
     reach: super::graph_storage::Stamps,
@@ -1975,7 +1979,7 @@ impl<'g> ClauseLeaves<'g> {
             roots: cx.vec(graph.nodes.len())?,
             pending: cx.vec(graph.nodes.len())?,
             stamp: cx.filled(graph.nodes.len(), 0_usize)?,
-            wrappers,
+            wrappers: cx.retained(wrappers),
             reach: super::graph_storage::Stamps::new(graph.nodes.len(), cx)?,
         })
     }
@@ -2456,7 +2460,7 @@ fn operation_defect(
     resolution: OperationResolution<'_>,
     events: &mut EventReach,
     cx: &mut ReadContext,
-    admitted_views: &mut Vec<(usize, CheckedOperationViews)>,
+    admitted_views: &mut ScratchVec<(usize, CheckedOperationViews)>,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let OperationResolution {
         scoped_domain,
@@ -3747,7 +3751,7 @@ struct EventReach {
     declared: bool,
     /// Per node position, what earlier walks found. Empty until a walk first
     /// expands a type.
-    marks: Vec<EventMark>,
+    marks: ScratchVec<EventMark>,
 }
 
 impl EventReach {
@@ -3757,7 +3761,7 @@ impl EventReach {
                 .kinds
                 .contains(&CheckedNodeKind::Model(ModelForm::EventType))
                 || owners.selects_events(),
-            marks: Vec::new(),
+            marks: ScratchVec::default(),
         }
     }
 
@@ -3805,9 +3809,9 @@ impl EventReach {
         let Some(root) = graph.index.get(type_id).copied() else {
             return Ok(false);
         };
-        let mut expanded: Vec<ExpandedType> = Vec::new();
-        let mut pending: Vec<(usize, Option<usize>)> = Vec::new();
-        let mut members: Vec<&CheckedTerm> = Vec::new();
+        let mut expanded: ScratchVec<ExpandedType> = ScratchVec::default();
+        let mut pending: ScratchVec<(usize, Option<usize>)> = ScratchVec::default();
+        let mut members: ScratchVec<&CheckedTerm> = ScratchVec::default();
         let mut next = Some((root, None));
         while let Some((position, holder)) = next {
             let (Some(node), Some(&kind)) = (graph.nodes.get(position), graph.kinds.get(position))
@@ -3900,7 +3904,7 @@ impl EventReach {
         &mut self,
         application: Application<'_>,
         expanded_type: ExpandedType,
-        expanded: &mut Vec<ExpandedType>,
+        expanded: &mut ScratchVec<ExpandedType>,
         graph: &Graph<'_>,
         cx: &mut ReadContext,
     ) -> Result<usize, ValidationFailure> {
@@ -4106,7 +4110,7 @@ fn bound_value_reads_event(
         _ => value,
     });
     // Only an aggregate of several members needs the worklist.
-    let mut pending: Vec<&CheckedTerm> = Vec::new();
+    let mut pending: ScratchVec<&CheckedTerm> = ScratchVec::default();
     while let Some(term) = next {
         match term {
             CheckedTerm::Binding { value, .. } => {
@@ -7741,8 +7745,8 @@ fn text_profile_pin(
     let Some(mut position) = index.get(type_id).copied() else {
         return Ok(None);
     };
-    let mut walked = Vec::new();
-    let mut seen = Vec::new();
+    let mut walked = ScratchVec::default();
+    let mut seen = ScratchVec::default();
     let found = loop {
         if let Some(known) = walk.pins.get(&position) {
             break known
@@ -7832,7 +7836,7 @@ enum Anchor {
 /// segments it adds (`field:<name>`, `position:<n>` or `inner`, or, through a
 /// union, `member:<Name>` then `position:<i>`) and where it leads.
 struct LeafChild {
-    segments: Vec<Box<str>>,
+    segments: ScratchVec<Box<str>>,
     /// The edge's target as the type names it. A text type's profile is read
     /// through it, since the pin lives in a wrapper above the shared `text`
     /// scalar.
@@ -7844,12 +7848,12 @@ struct LeafChild {
 
 /// A type node's edges as its body names them: the segments and the target
 /// node key, in declaration order.
-type RawEdges = Vec<(Vec<Box<str>>, CheckedNodeId)>;
+type RawEdges = ScratchVec<(ScratchVec<Box<str>>, CheckedNodeId)>;
 
 /// A type node's anchor and its outgoing edges, in declaration order.
 struct Expansion {
     anchor: Anchor,
-    children: Vec<LeafChild>,
+    children: ScratchVec<LeafChild>,
 }
 
 /// One type node being walked: how many of its edges are done and, when
@@ -8013,15 +8017,15 @@ struct LeafWalk<'g, 'm, 'b> {
     /// The strongly connected component of each node.
     component_of: SortedTable<usize, usize>,
     /// Whether a `text` type is reachable from each component.
-    component_text: Vec<bool>,
+    component_text: ScratchVec<bool>,
     /// Whether an IEEE type is reachable from each component. A compared
     /// type reaching one is ineligible even though it has no text leaf.
-    component_ieee: Vec<bool>,
+    component_ieee: ScratchVec<bool>,
     open: OpenComposites,
     /// The open-composite count at each held visit of an option or
     /// collection, dropped when the walk leaves the node.
-    noted: SortedTable<usize, Vec<usize>>,
-    stack: Vec<LeafFrame>,
+    noted: SortedTable<usize, ScratchVec<usize>>,
+    stack: ScratchVec<LeafFrame>,
 }
 
 /// One node of the component search and how many of its edges are done.
@@ -8052,11 +8056,11 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
             pins: SortedTable::new(),
             expanded: SortedTable::new(),
             component_of: SortedTable::new(),
-            component_text: Vec::new(),
-            component_ieee: Vec::new(),
+            component_text: ScratchVec::default(),
+            component_ieee: ScratchVec::default(),
             open: OpenComposites::default(),
             noted: SortedTable::new(),
-            stack: Vec::new(),
+            stack: ScratchVec::default(),
         }
     }
 
@@ -8141,7 +8145,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                 if members.is_empty() {
                     return Err(LeafWalkEnd::Unresolved);
                 }
-                let mut edges = Vec::new();
+                let mut edges = ScratchVec::default();
                 for member in members {
                     let CheckedTerm::Binding { name, value, .. } = member else {
                         return Err(LeafWalkEnd::Unresolved);
@@ -8187,14 +8191,14 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                 edges.push((segments, cx.clone_id(target).map_err(LeafWalkEnd::Work)?));
                 Ok((Anchor::Wrapper, edges))
             }
-            _ => Ok((Anchor::Leaf, Vec::new())),
+            _ => Ok((Anchor::Leaf, ScratchVec::default())),
         }
     }
 
     /// The edge adding `segments` to `target`, resolved to its structural node.
     fn edge(
         &mut self,
-        segments: Vec<Box<str>>,
+        segments: ScratchVec<Box<str>>,
         target: CheckedNodeId,
     ) -> Result<LeafChild, LeafWalkEnd> {
         let graph = Graph {
@@ -8248,8 +8252,8 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
     fn analyse(&mut self, root: &LeafChild) -> Result<(), LeafWalkEnd> {
         // Each node's discovery number and lowest reachable number.
         let mut numbers: SortedTable<usize, (usize, usize)> = SortedTable::new();
-        let mut members: Vec<usize> = Vec::new();
-        let mut calls: Vec<ComponentVisit> = Vec::new();
+        let mut members: ScratchVec<usize> = ScratchVec::default();
+        let mut calls: ScratchVec<ComponentVisit> = ScratchVec::default();
         self.discover(root, &mut numbers, &mut members, &mut calls)?;
         while let Some(call) = calls.last_mut() {
             let expansion = Rc::clone(&call.expansion);
@@ -8290,8 +8294,8 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
         &mut self,
         edge: &LeafChild,
         numbers: &mut SortedTable<usize, (usize, usize)>,
-        members: &mut Vec<usize>,
-        calls: &mut Vec<ComponentVisit>,
+        members: &mut ScratchVec<usize>,
+        calls: &mut ScratchVec<ComponentVisit>,
     ) -> Result<(), LeafWalkEnd> {
         self.charge()?;
         let (anchor, raw) = self.children(edge.position, edge.kind)?;
@@ -8336,7 +8340,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
         members: &mut Vec<usize>,
     ) -> Result<(), LeafWalkEnd> {
         let component = self.component_text.len();
-        let mut closed = Vec::new();
+        let mut closed = ScratchVec::default();
         while let Some(member) = members.pop() {
             self.component_of
                 .insert(member, component, self.cx)
@@ -8383,7 +8387,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
     /// The edge from the root of the compared type, which names no segment.
     fn root_edge(&mut self, root: &CheckedNodeId) -> Result<LeafChild, LeafWalkEnd> {
         let root = self.cx.clone_id(root).map_err(LeafWalkEnd::Work)?;
-        self.edge(Vec::new(), root)
+        self.edge(ScratchVec::default(), root)
     }
 
     /// One edge entered while counting: its own contribution, or the frame
@@ -8426,7 +8430,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                 let composites = self.open.len();
                 if !self.noted.contains_key(&edge.position) {
                     self.noted
-                        .insert(edge.position, Vec::new(), self.cx)
+                        .insert(edge.position, ScratchVec::default(), self.cx)
                         .map_err(LeafWalkEnd::Work)?;
                 }
                 let held = self
@@ -8543,8 +8547,8 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
         text_laws: &[CheckedArtifactRef],
     ) -> Result<LeafShape, LeafWalkEnd> {
         let root = self.root_edge(root)?;
-        let mut pins: Vec<Option<Box<str>>> = Vec::new();
-        let mut path: Vec<Box<str>> = Vec::new();
+        let mut pins: ScratchVec<Option<Box<str>>> = ScratchVec::default();
+        let mut path: ScratchVec<Box<str>> = ScratchVec::default();
         self.open = OpenComposites::default();
         let mut visited = self.visit(&root, &path, supplied, text_laws, &mut pins)?;
         'walk: loop {
@@ -8585,7 +8589,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
             };
         }
         Ok(match supplied.get(pins.len()) {
-            None => Ok(pins),
+            None => Ok(self.cx.retained(pins)),
             Some(leaf) if is_recursion_leaf(leaf) => Err(LeafFault::Member(pins.len(), "path")),
             Some(_) => Err(LeafFault::Unplaced(pins.len())),
         })
@@ -8602,7 +8606,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
         path: &[Box<str>],
         supplied: &[OperationLeafWire],
         text_laws: &[CheckedArtifactRef],
-        pins: &mut Vec<Option<Box<str>>>,
+        pins: &mut ScratchVec<Option<Box<str>>>,
     ) -> Result<Visited, LeafWalkEnd> {
         self.charge()?;
         let placed = pins.len();
@@ -10167,7 +10171,7 @@ mod tests {
             },
             &mut super::EventReach::default(),
             &mut cx,
-            &mut Vec::new(),
+            &mut super::ScratchVec::default(),
         )
     }
 
@@ -10217,7 +10221,7 @@ mod tests {
             },
             &mut super::EventReach::default(),
             &mut ReadContext::new(1_000),
-            &mut Vec::new(),
+            &mut super::ScratchVec::default(),
         );
         assert_eq!(actual, expected);
     }
@@ -10343,7 +10347,7 @@ mod tests {
             },
             &mut super::EventReach::default(),
             &mut cx,
-            &mut Vec::new(),
+            &mut super::ScratchVec::default(),
         );
         (result, cx.consumed())
     }
@@ -14568,7 +14572,7 @@ mod tests {
             },
             &mut super::EventReach::default(),
             &mut cx,
-            &mut Vec::new(),
+            &mut super::ScratchVec::default(),
         );
         assert_eq!(result, Ok(None), "the comparison admits");
         cx.consumed()

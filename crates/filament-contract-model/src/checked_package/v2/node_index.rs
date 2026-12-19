@@ -701,7 +701,10 @@ pub(super) fn equivalent_values(
 ) -> Result<bool, ValidationFailure> {
     use filament_canonical::Node;
     let site = super::read_charge::Site::new(super::PackageReadStage::Graph, 0, "import_body");
-    let mut pending = cx.vec(1)?;
+    // The worklist grows at the import-body site through the read's own
+    // storage, so its block is held there.
+    let pending = cx.vec(1)?;
+    let mut pending = cx.retained(pending);
     pending.push((left, right));
     while let Some((left, right)) = pending.pop() {
         if left.is_object() && right.is_object() {

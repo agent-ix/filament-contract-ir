@@ -5,6 +5,7 @@
 
 use super::declaration_region::SourceEntries;
 use super::graph_storage::GraphIndex;
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     identity::is_identifier, CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole,
@@ -80,7 +81,7 @@ pub(super) fn validate(
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let mut seen = Vec::new();
+    let mut seen = ScratchVec::default();
     let mut previous: Option<(super::graph_storage::ResolvedKey<'_>, u64)> = None;
     for (row_index, row) in rows.unwrap_or_default().iter().enumerate() {
         let at = root().index(row_index);

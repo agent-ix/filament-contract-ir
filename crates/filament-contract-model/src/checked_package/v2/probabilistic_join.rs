@@ -8,6 +8,7 @@
 //!
 //! Implements: FR-369 "Behavior" (join checks).
 
+use super::stage_storage::ScratchVec;
 use ix_trace_rs::implements;
 use unicode_normalization::{is_nfc, is_nfd, is_nfkc, is_nfkd};
 
@@ -123,7 +124,7 @@ struct Join<'a> {
     terms: &'a [CheckedTerm],
     models: &'a RetainedModels,
     /// Graph positions in node-id order.
-    by_id: Vec<usize>,
+    by_id: ScratchVec<usize>,
     structural_keys: &'a [std::sync::Arc<CheckedNodeId>],
 }
 
@@ -865,9 +866,9 @@ impl<'a> Join<'a> {
     ) -> Result<bool, ValidationFailure> {
         let at = node_at(holder);
         let site = Site::new(PackageReadStage::Graph, holder, FORM, at);
-        let mut seen: Vec<bool> = stage_storage::vec(cx, &site, self.nodes.len())?;
+        let mut seen: ScratchVec<bool> = stage_storage::vec(cx, &site, self.nodes.len())?;
         seen.resize(self.nodes.len(), false);
-        let mut pending: Vec<usize> = stage_storage::vec(cx, &site, self.nodes.len())?;
+        let mut pending: ScratchVec<usize> = stage_storage::vec(cx, &site, self.nodes.len())?;
         pending.push(start);
         seen[start] = true;
         while let Some(position) = pending.pop() {
@@ -1041,7 +1042,7 @@ impl<'a> Join<'a> {
         let entries = bound(&self.terms[function], 0)
             .map(members)
             .unwrap_or_default();
-        let mut listed: Vec<usize> = stage_storage::vec(
+        let mut listed: ScratchVec<usize> = stage_storage::vec(
             cx,
             &Site::new(PackageReadStage::Graph, holder, FORM, expression_at),
             entries.len(),
@@ -1259,7 +1260,7 @@ impl<'a> Join<'a> {
         let weights_at = binding_at(holder, 2);
         let rows = bound(body, 2).map(members).unwrap_or_default();
         let mut previous: Option<(&CheckedNodeId, &str)> = None;
-        let mut named: Vec<&str> = stage_storage::vec(
+        let mut named: ScratchVec<&str> = stage_storage::vec(
             cx,
             &Site::new(PackageReadStage::Graph, holder, FORM, weights_at),
             rows.len(),
@@ -1493,7 +1494,7 @@ pub(super) fn validate(
         return Ok(());
     }
     let site = Site::new(PackageReadStage::Graph, 0, FORM, Path::root());
-    let mut by_id: Vec<usize> = stage_storage::vec(cx, &site, nodes.len())?;
+    let mut by_id: ScratchVec<usize> = stage_storage::vec(cx, &site, nodes.len())?;
     by_id.extend(0..nodes.len());
     by_id.sort_unstable_by(|&left, &right| nodes[left].node_id.cmp(&nodes[right].node_id));
     let join = Join {
@@ -1505,7 +1506,7 @@ pub(super) fn validate(
         by_id,
         structural_keys,
     };
-    let mut seen: Vec<Key<'_>> = stage_storage::vec(cx, &site, count)?;
+    let mut seen: ScratchVec<Key<'_>> = stage_storage::vec(cx, &site, count)?;
     for &position in &join.by_id {
         let CheckedNodeKind::Probabilistic(form) = kinds[position] else {
             continue;

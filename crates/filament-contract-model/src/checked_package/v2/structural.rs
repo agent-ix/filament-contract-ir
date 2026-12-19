@@ -64,6 +64,7 @@ use super::identity::is_identifier;
 use super::model_members::{DomainModel, MemberType, ValueBounds};
 use super::native_join_budget::PackageReadStage;
 use super::node_index::resolve_id_charged;
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::term_view::{TermNode, TermView};
 use super::{
@@ -481,9 +482,12 @@ impl DependencyKeys {
         cx: &mut ReadContext,
     ) -> Result<Self, ValidationFailure> {
         let mut keys = cx.vec(structural_keys.len())?;
-        let mut absent: Vec<(*const CheckedNodeId, usize)> = Vec::new();
+        let mut absent: ScratchVec<(*const CheckedNodeId, usize)> = ScratchVec::default();
         if structural_keys.is_empty() {
-            return Ok(Self { keys, absent });
+            return Ok(Self {
+                keys: cx.retained(keys),
+                absent: cx.retained(absent),
+            });
         }
         keys.extend(structural_keys.iter().cloned());
         for listed in dependencies {
@@ -498,7 +502,10 @@ impl DependencyKeys {
             }
         }
         absent.sort_unstable_by_key(|(address, _)| *address);
-        Ok(Self { keys, absent })
+        Ok(Self {
+            keys: cx.retained(keys),
+            absent: cx.retained(absent),
+        })
     }
 
     /// The key of a listed dependency ID: the graph's for a node it holds,
@@ -702,7 +709,7 @@ pub(super) fn validate_structural_nodes_with_keys(
                 }) {
                     return Err(malformed(cx));
                 }
-                let mut expected: Vec<&CheckedNodeId> = cx.vec(clauses.len())?;
+                let mut expected: ScratchVec<&CheckedNodeId> = cx.vec(clauses.len())?;
                 expected.extend(clauses.iter().filter_map(|clause| match clause {
                     super::CheckedTerm::Binding { value, .. } => match value.as_ref() {
                         super::CheckedTerm::Reference { target } => Some(target),
@@ -734,7 +741,7 @@ pub(super) fn validate_structural_nodes_with_keys(
                 };
                 let mut pending = cx.vec(1)?;
                 pending.push(term);
-                let mut targets: Vec<&CheckedNodeId> = Vec::new();
+                let mut targets: ScratchVec<&CheckedNodeId> = ScratchVec::default();
                 while let Some(next) = pending.pop() {
                     match next {
                         super::CheckedTerm::Reference { target } => {
@@ -926,7 +933,7 @@ pub(super) fn validate_structural_nodes_with_keys(
                     None => None,
                 } {
                     cx.insert_id(&mut expected, owner_model)?;
-                    let mut listed: Vec<&CheckedNodeId> = cx.vec(expected.len())?;
+                    let mut listed: ScratchVec<&CheckedNodeId> = cx.vec(expected.len())?;
                     listed.extend(expected.iter());
                     if !dependency_order.matches(
                         &node.dependencies,
@@ -941,15 +948,15 @@ pub(super) fn validate_structural_nodes_with_keys(
             }
             continue;
         }
-        let mut binders = Vec::new();
+        let mut binders = ScratchVec::default();
         if let Some(expected) = match term {
             Some(_) => application_dependencies_split_at(position, cx, &mut binders)?,
             None => None,
         } {
-            let mut listed: Vec<&CheckedNodeId> = cx.vec(expected.len())?;
+            let mut listed: ScratchVec<&CheckedNodeId> = cx.vec(expected.len())?;
             listed.extend(expected.iter());
-            let unbound: Vec<CheckedNodeId>;
-            let actual = if binders.is_empty() {
+            let unbound: ScratchVec<CheckedNodeId>;
+            let actual: &[CheckedNodeId] = if binders.is_empty() {
                 &node.dependencies
             } else {
                 let mut filtered = cx.vec(node.dependencies.len())?;
@@ -1549,7 +1556,7 @@ pub(super) fn validate_selected_type_bounds(
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let mut selected = Vec::new();
+    let mut selected = ScratchVec::default();
     for model in models {
         for bounds in model.value_types.values().flatten() {
             let member_type = match bounds {
@@ -1579,8 +1586,8 @@ pub(super) fn validate_selected_type_bounds(
     selected_keys.extend(selected.iter().map(|(_, id)| std::sync::Arc::clone(id)));
     // The order wants every operand of a listed key listed too: the selected
     // keys' own operands follow them, each allocation once.
-    let mut listed: Vec<*const CheckedNodeId> = Vec::new();
-    let mut pending: Vec<std::sync::Arc<CheckedNodeId>> = Vec::new();
+    let mut listed: ScratchVec<*const CheckedNodeId> = ScratchVec::default();
+    let mut pending: ScratchVec<std::sync::Arc<CheckedNodeId>> = ScratchVec::default();
     for initial in 0..selected.len() {
         let key = std::sync::Arc::clone(&selected_keys[initial]);
         cx.push(&mut pending, key)?;
@@ -1907,7 +1914,7 @@ fn compound_unit_dependencies_defect(
     let Some(terms) = term.and_then(typed_aggregate) else {
         return Ok(None);
     };
-    let mut units: Vec<&CheckedNodeId> = cx.vec(terms.len())?;
+    let mut units: ScratchVec<&CheckedNodeId> = cx.vec(terms.len())?;
     for term in terms {
         match typed_compound_unit_term(term, graph, cx)? {
             Some(unit) => units.push(unit),
@@ -2298,9 +2305,12 @@ pub(super) fn typed_union_type_body<'a>(
             let id = typed_admitted_reference(entry).expect("shape checked above");
             payload.push(cx.clone_id(id)?);
         }
-        output.push(UnionMember { name, payload });
+        output.push(UnionMember {
+            name,
+            payload: cx.retained(payload),
+        });
     }
-    Ok(Some(output))
+    Ok(Some(cx.retained(output)))
 }
 
 /// The active member and payload terms a `value`/`union_value` body holds, or
@@ -2398,8 +2408,8 @@ fn map_value_path_matches(
 pub(super) fn application_dependencies(
     body: &super::CheckedTerm,
     cx: &mut ReadContext,
-) -> Result<Option<Vec<CheckedNodeId>>, ValidationFailure> {
-    let mut join = Vec::new();
+) -> Result<Option<ScratchVec<CheckedNodeId>>, ValidationFailure> {
+    let mut join = ScratchVec::default();
     Ok(collect_application_dependencies(body, &mut join, cx)?.then_some(join))
 }
 
@@ -2409,12 +2419,12 @@ pub(super) fn application_dependencies(
 /// is parsed (the parse itself is the document-value bridge).
 pub(super) fn collect_application_dependencies(
     body: &super::CheckedTerm,
-    join: &mut Vec<CheckedNodeId>,
+    join: &mut ScratchVec<CheckedNodeId>,
     cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     use super::CheckedTerm;
     let mut contains_application = false;
-    let mut pending: Vec<&super::CheckedTerm> = cx.vec(1)?;
+    let mut pending: ScratchVec<&super::CheckedTerm> = cx.vec(1)?;
     pending.push(body);
     while let Some(term) = pending.pop() {
         match term {
@@ -2493,8 +2503,8 @@ pub(super) fn collect_application_dependencies(
 pub(super) fn application_dependencies_at(
     position: usize,
     cx: &mut ReadContext,
-) -> Result<Option<Vec<CheckedNodeId>>, ValidationFailure> {
-    let mut binders = Vec::new();
+) -> Result<Option<ScratchVec<CheckedNodeId>>, ValidationFailure> {
+    let mut binders = ScratchVec::default();
     let Some(mut join) = application_dependencies_split_at(position, cx, &mut binders)? else {
         return Ok(None);
     };
@@ -2511,20 +2521,20 @@ pub(super) fn application_dependencies_at(
 fn application_dependencies_split_at(
     position: usize,
     cx: &mut ReadContext,
-    binders: &mut Vec<CheckedNodeId>,
-) -> Result<Option<Vec<CheckedNodeId>>, ValidationFailure> {
+    binders: &mut ScratchVec<CheckedNodeId>,
+) -> Result<Option<ScratchVec<CheckedNodeId>>, ValidationFailure> {
     let Some((body, row)) = cx.body(position) else {
         return Ok(None);
     };
-    let mut join = Vec::new();
-    let mut pending: Vec<TermNode<'_>> = cx.vec(1)?;
+    let mut join = ScratchVec::default();
+    let mut pending: ScratchVec<TermNode<'_>> = cx.vec(1)?;
     pending.push(body);
     let mut contains_application = false;
     // The join is returned only for a body that holds an application. Until
     // one is seen, a reference's target is kept as its borrowed term and its
     // owned id is read only once the join is known to be needed, so a body
     // without an application allocates no owned ids it would drop.
-    let mut deferred: Vec<TermNode<'_>> = Vec::new();
+    let mut deferred: ScratchVec<TermNode<'_>> = ScratchVec::default();
     while let Some(term) = pending.pop() {
         match term.view() {
             Some(TermView::Reference { target }) if !contains_application => {
@@ -3611,7 +3621,8 @@ mod tests {
         let join = application_dependencies(&term, &mut cx)
             .ok()
             .flatten()
-            .expect("the body holds an application");
+            .expect("the body holds an application")
+            .to_vec();
         let expected: Vec<CheckedNodeId> = ['a', 'b', 'c']
             .into_iter()
             .map(|fill| CheckedNodeId::from_value(&id(fill)).expect("node id"))
@@ -3628,6 +3639,8 @@ mod tests {
                 let mut cx = ReadContext::over(&mut budget);
                 application_dependencies(&term, &mut cx)
             };
+            // The join holds its block's lease while it is alive.
+            let joined = joined.map(|join| join.map(|join| join.to_vec()));
             let storage = budget.storage().clone();
             drop(budget);
             (joined, storage.live())
@@ -3669,7 +3682,9 @@ mod tests {
         let malformed =
             super::super::CheckedTerm::decode_admitted(&malformed).expect("closed application");
         assert_eq!(
-            application_dependencies(&malformed, &mut cx).ok(),
+            application_dependencies(&malformed, &mut cx)
+                .ok()
+                .map(|join| join.map(|join| join.to_vec())),
             Some(Some(expected))
         );
     }
@@ -3721,7 +3736,8 @@ mod tests {
         let expected = application_dependencies(&typed, &mut ReadContext::new(u64::MAX))
             .ok()
             .flatten()
-            .expect("the body holds an application");
+            .expect("the body holds an application")
+            .to_vec();
         let run = |limit: u64| {
             let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
             let joined = {
@@ -3730,6 +3746,8 @@ mod tests {
                 cx.at_node(0, "scalar_type");
                 application_dependencies_at(0, &mut cx)
             };
+            // The join holds its block's lease while it is alive.
+            let joined = joined.map(|join| join.map(|join| join.to_vec()));
             let storage = budget.storage().clone();
             drop(budget);
             (joined, storage.live())

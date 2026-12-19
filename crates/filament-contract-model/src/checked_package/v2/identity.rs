@@ -9,6 +9,7 @@ use super::dependency_references::SuppliedDependencies;
 use super::graph_storage::{GraphIndex, SortedTable};
 use super::model_members::DomainModel;
 use super::natural::coprime;
+use super::stage_storage::ScratchVec;
 use super::term_view::TermNode;
 use super::{
     BoundedDomainForm, CheckedNodeKind, CheckedSemanticNodeV2, ClaimForm, CompositeTypeForm,
@@ -664,7 +665,7 @@ impl NominalBody {
                 }
                 NominalBodyKind::Enum {
                     ordered: *ordered,
-                    members: copied,
+                    members: cx.retained(copied),
                 }
             }
             NominalBodyKind::Dimension { base, terms } => {
@@ -677,7 +678,7 @@ impl NominalBody {
                 }
                 NominalBodyKind::Dimension {
                     base: *base,
-                    terms: copied,
+                    terms: cx.retained(copied),
                 }
             }
             NominalBodyKind::Unit {
@@ -999,7 +1000,7 @@ impl NominalBody {
                     .ok_or_else(|| malformed(at().key("members")))?;
                 // The distinct names, sorted, so a repeat is found without a
                 // tree.
-                let mut unique: Vec<&str> = cx.vec(values.len())?;
+                let mut unique: ScratchVec<&str> = cx.vec(values.len())?;
                 let mut members = cx.vec(values.len())?;
                 for (index, value) in values.enumerate() {
                     let member = value
@@ -1011,7 +1012,10 @@ impl NominalBody {
                     }
                     members.push(cx.boxed_str(member)?);
                 }
-                Ok(NominalBodyKind::Enum { ordered, members })
+                Ok(NominalBodyKind::Enum {
+                    ordered,
+                    members: cx.retained(members),
+                })
             }
             "dimension" if body.exact_members(&["term", "base", "terms"]) => {
                 let base = body
@@ -1045,7 +1049,10 @@ impl NominalBody {
                         exponent: cx.boxed_str(exponent)?,
                     });
                 }
-                Ok(NominalBodyKind::Dimension { base, terms })
+                Ok(NominalBodyKind::Dimension {
+                    base,
+                    terms: cx.retained(terms),
+                })
             }
             "unit"
                 if body.exact_members(&[
@@ -1733,7 +1740,7 @@ fn record_from_node<B>(
         for segment in &declaration.qualified_name {
             name.push(cx.boxed_str(segment)?);
         }
-        Ok(name)
+        Ok(cx.retained(name))
     };
     match (kind, body.into_kind()) {
         (NominalKind::EnumDeclaration, NominalBodyKind::Enum { ordered, members }) => {
@@ -1806,7 +1813,7 @@ fn record_from_node<B>(
 fn single_segment(name: &str, cx: &mut ReadContext) -> Result<Vec<Box<str>>, ValidationFailure> {
     let mut segments = cx.vec(1)?;
     segments.push(cx.boxed_str(name)?);
-    Ok(segments)
+    Ok(cx.retained(segments))
 }
 
 fn model_record_from_node<B>(
@@ -1877,7 +1884,7 @@ fn model_record_from_node<B>(
                 owner,
                 qualified_declaration: single_segment(&selected.name, cx)?,
                 base: selected.base,
-                terms,
+                terms: cx.retained(terms),
             }))
         }
         NominalKind::Unit => {
@@ -1929,7 +1936,7 @@ pub(super) fn validate_nominal_nodes<B>(
             .map(|node| (node.owner.as_ref(), &node.node_id)),
         cx,
     )?;
-    let mut records: Vec<Option<NominalRecord>> = cx.vec(nodes.len())?;
+    let mut records: ScratchVec<Option<NominalRecord>> = cx.vec(nodes.len())?;
     records.resize_with(nodes.len(), || None);
     for &position in index.values() {
         if let Some(required) = NominalKind::required_by(kinds[position]) {
@@ -1967,16 +1974,16 @@ pub(super) fn validate_nominal_nodes<B>(
     let mut owners = cx.vec(nodes.len())?;
     owners.extend(nodes.iter().map(|node| node.owner.as_ref()));
     let graph = NominalGraph {
-        owners,
+        owners: cx.retained(owners),
         kinds,
         index,
         records: &records,
         selected_models,
         imported,
     };
-    let mut roots: Vec<&CheckedNodeId> = Vec::new();
-    let mut equivalence_pairs: Vec<&[CheckedNodeId; 2]> = Vec::new();
-    let mut equivalences = Vec::new();
+    let mut roots: ScratchVec<&CheckedNodeId> = ScratchVec::default();
+    let mut equivalence_pairs: ScratchVec<&[CheckedNodeId; 2]> = ScratchVec::default();
+    let mut equivalences = ScratchVec::default();
     for &position in index.values() {
         let node = &nodes[position];
         let kind = kinds[position];
@@ -2033,7 +2040,7 @@ pub(super) fn validate_nominal_nodes<B>(
         }
     }
     validate_equivalence_graph(&graph, &equivalences, cx)?;
-    Ok(imported_ids)
+    Ok(cx.retained(imported_ids))
 }
 
 /// Reuses admitted dependency meanings for cross-package nominal references.
@@ -2047,8 +2054,8 @@ fn imported_nominals<'e>(
     // in its own package, and the caller's site returns when the walk ends.
     let caller_site = cx.site();
     let mut pending = dependencies.packages(cx)?;
-    let mut seen: Vec<&str> = Vec::new();
-    let mut records: Vec<(&CheckedNodeId, NominalRecord)> = Vec::new();
+    let mut seen: ScratchVec<&str> = ScratchVec::default();
+    let mut records: ScratchVec<(&CheckedNodeId, NominalRecord)> = ScratchVec::default();
     while let Some(package) = pending.pop() {
         cx.charge(1, || JsonPointer::root().key("lock"))?;
         if !cx.insert_sorted(&mut seen, package.name())? {
@@ -2387,7 +2394,7 @@ pub(super) fn duration_terms<B>(
             None
         });
     }
-    Ok(terms)
+    Ok(cx.retained(terms))
 }
 
 fn nominal_term(terms: &[Option<super::CheckedTerm>], position: usize) -> Option<&NominalBody> {
@@ -2469,7 +2476,7 @@ pub(super) fn source_clock_unit_is_linear_time<B>(
         unit_scale,
         unit_offset,
     );
-    let mut seen = Vec::new();
+    let mut seen = ScratchVec::default();
     cx.insert_sorted(&mut seen, position)?;
     loop {
         cx.at_node(position, "scalar_type");
@@ -2596,7 +2603,7 @@ pub(super) fn duration_unit_key<B>(
         unit_scale,
         unit_offset,
     );
-    let mut seen: Vec<usize> = Vec::new();
+    let mut seen: ScratchVec<usize> = ScratchVec::default();
     loop {
         cx.charge(u64::try_from(nodes.len()).unwrap_or(u64::MAX), at)?;
         let edge_scale = ExactRatio::parse(current.2, cx, &at)?;
@@ -2690,7 +2697,7 @@ pub(super) fn model_duration_unit_key<B>(
     let mut scale = ExactRatio::one();
     let mut offset = ExactRatio::zero();
     let mut current = unit;
-    let mut seen: Vec<&str> = Vec::new();
+    let mut seen: ScratchVec<&str> = ScratchVec::default();
     loop {
         cx.charge(u64::try_from(nodes.len()).unwrap_or(u64::MAX), at)?;
         let ratio = |text: &str, cx: &mut ReadContext| {
@@ -2728,7 +2735,7 @@ pub(super) fn model_duration_unit_key<B>(
 /// block; an entry names its component by that block's index.
 struct Potentials<'a> {
     ids: Vec<&'a CheckedNodeId>,
-    entries: Vec<Option<(usize, ExactRatio)>>,
+    entries: ScratchVec<Option<(usize, ExactRatio)>>,
 }
 
 impl<'a> Potentials<'a> {
@@ -2769,7 +2776,7 @@ fn equivalence_potentials<'a>(
         .len()
         .saturating_add(graph.imported.len())
         .saturating_add(edges.len().saturating_mul(2));
-    let mut ids: Vec<&CheckedNodeId> = cx.vec(reachable)?;
+    let mut ids: ScratchVec<&CheckedNodeId> = cx.vec(reachable)?;
     ids.extend(graph.index.keys().copied());
     ids.extend(graph.imported.iter().map(|(id, _)| *id));
     for (_, edge) in edges {
@@ -2779,7 +2786,7 @@ fn equivalence_potentials<'a>(
     ids.dedup();
     let count = ids.len();
     let mut potentials = Potentials {
-        ids,
+        ids: cx.retained(ids),
         entries: cx.vec(count)?,
     };
     potentials.entries.resize_with(count, || None);
@@ -2790,9 +2797,9 @@ fn equivalence_potentials<'a>(
     };
     // The members of each component as a circular list, and the size of the
     // component at the position of the dimension that names it.
-    let mut next: Vec<usize> = cx.vec(count)?;
+    let mut next: ScratchVec<usize> = cx.vec(count)?;
     next.extend(0..count);
-    let mut size: Vec<usize> = cx.vec(count)?;
+    let mut size: ScratchVec<usize> = cx.vec(count)?;
     size.resize(count, 1);
     for (position, edge) in edges {
         let ends = &edge.dimension_node_ids;
@@ -2885,9 +2892,9 @@ fn normalized_dimension<'a>(
         };
         let mut map = cx.vec(1)?;
         map.push((component, Integer::one()));
-        return Ok((map, scale.duplicate(cx)?));
+        return Ok((cx.retained(map), scale.duplicate(cx)?));
     }
-    let mut map: Vec<(&CheckedNodeId, Integer)> = cx.vec(dimension.terms.len())?;
+    let mut map: ScratchVec<(&CheckedNodeId, Integer)> = cx.vec(dimension.terms.len())?;
     let mut scale = ExactRatio::one();
     for term in &dimension.terms {
         cx.charge(u64::try_from(term.exponent.len()).unwrap_or(u64::MAX), at)?;
@@ -2907,7 +2914,7 @@ fn normalized_dimension<'a>(
         scale = scale.multiply(&base_scale.power(&term.exponent, cx, at)?, cx, at)?;
     }
     map.retain(|(_, exponent)| !exponent.is_zero());
-    Ok((map, scale))
+    Ok((cx.retained(map), scale))
 }
 
 fn validate_equivalence_graph(
@@ -3287,7 +3294,7 @@ fn validate_enum_declaration(
         site.nominal_member(&["members"])
     })?;
     let member_at = |index: usize| site.nominal_member(&["members"]).index(index);
-    let mut seen: Vec<&str> = cx.vec(declaration.members.len())?;
+    let mut seen: ScratchVec<&str> = cx.vec(declaration.members.len())?;
     for (index, member) in declaration.members.iter().enumerate() {
         cx.charge(1, || member_at(index))?;
         let first = is_identifier(member) && cx.insert_sorted(&mut seen, member.as_ref())?;
@@ -3376,7 +3383,7 @@ fn validate_dimension(
         site.member("semantic_type")
     })?;
     let term_at = |index: usize| site.nominal_member(&["terms"]).index(index);
-    let mut bases: Vec<&CheckedNodeId> = cx.vec(dimension.terms.len())?;
+    let mut bases: ScratchVec<&CheckedNodeId> = cx.vec(dimension.terms.len())?;
     for (index, term) in dimension.terms.iter().enumerate() {
         cx.charge(1, || term_at(index))?;
         let exponent_at = || term_at(index).key("exponent");
@@ -3526,7 +3533,7 @@ fn validate_unit_path(
             .key("body")
             .key("target_unit_node_id")
     };
-    let mut visited: Vec<&CheckedNodeId> = cx.vec(1)?;
+    let mut visited: ScratchVec<&CheckedNodeId> = cx.vec(1)?;
     visited.push(site.node.node_id);
     let mut from = site.position;
     let mut next = unit.target_unit_node_id.as_ref();

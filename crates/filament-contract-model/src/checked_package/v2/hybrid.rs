@@ -2,6 +2,7 @@
 
 use super::graph_storage::GraphIndex;
 use super::native_join_budget::PackageReadStage;
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Refusal, Site};
 use super::{
     CheckedNodeKind, CheckedTerm, HybridForm, LiteralKind,
@@ -531,7 +532,7 @@ impl<'a> Visits<'a> {
         let mut rows = cx.vec(self.rows.len())?;
         rows.extend(self.rows.iter().map(|(key, _)| (*key, 0)));
         Ok(Self {
-            rows,
+            rows: cx.retained(rows),
             epoch: 0,
             sort: IdSort::new(self.sort.depth_bound),
         })
@@ -551,7 +552,7 @@ impl<'a> Visits<'a> {
         sort_id_rows(&mut rows, cx, &mut sort)?;
         dedup_ids(&mut rows, |row| row.0, cx)?;
         Ok(Self {
-            rows,
+            rows: cx.retained(rows),
             epoch: 0,
             sort,
         })
@@ -584,7 +585,7 @@ impl<'a> Visits<'a> {
         dedup_ids(&mut extra, |row| row.0, cx)?;
         Ok(Seen {
             visits: self,
-            extra,
+            extra: cx.retained(extra),
         })
     }
 }
@@ -621,7 +622,7 @@ struct NamedRead<'a> {
 }
 struct ReadScope<'a, 's> {
     variables: &'s [&'a CheckedNodeId],
-    named_reads: Vec<NamedRead<'a>>,
+    named_reads: ScratchVec<NamedRead<'a>>,
 }
 impl ReadScope<'_, '_> {
     fn contains(
@@ -669,7 +670,7 @@ impl<'a> DecodedNodes<'a> {
 }
 
 fn claim_parameter_reads<'a>(
-    roots: Vec<&'a CheckedNodeId>,
+    roots: ScratchVec<&'a CheckedNodeId>,
     nodes: &'a [CheckedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
     decoded: DecodedNodes<'a>,
@@ -709,7 +710,7 @@ fn claim_parameter_reads<'a>(
         }
     }
     reads.sort_unstable_by_key(|row| (row.key, row.ordinal));
-    Ok(reads)
+    Ok(cx.retained(reads))
 }
 
 fn reads_allowed<'a>(

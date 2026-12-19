@@ -1,5 +1,6 @@
 //! Bounded read of producer-captured model dispatch candidates (FR-354 AC-4).
 
+use super::stage_storage::ScratchVec;
 use ix_trace_rs::implements;
 
 use super::checked_term_data::{
@@ -133,7 +134,7 @@ fn source_type_index<'w, Body>(
     wire: &'w CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],
     cx: &mut ReadContext,
-) -> Result<Vec<(&'w str, &'w str)>, ValidationFailure> {
+) -> Result<ScratchVec<(&'w str, &'w str)>, ValidationFailure> {
     let mut held = stage_storage::vec(
         cx,
         &data_site(0, Path::root().key("checked_term_data")),
@@ -163,7 +164,7 @@ pub(super) type Occurrence<'a> = (&'a CheckedNodeId, &'a CheckedOccurrenceRole, 
 fn source_occurrences<'w, Body>(
     wire: &'w CheckedPackageWireV2<Body>,
     cx: &mut ReadContext,
-) -> Result<Vec<Occurrence<'w>>, ValidationFailure> {
+) -> Result<ScratchVec<Occurrence<'w>>, ValidationFailure> {
     let mut held = stage_storage::vec(
         cx,
         &data_site(0, Path::root().key("checked_term_data")),
@@ -203,7 +204,7 @@ pub(super) fn validate_checked_term_data<Body>(
     let index = node_positions(wire, cx)?;
     let source_occurrences = source_occurrences(wire, cx)?;
     let tables = root.key("dispatch_tables");
-    let mut source_types: Option<Vec<(&str, &str)>> = None;
+    let mut source_types: Option<ScratchVec<(&str, &str)>> = None;
     let repeated_table = stage_storage::first_repeat(
         cx,
         &data_site(0, tables),
@@ -491,7 +492,7 @@ fn validate_probabilistic_claims<Body>(
     let claims = &data.probabilistic_claims;
     // The declared claims, ascending, to find a repeat and to find a claim node
     // no row declares.
-    let mut declared: Vec<(&CheckedNodeId, usize)> =
+    let mut declared: ScratchVec<(&CheckedNodeId, usize)> =
         stage_storage::vec(cx, &data_site(0, root), claims.len())?;
     declared.extend(
         claims

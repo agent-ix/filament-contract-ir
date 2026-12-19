@@ -16,6 +16,7 @@ use super::{
     CheckedPackageRefusalCode, CheckedTerm, Graph, ReadContext, ValidationFailure, ValueForm,
 };
 use crate::checked_package::common::{Step, Trail};
+use crate::checked_package::v2::stage_storage::ScratchVec;
 use std::ops::Range;
 
 #[derive(Clone, Copy)]
@@ -51,12 +52,12 @@ struct Summary {
 }
 
 pub(super) struct BinderReads<'g> {
-    terms: Vec<Term<'g>>,
-    roots: Vec<Option<usize>>,
+    terms: ScratchVec<Term<'g>>,
+    roots: ScratchVec<Option<usize>>,
     keys: Vec<Option<usize>>,
     key_count: usize,
-    summaries: Vec<Summary>,
-    stray: Vec<Option<usize>>,
+    summaries: ScratchVec<Summary>,
+    stray: ScratchVec<Option<usize>>,
 }
 
 impl<'g> BinderReads<'g> {
@@ -95,9 +96,9 @@ impl<'g> BinderReads<'g> {
             keys[position] = Some(key_count - 1);
         }
         let mut index = Self {
-            terms: Vec::new(),
+            terms: ScratchVec::default(),
             roots: cx.vec(graph.nodes.len())?,
-            keys,
+            keys: cx.retained(keys),
             key_count,
             summaries: cx.vec(1)?,
             stray: cx.vec(graph.nodes.len())?,
@@ -154,7 +155,7 @@ impl<'g> BinderReads<'g> {
             index.terms[at].children = begin..index.terms.len();
             at += 1;
         }
-        let mut pending = Vec::new();
+        let mut pending = ScratchVec::default();
         // Memoize every term, including shared DAG targets, once. The graph
         // stage already refused cycles before the operation stage.
         for root in 0..index.terms.len() {

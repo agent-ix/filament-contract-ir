@@ -6,6 +6,7 @@
 use super::frame::StepGraph;
 use super::graph_storage::GraphIndex;
 use super::model_members::ModelOwners;
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{charge_at, node_path, refuse_at, Path};
 use super::structural::{typed_anchor_body, typed_clause_body, typed_parameter_binding};
 use super::{
@@ -427,9 +428,9 @@ fn view<'a>(
         }
     };
     Ok(Ok(StepView {
-        subjects: selected,
-        executions: variables,
-        invariants: invariant_sets,
+        subjects: cx.retained(selected),
+        executions: cx.retained(variables),
+        invariants: cx.retained(invariant_sets),
         body,
         declaration,
     }))
@@ -1079,7 +1080,7 @@ pub(super) fn validate_step_relations(
         // The nodes met, by position; a target that names no node is met once
         // per distinct id, in a small sorted table.
         let mut seen = cx.filled(nodes.len(), false)?;
-        let mut unresolved: Vec<&CheckedNodeId> = Vec::new();
+        let mut unresolved: ScratchVec<&CheckedNodeId> = ScratchVec::default();
         let mut pending = cx.vec::<&CheckedNodeId>(1)?;
         pending.push(body.body);
         while let Some(target) = pending.pop() {

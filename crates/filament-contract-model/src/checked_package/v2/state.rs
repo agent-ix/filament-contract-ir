@@ -364,7 +364,7 @@ fn validate_imported_clauses(
             ));
         }
     }
-    Ok(sources)
+    Ok(cx.retained(sources))
 }
 
 /// Check imported root coordinates against the actual selected clause text.

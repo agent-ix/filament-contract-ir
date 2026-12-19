@@ -14,6 +14,7 @@ use super::{
     Site, SourceOrderKey, Step, TermNode, TimedModelForm, Trail, ValidationFailure, ValueForm,
     WireFailure,
 };
+use crate::checked_package::v2::stage_storage::ScratchVec;
 use ix_trace_rs::implements;
 
 #[implements("FSpec-FR-322-AC-568")]
@@ -108,13 +109,13 @@ pub(super) fn wire<'a>(
 
 struct Visit<'a> {
     part: &'a CheckedTerm,
-    path: Vec<Step<'static>>,
+    path: ScratchVec<Step<'static>>,
     scope: Option<usize>,
 }
 
 struct Family<'a> {
     body: &'a CheckedTerm,
-    path: Vec<Step<'static>>,
+    path: ScratchVec<Step<'static>>,
     parent: Option<usize>,
 }
 
@@ -123,7 +124,7 @@ fn path(
     cx: &mut ReadContext,
     prefix: &[Step<'static>],
     suffix: &[Step<'static>],
-) -> Result<Vec<Step<'static>>, ValidationFailure> {
+) -> Result<ScratchVec<Step<'static>>, ValidationFailure> {
     let trail = Trail::Base(prefix);
     let position = match prefix {
         [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(position), ..] => *position,
@@ -250,7 +251,7 @@ fn collect<'a>(
         }
         cursor += 1;
     }
-    Ok((visits, scopes))
+    Ok((cx.retained(visits), cx.retained(scopes)))
 }
 
 fn issue(
@@ -467,7 +468,7 @@ fn resolve_domain<'a>(
     let binders = bound(family.body, 1).map(typed_members).unwrap_or_default();
     Ok(Domain {
         steps,
-        selectors,
+        selectors: cx.retained(selectors),
         arguments,
         binders,
         final_slot,
@@ -564,9 +565,9 @@ struct Lexical<'g> {
 
 #[derive(Default)]
 struct PredicateScratch<'g> {
-    pending: Vec<(&'g CheckedTerm, usize, Option<usize>)>,
-    seen: Vec<(usize, Option<usize>)>,
-    lexical: Vec<Lexical<'g>>,
+    pending: ScratchVec<(&'g CheckedTerm, usize, Option<usize>)>,
+    seen: ScratchVec<(usize, Option<usize>)>,
+    lexical: ScratchVec<Lexical<'g>>,
 }
 
 struct Scope<'s, 'g, 'o> {
@@ -1235,12 +1236,12 @@ pub(super) fn constraints<'a>(
         cx.room(&mut result, constraints.len())?;
         result.extend(constraints);
     }
-    Ok(result)
+    Ok(cx.retained(result))
 }
 
 pub(in super::super) struct ScopedDomains {
-    pub(in super::super) nodes: Vec<bool>,
-    pub(in super::super) edges: Vec<*const CheckedNodeId>,
+    pub(in super::super) nodes: ScratchVec<bool>,
+    pub(in super::super) edges: ScratchVec<*const CheckedNodeId>,
 }
 
 #[implements("FSpec-FR-772-AC-3", "FSpec-FR-772-AC-5")]
@@ -1262,8 +1263,8 @@ pub(in super::super) fn domain_index(
                 .any(|part| families(part).is_some())
     }) {
         return Ok(ScopedDomains {
-            nodes: Vec::new(),
-            edges: Vec::new(),
+            nodes: ScratchVec::default(),
+            edges: ScratchVec::default(),
         });
     }
     let nodes_at = Path::root().key("semantic_graph").key("nodes");

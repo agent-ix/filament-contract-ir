@@ -15,6 +15,7 @@ use super::{
     at, id_visits, malformed, parameter_binding, position, site, work, TypeInvariantFormRow,
 };
 use crate::checked_package::common::ValidationFailure;
+use crate::checked_package::v2::stage_storage::ScratchVec;
 use ix_trace_rs::implements;
 
 /// Original admission views; no expression graph is rebuilt for scope checks.
@@ -297,7 +298,7 @@ pub(super) fn validate<'a, Body>(
     )?;
     let mut pending = Vec::new();
     cost.push(&mut pending, Pending::Node(root, 0))?;
-    let mut seen: Vec<usize> =
+    let mut seen: ScratchVec<usize> =
         stage_storage::vec(cost.cx, &site(row, cost.path), graph.terms.len())?;
     cost.visits(graph.terms.len())?;
     seen.resize(graph.terms.len(), usize::MAX);

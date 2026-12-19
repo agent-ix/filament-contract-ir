@@ -4,6 +4,7 @@ pub(super) use super::extension_body::{body_work, read_body, targets};
 use super::model_members::{Budget, DeclarationForm, EmptyAggregateBody, ModelOwners};
 use super::native_join_budget::PackageReadStage;
 use super::node_lookup::NodeLookup;
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     BoundedDomainForm, CheckedNodeKind, CheckedPackageWireV2, CheckedSemanticNodeV2, CheckedTerm,
@@ -32,7 +33,7 @@ pub(super) fn validate_source_regions<Body>(
     };
     let source_map = Path::root().key("source_map");
     // The extension nodes, ascending by identity, with their graph positions.
-    let mut extensions: Vec<(&CheckedNodeId, usize)> =
+    let mut extensions: ScratchVec<(&CheckedNodeId, usize)> =
         stage_storage::vec(cx, &site(0, source_map), count)?;
     extensions.extend(
         wire.semantic_graph
@@ -137,7 +138,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
     };
     // The extension nodes in ascending identity order, which is the order the
     // join refuses them in.
-    let mut order: Vec<(&CheckedNodeId, usize)> =
+    let mut order: ScratchVec<(&CheckedNodeId, usize)> =
         stage_storage::vec(cx, &site(0, nodes_at), count)?;
     order.extend(
         nodes
@@ -159,7 +160,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
         else {
             return Err(fail(cx, position, Refusal::new(Code::MalformedWire, at)));
         };
-        let mut bindings: Vec<(&str, &CheckedNodeId)> =
+        let mut bindings: ScratchVec<(&str, &CheckedNodeId)> =
             stage_storage::vec(cx, &site(position, at), clauses.len())?;
         for clause in clauses {
             let CheckedTerm::Binding { name, value, .. } = clause else {
@@ -508,7 +509,9 @@ fn structural_text(
     if counting.is_err() {
         return Ok(Actual::Text("unknown structural type"));
     }
-    let mut bytes: Vec<u8> = stage_storage::vec(cx, &site, counted.0)?;
+    // The writer grows the block through the read's own storage.
+    let bytes = stage_storage::vec(cx, &site, counted.0)?;
+    let mut bytes: Vec<u8> = cx.retained(bytes);
     let mut charges = stage_storage::WriterCharges::new(cx, site);
     let encoding =
         filament_canonical::encode_with_reservation(&mut bytes, id, limits, &mut charges);

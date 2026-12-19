@@ -133,7 +133,8 @@ fn storage_vec<T>(
     at: Path<'static>,
     capacity: usize,
 ) -> Result<Vec<T>, ValidationFailure> {
-    stage_storage::vec(cx, &data_site(row, at), capacity)
+    let items = stage_storage::vec(cx, &data_site(row, at), capacity)?;
+    Ok(cx.retained(items))
 }
 
 #[implements("FR-038-AC-511", "FR-358-AC-12")]

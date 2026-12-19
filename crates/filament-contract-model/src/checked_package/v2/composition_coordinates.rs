@@ -20,6 +20,7 @@
 
 use super::declaration_region::SourceEntries;
 use super::native_join_budget::PackageReadStage;
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{CheckedNodeId, CheckedOccurrenceRole, ReadContext};
 use crate::checked_package::common::ValidationFailure;
@@ -57,14 +58,14 @@ type Candidate<'a> = (&'a CheckedSourceRef, u64, u64, usize);
 /// table is charged once, at construction; each operation walks at most
 /// `steps` table cells.
 struct Accepted {
-    tree: Vec<u32>,
+    tree: ScratchVec<u32>,
     total: u32,
     steps: u64,
 }
 
 impl Accepted {
     fn new(candidates: usize, cx: &mut ReadContext) -> Result<Self, ValidationFailure> {
-        let mut tree: Vec<u32> =
+        let mut tree: ScratchVec<u32> =
             stage_storage::vec(cx, &site(Path::root().key("source_map")), candidates + 1)?;
         tree.resize(candidates + 1, 0);
         let steps = u64::from(usize::BITS - candidates.leading_zeros()) + 1;
@@ -135,7 +136,7 @@ pub(super) fn validate(
     let root = Path::root().key("source_map");
     let run = sources.of_node(id);
     // The node's entries in `source_map` order.
-    let mut order: Vec<usize> = stage_storage::vec(cx, &site(root), run.len())?;
+    let mut order: ScratchVec<usize> = stage_storage::vec(cx, &site(root), run.len())?;
     order.extend(run.iter().map(|(_, position)| *position));
     order.sort_unstable();
     let declaration = run
@@ -153,7 +154,7 @@ pub(super) fn validate(
             && usize::try_from(entry.ordinal).is_ok_and(|ordinal| ordinal < members)
     };
     // The member entries holding one region, by source then interval.
-    let mut candidates: Vec<Candidate<'_>> = stage_storage::vec(cx, &site(root), run.len())?;
+    let mut candidates: ScratchVec<Candidate<'_>> = stage_storage::vec(cx, &site(root), run.len())?;
     for (_, position) in run {
         let entry = sources.at(*position);
         if let (true, [region]) = (is_member(entry), entry.regions.as_slice()) {

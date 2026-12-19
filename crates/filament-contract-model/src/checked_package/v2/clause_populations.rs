@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Admission and ordered reads of clause population bounds (FSpec FR-322).
 
+use super::stage_storage::ScratchVec;
 use std::sync::Arc;
 
 use ix_trace_rs::implements;
@@ -60,7 +61,7 @@ fn order_domains(
 /// One maximum per original population, including an explicit unbounded observation.
 struct PopulationMaxima {
     model_offsets: Vec<(usize, usize)>,
-    maxima: Vec<Option<Option<u64>>>,
+    maxima: ScratchVec<Option<Option<u64>>>,
 }
 
 impl PopulationMaxima {
@@ -78,7 +79,7 @@ impl PopulationMaxima {
         model_offsets.sort_unstable_by_key(|&(root, _)| root);
         stage_storage::work(cx, &data_site(0, at), super::count(population_count))?;
         Ok(Self {
-            model_offsets,
+            model_offsets: cx.retained(model_offsets),
             maxima: cx.filled(population_count, None)?,
         })
     }
@@ -364,7 +365,7 @@ impl<Body> Graph<'_, '_, Body> {
         overlap: bool,
         at: Path<'static>,
         cx: &mut ReadContext,
-        census: &mut Vec<Population<'a>>,
+        census: &mut ScratchVec<Population<'a>>,
     ) -> Result<(), ValidationFailure> {
         let mut budget = Budget::new(cx, model.root, model.bytes);
         let mut covering = None;
@@ -489,7 +490,7 @@ impl<Body> Graph<'_, '_, Body> {
         position: usize,
         at: Path<'static>,
         cx: &mut ReadContext,
-        census: &mut Vec<Population<'a>>,
+        census: &mut ScratchVec<Population<'a>>,
     ) -> Result<(), ValidationFailure> {
         let CheckedTerm::Application { arguments, .. } = &self.terms[position] else {
             return Ok(());
@@ -723,7 +724,7 @@ fn census<'a, Body>(
     if row.domains.len() != expected.len() {
         return Err(occurrence_refusal(cx, at, clause.clause, clause.occurrence));
     }
-    Ok(held)
+    Ok(cx.retained(held))
 }
 
 #[implements("FSpec-FR-322-AC-676")]
@@ -791,7 +792,7 @@ fn state_authority<'a, Body>(
         )?;
     }
     finite.sort_unstable();
-    Ok(finite)
+    Ok(cx.retained(finite))
 }
 
 #[allow(clippy::too_many_arguments)]

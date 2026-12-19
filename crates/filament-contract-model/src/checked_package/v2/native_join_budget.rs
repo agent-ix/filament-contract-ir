@@ -310,6 +310,17 @@ impl NativeJoinBudget {
             .expect("retained backing allocation was admitted by the reader")
     }
 
+    /// Return the lease of a block the read retains to its retained storage.
+    pub(super) fn keep_read_allocation(&mut self, lease: StorageLease) {
+        if let Some(current) = &mut self.read_allocations.0 {
+            current
+                .merge(lease)
+                .expect("reader allocation group has one storage owner");
+        } else {
+            self.read_allocations.0 = Some(lease);
+        }
+    }
+
     pub(super) fn take_read_storage(&mut self) -> Option<StorageLease> {
         self.read_allocations.0.take()
     }

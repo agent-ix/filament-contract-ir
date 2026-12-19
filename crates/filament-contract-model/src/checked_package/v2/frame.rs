@@ -171,10 +171,10 @@ impl FrameBody {
             )?;
         }
         Ok(CheckedTerm::Frame {
-            modifies,
+            modifies: cx.retained(modifies),
             creates: self.creates,
             deletes: self.deletes,
-            deletes_scoped,
+            deletes_scoped: cx.retained(deletes_scoped),
         })
     }
 
@@ -223,10 +223,10 @@ impl FrameBody {
             });
         }
         Ok(CheckedTerm::Frame {
-            modifies,
-            creates,
-            deletes,
-            deletes_scoped,
+            modifies: cx.retained(modifies),
+            creates: cx.retained(creates),
+            deletes: cx.retained(deletes),
+            deletes_scoped: cx.retained(deletes_scoped),
         })
     }
 }
@@ -290,10 +290,10 @@ pub(super) fn read_frame_body(
     let work = work.saturating_add(count(deletes_scoped.len()));
     Ok((
         FrameBody {
-            modifies,
+            modifies: cx.retained(modifies),
             creates,
             deletes,
-            deletes_scoped,
+            deletes_scoped: cx.retained(deletes_scoped),
         },
         work,
     ))
@@ -341,7 +341,7 @@ fn read_node_keys(
         let key = read_node_key(value, row, cx, &at.index(index))?;
         cx.push(&mut keys, key)?;
     }
-    Ok(keys)
+    Ok(cx.retained(keys))
 }
 
 /// One `FrameModifiesEntry` at `at`; any other shape refuses at the entry.

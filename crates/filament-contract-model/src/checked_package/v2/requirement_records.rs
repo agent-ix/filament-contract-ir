@@ -3,6 +3,7 @@
 
 //! The requirement records carried by a checked-package V2 envelope.
 
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     CheckedNodeKind, CheckedSemanticNodeV2, CheckedTerm, GraphIndex, LiteralKind, ModelForm,
@@ -512,7 +513,7 @@ fn sort_charged(
     if len < 2 {
         return Ok(());
     }
-    let mut scratch: Vec<usize> = cx.vec(len)?;
+    let mut scratch: ScratchVec<usize> = cx.vec(len)?;
     scratch.resize(len, 0);
     let mut width = 1;
     while width < len {
@@ -573,7 +574,7 @@ fn named_record_order(
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     cx: &mut ReadContext,
 ) -> Result<Vec<usize>, ValidationFailure> {
-    let mut order: Vec<usize> = cx.vec(named_records.len())?;
+    let mut order: ScratchVec<usize> = cx.vec(named_records.len())?;
     order.extend(0..named_records.len());
     sort_charged(&mut order, cx, |left, right, cx| {
         let (left_row, left, left_owner) = &named_records[left];
@@ -599,7 +600,7 @@ fn named_record_order(
         }
         key_order(index, structural_keys, *left, *right, cx)
     })?;
-    Ok(order)
+    Ok(cx.retained(order))
 }
 
 /// A requirement row's package-order key: the claim's structural key, then
@@ -993,8 +994,8 @@ pub(super) fn validate(
         ));
     }
     let mut previous: Option<RowKey<'_>> = None;
-    let mut named_records: Vec<(usize, usize, &CheckedNodeId)> = Vec::new();
-    let mut named_operation_records = Vec::new();
+    let mut named_records: ScratchVec<(usize, usize, &CheckedNodeId)> = ScratchVec::default();
+    let mut named_operation_records = ScratchVec::default();
     for (row_index, row) in rows.iter().enumerate() {
         let at = root().index(row_index);
         stage_storage::work(cx, &site(row_index, at), 1)?;
@@ -1401,7 +1402,7 @@ fn validate_frames(
             .because(Cause::InvalidValue),
         ));
     }
-    let mut seen = Vec::new();
+    let mut seen = ScratchVec::default();
     for (frame_index, frame) in frames.iter().enumerate() {
         let at = Path::root().key("path_condition_frames").index(frame_index);
         stage_storage::work(
@@ -1895,7 +1896,7 @@ fn path_condition_frame_index(
     frames: Option<&[PathConditionFrameWire]>,
     index: &GraphIndex<'_>,
     cx: &mut ReadContext<'_>,
-) -> Result<Vec<PathConditionFrameIndexEntry>, ValidationFailure> {
+) -> Result<ScratchVec<PathConditionFrameIndexEntry>, ValidationFailure> {
     let frames = frames.unwrap_or_default();
     let at = Path::root().key("path_condition_frames");
     let site = Site::new(PackageReadStage::Graph, 0, "path_condition_frames", at);
@@ -2133,7 +2134,7 @@ fn derive_package_path_conditions(
         ));
     }
     paths.sort_unstable_by_key(|path| (path.owner, path.application, path.occurrence));
-    Ok(paths)
+    Ok(cx.retained(paths))
 }
 
 #[allow(clippy::too_many_arguments)] // the walk state is charged and reused across owner bodies

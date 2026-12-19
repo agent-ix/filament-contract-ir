@@ -4,6 +4,7 @@
 //! Strict admission and original-owner lending of FSpec FR-832 invariant facts.
 
 use super::graph_storage::GraphIndex;
+use super::stage_storage::ScratchVec;
 mod scope;
 
 use super::model_fields::RetainedModels;
@@ -587,7 +588,7 @@ pub(super) fn validate<Body>(
                 return Err(missing(cx, index, row_at.key("applies_to")));
             }
         }
-        let mut expected: Vec<&CheckedNodeId> = stage_storage::vec(
+        let mut expected: ScratchVec<&CheckedNodeId> = stage_storage::vec(
             cx,
             &site(index, row_at.key("applies_to")),
             wire.semantic_graph.nodes.len(),

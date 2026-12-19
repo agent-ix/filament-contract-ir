@@ -2,6 +2,7 @@
 
 use super::graph_storage::{GraphIndex, ResolvedKey, SortedTable};
 use super::protocol_body::ChannelDelivery;
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{
     charge_amount_at, charge_at, node_path, refuse_at, refuse_unlocated, Path,
 };
@@ -2310,10 +2311,11 @@ impl RefinementGraph<'_, '_> {
         cx: &mut super::ReadContext,
         selected_root: &CheckedNodeId,
         at: Path<'_>,
-    ) -> Result<Vec<(&str, &str)>, ValidationFailure> {
+    ) -> Result<ScratchVec<(&str, &str)>, ValidationFailure> {
         charge_amount_at(cx, at, self.terms.len() as u64)?;
         let site = super::natural::site(cx, at);
-        let mut table: Vec<(&str, &str)> = super::stage_storage::vec(cx, &site, self.terms.len())?;
+        let mut table: ScratchVec<(&str, &str)> =
+            super::stage_storage::vec(cx, &site, self.terms.len())?;
         let selected = self
             .local_node(selected_root)
             .and_then(|root| match &root.owner {
@@ -2773,7 +2775,7 @@ fn validate_rows(
             }
         }
     }
-    let mut operations: Option<Vec<(&str, &str)>> = None;
+    let mut operations: Option<ScratchVec<(&str, &str)>> = None;
     for (index, row) in steps.iter().enumerate() {
         let at = root.key("steps").index(index);
         charge_at(cx, at)?;
@@ -2810,7 +2812,9 @@ fn validate_rows(
             }
             RefinementGraph::require_declared_operation_class(
                 cx,
-                operations.as_deref().unwrap_or_default(),
+                operations
+                    .as_ref()
+                    .map_or(&[][..], |operations| &operations[..]),
                 &row.source_class,
                 at.key("source_class"),
                 locus,
@@ -3152,7 +3156,7 @@ fn proof_eligible(
             node_at(position).key("body").key("objects").index(index),
             u64::try_from(fields.len()).unwrap_or(u64::MAX),
         )?;
-        let mut mapped: Vec<&str> = cx.vec(object.fields.len())?;
+        let mut mapped: ScratchVec<&str> = cx.vec(object.fields.len())?;
         mapped.extend(object.fields.iter().map(|field| field.name.as_ref()));
         mapped.sort_unstable();
         if fields
@@ -3214,7 +3218,7 @@ pub(super) fn validate_step_rows(
         Path::root().key("lock").key("sources"),
         u64::try_from(locked_sources.len()).unwrap_or(u64::MAX),
     )?;
-    let mut locked: Vec<&CheckedSourceRef> = cx.vec(locked_sources.len())?;
+    let mut locked: ScratchVec<&CheckedSourceRef> = cx.vec(locked_sources.len())?;
     locked.extend(locked_sources.iter());
     locked.sort_unstable();
     let mut previous: Option<(&CheckedNodeId, u64)> = None;
@@ -3310,7 +3314,7 @@ pub(super) fn validate_occurrences(
     let is_refinement = |position: &usize| {
         graph.kinds[*position] == super::CheckedNodeKind::Relation(super::RelationForm::Refinement)
     };
-    let mut refinement_positions: Vec<usize> =
+    let mut refinement_positions: ScratchVec<usize> =
         cx.vec((0..graph.nodes.len()).filter(is_refinement).count())?;
     refinement_positions.extend((0..graph.nodes.len()).filter(is_refinement));
     refinement_positions.sort_unstable_by(|&left, &right| {
@@ -3329,7 +3333,7 @@ pub(super) fn validate_occurrences(
             continue;
         };
         let declaration = declarations.get(&&node.node_id);
-        let mut present: Vec<(CheckedOccurrenceRole, u64)> = Vec::new();
+        let mut present: ScratchVec<(CheckedOccurrenceRole, u64)> = ScratchVec::default();
         for (entry_index, entry) in source_map.iter().enumerate() {
             charge_at(cx, Path::root().key("source_map").index(entry_index))?;
             if entry.node_id != node.node_id {
@@ -3729,7 +3733,7 @@ pub(super) fn validate_catalog_graph(
                     )?,
                     protocol_memory_models(&local, model, Some(clause), root, cx)?,
                 ),
-                RefinementKey::External(_) => (Vec::new(), MemoryModels::default()),
+                RefinementKey::External(_) => (ScratchVec::default(), MemoryModels::default()),
             },
             Some(RefinementKey::External(clause)) => match abstract_key.as_ref() {
                 RefinementKey::External(model) if model.package == clause.package => {
@@ -3765,7 +3769,7 @@ pub(super) fn validate_catalog_graph(
                         )?,
                     )
                 }
-                _ => (Vec::new(), MemoryModels::default()),
+                _ => (ScratchVec::default(), MemoryModels::default()),
             },
             None => {
                 let operations = match abstract_key.as_ref() {
@@ -3856,7 +3860,7 @@ impl<T> BinderSignature<T> {
                 for member in types {
                     mapped.push(convert(member, cx)?);
                 }
-                BinderSignature::Known(mapped)
+                BinderSignature::Known(cx.retained(mapped))
             }
             Self::Unspecified => BinderSignature::Unspecified,
             Self::Ambiguous => BinderSignature::Ambiguous,
@@ -3879,7 +3883,7 @@ impl BinderSignature<RefinementKey> {
                     };
                     copied.push(copied_key);
                 }
-                Self::Known(copied)
+                Self::Known(cx.retained(copied))
             }
             Self::Unspecified => Self::Unspecified,
             Self::Ambiguous => Self::Ambiguous,
@@ -4023,7 +4027,7 @@ fn local_protocol_nodes<'a>(
             term: graph.terms[position].as_ref(),
         }
     }));
-    Ok(nodes)
+    Ok(cx.retained(nodes))
 }
 
 fn dependency_protocol_nodes<'a>(
@@ -4047,7 +4051,7 @@ fn dependency_protocol_nodes<'a>(
                 term: Some(&node.body),
             }),
     );
-    Ok(nodes)
+    Ok(cx.retained(nodes))
 }
 
 fn protocol_clause_prefix(member: &[Box<str>], path: &[Box<str>]) -> bool {
@@ -4070,8 +4074,8 @@ fn protocol_classes(
     signatures: CatalogSignatures<'_, '_>,
     at: Path<'_>,
     cx: &mut super::ReadContext,
-) -> Result<Vec<DeclaredGraphClass>, ValidationFailure> {
-    let mut classes = Vec::new();
+) -> Result<ScratchVec<DeclaredGraphClass>, ValidationFailure> {
+    let mut classes = ScratchVec::default();
     let selected_identity = nodes.iter().find(|node| node.id == model).and_then(|node| {
         if let Some(super::CheckedNodeOwner::ModelRoot { identity, .. }) = node.owner {
             Some(identity.as_ref())
@@ -4588,7 +4592,7 @@ fn binder_signature(
     } else {
         let mut types = cx.vec(1)?;
         types.push(cx.clone_id(binder_type)?);
-        BinderSignature::Known(types)
+        BinderSignature::Known(cx.retained(types))
     })
 }
 
@@ -4646,7 +4650,7 @@ fn graph_record_binder_types(
         };
         types.push(cx.clone_id(target)?);
     }
-    Ok(Some(BinderSignature::Known(types)))
+    Ok(Some(BinderSignature::Known(cx.retained(types))))
 }
 
 fn bound_reference<'a>(arguments: &'a [CheckedTerm], field: &str) -> Option<&'a CheckedNodeId> {
@@ -4735,7 +4739,7 @@ fn protocol_member_classes(
             empty_binders: *empty_binders,
         });
     }
-    Ok(Some(classes))
+    Ok(Some(cx.retained(classes)))
 }
 
 /// A clause name rendered from its borrowed segments without an intermediate list or string.
@@ -4942,7 +4946,7 @@ fn compare_abstract_classes(
 }
 
 fn add_key(
-    targets: &mut Vec<CheckedNodeId>,
+    targets: &mut ScratchVec<CheckedNodeId>,
     key: &RefinementKey,
     cx: &mut super::ReadContext,
 ) -> Result<(), ValidationFailure> {
@@ -4954,16 +4958,16 @@ fn add_key(
 
 #[implements("FR-038-AC-511", "FR-358-AC-13")]
 fn add_term(
-    targets: &mut Vec<CheckedNodeId>,
+    targets: &mut ScratchVec<CheckedNodeId>,
     term: &CheckedTerm,
     cx: &mut super::ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let mut found: Vec<&CheckedNodeId> = Vec::new();
+    let mut found: ScratchVec<&CheckedNodeId> = ScratchVec::default();
     term.visit_reference_targets_in(cx, |target, cx| cx.push(&mut found, target))?;
     for target in found {
         cx.insert_id(targets, target)?;
     }
-    let mut application = Vec::new();
+    let mut application = ScratchVec::default();
     if super::structural::collect_application_dependencies(term, &mut application, cx)? {
         for id in application {
             cx.insert_owned_id(targets, id)?;
@@ -4991,7 +4995,7 @@ fn local_dependencies(
     else {
         return Ok(None);
     };
-    let mut targets: Vec<CheckedNodeId> = Vec::new();
+    let mut targets: ScratchVec<CheckedNodeId> = ScratchVec::default();
     add_key(&mut targets, abstract_key, cx)?;
     if let Some(protocol) = protocol {
         add_key(&mut targets, protocol, cx)?;
@@ -5081,7 +5085,7 @@ fn local_dependencies(
             }
         }
     }
-    Ok(Some(targets))
+    Ok(Some(cx.retained(targets)))
 }
 
 /// Check the exact local dependency vector at the graph-shape stage.
