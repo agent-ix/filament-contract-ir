@@ -324,7 +324,7 @@ fn structural_package_round_trips_and_closed_envelope_refuses_mutations() {
 
 #[trace("FR-038-AC-688", "TC-048")]
 #[test]
-fn retired_accounting_policy_is_malformed_wire_at_its_root_pointer() {
+fn retired_accounting_policy_is_unknown_member_at_its_root_pointer() {
     let mut retired_accounting_member = v2_all_families();
     retired_accounting_member["accounting_policy"] = json!("filament.value.accounting/v2");
     let retired_evidence = evidence_for(&retired_accounting_member);
@@ -338,7 +338,7 @@ fn retired_accounting_policy_is_malformed_wire_at_its_root_pointer() {
     };
     assert_eq!(
         retired_refusal.code,
-        CheckedPackageRefusalCode::MalformedWire
+        CheckedPackageRefusalCode::UnknownMember
     );
     assert_eq!(
         retired_refusal.loci[0].path.as_ref().map(|path| path.as_str()),
