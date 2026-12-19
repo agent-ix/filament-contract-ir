@@ -10,9 +10,7 @@
 
 use super::charged::arc_bytes;
 use super::view::View;
-use super::{
-    Budget, ModelRefusal, SelectionFailure, SelectionRefusal,
-};
+use super::{Budget, ModelRefusal, SelectionFailure, SelectionRefusal};
 use crate::checked_package::common::{pointer_from_steps, Step};
 use crate::checked_package::shared::{
     CheckedPackageLimit, CheckedPackageRefusalCause, CheckedPackageRefusalCode, JsonPointer,

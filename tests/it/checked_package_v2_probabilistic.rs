@@ -598,7 +598,7 @@ fn wide_workload(rows: usize) -> Value {
 }
 
 /// A workload of 300 rows over a model-owner node, for the whole-read
-/// accounting registry: its `named` buffer alone is over the 4096-byte unpaid
+/// accounting registry: its `named` buffer alone is over the 4096-byte unreserved
 /// allowance if it is not charged.
 pub(crate) fn accounting_fixture() -> (Value, &'static str, Value) {
     accounting_fixture_of(300)
@@ -2042,7 +2042,11 @@ fn decimal_document() -> Value {
 /// The package with a `random_parameter` of `p` whose support is `values`,
 /// and the `builtin/decimal` scalar node the decimal literals are typed at.
 fn decimal_package(values: Vec<Value>) -> Value {
-    let node = probabilistic("only", "random_parameter", parameter_on("withdraw", "p", values));
+    let node = probabilistic(
+        "only",
+        "random_parameter",
+        parameter_on("withdraw", "p", values),
+    );
     let scalar = plain_node(
         &["builtin/decimal"],
         "scalar_type",
@@ -2069,7 +2073,10 @@ fn decimal_case(values: &[&str], refused_row: Option<usize>) {
         (CheckedPackageV2ReadResult::Admitted(_), None) => {}
         (CheckedPackageV2ReadResult::Refused(refusal), Some(row)) => {
             assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
-            assert_eq!(refusal.cause, Some(CheckedPackageRefusalCause::InvalidValue));
+            assert_eq!(
+                refusal.cause,
+                Some(CheckedPackageRefusalCause::InvalidValue)
+            );
             assert_eq!(
                 refusal.loci[0].path.as_ref().map(|path| path.as_str()),
                 Some(location(&value, &value_at(row)).as_str()),
@@ -2091,7 +2098,18 @@ fn the_public_reader_checks_a_decimal_support_value_by_value() {
     // The bounds, scale-normalised equal values and a written scale beyond the
     // type's with only trailing zeros.
     for member in [
-        "1", "1.0", "1.00", "1.000", "1.5", "1.50", "2.25", "7", "12", "12.5", "12.50", "12.500",
+        "1",
+        "1.0",
+        "1.00",
+        "1.000",
+        "1.5",
+        "1.50",
+        "2.25",
+        "7",
+        "12",
+        "12.5",
+        "12.50",
+        "12.500",
         "12.5000000000000000000000000000000000000",
     ] {
         decimal_case(&[member], None);

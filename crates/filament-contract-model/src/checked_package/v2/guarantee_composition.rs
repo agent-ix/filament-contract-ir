@@ -38,11 +38,11 @@
 //! Implements: FR-038 "Implementation guarantee and component composition bodies".
 
 use super::abstraction::{
-    Defect, Parse, Site, ascending, closed, conflict, defect_failure, entries, failure, identifier,
-    is_object_type, model_refusal, node_key, path, text,
+    ascending, closed, conflict, defect_failure, entries, failure, identifier, is_object_type,
+    model_refusal, node_key, path, text, Defect, Parse, Site,
 };
 use super::dependency_references::SuppliedDependencies;
-use super::frame::{StepGraph, join};
+use super::frame::{join, StepGraph};
 use super::guarantee_terms::{granularity_spelling, kind_spelling};
 use super::model_members::{Budget, MemberKind, ModelOwners, ModelRefusal, Resolved};
 use super::native_join_budget::PackageReadStage;
@@ -55,8 +55,8 @@ use super::{
     CheckedEnvironmentEntry, CheckedEnvironmentSupplies, CheckedFairnessGranularity,
     CheckedFairnessKind, CheckedFairnessSupply, CheckedGuaranteeMeasure, CheckedGuaranteeProgress,
     CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedSelection, CheckedSelectionRole,
-    CheckedSemanticNodeV2, CheckedTerm, CorrespondenceForm, FunctionForm, TemporalForm, ValueForm,
-    ReadContext,
+    CheckedSemanticNodeV2, CheckedTerm, CorrespondenceForm, FunctionForm, ReadContext,
+    TemporalForm, ValueForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -510,8 +510,7 @@ fn root_application<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
     cx: &mut ReadContext,
 ) -> Option<ValidationFailure> {
-    (cx
-        .body(site.position)
+    (cx.body(site.position)
         .is_some_and(|(body, _)| body.kind() == Some(BodyTerm::Application)))
     .then(|| {
         refuse(
@@ -709,12 +708,7 @@ fn check_guarantee_members<Body: super::model_members::EmptyAggregateBody>(
         // The operation is one of the clause's model subject: its context is
         // an object type of the model the clause ranges over.
         if subject.is_none() || model_identity(context_node) != subject {
-            return Err(model_refusal(
-                ModelRefusal::missing_name(),
-                at,
-                context,
-                cx,
-            ));
+            return Err(model_refusal(ModelRefusal::missing_name(), at, context, cx));
         }
         if let Err(refusal) = resolve_operation(context_node, kind, operation, graph, cx)? {
             return Err(model_refusal(refusal, at, context, cx));
@@ -1234,12 +1228,7 @@ fn check_composition_operations<Body: super::model_members::EmptyAggregateBody>(
                 })
             });
             if !belongs {
-                return Err(model_refusal(
-                    ModelRefusal::missing_name(),
-                    at,
-                    context,
-                    cx,
-                ));
+                return Err(model_refusal(ModelRefusal::missing_name(), at, context, cx));
             }
             let group =
                 if let Some(index) = foreign.iter().position(|(p, _)| p.name() == package.name()) {
@@ -1315,10 +1304,9 @@ fn check_environment_names<Body: super::model_members::EmptyAggregateBody>(
     environment: &[CheckedEnvironmentEntry],
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    if let Some(index) = super::graph_storage::first_repeat(
-        environment.iter().map(|entry| entry.name.as_ref()),
-        cx,
-    )? {
+    if let Some(index) =
+        super::graph_storage::first_repeat(environment.iter().map(|entry| entry.name.as_ref()), cx)?
+    {
         return Err(conflict(
             site.body_at().key("environment").index(index),
             &site.node.node_id,
@@ -1408,11 +1396,7 @@ fn check_composition_members<Body: super::model_members::EmptyAggregateBody>(
     };
     for (index, entry) in body.guarantees.iter().enumerate() {
         if names.binary_search(&entry.component.as_ref()).is_err() {
-            return Err(missing(
-                body_at.key("guarantees").index(index),
-                entry,
-                cx,
-            ));
+            return Err(missing(body_at.key("guarantees").index(index), entry, cx));
         }
     }
     let mut declared = cx.vec(body.guarantees.len())?;
@@ -1450,7 +1434,7 @@ fn check_composition_members<Body: super::model_members::EmptyAggregateBody>(
 
 #[cfg(test)]
 mod document_storage_tests {
-    use super::super::{CheckedJson, NativeJoinBudget, test_support::node_id};
+    use super::super::{test_support::node_id, CheckedJson, NativeJoinBudget};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
@@ -1482,8 +1466,7 @@ mod document_storage_tests {
             let owners = ModelOwners::default();
             let dependencies = SuppliedDependencies::default();
             // The index of the source map is built by the caller, on its own budget.
-            let mut index_budget =
-                NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let mut index_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let entries = super::super::declaration_region::SourceEntries::build(
                 &source_map,
                 true,
@@ -1537,9 +1520,8 @@ mod document_storage_tests {
                 result.unwrap();
             }
             drop(budget);
-            let needed = smallest_unstopped(|limit| {
-                run(limit).0.as_ref().is_err_and(is_storage_failure)
-            });
+            let needed =
+                smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
             assert!(needed > 0);
             assert_eq!(run(needed).0.is_ok(), !guarantee);
             let (short, _, budget) = run(needed - 1);
@@ -1581,8 +1563,7 @@ mod document_storage_tests {
             let rows = vec![vec![]; count];
             let owners = ModelOwners::default();
             let dependencies = SuppliedDependencies::default();
-            let mut index_budget =
-                NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let mut index_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let entries = super::super::declaration_region::SourceEntries::build(
                 &source_map,
                 true,

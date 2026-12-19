@@ -85,9 +85,8 @@ fn requirement_frame_uniqueness_uses_a_reserved_index_and_keeps_the_first_duplic
         let storage = budget.storage().clone();
         drop(budget);
         assert_eq!(storage.live(), 0, "repeated {repeated}");
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0, "the index reserves live storage");
         assert_eq!(run(needed).0.is_ok(), !repeated);
         let (short, budget) = run(needed - 1);
@@ -261,15 +260,16 @@ fn operation_contract_population_admits_process_and_rejects_other_member_kinds()
         .expect("validator fixture node")
     }
 
-    fn fixture(
-        member_kind: Option<ModelForm>,
-    ) -> (
+    /// The nodes, kinds, terms, operand rows and evidence of a validator fixture.
+    type Fixture = (
         Vec<RawSemanticNodeV2>,
         Vec<CheckedNodeKind>,
         Vec<CheckedTerm>,
         Vec<Vec<CheckedOperandEntry>>,
         super::super::CheckedPackageEvidence,
-    ) {
+    );
+
+    fn fixture(member_kind: Option<ModelForm>) -> Fixture {
         let (claim_id, boolean_id, member_id) = (id("claim"), id("boolean"), id("member"));
         let generated = CheckedOccurrence {
             role: CheckedOccurrenceRole::Generated,

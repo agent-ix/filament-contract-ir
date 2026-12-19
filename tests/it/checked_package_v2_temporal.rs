@@ -2775,7 +2775,10 @@ fn tc_048_open_ended_timed_intervals_fit_only_the_timed_profile() {
         }
     }
 
-    for profile in FIVE_PROFILES.into_iter().filter(|profile| *profile != TIMED) {
+    for profile in FIVE_PROFILES
+        .into_iter()
+        .filter(|profile| *profile != TIMED)
+    {
         for (short, arity) in INTERVAL_OPERATORS {
             for lower_end in ["closed", "open"] {
                 let (package, root) = with_root(
@@ -7185,7 +7188,9 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         slot: Slot::Formula,
     };
     let mut use_budget_1 = filament_contract_model::NativeJoinBudget::unlimited();
-    let mut cursor = read.use_locations_with_budget(&root, &mut use_budget_1).unwrap();
+    let mut cursor = read
+        .use_locations_with_budget(&root, &mut use_budget_1)
+        .unwrap();
     let mut count = 0;
     while let Some(view) = cursor.next_location().unwrap() {
         assert_eq!(view.row.root.declaration, hyper_id);
@@ -7220,7 +7225,9 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         slot: Slot::HyperBody,
     };
     let mut use_budget_3 = filament_contract_model::NativeJoinBudget::unlimited();
-    let mut body = finite_read.use_locations_with_budget(&finite_root, &mut use_budget_3).unwrap();
+    let mut body = finite_read
+        .use_locations_with_budget(&finite_root, &mut use_budget_3)
+        .unwrap();
     assert!(body.next_location().unwrap().is_none());
     for kind in ["fraction", "sum"] {
         let mut terms = count_members(
@@ -7388,7 +7395,9 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         };
         for (root, application, region, coordinate) in associations {
             let mut use_budget_4 = filament_contract_model::NativeJoinBudget::unlimited();
-            let mut cursor = aggregate_read.use_locations_with_budget(&root, &mut use_budget_4).unwrap();
+            let mut cursor = aggregate_read
+                .use_locations_with_budget(&root, &mut use_budget_4)
+                .unwrap();
             let selected = cursor.next_location().unwrap().unwrap();
             assert_eq!(
                 serde_json::to_value(&selected.row.application).unwrap(),
@@ -7445,7 +7454,9 @@ fn tc495_temporal_guard_capture_and_both_hyper_match_domains_have_exact_slots() 
                     declaration: owner.clone(),
                     occurrence: 0,
                     slot,
-                }, &mut use_budget_5)
+                },
+                &mut use_budget_5,
+            )
             .unwrap();
         assert!(cursor.next_location().unwrap().is_some());
         assert!(cursor.next_location().unwrap().is_none());
@@ -7527,7 +7538,9 @@ fn tc495_temporal_guard_capture_and_both_hyper_match_domains_have_exact_slots() 
                         declaration: owner.clone(),
                         occurrence: 0,
                         slot,
-                    }, &mut use_budget_6)
+                    },
+                    &mut use_budget_6,
+                )
                 .unwrap();
             assert_eq!(cursor.next_location().unwrap().unwrap().row.visit, 0);
             assert!(cursor.next_location().unwrap().is_none());

@@ -7,12 +7,16 @@
 //!
 //! Implements: FR-369 "Behavior" (identity-row join), FR-358.
 
+// Refusals carry the kernel `Stop` and their diagnostics inline, so a
+// caller receives the original stop without a further allocation.
+#![allow(clippy::result_large_err)]
+
 use filament_exact::{Integer, Rational, SemanticStop, Stop, StorageLease};
 use ix_trace_rs::implements;
 
 use super::model_members::{DecimalBounds, IntegerBounds, RationalBounds};
-use super::native_join_storage::LeasedVec;
 use super::native_join_budget::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource};
+use super::native_join_storage::LeasedVec;
 use super::probabilistic_join::{
     bound, bounded_not_member, members, target, text, Bounded, ExactParse, NotMember,
 };
@@ -154,7 +158,10 @@ impl<'p> Join<'p, '_> {
         match at().build_bounded(self.budget.bounds(), self.budget.storage()) {
             Ok(path) => Failure {
                 code,
-                locus: Some(CheckedPackageRefusalLocation { path: Some(path), source_region: None }),
+                locus: Some(CheckedPackageRefusalLocation {
+                    path: Some(path),
+                    source_region: None,
+                }),
                 stop: None,
             },
             Err(stop) => Failure {
@@ -185,11 +192,13 @@ impl<'p> Join<'p, '_> {
 
     /// One discrete inspection of text admitted under the caller's bounds.
     fn charge_text(&mut self, position: usize, length: usize, at: At) -> Result<(), Failure> {
-        super::native_join_storage::check_text_bytes(self.budget.bounds(), length).map_err(|stop| Failure {
-            code: SelectedSourceObjectErrorCode::Stopped,
-            locus: None,
-            stop: Some(stop),
-        })?;
+        super::native_join_storage::check_text_bytes(self.budget.bounds(), length).map_err(
+            |stop| Failure {
+                code: SelectedSourceObjectErrorCode::Stopped,
+                locus: None,
+                stop: Some(stop),
+            },
+        )?;
         self.charge(position, at)
     }
 
@@ -570,7 +579,7 @@ impl<'p> Join<'p, '_> {
             }
         }
         if parameters.len() > listed.len() {
-                return Err(self.refuse(&expression_at));
+            return Err(self.refuse(&expression_at));
         }
         Ok(())
     }
@@ -731,9 +740,9 @@ impl<'p> Join<'p, '_> {
                 _ => None,
             };
             let Some(declaring) = declaring else {
-                return Err(self.refuse(&|| {
-                    row_at().key("members").index(0).key("value").key("target")
-                }));
+                return Err(
+                    self.refuse(&|| row_at().key("members").index(0).key("value").key("target"))
+                );
             };
             let name_at = || row_at().key("members").index(1).key("value").key("value");
             let name = bound(row, 1).and_then(text);

@@ -20,11 +20,14 @@ use crate::checked_package::v2::timed_model::{
     admitted_time_source, anchor_operation_text, tick_source_references, AdmittedTimeSource,
 };
 use crate::checked_package::v2::{
-    CheckedNodeId, CheckedNodeOwner, CheckedSelectionRole, NativeJoinBudget,
-    NativeJoinLocus, NativeJoinLocusSource, SelectedExactIdentity,
+    CheckedNodeId, CheckedNodeOwner, CheckedSelectionRole, NativeJoinBudget, NativeJoinLocus,
+    NativeJoinLocusSource, SelectedExactIdentity,
 };
 use filament_canonical::{Encode, Error, Reservation, ReservationDenied, Sink, Writer};
-use filament_exact::{Bounds, EffectiveId, IdentityText, LimitKind, Needed, NodeKey, PhysicalStop, Stop, StorageBox, StorageLease, UnitId};
+use filament_exact::{
+    Bounds, EffectiveId, IdentityText, LimitKind, Needed, NodeKey, PhysicalStop, Stop, StorageBox,
+    StorageLease, UnitId,
+};
 
 const FORM: &str = "selected_layout_context";
 const CLOCK_FORM: &str = "selected_clock_binding";
@@ -117,7 +120,8 @@ pub(super) fn node_identity_text(
     key: &NodeKey,
     budget: &NativeJoinBudget,
 ) -> Result<IdentityText, SelectedMonitorTypeClosureError> {
-    key.to_identity_text(budget.bounds(), budget.storage()).map_err(|stop| stopped(budget, stop))
+    key.to_identity_text(budget.bounds(), budget.storage())
+        .map_err(|stop| stopped(budget, stop))
 }
 
 struct Count(u64);
@@ -138,12 +142,19 @@ struct Pay<'b> {
 impl Reservation for Pay<'_> {
     fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
         let result = self.bounds.poll().and_then(|()| {
-            let needed = self.scratch.bytes().checked_add(bytes as u64).ok_or(
-                Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }),
-            )?;
+            let needed = self
+                .scratch
+                .bytes()
+                .checked_add(bytes as u64)
+                .ok_or(Stop::Physical(PhysicalStop::Capacity {
+                    requested: Needed::Unrepresentable,
+                }))?;
             self.scratch.resize(needed)
         });
-        result.map_err(|stop| { self.stop = Some(stop); ReservationDenied })
+        result.map_err(|stop| {
+            self.stop = Some(stop);
+            ReservationDenied
+        })
     }
 }
 
@@ -248,18 +259,36 @@ fn work(
     read_visit(budget, amount).map_err(|_| native_error(budget))
 }
 
-fn owned_bytes(budget: &NativeJoinBudget, length: u64) -> Result<LeasedVec<u8>, SelectedMonitorTypeClosureError> {
-    let capacity = usize::try_from(length).map_err(|_| stopped(budget, Stop::Physical(PhysicalStop::Capacity {
-        requested: Needed::Exact(length),
-    })))?;
+fn owned_bytes(
+    budget: &NativeJoinBudget,
+    length: u64,
+) -> Result<LeasedVec<u8>, SelectedMonitorTypeClosureError> {
+    let capacity = usize::try_from(length).map_err(|_| {
+        stopped(
+            budget,
+            Stop::Physical(PhysicalStop::Capacity {
+                requested: Needed::Exact(length),
+            }),
+        )
+    })?;
     LeasedVec::with_capacity(budget.storage(), capacity).map_err(|stop| stopped(budget, stop))
 }
 
-fn write_bounded<S: Sink + ?Sized, T: Encode + ?Sized>(sink: &mut S, value: &T, budget: &NativeJoinBudget) -> Result<(), SelectedMonitorTypeClosureError> {
-    budget.bounds().poll().map_err(|stop| stopped(budget, stop))?;
+fn write_bounded<S: Sink + ?Sized, T: Encode + ?Sized>(
+    sink: &mut S,
+    value: &T,
+    budget: &NativeJoinBudget,
+) -> Result<(), SelectedMonitorTypeClosureError> {
+    budget
+        .bounds()
+        .poll()
+        .map_err(|stop| stopped(budget, stop))?;
     let mut reservation = Pay {
         bounds: budget.bounds(),
-        scratch: budget.storage().reserve(0).map_err(|stop| stopped(budget, stop))?,
+        scratch: budget
+            .storage()
+            .reserve(0)
+            .map_err(|stop| stopped(budget, stop))?,
         stop: None,
     };
     let limits = filament_canonical::Limits::new(budget.bounds().limits().text_input_bytes);
@@ -269,10 +298,26 @@ fn write_bounded<S: Sink + ?Sized, T: Encode + ?Sized>(sink: &mut S, value: &T, 
     }
     match result {
         Ok(_) => budget.bounds().poll().map_err(|stop| stopped(budget, stop)),
-        Err(Error::Allocation { requested }) => Err(stopped(budget, Stop::Physical(PhysicalStop::Allocation { requested_bytes: requested }))),
-        Err(Error::Limit(limit)) => Err(stopped(budget, Stop::ValueLimit { limit: LimitKind::TextInputBytes, bound: limit.bound, needed: Needed::Exact(limit.required) })),
+        Err(Error::Allocation { requested }) => Err(stopped(
+            budget,
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: requested,
+            }),
+        )),
+        Err(Error::Limit(limit)) => Err(stopped(
+            budget,
+            Stop::ValueLimit {
+                limit: LimitKind::TextInputBytes,
+                bound: limit.bound,
+                needed: Needed::Exact(limit.required),
+            },
+        )),
         Err(_) => Err(super::selected_type_closure::semantic_error(
-            super::SelectedMonitorTypeClosureErrorCode::Authority(SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable), None, budget,
+            super::SelectedMonitorTypeClosureErrorCode::Authority(
+                SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable,
+            ),
+            None,
+            budget,
         )),
     }
 }
@@ -286,7 +331,9 @@ impl Sink for Output<'_> {
     fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.bytes.append_bytes(bytes).map_err(|stop| {
             self.stop = Some(stop);
-            Error::ReservationDenied { requested: bytes.len() }
+            Error::ReservationDenied {
+                requested: bytes.len(),
+            }
         })
     }
 }
@@ -300,7 +347,10 @@ fn encoded<T: Encode + ?Sized>(
     let mut count = Count(0);
     write_bounded(&mut count, value, budget)?;
     let mut bytes = owned_bytes(budget, count.0)?;
-    let mut output = Output { bytes: &mut bytes, stop: None };
+    let mut output = Output {
+        bytes: &mut bytes,
+        stop: None,
+    };
     let result = write_bounded(&mut output, value, budget);
     if let Some(stop) = output.stop {
         return Err(stopped(budget, stop));
@@ -349,15 +399,25 @@ pub(super) fn declared_name<'p>(
         let mut length = declaration.qualified_name.len().saturating_sub(1);
         for segment in &declaration.qualified_name {
             work(budget, 1)?;
-            length = length.checked_add(segment.len()).ok_or_else(|| stopped(budget, Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable })))?;
+            length = length.checked_add(segment.len()).ok_or_else(|| {
+                stopped(
+                    budget,
+                    Stop::Physical(PhysicalStop::Capacity {
+                        requested: Needed::Unrepresentable,
+                    }),
+                )
+            })?;
         }
-        super::super::native_join_storage::check_text_bytes(budget.bounds(), length).map_err(|stop| stopped(budget, stop))?;
+        super::super::native_join_storage::check_text_bytes(budget.bounds(), length)
+            .map_err(|stop| stopped(budget, stop))?;
         let mut joined = owned_bytes(budget, length as u64)?;
         for (index, segment) in declaration.qualified_name.iter().enumerate() {
             if index > 0 {
                 joined.push(b'.').map_err(|stop| stopped(budget, stop))?;
             }
-            joined.append_bytes(segment.as_bytes()).map_err(|stop| stopped(budget, stop))?;
+            joined
+                .append_bytes(segment.as_bytes())
+                .map_err(|stop| stopped(budget, stop))?;
         }
         return Ok(DeclaredName::Owned(joined));
     }
@@ -545,13 +605,18 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             root_key: self.structural_key(),
             entry_keys,
             clause_key,
-            values: StorageBox::admitted(LayoutValues {
-                package_lock,
-                occurrence,
-                profile,
-                subject,
-                clock_binding,
-            }, budget.bounds(), budget.storage()).map_err(|stop| stopped(budget, stop))?,
+            values: StorageBox::admitted(
+                LayoutValues {
+                    package_lock,
+                    occurrence,
+                    profile,
+                    subject,
+                    clock_binding,
+                },
+                budget.bounds(),
+                budget.storage(),
+            )
+            .map_err(|stop| stopped(budget, stop))?,
         })
     }
 }
@@ -671,13 +736,16 @@ mod tests {
         let (model, operation) = tick_source_references(&package, &source).unwrap();
         let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         assert_eq!(
-            declared_name(&package, model, &mut budget).unwrap().as_ref(),
+            declared_name(&package, model, &mut budget)
+                .unwrap()
+                .as_ref(),
             "ix://example/config-version/ConfigVersion"
         );
         let operation = declared_name(&package, operation, &mut budget).unwrap();
         assert!(
             operation.as_ref() == "attemptUpdate",
-            "the operation's own identity: {}", operation.as_ref(),
+            "the operation's own identity: {}",
+            operation.as_ref(),
         );
     }
 }

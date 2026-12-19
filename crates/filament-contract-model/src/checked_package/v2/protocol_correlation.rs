@@ -21,7 +21,8 @@ use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
 use super::protocol_body::binding_value;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
-    CheckedNodeKind, CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm, ProtocolForm, ReadContext,
+    CheckedNodeKind, CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm, ProtocolForm,
+    ReadContext,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -543,7 +544,7 @@ pub(super) fn admit(
         // The lookup of the group's first row. Its full key passed join 3 of
         // the row pass against this same retained, immutable index, so the
         // lookup finds the entry again; the binary search reads that row's
-        // control text, which the row's own `B` already paid, and allocates
+        // control text, which the row's own `B` already reserved, and allocates
         // nothing. The refusal below is the typed answer of a lookup that
         // cannot disagree with the row pass.
         let source_entry = package
@@ -590,7 +591,7 @@ fn coverage(
 ) -> Result<(), ValidationFailure> {
     let nodes = &package.wire.semantic_graph.nodes;
     let mut next = 0_usize;
-    // The walk is over the node index the strict read already paid for, in
+    // The walk is over the node index the strict read already reserved, in
     // its ascending node-id order; no scan, index or sort of its own.
     for position in package.node_positions_ascending() {
         if package.kinds[position] != CheckedNodeKind::Protocol(ProtocolForm::Control) {

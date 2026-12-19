@@ -300,7 +300,7 @@ impl Reader<'_, '_, '_> {
             .map_err(|_| ReadStorage::denial(&*self.cx))
     }
 
-    /// An owned rational, its two boxed spellings paid first.
+    /// An owned rational, its two boxed spellings reserved first.
     fn rational(&mut self, spelling: &str) -> Read<CheckedRational> {
         self.pay(spelling.len().saturating_add(1))?;
         let (numerator, denominator) = spelling.split_once('/').unwrap_or((spelling, "1"));
@@ -473,11 +473,7 @@ impl Reader<'_, '_, '_> {
         position: usize,
         body: &CheckedTerm,
     ) -> Read<CheckedProbabilisticClaimNode> {
-        super::read_charge::charge_node_id_clone(
-            &mut *self.cx,
-            self.site,
-            &self.keys[position],
-        )?;
+        super::read_charge::charge_node_id_clone(&mut *self.cx, self.site, &self.keys[position])?;
         let node = (*self.keys[position]).clone();
         let scheduler = value(body, 1);
         let scheduler = match scheduler {

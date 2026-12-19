@@ -170,16 +170,14 @@ impl CheckedPackageV2 {
             work,
             limit: work_limit,
         };
-        cx
-            .charge(1, JsonPointer::root)
+        cx.charge(1, JsonPointer::root)
             .map_err(|_| failure(Code::WorkLimit, cx.consumed()))?;
         let node = match self.node(context) {
             Some(node) => node,
             None => {
                 let mut selected_package = context.package.as_ref() == self.name();
                 for model in self.models.selected_models() {
-                    cx
-                        .charge(1, JsonPointer::root)
+                    cx.charge(1, JsonPointer::root)
                         .map_err(|_| failure(Code::WorkLimit, cx.consumed()))?;
                     selected_package |= model.identity.as_ref() == context.package.as_ref();
                 }
@@ -201,8 +199,7 @@ impl CheckedPackageV2 {
         let model = owner.package;
         let mut declarations = BTreeMap::new();
         for (key, declared) in self.models.selected_declarations() {
-            cx
-                .charge(1, JsonPointer::root)
+            cx.charge(1, JsonPointer::root)
                 .map_err(|_| failure(Code::WorkLimit, cx.consumed()))?;
             if declared.selection == owner.selection && eligible(declared.form) {
                 declarations

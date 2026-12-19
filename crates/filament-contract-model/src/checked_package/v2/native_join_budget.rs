@@ -380,11 +380,10 @@ impl NativeJoinBudget {
         if self.read_stop.is_some() {
             return false;
         }
-        let admission = self
-            .execution
-            .bounds
-            .poll()
-            .and_then(|()| self.read_allocations.reserve(&self.execution.storage, bytes));
+        let admission = self.execution.bounds.poll().and_then(|()| {
+            self.read_allocations
+                .reserve(&self.execution.storage, bytes)
+        });
         match admission {
             Ok(()) => true,
             Err(stop) => {
@@ -419,7 +418,10 @@ impl NativeJoinBudget {
 pub(super) struct NativeReadDenied;
 
 /// Poll cancellation and admit `visits` discrete visits.
-pub(super) fn read_visit(budget: &mut NativeJoinBudget, visits: u128) -> Result<(), NativeReadDenied> {
+pub(super) fn read_visit(
+    budget: &mut NativeJoinBudget,
+    visits: u128,
+) -> Result<(), NativeReadDenied> {
     if budget.poll_read() && budget.visit(visits) {
         Ok(())
     } else {
@@ -460,8 +462,8 @@ mod tests {
     use ix_trace_rs::trace;
 
     fn owned(bound: u64) -> (Bounds, StorageBudget, NativeJoinBudget) {
-        let bounds = JoinExecution::for_reader(super::super::CheckedPackageReadLimits::bounded())
-            .bounds;
+        let bounds =
+            JoinExecution::for_reader(super::super::CheckedPackageReadLimits::bounded()).bounds;
         let storage = StorageBudget::new(StorageClass::Workspace, bound);
         let budget = NativeJoinBudget::new(4, u64::MAX).with_execution(&bounds, &storage);
         (bounds, storage, budget)
@@ -479,7 +481,10 @@ mod tests {
         assert!(budget.visit(3));
         assert!(!budget.visit(2));
         assert_eq!(budget.visits(), 3);
-        assert_eq!(budget.visit_denial(), Some(NativeJoinVisitDenial { visits: 2 }));
+        assert_eq!(
+            budget.visit_denial(),
+            Some(NativeJoinVisitDenial { visits: 2 })
+        );
         assert_eq!(budget.denial_locus(), Some(locus));
         // The first denial is kept until the next operation begins.
         assert!(!budget.visit(1));
@@ -526,13 +531,19 @@ mod tests {
         assert_eq!(storage.live(), 24);
         assert!(matches!(
             budget.read_stop(),
-            Some(Stop::Physical(PhysicalStop::WorkspaceLimit { bound: 32, .. }))
+            Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                bound: 32,
+                ..
+            }))
         ));
         // The first stop is kept; later requests do not replace it.
         assert!(!budget.reserve_read(1));
         assert!(matches!(
             budget.read_stop(),
-            Some(Stop::Physical(PhysicalStop::WorkspaceLimit { bound: 32, .. }))
+            Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                bound: 32,
+                ..
+            }))
         ));
         drop(budget);
         assert_eq!(storage.live(), 0);
@@ -548,7 +559,9 @@ mod tests {
         assert_eq!(storage.live(), 0);
         assert_eq!(
             budget.read_stop(),
-            Some(&Stop::Cancelled { cause: CancelCause::Deadline })
+            Some(&Stop::Cancelled {
+                cause: CancelCause::Deadline
+            })
         );
         assert!(read_visit(&mut budget, 1).is_err());
         assert_eq!(budget.visits(), 0);

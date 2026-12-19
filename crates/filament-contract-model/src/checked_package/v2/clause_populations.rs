@@ -15,8 +15,8 @@ use super::structural::{
     reference_type_target_ref, typed_binding, typed_clause_body, typed_reference,
 };
 use super::{
-    CheckedNodeKind, CheckedPackageV2, CheckedPackageWireV2, CheckedTerm, ClaimForm,
-    StateClauseKind, StateForm, TemporalForm, ReadContext,
+    CheckedNodeKind, CheckedPackageV2, CheckedPackageWireV2, CheckedTerm, ClaimForm, ReadContext,
+    StateClauseKind, StateForm, TemporalForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::selected_population::{
@@ -437,7 +437,7 @@ impl<Body> Graph<'_, '_, Body> {
             if declaration.is_abstract {
                 continue;
             }
-            // Each walk queues a type at most once, so the paid capacity suffices.
+            // Each walk queues a type at most once, so the reserved capacity suffices.
             visited[position] = true;
             reached.push(position);
             let mut next = 0;
@@ -707,14 +707,7 @@ fn census<'a, Body>(
                     .map_err(|_| invalid(cx, index, here.key("maximum")))?,
             ),
         };
-        maxima.observe(
-            model,
-            population,
-            maximum,
-            index,
-            here.key("maximum"),
-            cx,
-        )?;
+        maxima.observe(model, population, maximum, index, here.key("maximum"), cx)?;
         // The complete census is proof metadata. Only a constraint's actual
         // population reads participate in the evaluator's preflight bounds.
         let link_allowed = if clause.kind == Clause::Constraint {
@@ -728,12 +721,7 @@ fn census<'a, Body>(
         }
     }
     if row.domains.len() != expected.len() {
-        return Err(occurrence_refusal(
-            cx,
-            at,
-            clause.clause,
-            clause.occurrence,
-        ));
+        return Err(occurrence_refusal(cx, at, clause.clause, clause.occurrence));
     }
     Ok(held)
 }
@@ -1015,26 +1003,14 @@ pub(super) fn validate<Body>(
             if expected.is_none() || graph.bound(&link.bound) != expected {
                 return Err(invalid(cx, j, here.key("bound")));
             }
-            maxima.observe(
-                model,
-                population,
-                Some(maximum),
-                j,
-                here.key("bound"),
-                cx,
-            )?;
+            maxima.observe(model, population, Some(maximum), j, here.key("bound"), cx)?;
         }
         if authority
             .iter()
             .zip(seen)
             .any(|((_, maximum), present)| maximum.is_some() && !present)
         {
-            return Err(occurrence_refusal(
-                cx,
-                at,
-                clause.clause,
-                clause.occurrence,
-            ));
+            return Err(occurrence_refusal(cx, at, clause.clause, clause.occurrence));
         }
     }
     Ok(())

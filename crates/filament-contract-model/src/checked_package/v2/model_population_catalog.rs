@@ -18,7 +18,7 @@ pub struct CheckedModelPopulationCatalogLimits {
     pub entries: u64,
 }
 
-/// The selected, admitted identities at the first unpaid or unresolved item.
+/// The selected, admitted identities at the first unreserved or unresolved item.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CheckedModelPopulationCatalogLocus<'a> {
     /// Selected domain package identity.
@@ -47,13 +47,13 @@ pub enum CheckedModelPopulationCatalogLimitKind {
 pub enum CheckedModelPopulationCatalogError<'a> {
     /// Execution stopped before publication of a complete catalog.
     Stopped(filament_exact::Stop),
-    /// The first unpaid charge; no partial catalog escapes.
+    /// The first unreserved charge; no partial catalog escapes.
     Limit {
         /// Which allowance was exceeded.
         kind: CheckedModelPopulationCatalogLimitKind,
         /// Caller allowance.
         limit: u64,
-        /// Total including the first unpaid charge.
+        /// Total including the first unreserved charge.
         consumed: u64,
         /// Item that incurred that charge.
         locus: CheckedModelPopulationCatalogLocus<'a>,
@@ -334,7 +334,7 @@ impl CheckedPackageV2 {
     ///
     /// # Errors
     ///
-    /// Returns the first unpaid limit charge, or a typed retained-data error
+    /// Returns the first unreserved limit charge, or a typed retained-data error
     /// if an admitted package's selected root or member set is unavailable.
     pub fn selected_model_population_catalog(
         &self,

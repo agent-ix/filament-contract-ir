@@ -65,12 +65,7 @@ pub(super) fn validate_shape<Body>(
         if !matches!(terms.get(position).and_then(Option::as_ref),
             Some(CheckedTerm::Aggregate { members, .. }) if members.is_empty())
         {
-            return Err(refuse(
-                cx,
-                position,
-                InvalidSemanticGraph,
-                at.key("body"),
-            ));
+            return Err(refuse(cx, position, InvalidSemanticGraph, at.key("body")));
         }
         if node.occurrences.len() != 1 {
             return Err(refuse(
@@ -104,7 +99,7 @@ pub(super) fn validate_shape<Body>(
 #[cfg(test)]
 mod tests {
     use super::super::native_join_budget::{NativeJoinBudget, NativeJoinLocusSource};
-    use super::super::{CheckedJson, test_support::node_id};
+    use super::super::{test_support::node_id, CheckedJson};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
@@ -193,9 +188,8 @@ mod tests {
         let (result, _, budget) = run(u64::MAX);
         check(result);
         drop(budget);
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         check(run(needed).0);
         let (short, _, budget) = run(needed - 1);

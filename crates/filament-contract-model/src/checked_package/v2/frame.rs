@@ -48,7 +48,7 @@ use super::PackageReadStage;
 use super::{
     BodyTerm, CheckedFieldScope, CheckedFrameModification, CheckedNodeKind, CheckedScopedDeletion,
     CheckedTerm, FrameEntryKind, ModelForm, RawSemanticNodeV2 as CheckedSemanticNodeV2,
-    RelationForm, TermNode, ReadContext,
+    ReadContext, RelationForm, TermNode,
 };
 use crate::checked_package::common::{Trail, ValidationFailure};
 use crate::checked_package::shared::CheckedOperandEntry;
@@ -373,12 +373,7 @@ fn read_modifies_entry(
     if !entry.exact_members(members) {
         return Err(invalid());
     }
-    let declaration = read_node_key(
-        entry.get("declaration").ok_or_else(invalid)?,
-        row,
-        cx,
-        at,
-    )?;
+    let declaration = read_node_key(entry.get("declaration").ok_or_else(invalid)?, row, cx, at)?;
     Ok(match kind {
         FrameEntryKind::Relationship => ModifiesEntry::Relationship { declaration },
         FrameEntryKind::Field => {
@@ -710,16 +705,17 @@ fn frame_defect(
         .iter()
         .filter(|entry| matches!(entry, ModifiesEntry::Field { .. }))
         .count();
-    let mut scopes: stage_storage::ScratchVec<(&CheckedNodeId, &str, FieldScope, usize)> = stage_storage::scratch_vec(
-        cx,
-        &Site::new(
-            PackageReadStage::Graph,
-            frame_position,
-            "state",
-            modifies_at,
-        ),
-        field_count,
-    )?;
+    let mut scopes: stage_storage::ScratchVec<(&CheckedNodeId, &str, FieldScope, usize)> =
+        stage_storage::scratch_vec(
+            cx,
+            &Site::new(
+                PackageReadStage::Graph,
+                frame_position,
+                "state",
+                modifies_at,
+            ),
+            field_count,
+        )?;
     for (entry_index, entry) in body.modifies.iter().enumerate() {
         if let ModifiesEntry::Field {
             declaration,
@@ -906,9 +902,7 @@ mod document_storage_tests {
                     &Trail::Base(&[]),
                 )
                 .and_then(|(frame, work)| {
-                    frame
-                        .checked_term(&mut cx)
-                        .map(|term| (frame, term, work))
+                    frame.checked_term(&mut cx).map(|term| (frame, term, work))
                 })
             };
             (result, budget)
@@ -926,13 +920,15 @@ mod document_storage_tests {
                 .into_checked_term(&mut ReadContext::new(u64::MAX))
                 .unwrap()
         );
-        assert!(budget.storage().live() > 0, "the retained frame holds live storage");
+        assert!(
+            budget.storage().live() > 0,
+            "the retained frame holds live storage"
+        );
         let storage = budget.storage().clone();
         drop(budget);
         assert_eq!(storage.live(), 0);
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert!(run(needed).0.is_ok());
         let (short, budget) = run(needed - 1);
@@ -968,9 +964,8 @@ mod document_storage_tests {
         let expected = result.unwrap();
         assert!(budget.storage().live() > 0, "the copy holds live storage");
         drop(budget);
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert_eq!(run(needed).0.unwrap(), expected);
         let (result, budget) = run(needed - 1);

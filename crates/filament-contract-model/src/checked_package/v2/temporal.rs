@@ -36,13 +36,13 @@ use super::operations::resolve_family;
 // These validators consume the strict decoder's authenticated typed table.
 use super::structural::typed_admitted_reference as typed_reference;
 use super::{
-    ApplicationOperator, BoundedDomainForm, CheckedDiagnosticV2, CheckedNodeKind,
+    member_pointer, ApplicationOperator, BoundedDomainForm, CheckedDiagnosticV2, CheckedNodeKind,
     CheckedPackageLockV2, CheckedSelectionRole, CheckedTerm, ClockConfiguration,
     FairnessGranularity, FairnessKind, HybridForm, IntervalEnd, IntervalFit, LawRole, LiteralKind,
-    ModelForm, OperationMemberKind, RawSemanticNodeV2 as CheckedSemanticNodeV2, TemporalBinding,
-    TemporalForm, TemporalProfile, TermNode, TermView, ValueForm, ReadContext, member_pointer,
+    ModelForm, OperationMemberKind, RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext,
+    TemporalBinding, TemporalForm, TemporalProfile, TermNode, TermView, ValueForm,
 };
-use crate::checked_package::common::{ValidationFailure, node_pointer};
+use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::{
     CheckedArtifactRef, CheckedNodeId, CheckedNodePathSegment, CheckedPackageRefusalCause,
     CheckedPackageRefusalCode, JsonPointer,
@@ -682,15 +682,7 @@ pub(super) fn validate_temporal(
         else {
             continue;
         };
-        validate_source_clock_unit(
-            &context,
-            position,
-            hyper,
-            &graph,
-            terms,
-            Some(source),
-            cx,
-        )?;
+        validate_source_clock_unit(&context, position, hyper, &graph, terms, Some(source), cx)?;
         let unit = clock_units
             .binary_search_by(|(declaration, _)| (*declaration).cmp(hyper))
             .ok()
@@ -1093,18 +1085,14 @@ fn read_interval_member_node(
         } else {
             Some(need!(rational(upper, cx)?))
         },
-        lower_end: need!(
-            interval
-                .get("lower_end")
-                .and_then(TermNode::as_str)
-                .and_then(IntervalEnd::from_wire)
-        ),
-        upper_end: need!(
-            interval
-                .get("upper_end")
-                .and_then(TermNode::as_str)
-                .and_then(IntervalEnd::from_wire)
-        ),
+        lower_end: need!(interval
+            .get("lower_end")
+            .and_then(TermNode::as_str)
+            .and_then(IntervalEnd::from_wire)),
+        upper_end: need!(interval
+            .get("upper_end")
+            .and_then(TermNode::as_str)
+            .and_then(IntervalEnd::from_wire)),
     }))
 }
 
@@ -1214,7 +1202,7 @@ fn selected_under_another_role(
         })
 }
 
-/// An owned temporal fault, paid at its original holder before materialization.
+/// An owned temporal fault, reserved at its original holder before materialization.
 fn temporal_fault(
     cx: &mut ReadContext,
     position: usize,
@@ -1596,13 +1584,7 @@ fn check_clause(
             // whose formula reads no slot parameter, and of no other clause.
             Some((_, CheckedNodeKind::Model(ModelForm::ModelRoot))) => {
                 if scratch.wrapper[position]
-                    && !formula_reads_slot_parameter(
-                        arguments.get(5),
-                        graph,
-                        terms,
-                        scratch,
-                        cx,
-                    )?
+                    && !formula_reads_slot_parameter(arguments.get(5), graph, terms, scratch, cx)?
                 {
                     None
                 } else {
@@ -2318,12 +2300,7 @@ fn check_aggregate(
             ));
         }
         if last_rank.is_some_and(|last| rank < last) {
-            return Err(fail(
-                cx,
-                Code::InvalidPackage,
-                Cause::InvalidValue,
-                pointer,
-            ));
+            return Err(fail(cx, Code::InvalidPackage, Cause::InvalidValue, pointer));
         }
         held.insert(name, at);
         last_rank = Some(rank);
@@ -2417,12 +2394,7 @@ fn check_aggregate(
                         ),
                     )? != Ordering::Less
                 {
-                    return Err(fail(
-                        cx,
-                        Code::InvalidPackage,
-                        Cause::InvalidValue,
-                        pointer,
-                    ));
+                    return Err(fail(cx, Code::InvalidPackage, Cause::InvalidValue, pointer));
                 }
             }
             "predicate" | "filter" => {
@@ -2467,12 +2439,7 @@ fn check_aggregate(
                     matches!(text, "<" | "<=" | "=" | ">=" | ">")
                 };
                 if !valid {
-                    return Err(fail(
-                        cx,
-                        Code::InvalidPackage,
-                        Cause::InvalidValue,
-                        pointer,
-                    ));
+                    return Err(fail(cx, Code::InvalidPackage, Cause::InvalidValue, pointer));
                 }
                 if name == "window_kind" && parsed_window != Some(window) {
                     return Err(fail(cx, Code::IllTyped, Cause::UnitMismatch, pointer));
@@ -2502,12 +2469,7 @@ fn check_aggregate(
                     return Err(fail(cx, Code::IllTyped, Cause::UnitMismatch, pointer));
                 }
                 if text.starts_with('-') {
-                    return Err(fail(
-                        cx,
-                        Code::InvalidPackage,
-                        Cause::InvalidValue,
-                        pointer,
-                    ));
+                    return Err(fail(cx, Code::InvalidPackage, Cause::InvalidValue, pointer));
                 }
                 if name == "upper" {
                     let Some(lower) = aggregate_literal(value_of("lower"), required) else {
@@ -2551,12 +2513,7 @@ fn check_aggregate(
                 if text.starts_with('-')
                     || (text == "0" && !matches!(kind, AggregateKind::Count | AggregateKind::Sum))
                 {
-                    return Err(fail(
-                        cx,
-                        Code::InvalidPackage,
-                        Cause::InvalidValue,
-                        pointer,
-                    ));
+                    return Err(fail(cx, Code::InvalidPackage, Cause::InvalidValue, pointer));
                 }
             }
             "threshold" => {
@@ -2621,11 +2578,8 @@ fn fairness_member(
     let Some(target_node) = member.get("target") else {
         return Ok(None);
     };
-    let Some(target) = super::CheckedFairnessTarget::from_validated_node(
-        target_node,
-        &operation.member_ids,
-        cx,
-    )?
+    let Some(target) =
+        super::CheckedFairnessTarget::from_validated_node(target_node, &operation.member_ids, cx)?
     else {
         return Ok(None);
     };
@@ -3509,7 +3463,7 @@ mod tests {
     #[trace("TC-472", "FR-038-AC-516", "FR-038-AC-5")]
     #[test]
     fn invalid_reference_id_refuses_in_the_graph_term_pass_before_temporal_views() {
-        use crate::checked_package::common::{Step, TermGrammar, Trail, validate_term};
+        use crate::checked_package::common::{validate_term, Step, TermGrammar, Trail};
         let body = CheckedJson::from_value(&json!({"term":"reference","target":{
             "package":"", "path":[], "ordinal":0
         }}))
@@ -3520,8 +3474,7 @@ mod tests {
             Step::Index(7),
             Step::Key("body"),
         ];
-        let mut budget =
-            super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut budget = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut visited = 0;
         let result = validate_term(
             TermNode::of(&body),
@@ -3583,7 +3536,14 @@ mod tests {
         ] {
             let run = |limit| {
                 let mut budget = super::super::NativeJoinBudget::new(u64::MAX, limit);
-                let result = temporal_fault(&mut ReadContext::over(&mut budget), 7, code, cause, at, &node);
+                let result = temporal_fault(
+                    &mut ReadContext::over(&mut budget),
+                    7,
+                    code,
+                    cause,
+                    at,
+                    &node,
+                );
                 (result, budget)
             };
             let (result, budget) = run(u64::MAX);
@@ -3596,9 +3556,7 @@ mod tests {
             // The refusal holds its diagnostic's live storage until dropped.
             assert!(budget.storage().live() > 0);
             drop(budget);
-            let needed = smallest_unstopped(|limit| {
-                is_storage_failure(&run(limit).0)
-            });
+            let needed = smallest_unstopped(|limit| is_storage_failure(&run(limit).0));
             assert!(needed > 0);
             assert_eq!(run(needed).0, result);
             let (short, budget) = run(needed - 1);
@@ -3676,11 +3634,14 @@ mod tests {
         let (walked, live_after) = run(u64::MAX);
         assert_eq!(walked.ok(), Some(false));
         assert_eq!(live_after, 0, "the walk's stack and IDs are scratch");
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
-        assert_eq!(run(needed).0.ok(), Some(false), "the smallest sufficient bound admits");
+        assert_eq!(
+            run(needed).0.ok(),
+            Some(false),
+            "the smallest sufficient bound admits"
+        );
         let (short, live_after) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         assert_eq!(live_after, 0);
@@ -3884,9 +3845,8 @@ mod tests {
             "valid clause has no placement defect"
         );
         assert_eq!(live_after, 0, "the walker's storage is released");
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0, "placement reserves walker storage");
         assert!(matches!(run(needed).0, Ok(None)));
         assert!(
@@ -3966,12 +3926,11 @@ mod tests {
                     placement_defect(0, &graph, &terms, &mut ReadContext::over(&mut budget));
                 (result, budget)
             };
-            let stopped = |result: &Result<Option<ValidationFailure>, ValidationFailure>| {
-                match result {
+            let stopped =
+                |result: &Result<Option<ValidationFailure>, ValidationFailure>| match result {
                     Err(failure) | Ok(Some(failure)) => is_storage_failure(failure),
                     Ok(None) => false,
-                }
-            };
+                };
             let (result, budget) = run(u64::MAX);
             let Ok(Some(ValidationFailure::Refused(refusal))) = &result else {
                 panic!("route {route} must refuse operator placement")
@@ -4008,9 +3967,7 @@ mod tests {
                 assert_eq!(budget.visits(), 0);
                 assert_eq!(budget.storage().live(), 0);
                 if limit > 0 || route < 3 {
-                    let locus = budget
-                        .denial_locus()
-                        .expect("diagnostic denial locus");
+                    let locus = budget.denial_locus().expect("diagnostic denial locus");
                     assert_eq!(locus.form, "diagnostic");
                     assert_eq!(
                         locus.source,

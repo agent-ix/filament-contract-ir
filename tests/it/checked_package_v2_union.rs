@@ -579,7 +579,9 @@ fn selected_source_union_projects_only_with_complete_member_witness() {
     assert!(needed > 0);
     let mut exact = filament_contract_model::NativeJoinBudget::new(needed, u64::MAX);
     assert_eq!(
-        admitted.clone().project_exact_type(&id, &identities, &mut exact),
+        admitted
+            .clone()
+            .project_exact_type(&id, &identities, &mut exact),
         Ok(complete)
     );
     assert_eq!(exact.visits(), needed);

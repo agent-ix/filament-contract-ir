@@ -12,8 +12,8 @@ use super::natural::coprime;
 use super::term_view::TermNode;
 use super::{
     BoundedDomainForm, CheckedNodeKind, CheckedSemanticNodeV2, ClaimForm, CompositeTypeForm,
-    CorrespondenceForm, ExpressionForm, FunctionForm, ModelForm, ProtocolForm, RelationForm,
-    ScalarTypeForm, StateForm, TemporalForm, ValueForm, ReadContext,
+    CorrespondenceForm, ExpressionForm, FunctionForm, ModelForm, ProtocolForm, ReadContext,
+    RelationForm, ScalarTypeForm, StateForm, TemporalForm, ValueForm,
 };
 use super::{CheckedPackageLockV2, RawCheckedPackageWireV2};
 use crate::checked_package::common::{node_pointer, ValidationFailure};
@@ -1060,8 +1060,7 @@ impl NominalBody {
                 let target_unit_node_id = match target {
                     Some(value) if value.is_null() => None,
                     Some(value) => Some(
-                        cx
-                            .read_id(value, row)?
+                        cx.read_id(value, row)?
                             .spelled()
                             .ok_or_else(|| malformed(at().key("target_unit_node_id")))?,
                     ),
@@ -2017,14 +2016,7 @@ pub(super) fn validate_nominal_nodes<B>(
                 validate_dimension(&site, dimension, &graph, lock, cx)?;
             }
             NominalRecord::DimensionEquivalence(equivalence) => {
-                validate_dimension_equivalence(
-                    &site,
-                    equivalence,
-                    &graph,
-                    dependencies,
-                    lock,
-                    cx,
-                )?;
+                validate_dimension_equivalence(&site, equivalence, &graph, dependencies, lock, cx)?;
                 let first =
                     cx.insert_sorted(&mut equivalence_pairs, &equivalence.dimension_node_ids)?;
                 require(first, || site.pointer())?;
@@ -2341,15 +2333,12 @@ impl ExactRatio {
             Some(magnitude) => (true, magnitude),
             None => (false, exponent),
         };
-        let mut exponent = cx
-            .exact_integer(magnitude)?
-            .ok_or_else(|| invalid(at()))?;
+        let mut exponent = cx.exact_integer(magnitude)?.ok_or_else(|| invalid(at()))?;
         let two = Integer::from(2_u64);
         let mut power = self.duplicate(cx)?;
         let mut result = Self::one();
         while !exponent.is_zero() {
-            cx
-                .execution
+            cx.execution
                 .bounds
                 .poll()
                 .map_err(ValidationFailure::Stopped)?;
@@ -3564,8 +3553,8 @@ mod tests {
     use super::super::checked_json::CheckedJson;
     use super::super::RawSemanticNodeV2 as CheckedSemanticNodeV2;
     use super::*;
-    use crate::NativeJoinBudget;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
+    use crate::NativeJoinBudget;
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -3625,10 +3614,7 @@ mod tests {
             let mut right: Vec<_> = actual.iter().collect();
             left.sort();
             right.sort();
-            assert_eq!(
-                run(u64::MAX, expected, actual).ok(),
-                Some(left == right)
-            );
+            assert_eq!(run(u64::MAX, expected, actual).ok(), Some(left == right));
             let needed = smallest_unstopped(|limit| {
                 run(limit, expected, actual)
                     .as_ref()
@@ -3687,9 +3673,8 @@ mod tests {
                 super::super::graph_storage::OwnedBodies::of(nodes).expect("canonical bodies");
             let mut cx = ReadContext::over(&mut budget);
             bodies.attach(&mut cx);
-            duration_terms(nodes, &mut cx).and_then(|terms| {
-                duration_unit_key(nodes, &terms, "ix://filament/unit/s", &mut cx)
-            })
+            duration_terms(nodes, &mut cx)
+                .and_then(|terms| duration_unit_key(nodes, &terms, "ix://filament/unit/s", &mut cx))
         };
         for (nodes, resolves) in [
             (vec![dimension.clone(), root.clone(), second.clone()], true),
@@ -3701,7 +3686,9 @@ mod tests {
                 Some(&resolves.then(|| second.node_id.clone()))
             );
             let needed = smallest_unstopped(|limit| {
-                measure(&nodes, limit).as_ref().is_err_and(is_storage_failure)
+                measure(&nodes, limit)
+                    .as_ref()
+                    .is_err_and(is_storage_failure)
             });
             assert!(needed > 0, "resolution reserves live storage");
             assert_eq!(

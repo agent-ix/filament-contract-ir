@@ -575,7 +575,7 @@ fn decode_field<'d, T: Deserialize<'d>>(
     })
 }
 
-/// A typed flat-body list, prepaid before serde requests its final block.
+/// A typed flat-body list, reserved before serde requests its final block.
 fn decode_vec_field<'d, T: Deserialize<'d>>(
     context: &DecodeContext<'d>,
     term: TermNode<'d>,

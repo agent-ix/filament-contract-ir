@@ -17,7 +17,7 @@ use ix_trace_rs::trace;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-/// A caller's bounds and live storage owner for the funded tuple read.
+/// A caller's bounds and live storage owner for the bounded tuple read.
 struct TupleReadBudget {
     bounds: Bounds,
     storage: StorageBudget,
@@ -147,10 +147,7 @@ fn funded_model_tuple_positions_retain_empty_and_unmapped_slots_and_typed_stops(
     }
     // Cancellation before the read is the caller's own stop and holds nothing.
     let mut cancelled = TupleReadBudget::default();
-    cancelled
-        .bounds
-        .cancel()
-        .cancel(CancelCause::Deadline);
+    cancelled.bounds.cancel().cancel(CancelCause::Deadline);
     assert!(matches!(
         one.model_tuple_positions_with_budget(&one_node, &mut cancelled, LOCUS),
         Err(CheckedModelTupleReadError::Budget(Stop::Cancelled {
@@ -2197,16 +2194,11 @@ fn assert_declaration_tables_exact(fixture: &Fixture) {
     assert_graph_exact(
         || (),
         |(), cx| {
-            ModelOwners::build(
-                models,
-                nodes,
-                &mut Budget::node(cx, 0),
-                |budget, root| {
-                    budget.charge_at(1, "model", || {
-                        crate::checked_package::common::node_pointer(root)
-                    })
-                },
-            )
+            ModelOwners::build(models, nodes, &mut Budget::node(cx, 0), |budget, root| {
+                budget.charge_at(1, "model", || {
+                    crate::checked_package::common::node_pointer(root)
+                })
+            })
             .map(drop)
         },
     );

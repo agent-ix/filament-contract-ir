@@ -360,7 +360,7 @@ fn edit(package: &mut Value, form: &str, change: impl FnOnce(&mut Value)) {
 /// workload of `rows` rows. The registry holds 520 parameters and 257 rows, so
 /// the 8-byte buffer the strict read keeps for the listed parameters and the
 /// 16-byte `named` buffer of the workload would each exceed the 4096-byte
-/// unpaid allowance were they not charged.
+/// unreserved allowance were they not charged.
 fn wide(parameters: usize, rows: usize) -> Value {
     let mut package = package();
     let names: Vec<String> = (0..parameters)

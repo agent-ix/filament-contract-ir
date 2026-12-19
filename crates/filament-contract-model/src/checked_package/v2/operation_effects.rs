@@ -6,7 +6,7 @@
 use super::identity::is_identifier;
 use super::model_fields::RetainedModels;
 use super::model_members::{
-    DeclarationForm, DomainModel, FieldBearingTypeDecl, OperationDecl, Owner, member_name,
+    member_name, DeclarationForm, DomainModel, FieldBearingTypeDecl, OperationDecl, Owner,
 };
 use super::native_join_budget::PackageReadStage;
 use super::source_object::is_source_declared_object_type;
@@ -14,7 +14,7 @@ use super::stage_storage::{self, Path, Refusal, Site};
 use super::structural::typed_anchor_body;
 use super::{
     CheckedFieldScope, CheckedFrameModification, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner,
-    CheckedPackageWireV2, CheckedScopedDeletion, CheckedTerm, StateForm, ReadContext,
+    CheckedPackageWireV2, CheckedScopedDeletion, CheckedTerm, ReadContext, StateForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -263,11 +263,7 @@ fn check_shape(
         return Err(malformed(cx, index, at.key("provenance").key("member")));
     }
     let effect_at = at.key("effect");
-    let repeat = first_repeat(
-        cx,
-        index,
-        row.effect.modifies.iter().map(modification_key),
-    )?;
+    let repeat = first_repeat(cx, index, row.effect.modifies.iter().map(modification_key))?;
     for (position, entry) in row.effect.modifies.iter().enumerate() {
         let list = effect_at.key("modifies");
         stage_storage::work(cx, &site(index, list.index(position)), 1)?;
@@ -294,11 +290,7 @@ fn check_shape(
         }
     }
     let list = effect_at.key("deletes_scoped");
-    let repeat = first_repeat(
-        cx,
-        index,
-        row.effect.deletes_scoped.iter().map(scoped_key),
-    )?;
+    let repeat = first_repeat(cx, index, row.effect.deletes_scoped.iter().map(scoped_key))?;
     for (position, entry) in row.effect.deletes_scoped.iter().enumerate() {
         stage_storage::work(cx, &site(index, list.index(position)), 1)?;
         if let CheckedScopedDeletion::Parameter { name } = entry {
@@ -729,14 +721,16 @@ fn compare_source_frame(
         ("creates", &row.effect.creates, &frame.creates),
         ("deletes", &row.effect.deletes, &frame.deletes),
     ] {
-        let mut actual: stage_storage::ScratchVec<&str> = stage_storage::scratch_vec(cx, &at, entries.len())?;
+        let mut actual: stage_storage::ScratchVec<&str> =
+            stage_storage::scratch_vec(cx, &at, entries.len())?;
         actual.extend(entries.iter().filter_map(|id| {
             models
                 .selected_declaration(id)
                 .map(|(_, original, _)| original)
         }));
         as_set(&mut actual);
-        let mut wanted: stage_storage::ScratchVec<&str> = stage_storage::scratch_vec(cx, &at, expected.len())?;
+        let mut wanted: stage_storage::ScratchVec<&str> =
+            stage_storage::scratch_vec(cx, &at, expected.len())?;
         wanted.extend(expected.iter().map(|name| -> &str { name.as_ref() }));
         as_set(&mut wanted);
         if actual != wanted {

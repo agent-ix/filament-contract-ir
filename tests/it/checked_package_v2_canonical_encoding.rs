@@ -1262,7 +1262,6 @@ macro_rules! is_fixed_shape {
     };
 }
 
-
 /// ACs: FR-038-AC-80
 #[trace("TC-048", "FR-038-AC-80")]
 #[test]

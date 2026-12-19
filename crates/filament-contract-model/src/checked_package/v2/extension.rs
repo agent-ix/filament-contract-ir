@@ -7,7 +7,7 @@ use super::node_lookup::NodeLookup;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     BoundedDomainForm, CheckedNodeKind, CheckedPackageWireV2, CheckedSemanticNodeV2, CheckedTerm,
-    ModelForm, ScalarTypeForm, ReadContext,
+    ModelForm, ReadContext, ScalarTypeForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::evidence::CheckedPackageEvidence;
@@ -500,7 +500,8 @@ fn structural_text(
     let limits = filament_canonical::Limits::new(u64::MAX);
     let mut counted = stage_storage::CountingSink::default();
     let mut charges = stage_storage::WriterCharges::new(cx, site);
-    let counting = filament_canonical::encode_with_reservation(&mut counted, id, limits, &mut charges);
+    let counting =
+        filament_canonical::encode_with_reservation(&mut counted, id, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
         return Err(failure);
     }
@@ -509,7 +510,8 @@ fn structural_text(
     }
     let mut bytes: Vec<u8> = stage_storage::vec(cx, &site, counted.0)?;
     let mut charges = stage_storage::WriterCharges::new(cx, site);
-    let encoding = filament_canonical::encode_with_reservation(&mut bytes, id, limits, &mut charges);
+    let encoding =
+        filament_canonical::encode_with_reservation(&mut bytes, id, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
         return Err(failure);
     }
@@ -574,11 +576,11 @@ fn actual_type<'a, Body>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checked_package::evidence::CheckedExtensionDefinition;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
+    use crate::checked_package::evidence::CheckedExtensionDefinition;
     use crate::checked_package::v2::native_join_budget::{NativeJoinBudget, NativeJoinLocusSource};
     use crate::checked_package::v2::{
-        BoundedDomainForm, ExtensionForm, ModelForm, ValueForm, test_support::node_id,
+        test_support::node_id, BoundedDomainForm, ExtensionForm, ModelForm, ValueForm,
     };
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -792,13 +794,19 @@ mod tests {
                     && refusal.extension_detail.as_ref().is_some_and(|detail|
                         detail.actual_type.as_deref() == Some("Text"))
         ));
-        assert!(budget.storage().live() > 0, "the diagnostic holds live storage");
+        assert!(
+            budget.storage().live() > 0,
+            "the diagnostic holds live storage"
+        );
         let storage = budget.storage().clone();
         drop(result);
         drop(budget);
         assert_eq!(storage.live(), 0);
         let needed = smallest_unstopped(|limit| {
-            join.run_budgeted(limit).0.as_ref().is_err_and(is_storage_failure)
+            join.run_budgeted(limit)
+                .0
+                .as_ref()
+                .is_err_and(is_storage_failure)
         });
         assert!(needed > 0);
         let (exact, _) = join.run_budgeted(needed);
@@ -856,11 +864,13 @@ mod tests {
         let storage = budget.storage().clone();
         drop(budget);
         assert_eq!(storage.live(), 0, "the temporary tables are released");
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0, "the join owns its index and binding tables");
-        assert!(run(needed).0.is_ok(), "the smallest sufficient bound admits");
+        assert!(
+            run(needed).0.is_ok(),
+            "the smallest sufficient bound admits"
+        );
         let (short, budget) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         assert!(matches!(

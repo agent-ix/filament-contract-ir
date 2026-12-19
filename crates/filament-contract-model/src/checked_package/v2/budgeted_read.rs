@@ -174,7 +174,9 @@ impl CheckedPackageV2 {
             }
             CheckedPackageV2BudgetedReadResult::Refused(mut refusal) => {
                 let data = refusal.building_mut();
-                data.loci.iter_mut().filter_map(|location| location.path.as_mut())
+                data.loci
+                    .iter_mut()
+                    .filter_map(|location| location.path.as_mut())
                     .chain(data.document_pointer.as_mut())
                     .try_for_each(|pointer| Self::retain_pointer(pointer, budget))
                     .and_then(|()| {
@@ -185,22 +187,29 @@ impl CheckedPackageV2 {
                     })
                     .map(CheckedPackageV2BudgetedReadResult::Refused)
             }
-            CheckedPackageV2BudgetedReadResult::Incomplete(mut incomplete) => {
-                incomplete.path.as_mut().map_or(Ok(()), |pointer| Self::retain_pointer(pointer, budget))
-                    .map(|()| CheckedPackageV2BudgetedReadResult::Incomplete(incomplete))
-            }
+            CheckedPackageV2BudgetedReadResult::Incomplete(mut incomplete) => incomplete
+                .path
+                .as_mut()
+                .map_or(Ok(()), |pointer| Self::retain_pointer(pointer, budget))
+                .map(|()| CheckedPackageV2BudgetedReadResult::Incomplete(incomplete)),
             _ => Ok(outcome),
         };
         budget.begin_read_storage();
         retained.unwrap_or_else(CheckedPackageV2BudgetedReadResult::Stopped)
     }
 
-    fn retain_pointer(pointer: &mut JsonPointer, budget: &mut NativeJoinBudget) -> Result<(), filament_exact::Stop> {
+    fn retain_pointer(
+        pointer: &mut JsonPointer,
+        budget: &mut NativeJoinBudget,
+    ) -> Result<(), filament_exact::Stop> {
         let lease = Self::retain_diagnostic_bytes(pointer.unowned_bytes(), budget)?;
         pointer.retain_storage(lease, budget.bounds(), budget.storage())
     }
 
-    fn retain_diagnostic_bytes(bytes: u64, budget: &mut NativeJoinBudget) -> Result<filament_exact::StorageLease, filament_exact::Stop> {
+    fn retain_diagnostic_bytes(
+        bytes: u64,
+        budget: &mut NativeJoinBudget,
+    ) -> Result<filament_exact::StorageLease, filament_exact::Stop> {
         let already_admitted = bytes.min(budget.read_allocation_mark());
         let mut lease = budget.take_read_allocation(already_admitted);
         if bytes > already_admitted {
@@ -330,7 +339,9 @@ impl CheckedPackageV2 {
         Self::unbudgeted_result(outcome)
     }
 
-    fn unbudgeted_result(outcome: CheckedPackageV2BudgetedReadResult) -> CheckedPackageV2ReadResult {
+    fn unbudgeted_result(
+        outcome: CheckedPackageV2BudgetedReadResult,
+    ) -> CheckedPackageV2ReadResult {
         match outcome {
             CheckedPackageV2BudgetedReadResult::Admitted(package) => {
                 CheckedPackageV2ReadResult::Admitted(package)
@@ -363,7 +374,9 @@ fn budgeted_outcome(
         return CheckedPackageV2BudgetedReadResult::Stopped(stop.clone());
     }
     match stop {
-        ValidationFailure::Refused(refusal) => CheckedPackageV2BudgetedReadResult::Refused(*refusal),
+        ValidationFailure::Refused(refusal) => {
+            CheckedPackageV2BudgetedReadResult::Refused(*refusal)
+        }
         ValidationFailure::Incomplete(incomplete) => {
             CheckedPackageV2BudgetedReadResult::Incomplete(incomplete)
         }
@@ -597,7 +610,7 @@ fn envelope_failure(
         // The allocator refused a block the budget had admitted: a property
         // of the host, never of the package or of the budget.
         ReadError::Allocation { requested } => allocation_failed(requested),
-        ReadError::Malformed { .. } | ReadError::NumberOutOfRange { .. } => prepaid_bytes_refusal(
+        ReadError::Malformed { .. } | ReadError::NumberOutOfRange { .. } => reserved_bytes_refusal(
             budget,
             PackageReadStage::Envelope,
             CheckedPackageRefusalCode::MalformedWire,
@@ -607,7 +620,7 @@ fn envelope_failure(
         // matched above, so this arm is reached only by a variant a later
         // version adds, which must be classified here when the dependency
         // moves; until then it is a byte-stream fault, `malformed_wire`.
-        _ => prepaid_bytes_refusal(
+        _ => reserved_bytes_refusal(
             budget,
             PackageReadStage::Envelope,
             CheckedPackageRefusalCode::MalformedWire,
@@ -622,7 +635,7 @@ pub(in crate::checked_package) fn read_envelope(
     budget: &mut NativeJoinBudget,
 ) -> Result<Document, ValidationFailure> {
     if exceeds(bytes.len(), limits.bytes) {
-        return Err(refuse_bytes_exceeded(limits.bytes, bytes.len()).into());
+        return Err(refuse_bytes_exceeded(limits.bytes, bytes.len()));
     }
     at_stage(budget, PackageReadStage::Envelope, "package_bytes");
     let before = budget.read_allocation_mark();
@@ -669,7 +682,7 @@ pub(in crate::checked_package) fn read_envelope(
         }
         CanonicalVerdict::Denied => Err(denial(budget)),
         CanonicalVerdict::AllocationFailed(requested) => Err(allocation_failed(requested)),
-        CanonicalVerdict::Noncanonical => Err(prepaid_bytes_refusal(
+        CanonicalVerdict::Noncanonical => Err(reserved_bytes_refusal(
             budget,
             PackageReadStage::Canonical,
             CheckedPackageRefusalCode::NoncanonicalWire,
@@ -758,7 +771,7 @@ fn nesting_cap_refusal(
     None
 }
 
-fn prepaid_bytes_refusal(
+fn reserved_bytes_refusal(
     budget: &mut NativeJoinBudget,
     stage: PackageReadStage,
     code: CheckedPackageRefusalCode,
@@ -905,9 +918,16 @@ mod canonical_verdict_tests {
         let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         at_stage(&mut budget, PackageReadStage::Envelope, "package_bytes");
         assert_eq!(
-            envelope_failure(ReadError::Allocation { requested: 256 }, limits, 16, &mut budget),
+            envelope_failure(
+                ReadError::Allocation { requested: 256 },
+                limits,
+                16,
+                &mut budget
+            ),
             ValidationFailure::Stopped(filament_exact::Stop::Physical(
-                filament_exact::PhysicalStop::Allocation { requested_bytes: 256 }
+                filament_exact::PhysicalStop::Allocation {
+                    requested_bytes: 256
+                }
             ))
         );
         let malformed = filament_canonical::read(b"{", 16).expect_err("malformed");
@@ -929,7 +949,10 @@ mod canonical_verdict_tests {
         assert!(budget.reserve_read(48));
         assert!(!budget.reserve_read(32));
         let outcome = budgeted_outcome(
-            ValidationFailure::refused(CheckedPackageRefusalCode::MalformedWire, JsonPointer::root()),
+            ValidationFailure::refused(
+                CheckedPackageRefusalCode::MalformedWire,
+                JsonPointer::root(),
+            ),
             &mut budget,
         );
         assert!(matches!(
@@ -962,10 +985,30 @@ mod early_refusal_allocation_tests {
     fn early_refusals_hold_their_diagnostic_lease_and_short_storage_stops() {
         let evidence = CheckedPackageEvidence::new();
         for (bytes, code, path, version) in [
-            (b"null".as_slice(), CheckedPackageRefusalCode::MalformedWire, "", None),
-            (br#""text""#.as_slice(), CheckedPackageRefusalCode::MalformedWire, "", None),
-            (b"[]".as_slice(), CheckedPackageRefusalCode::MalformedWire, "", None),
-            (b"[null]".as_slice(), CheckedPackageRefusalCode::MalformedWire, "", None),
+            (
+                b"null".as_slice(),
+                CheckedPackageRefusalCode::MalformedWire,
+                "",
+                None,
+            ),
+            (
+                br#""text""#.as_slice(),
+                CheckedPackageRefusalCode::MalformedWire,
+                "",
+                None,
+            ),
+            (
+                b"[]".as_slice(),
+                CheckedPackageRefusalCode::MalformedWire,
+                "",
+                None,
+            ),
+            (
+                b"[null]".as_slice(),
+                CheckedPackageRefusalCode::MalformedWire,
+                "",
+                None,
+            ),
             (
                 br#"{"contract_version":"future"}"#.as_slice(),
                 CheckedPackageRefusalCode::UnknownContractVersion,
@@ -1013,9 +1056,11 @@ mod early_refusal_allocation_tests {
                 assert!(
                     matches!(
                         stopped,
-                        CheckedPackageV2BudgetedReadResult::Stopped(filament_exact::Stop::Physical(
-                            filament_exact::PhysicalStop::WorkspaceLimit { .. }
-                        ))
+                        CheckedPackageV2BudgetedReadResult::Stopped(
+                            filament_exact::Stop::Physical(
+                                filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                            )
+                        )
                     ),
                     "{bytes:?}: {stopped:?}"
                 );
@@ -1056,13 +1101,18 @@ mod early_refusal_allocation_tests {
                 (outcome, held, storage)
             };
             let (result, held, storage) = run(u64::MAX);
-            assert!(matches!(&result, CheckedPackageV2BudgetedReadResult::Refused(refusal)
+            assert!(
+                matches!(&result, CheckedPackageV2BudgetedReadResult::Refused(refusal)
                 if refusal.code == CheckedPackageRefusalCode::DuplicateMember
-                    && refusal.primary_path().is_some_and(|path| path.as_str() == text)));
+                    && refusal.primary_path().is_some_and(|path| path.as_str() == text))
+            );
             assert_eq!(storage.live(), 0, "capacity {capacity}");
             if held > 0 {
                 let (short, _, storage) = run(held - 1);
-                assert!(matches!(short, CheckedPackageV2BudgetedReadResult::Stopped(_)));
+                assert!(matches!(
+                    short,
+                    CheckedPackageV2BudgetedReadResult::Stopped(_)
+                ));
                 assert_eq!(storage.live(), 0);
             }
         }

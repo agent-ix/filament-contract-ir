@@ -228,7 +228,11 @@ fn retained_json_payloads_are_leased_with_the_package() {
 fn body_location_walks_are_leased_with_the_package() {
     initialize_operation_catalog().expect("catalogue gate");
     let input = read_storage_inputs::body_location_walks(128);
-    whole_read_adverse("many-function body locations", &input.bytes, &input.evidence);
+    whole_read_adverse(
+        "many-function body locations",
+        &input.bytes,
+        &input.evidence,
+    );
 }
 
 #[trace("TC-472", "FR-038-AC-512")]
@@ -460,11 +464,7 @@ fn sufficient_visit_and_storage_bounds_preserve_the_original_model_views_and_low
         let (again, _) = sufficient.read(&bytes, limits, &evidence, visit_limit);
         // The shared oracle executes every node's kind/term/model/operation
         // views, population projections, lowering result and canonical bytes.
-        assert_budgeted_results_equal(
-            &result,
-            &again,
-            "original all-families sufficient bounds",
-        );
+        assert_budgeted_results_equal(&result, &again, "original all-families sufficient bounds");
     }
 }
 
@@ -662,7 +662,9 @@ fn assert_work_denial(
     let live = execution.storage.live();
     assert!(live > 0, "{label}: the pointer is held under a lease");
     drop(budget);
-    let again = Execution::for_reader(limits).read(bytes, limits, evidence, work).0;
+    let again = Execution::for_reader(limits)
+        .read(bytes, limits, evidence, work)
+        .0;
     assert_eq!(again, result, "{label}: the work denial repeats");
     drop(again);
     drop(result);
@@ -759,7 +761,10 @@ fn nonidentifier_enum_member_refusal_holds_its_diagnostic_lease() {
     let Budgeted::Refused(refusal) = &result else {
         panic!("nonidentifier scalar enum must refuse: {result:?}");
     };
-    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidSemanticGraph);
+    assert_eq!(
+        refusal.code,
+        CheckedPackageRefusalCode::InvalidSemanticGraph
+    );
     assert!(refusal.cause.is_none());
     assert_eq!(refusal.loci.len(), 1);
     assert_eq!(

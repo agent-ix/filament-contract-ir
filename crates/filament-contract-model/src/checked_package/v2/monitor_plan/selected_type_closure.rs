@@ -20,12 +20,13 @@ use crate::checked_package::v2::{
     AdmittedEqualityReadError, AdmittedEqualityReadErrorCode, ApplicationOperator,
     BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole,
     CheckedTerm, EqualityFactWitness, ExactTypeProjection, ExactTypeProjectionError,
-    ExactTypeProjectionErrorCode, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, ScalarTypeForm, SelectedEqualityApplicationRow,
-    SelectedEqualityFactRow, SelectedExactDeclarationRow, SelectedExactFieldRow,
-    SelectedExactIdentities, SelectedFactEquality, SelectedFactEqualityId,
-    SelectedModelEnumDeclarationRow, SelectedModelEnumErrorCode, SelectedModelEnumMemberRow,
-    SelectedModelEnumShapeRow, SelectedSourceCollectionRow, SelectedSourceEnumRow,
-    SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow, SelectedSourceUnitRow,
+    ExactTypeProjectionErrorCode, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
+    ScalarTypeForm, SelectedEqualityApplicationRow, SelectedEqualityFactRow,
+    SelectedExactDeclarationRow, SelectedExactFieldRow, SelectedExactIdentities,
+    SelectedFactEquality, SelectedFactEqualityId, SelectedModelEnumDeclarationRow,
+    SelectedModelEnumErrorCode, SelectedModelEnumMemberRow, SelectedModelEnumShapeRow,
+    SelectedSourceCollectionRow, SelectedSourceEnumRow, SelectedSourceRecordRow,
+    SelectedSourceTupleRow, SelectedSourceUnionRow, SelectedSourceUnitRow,
     SelectedTupleDeclarationRow, SelectedTypeDeclarations, SelectedTypeDeclarationsError,
 };
 use filament_exact::{NodeKey, PathSegmentView};
@@ -210,7 +211,10 @@ pub(super) fn native_error(budget: &NativeJoinBudget) -> SelectedMonitorTypeClos
     }
 }
 
-pub(super) fn stopped(budget: &NativeJoinBudget, stop: filament_exact::Stop) -> SelectedMonitorTypeClosureError {
+pub(super) fn stopped(
+    budget: &NativeJoinBudget,
+    stop: filament_exact::Stop,
+) -> SelectedMonitorTypeClosureError {
     SelectedMonitorTypeClosureError {
         code: SelectedMonitorTypeClosureErrorCode::Stopped,
         at: None,
@@ -358,16 +362,25 @@ fn charge_opaque_key(
     key: &NodeKey,
     budget: &mut NativeJoinBudget,
 ) -> Result<(), SelectedMonitorTypeClosureError> {
-    let mut pending = storage::LeasedVec::with_capacity(budget.storage(), 0).map_err(|stop| stopped(budget, stop))?;
-    pending.push(key.view()).map_err(|stop| stopped(budget, stop))?;
+    let mut pending = storage::LeasedVec::with_capacity(budget.storage(), 0)
+        .map_err(|stop| stopped(budget, stop))?;
+    pending
+        .push(key.view())
+        .map_err(|stop| stopped(budget, stop))?;
     while let Some(view) = pending.pop() {
         read_visit(budget, 1).map_err(|_| native_error(budget))?;
-        storage::check_text_bytes(budget.bounds(), view.package().len()).map_err(|stop| stopped(budget, stop))?;
+        storage::check_text_bytes(budget.bounds(), view.package().len())
+            .map_err(|stop| stopped(budget, stop))?;
         for segment in view.path() {
             read_visit(budget, 1).map_err(|_| native_error(budget))?;
             match segment {
-                PathSegmentView::Text(text) => storage::check_text_bytes(budget.bounds(), text.len()).map_err(|stop| stopped(budget, stop))?,
-                PathSegmentView::Node(child) => pending.push(child).map_err(|stop| stopped(budget, stop))?,
+                PathSegmentView::Text(text) => {
+                    storage::check_text_bytes(budget.bounds(), text.len())
+                        .map_err(|stop| stopped(budget, stop))?
+                }
+                PathSegmentView::Node(child) => {
+                    pending.push(child).map_err(|stop| stopped(budget, stop))?
+                }
             }
         }
     }
@@ -511,7 +524,8 @@ fn select_rows<'r, T>(
     preflight: impl Fn(&T, &mut NativeJoinBudget) -> Result<(), SelectedMonitorTypeClosureError>,
 ) -> Result<storage::LeasedVec<&'r T>, SelectedMonitorTypeClosureError> {
     budget.set_locus_form(form);
-    let mut selected = storage::LeasedVec::with_capacity(budget.storage(), 0).map_err(|stop| stopped(budget, stop))?;
+    let mut selected = storage::LeasedVec::with_capacity(budget.storage(), 0)
+        .map_err(|stop| stopped(budget, stop))?;
     for (index, row) in rows.iter().enumerate() {
         budget.set_active_locus(Some(NativeJoinLocus {
             source: NativeJoinLocusSource::ReachedRow(index),
@@ -532,9 +546,13 @@ fn select_source_collections<'r>(
     rows: &'r [SelectedSourceCollectionRow],
     reached: &[CheckedNodeId],
     budget: &mut NativeJoinBudget,
-) -> Result<storage::LeasedVec<(usize, &'r SelectedSourceCollectionRow)>, SelectedMonitorTypeClosureError> {
+) -> Result<
+    storage::LeasedVec<(usize, &'r SelectedSourceCollectionRow)>,
+    SelectedMonitorTypeClosureError,
+> {
     budget.set_locus_form("source_collection_selection");
-    let mut selected = storage::LeasedVec::with_capacity(budget.storage(), 0).map_err(|stop| stopped(budget, stop))?;
+    let mut selected = storage::LeasedVec::with_capacity(budget.storage(), 0)
+        .map_err(|stop| stopped(budget, stop))?;
     for (index, row) in rows.iter().enumerate() {
         budget.set_active_locus(Some(NativeJoinLocus {
             source: NativeJoinLocusSource::ReachedRow(index),
@@ -544,7 +562,9 @@ fn select_source_collections<'r>(
         if reached.contains(&row.structural_node) {
             preflight_source_collection(package, row, budget)?;
             budget.set_locus_form("source_collection_selection");
-            selected.push((index, row)).map_err(|stop| stopped(budget, stop))?;
+            selected
+                .push((index, row))
+                .map_err(|stop| stopped(budget, stop))?;
         }
     }
     Ok(selected)
@@ -556,7 +576,8 @@ fn select_equality_facts<'r>(
     budget: &mut NativeJoinBudget,
 ) -> Result<storage::LeasedVec<&'r SelectedEqualityFactRow>, SelectedMonitorTypeClosureError> {
     budget.set_locus_form("equality_fact_selection");
-    let mut selected = storage::LeasedVec::with_capacity(budget.storage(), 0).map_err(|stop| stopped(budget, stop))?;
+    let mut selected = storage::LeasedVec::with_capacity(budget.storage(), 0)
+        .map_err(|stop| stopped(budget, stop))?;
     for (index, row) in rows.iter().enumerate() {
         budget.set_active_locus(Some(NativeJoinLocus {
             source: NativeJoinLocusSource::ReachedRow(index),
@@ -619,15 +640,15 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                 form: "selected_clock_output",
             }));
 
-            let mut clocks = storage::LeasedVec::with_capacity(budget.storage(), 0).map_err(|stop| stopped(budget, stop))?;
+            let mut clocks = storage::LeasedVec::with_capacity(budget.storage(), 0)
+                .map_err(|stop| stopped(budget, stop))?;
             let clause = self.package.node(self.clause()).expect("admitted clause");
             for (index, occurrence) in clause.occurrences.iter().enumerate() {
                 budget.set_active_locus(Some(NativeJoinLocus {
                     source: NativeJoinLocusSource::MonitorSeed(index),
                     form: "selected_claim_occurrence",
                 }));
-                read_visit(budget, 1)
-                    .map_err(|_| native_error(budget))?;
+                read_visit(budget, 1).map_err(|_| native_error(budget))?;
                 if occurrence.role != CheckedOccurrenceRole::Claim {
                     continue;
                 }
@@ -644,20 +665,21 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                 form: "selected_equality_output",
             }));
 
-            let mut equality_ids = storage::LeasedVec::<&CheckedNodeId>::with_capacity(budget.storage(), 0).map_err(|stop| stopped(budget, stop))?;
-            let mut equality_occurrences = storage::LeasedVec::with_capacity(budget.storage(), 0).map_err(|stop| stopped(budget, stop))?;
+            let mut equality_ids =
+                storage::LeasedVec::<&CheckedNodeId>::with_capacity(budget.storage(), 0)
+                    .map_err(|stop| stopped(budget, stop))?;
+            let mut equality_occurrences = storage::LeasedVec::with_capacity(budget.storage(), 0)
+                .map_err(|stop| stopped(budget, stop))?;
             for id in &reached.reached {
                 let Some(node) = self.package.node(id) else {
                     continue;
                 };
                 budget.set_locus_form("reached_equality_node");
-                read_visit(budget, 1)
-                    .map_err(|_| native_error(budget))?;
+                read_visit(budget, 1).map_err(|_| native_error(budget))?;
                 let mut decision = None;
                 if let Some(data) = self.package.checked_term_data() {
                     for possible_decision in &data.equality_decisions {
-                        read_visit(budget, 1)
-                            .map_err(|_| native_error(budget))?;
+                        read_visit(budget, 1).map_err(|_| native_error(budget))?;
                         if &possible_decision.application == id {
                             decision = Some(possible_decision);
                             break;
@@ -697,21 +719,24 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                     continue;
                 }
 
-                equality_ids.insert_unique(id).map_err(|stop| stopped(budget, stop))?;
+                equality_ids
+                    .insert_unique(id)
+                    .map_err(|stop| stopped(budget, stop))?;
                 // A decision belongs to an evaluation site of the application.
                 // The clause's claim registration of an interned application is
                 // the same computation and carries no decision of its own.
                 let mut has_site = false;
                 for occurrence in &node.occurrences {
                     budget.set_locus_form("reached_equality_occurrence");
-                    read_visit(budget, 1)
-                        .map_err(|_| native_error(budget))?;
+                    read_visit(budget, 1).map_err(|_| native_error(budget))?;
                     if occurrence.role != CheckedOccurrenceRole::Expression {
                         continue;
                     }
 
                     has_site = true;
-                    equality_occurrences.push((id, occurrence)).map_err(|stop| stopped(budget, stop))?;
+                    equality_occurrences
+                        .push((id, occurrence))
+                        .map_err(|stop| stopped(budget, stop))?;
                 }
                 if !has_site {
                     return Err(semantic_at(
@@ -740,7 +765,8 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                 |row| &row.structural_node,
                 preflight_source_unit,
             )?;
-            let mut equalities = storage::LeasedVec::with_capacity(budget.storage(), 0).map_err(|stop| stopped(budget, stop))?;
+            let mut equalities = storage::LeasedVec::with_capacity(budget.storage(), 0)
+                .map_err(|stop| stopped(budget, stop))?;
             for &(id, occurrence) in &equality_occurrences {
                 let decision = self
                     .package
@@ -754,14 +780,17 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                     )
                     .map_err(|error| equality_error(error, occurrence, budget))?;
 
-                let (application, lease) = storage::copy_node(id, budget.storage()).map_err(|stop| stopped(budget, stop))?;
-                equalities.push(SelectedFactEquality {
-                    id: SelectedFactEqualityId {
-                        application,
-                        occurrence: occurrence.clone(),
-                    },
-                    decision,
-                }).map_err(|stop| stopped(budget, stop))?;
+                let (application, lease) = storage::copy_node(id, budget.storage())
+                    .map_err(|stop| stopped(budget, stop))?;
+                equalities
+                    .push(SelectedFactEquality {
+                        id: SelectedFactEqualityId {
+                            application,
+                            occurrence: occurrence.clone(),
+                        },
+                        decision,
+                    })
+                    .map_err(|stop| stopped(budget, stop))?;
                 equalities.retain_payload(lease);
             }
             let source_records = select_rows(
@@ -804,94 +833,140 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             )?;
             let identities = reached
                 .identities
-                .with_source_record_claims(self.package, source_records.iter().copied().map(storage::RowClaim::Borrowed), budget)
+                .with_source_record_claims(
+                    self.package,
+                    source_records
+                        .iter()
+                        .copied()
+                        .map(storage::RowClaim::Borrowed),
+                    budget,
+                )
                 .map_err(|error| exact_error(error, budget))?
-                .with_source_tuple_claims(self.package, source_tuples.iter().copied().map(storage::RowClaim::Borrowed), budget)
+                .with_source_tuple_claims(
+                    self.package,
+                    source_tuples
+                        .iter()
+                        .copied()
+                        .map(storage::RowClaim::Borrowed),
+                    budget,
+                )
                 .map_err(|error| exact_error(error, budget))?
-                .with_source_union_claims(self.package, source_unions.iter().copied().map(storage::RowClaim::Borrowed), budget)
+                .with_source_union_claims(
+                    self.package,
+                    source_unions
+                        .iter()
+                        .copied()
+                        .map(storage::RowClaim::Borrowed),
+                    budget,
+                )
                 .map_err(|error| exact_error(error, budget))?
-                .with_source_enum_claims(self.package, source_enums.iter().copied().map(storage::RowClaim::Borrowed), budget)
+                .with_source_enum_claims(
+                    self.package,
+                    source_enums
+                        .iter()
+                        .copied()
+                        .map(storage::RowClaim::Borrowed),
+                    budget,
+                )
                 .map_err(|error| exact_error(error, budget))?
-                .with_indexed_source_collection_claims(self.package, source_collections.iter().map(|&(index, row)| (index, storage::RowClaim::Borrowed(row))), budget)
+                .with_indexed_source_collection_claims(
+                    self.package,
+                    source_collections
+                        .iter()
+                        .map(|&(index, row)| (index, storage::RowClaim::Borrowed(row))),
+                    budget,
+                )
                 .map_err(|error| exact_error(error, budget))?;
             // A parameter's name literal uses FSpec's unbounded Text marker.
             // It is metadata, not the parameter's ordinary value type. A Text
             // node used by an ordinary declaration or value remains required
             // and reaches the native unsupported-type refusal below.
-            let mut required_types = storage::LeasedVec::<&CheckedNodeId>::with_capacity(budget.storage(), 0).map_err(|stop| stopped(budget, stop))?;
+            let mut required_types =
+                storage::LeasedVec::<&CheckedNodeId>::with_capacity(budget.storage(), 0)
+                    .map_err(|stop| stopped(budget, stop))?;
             for id in &reached.reached {
                 let Some(node) = self.package.node(id) else {
                     continue;
                 };
                 budget.set_locus_form("ordinary_type_selection");
-                read_visit(budget, 1)
-                    .map_err(|_| native_error(budget))?;
+                read_visit(budget, 1).map_err(|_| native_error(budget))?;
                 if node.semantic_type != *id {
-
-                    required_types.insert_unique(&node.semantic_type).map_err(|stop| stopped(budget, stop))?;
+                    required_types
+                        .insert_unique(&node.semantic_type)
+                        .map_err(|stop| stopped(budget, stop))?;
                 }
             }
             for row in identities.source_record_rows() {
                 for member in &row.members {
-                    read_visit(budget, 1)
-                        .map_err(|_| native_error(budget))?;
+                    read_visit(budget, 1).map_err(|_| native_error(budget))?;
 
                     if let Some(type_node) = &member.type_node {
-                        required_types.insert_unique(type_node).map_err(|stop| stopped(budget, stop))?;
+                        required_types
+                            .insert_unique(type_node)
+                            .map_err(|stop| stopped(budget, stop))?;
                     }
                 }
             }
             for row in identities.source_tuple_rows() {
                 for position in &row.positions {
-                    read_visit(budget, 1)
-                        .map_err(|_| native_error(budget))?;
+                    read_visit(budget, 1).map_err(|_| native_error(budget))?;
 
                     if let Some(type_node) = &position.type_node {
-                        required_types.insert_unique(type_node).map_err(|stop| stopped(budget, stop))?;
+                        required_types
+                            .insert_unique(type_node)
+                            .map_err(|stop| stopped(budget, stop))?;
                     }
                 }
             }
             for row in identities.source_union_rows() {
                 for member in &row.members {
                     for node in &member.payload_nodes {
-                        read_visit(budget, 1)
-                            .map_err(|_| native_error(budget))?;
+                        read_visit(budget, 1).map_err(|_| native_error(budget))?;
 
-                        required_types.insert_unique(node).map_err(|stop| stopped(budget, stop))?;
+                        required_types
+                            .insert_unique(node)
+                            .map_err(|stop| stopped(budget, stop))?;
                     }
                 }
             }
             for row in identities.source_collection_rows() {
-                read_visit(budget, 1)
-                    .map_err(|_| native_error(budget))?;
+                read_visit(budget, 1).map_err(|_| native_error(budget))?;
 
-                required_types.insert_unique(&row.element_node).map_err(|stop| stopped(budget, stop))?;
+                required_types
+                    .insert_unique(&row.element_node)
+                    .map_err(|stop| stopped(budget, stop))?;
             }
             // A bounded collection row projects its unbounded base node as part
             // of the wrapper. The base is projected on its own only when some
             // other reached node is typed by it, and then it needs its own row.
-            let mut row_nodes = storage::LeasedVec::<&CheckedNodeId>::with_capacity(budget.storage(), 0).map_err(|stop| stopped(budget, stop))?;
+            let mut row_nodes =
+                storage::LeasedVec::<&CheckedNodeId>::with_capacity(budget.storage(), 0)
+                    .map_err(|stop| stopped(budget, stop))?;
             for row in identities.source_collection_rows() {
-                read_visit(budget, 1)
-                    .map_err(|_| native_error(budget))?;
+                read_visit(budget, 1).map_err(|_| native_error(budget))?;
 
-                row_nodes.insert_unique(&row.structural_node).map_err(|stop| stopped(budget, stop))?;
+                row_nodes
+                    .insert_unique(&row.structural_node)
+                    .map_err(|stop| stopped(budget, stop))?;
             }
-            let mut wrapped_bases = storage::LeasedVec::<&CheckedNodeId>::with_capacity(budget.storage(), 0).map_err(|stop| stopped(budget, stop))?;
+            let mut wrapped_bases =
+                storage::LeasedVec::<&CheckedNodeId>::with_capacity(budget.storage(), 0)
+                    .map_err(|stop| stopped(budget, stop))?;
             for row in identities.source_collection_rows() {
-                read_visit(budget, 1)
-                    .map_err(|_| native_error(budget))?;
-                if row.structural_node != row.base_node && !row_nodes.binary_search(&&row.base_node).is_ok() {
-
-                    wrapped_bases.insert_unique(&row.base_node).map_err(|stop| stopped(budget, stop))?;
+                read_visit(budget, 1).map_err(|_| native_error(budget))?;
+                if row.structural_node != row.base_node
+                    && !row_nodes.binary_search(&&row.base_node).is_ok()
+                {
+                    wrapped_bases
+                        .insert_unique(&row.base_node)
+                        .map_err(|stop| stopped(budget, stop))?;
                 }
             }
             for id in &reached.reached {
                 let Some(node) = self.package.node(id) else {
                     continue;
                 };
-                read_visit(budget, 1)
-                    .map_err(|_| native_error(budget))?;
+                read_visit(budget, 1).map_err(|_| native_error(budget))?;
                 if node.semantic_type != *id && !row_nodes.binary_search(&id).is_ok() {
                     wrapped_bases.remove_key(&&node.semantic_type);
                 }
@@ -901,7 +976,8 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                 form: "selected_type_output",
             }));
 
-            let mut exact_types = storage::LeasedVec::with_capacity(budget.storage(), 0).map_err(|stop| stopped(budget, stop))?;
+            let mut exact_types = storage::LeasedVec::with_capacity(budget.storage(), 0)
+                .map_err(|stop| stopped(budget, stop))?;
             for id in &reached.reached {
                 let Some((position, _)) = self.package.node_with_position(id) else {
                     continue;
@@ -910,8 +986,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                     source: NativeJoinLocusSource::GraphNode(position),
                     form: "selected_exact_type",
                 }));
-                read_visit(budget, 1)
-                    .map_err(|_| native_error(budget))?;
+                read_visit(budget, 1).map_err(|_| native_error(budget))?;
                 let is_exact_type = match self.package.node_kind(id) {
                     Some(CheckedNodeKind::ScalarType(
                         ScalarTypeForm::Dimension
@@ -938,7 +1013,9 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                     .project_exact_type(id, &identities, budget)
                     .map_err(|error| exact_error(error, budget))?;
 
-                exact_types.push(projection).map_err(|stop| stopped(budget, stop))?;
+                exact_types
+                    .push(projection)
+                    .map_err(|stop| stopped(budget, stop))?;
             }
             let layout =
                 self.layout_context(&rows, &clocks[authority_index], authority_index, budget)?;

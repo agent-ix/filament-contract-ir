@@ -160,19 +160,9 @@ macro_rules! controls {
         }
     };
 }
-controls!(
-    kernel_arena_allow,
-    kernel_arena_deny,
-    whole_arena,
-    "arena"
-);
+controls!(kernel_arena_allow, kernel_arena_deny, whole_arena, "arena");
 controls!(kernel_text_allow, kernel_text_deny, whole_text, "text");
-controls!(
-    kernel_stack_allow,
-    kernel_stack_deny,
-    whole_stack,
-    "stack"
-);
+controls!(kernel_stack_allow, kernel_stack_deny, whole_stack, "stack");
 controls!(
     kernel_children_allow,
     kernel_children_deny,

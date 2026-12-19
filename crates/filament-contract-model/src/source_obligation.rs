@@ -218,7 +218,7 @@ pub struct SourceTypeExhaustion {
     pub observed: Option<u128>,
     /// Successfully charged usage or prior depth, when reported.
     pub prior: Option<u128>,
-    /// Unpaid increment or requested depth, when reported.
+    /// Denied increment or requested depth, when reported.
     pub requested: Option<u128>,
     /// Native site and source region where work stopped, when known.
     pub site: SourceTypeExhaustionSite,

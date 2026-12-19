@@ -84,7 +84,11 @@ fn budgeted_read_matches_the_unbudgeted_read_and_holds_live_storage() {
     assert_eq!(budget.visits(), all_families_read_work());
     assert!(storage.live() > 0, "the admitted package holds its storage");
     drop(budgeted);
-    assert_eq!(storage.live(), 0, "dropping the package releases its storage");
+    assert_eq!(
+        storage.live(),
+        0,
+        "dropping the package releases its storage"
+    );
 }
 
 #[trace("TC-472", "FR-038-AC-496", "FR-358-AC-7")]
@@ -105,7 +109,10 @@ fn refused_read_retains_its_diagnostic_storage_until_the_last_clone_drops() {
     assert_eq!(budget.storage().live(), retained);
     assert_eq!(copied.code(), refusal.code());
     assert_eq!(copied.locations(), refusal.locations());
-    assert_eq!(serde_json::to_value(&copied).unwrap(), serde_json::to_value(&refusal).unwrap());
+    assert_eq!(
+        serde_json::to_value(&copied).unwrap(),
+        serde_json::to_value(&refusal).unwrap()
+    );
     drop(refusal);
     assert_eq!(budget.storage().live(), retained);
     drop(copied);
@@ -170,7 +177,13 @@ fn one_below_the_visit_requirement_is_incomplete_matching_the_plain_read() {
 /// The least storage bound at which the read admits is its live peak: one
 /// byte below stops with the typed storage stop naming that need, before
 /// any visit is refused, and leaves nothing live.
-#[trace("TC-472", "FR-038-AC-497", "FR-038-AC-498", "FR-358-AC-13", "FR-358-AC-21")]
+#[trace(
+    "TC-472",
+    "FR-038-AC-497",
+    "FR-038-AC-498",
+    "FR-358-AC-13",
+    "FR-358-AC-21"
+)]
 #[test]
 fn one_byte_below_the_live_peak_is_the_typed_storage_stop() {
     let least = least_storage_bound(u64::from(u32::MAX), |bound| {
@@ -181,7 +194,11 @@ fn one_byte_below_the_live_peak_is_the_typed_storage_stop() {
     });
     let (mut short, storage) = owned(u64::MAX, least - 1);
     let result = read_with(&mut short);
-    assert_eq!(storage_stop(&result), Some((least - 1, least)), "{result:?}");
+    assert_eq!(
+        storage_stop(&result),
+        Some((least - 1, least)),
+        "{result:?}"
+    );
     assert_eq!(short.visit_denial(), None);
     assert!(short.denial_locus().is_some(), "the stop has a read locus");
     drop(result);
@@ -240,12 +257,14 @@ fn context_api_and_dispatch() {
 
     let value = v2_all_families();
     let (mut budget, storage) = owned(u64::MAX, u64::MAX);
-    let CheckedPackageBudgetedDispatchResult::AdmittedV2(package) = read_checked_package_with_budget(
-        &canonical(&value),
-        CheckedPackageReadLimits::bounded(),
-        &evidence_for(&value),
-        &mut budget,
-    ) else {
+    let CheckedPackageBudgetedDispatchResult::AdmittedV2(package) =
+        read_checked_package_with_budget(
+            &canonical(&value),
+            CheckedPackageReadLimits::bounded(),
+            &evidence_for(&value),
+            &mut budget,
+        )
+    else {
         panic!("the dispatch admits");
     };
     assert!(storage.live() > 0);
@@ -349,7 +368,11 @@ fn each_peak_raising_envelope_and_canonical_reservation_stops_one_byte_below() {
         }
         stages.push(stage);
         drop(result);
-        assert_eq!(storage.live(), 0, "bound {bound}: a stop leaves nothing live");
+        assert_eq!(
+            storage.live(),
+            0,
+            "bound {bound}: a stop leaves nothing live"
+        );
         bound = needed;
     }
     assert_eq!(stages.first(), Some(&PackageReadStage::Envelope));

@@ -1284,7 +1284,7 @@ fn state_clause_sequence(index_level: &str) -> Value {
         .push(size_node);
 
     let lt = crate::checked_package_v2_catalogue_differential::simple_fixture(
-        &serde_json::from_str::<Value>(
+        serde_json::from_str::<Value>(
             filament_verification_contracts::operation_catalog::CHECKED_OPERATION_CATALOG_V1,
         )
         .expect("catalogue JSON")["operations"]
@@ -3079,7 +3079,11 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
     assert!(original_visits.next_location().unwrap().is_none());
     assert!(reread_visits.next_location().unwrap().is_none());
     let mut setup_budget = filament_contract_model::NativeJoinBudget::unlimited();
-    drop(admitted.use_locations_with_budget(&root, &mut setup_budget).unwrap());
+    drop(
+        admitted
+            .use_locations_with_budget(&root, &mut setup_budget)
+            .unwrap(),
+    );
     let setup_work = setup_budget.visits();
     let mut first_budget = filament_contract_model::NativeJoinBudget::unlimited();
     {
@@ -7002,7 +7006,11 @@ fn step_relation_reads_and_refusals_hold_only_leased_storage() {
     use crate::support::checked_package::read_under_storage_steps;
     use filament_contract_model::CheckedPackageV2BudgetedReadResult as Budgeted;
     let read = |package: &Value, evidence: &CheckedPackageEvidence| {
-        read_under_storage_steps(&canonical(package), evidence, CheckedPackageReadLimits::bounded())
+        read_under_storage_steps(
+            &canonical(package),
+            evidence,
+            CheckedPackageReadLimits::bounded(),
+        )
     };
     let package = step_relation_package();
     let relation = position(&package, "claim", "step_relation");

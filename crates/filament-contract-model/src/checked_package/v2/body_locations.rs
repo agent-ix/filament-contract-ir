@@ -94,11 +94,7 @@ fn selected_names<'w, Body>(
             return Err(invalid(cx, row_index, at));
         }
         previous = Some(&row.function);
-        stage_storage::work(
-            cx,
-            &data_site(row_index, here.key("name")),
-            1,
-        )?;
+        stage_storage::work(cx, &data_site(row_index, here.key("name")), 1)?;
         if row.name.is_empty() {
             return Err(fail(
                 cx,
@@ -588,13 +584,7 @@ pub(super) fn validate<Body>(
         let mut previous: Vec<CheckedKeyOrdinal> = storage_vec(cx, 0, array_path(), 0)?;
         let mut ranked = storage_vec(cx, 0, array_path(), walk.order.len())?;
         for (walk_index, application) in walk.order.iter().enumerate() {
-            storage_push(
-                cx,
-                0,
-                array_path(),
-                &mut ranked,
-                (*application, walk_index),
-            )?;
+            storage_push(cx, 0, array_path(), &mut ranked, (*application, walk_index))?;
         }
         ranked.sort_unstable();
         let mut ranks = storage_vec(cx, 0, array_path(), walk.order.len())?;

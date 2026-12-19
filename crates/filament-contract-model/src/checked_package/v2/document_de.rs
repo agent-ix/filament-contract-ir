@@ -368,7 +368,7 @@ impl<'d> DecodeContext<'d> {
             node,
             context: self,
             slots: false,
-            prepaid: false,
+            elements_reserved: false,
         }
     }
 
@@ -428,7 +428,7 @@ impl<'d> DecodeContext<'d> {
         )
     }
 
-    /// Materialize the first closed-schema fault after its diagnostic is paid.
+    /// Materialize the first closed-schema fault after its diagnostic is reserved.
     #[implements("FR-038-AC-677", "FSpec-FR-322-AC-665")]
     #[implements("FSpec-FR-322-AC-668")]
     pub(in crate::checked_package) fn schema_failure_with_classifier(
@@ -507,7 +507,7 @@ impl<'d> DecodeContext<'d> {
             node: self.document.root(),
             context: self,
             slots: false,
-            prepaid: false,
+            elements_reserved: false,
         }
     }
 
@@ -586,7 +586,6 @@ struct NodeIdStorage<'c, 'd> {
     context: &'c DecodeContext<'d>,
 }
 impl super::read_charge::ReadStorage for NodeIdStorage<'_, '_> {
-
     fn known_name(&self, text: &str) -> Option<Arc<str>> {
         self.context.budget.borrow().known_name(text)
     }
@@ -642,8 +641,8 @@ pub(in crate::checked_package) struct ValueDe<'c, 'd> {
     /// Whether this value is the `path` of a node ID, or a segment of one, in
     /// a decode that resolves operand slots through a row.
     slots: bool,
-    /// The enclosing call already charged this sequence's elements.
-    prepaid: bool,
+    /// The enclosing call already reserved this sequence's elements.
+    elements_reserved: bool,
 }
 
 impl<'c, 'd> ValueDe<'c, 'd> {
@@ -656,7 +655,7 @@ impl<'c, 'd> ValueDe<'c, 'd> {
             node,
             context: self.context,
             slots: self.slots && inherit_slots,
-            prepaid: false,
+            elements_reserved: false,
         }
     }
 }
@@ -687,7 +686,7 @@ impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
                     items,
                     count,
                     position: 0,
-                    charged: self.prepaid,
+                    charged: self.elements_reserved,
                     parent: self,
                 })
             }
@@ -789,7 +788,7 @@ impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
                     context.record_error(error);
                     // The original tagged decoder reported schema failures at
                     // the buffered enum, while resource denials keep their
-                    // actual first unpaid request's locus.
+                    // actual first unreserved request's locus.
                     let tag_failure = context.schema_at.borrow().as_ref().is_some_and(
                         |(path, count)| {
                             *count == original_path.1 + 1
@@ -856,7 +855,7 @@ impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
                 self.context.charge(bytes)?;
             }
             return visitor.visit_newtype_struct(ValueDe {
-                prepaid: true,
+                elements_reserved: true,
                 ..self
             });
         }
@@ -1460,10 +1459,12 @@ pub(super) mod tests {
         };
         let (outcome, live_after) = run(u64::MAX);
         assert!(outcome.is_ok(), "{member}: {outcome:?}");
-        assert_eq!(live_after, 0, "{member}: storage is released with its owner");
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        assert_eq!(
+            live_after, 0,
+            "{member}: storage is released with its owner"
+        );
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0, "{member}: the decode reserves storage");
         for limit in 0..=needed {
             let (outcome, live_after) = run(limit);
@@ -1610,9 +1611,8 @@ pub(super) mod tests {
         let (outcome, budget) = run(u64::MAX);
         assert!(outcome.is_ok(), "{outcome:?}");
         drop(budget);
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 128, "the leaf's text block is reserved: {needed}");
         assert!(run(needed).0.is_ok());
         let (short, budget) = run(needed - 1);
@@ -1674,9 +1674,8 @@ pub(super) mod tests {
             drop(refusal);
             drop(budget);
             assert_eq!(storage.live(), 0);
-            let needed = smallest_unstopped(|limit| {
-                run(limit).0.as_ref().is_err_and(is_storage_failure)
-            });
+            let needed =
+                smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
             assert!(needed > 0);
             let (result, _) = run(needed);
             assert!(matches!(result, Err(ValidationFailure::Refused(_))));
@@ -1740,7 +1739,10 @@ mod nested_box_storage_tests {
         let owner = result.expect("typed").owner.expect("owner");
         assert_eq!(owner.child.as_ref().expect("child").label.as_ref(), "abc");
         assert_eq!((owner.tag, owner.spare), (7, 11));
-        assert!(budget.storage().live() >= outer, "both boxes and the text are live");
+        assert!(
+            budget.storage().live() >= outer,
+            "both boxes and the text are live"
+        );
         let storage = budget.storage().clone();
         drop(budget);
         assert_eq!(storage.live(), 0);

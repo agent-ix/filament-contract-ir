@@ -12,8 +12,9 @@ use crate::support::checked_package::{
 use filament_contract_model::{
     CheckedFieldReadForm, CheckedMemberType, CheckedNodeId, CheckedOperationMember,
     CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
-    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2ReadResult, CheckedTerm,
-    ContractBodyRefusalV1, ContractFeatureRecordV1, CheckedPackageV2, PackageReadStage,
+    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
+    CheckedPackageV2ReadResult, CheckedTerm, ContractBodyRefusalV1, ContractFeatureRecordV1,
+    PackageReadStage,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -91,8 +92,7 @@ fn chain_read(
         work,
     };
     let mut budget = filament_contract_model::NativeJoinBudget::new(work, u64::MAX);
-    let result =
-        CheckedPackageV2::read_with_budget(bytes, limits, evidence, &mut budget);
+    let result = CheckedPackageV2::read_with_budget(bytes, limits, evidence, &mut budget);
     (result, budget)
 }
 
@@ -1745,8 +1745,13 @@ fn hundred_thousand_reference_chain_has_exact_first_denied_work() {
     let denied = short_budget
         .visit_denial()
         .expect("the first denied chain visit");
-    assert_eq!(u128::from(short_budget.visits()) + denied.visits, u128::from(minimum));
-    let locus = short_budget.denial_locus().expect("final graph owner visit");
+    assert_eq!(
+        u128::from(short_budget.visits()) + denied.visits,
+        u128::from(minimum)
+    );
+    let locus = short_budget
+        .denial_locus()
+        .expect("final graph owner visit");
     let NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, index) = locus.source else {
         panic!("final chain visit must name its graph owner: {locus:?}");
     };

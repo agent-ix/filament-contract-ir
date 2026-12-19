@@ -28,7 +28,7 @@ pub enum CheckedBodyLocationReadError {
     MissingRow,
 }
 
-/// Stable class of a generic caller-funded cursor error.
+/// Stable class of a generic caller-bounded cursor error.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckedBodyLocationCursorErrorCode {
     /// A semantic body-reader failure.
@@ -222,7 +222,8 @@ impl<B: CheckedTraversalBudget> Caller<B> {
         b: &CheckedNodeId,
         at: At,
     ) -> Result<Ordering, Failure<B>> {
-        super::traversal_budget::compare_ids(a, b, &mut self.budget, at.0).map_err(comparison_failure)
+        super::traversal_budget::compare_ids(a, b, &mut self.budget, at.0)
+            .map_err(comparison_failure)
     }
     #[implements("FR-038-AC-665", "FR-038-AC-669")]
     fn position(
@@ -239,7 +240,7 @@ impl<B: CheckedTraversalBudget> Caller<B> {
     fn sort(&mut self, slots: &[(usize, usize)], at: At) -> Result<Vec<usize>, Failure<B>> {
         let sorted = super::use_location_walk::sort_indices(
             slots.len(),
-            &mut FundedSort { cost: self, at },
+            &mut BoundedSort { cost: self, at },
             |left, right, _| {
                 Ok(slots[left]
                     .0
@@ -265,11 +266,11 @@ fn comparison_failure<E>(
         }
     }
 }
-struct FundedSort<'a, B> {
+struct BoundedSort<'a, B> {
     cost: &'a mut Caller<B>,
     at: At,
 }
-impl<B: CheckedTraversalBudget> super::use_location_walk::Charge for FundedSort<'_, B> {
+impl<B: CheckedTraversalBudget> super::use_location_walk::Charge for BoundedSort<'_, B> {
     type Error = Failure<B>;
     #[implements("FR-038-AC-665", "FR-038-AC-669")]
     fn visit(&mut self, _: super::CheckedUseLocationLocus, _: u64) -> Result<(), Self::Error> {
@@ -325,7 +326,10 @@ impl CheckedPackageV2 {
         CheckedBodyLocationsWithBudget<'p, CheckedNativeTraversalBudget<'b>>,
         CheckedBodyLocationCursorError<Stop>,
     > {
-        self.body_locations_with_budget(function, CheckedNativeTraversalBudget::new(bounds, storage))
+        self.body_locations_with_budget(
+            function,
+            CheckedNativeTraversalBudget::new(bounds, storage),
+        )
     }
 }
 impl<B: CheckedTraversalBudget> CheckedBodyLocationsWithBudget<'_, B> {
@@ -399,7 +403,8 @@ impl<'a> State<'a> {
                 }
             }
         }
-        let start = start.ok_or_else(|| cost.read(CheckedBodyLocationReadError::MissingFunction))?;
+        let start =
+            start.ok_or_else(|| cost.read(CheckedBodyLocationReadError::MissingFunction))?;
         let mut state = Self {
             package,
             owner,
@@ -584,10 +589,13 @@ impl<'a> State<'a> {
                                 cost.text(text, at)?;
                             }
                         }
-                        let released = self.path[keep..].iter().map(|entry| match entry {
-                            CheckedKeyOrdinal::BeyondSafe(text) => text.len(),
-                            CheckedKeyOrdinal::Safe(_) => 0,
-                        }).sum::<usize>();
+                        let released = self.path[keep..]
+                            .iter()
+                            .map(|entry| match entry {
+                                CheckedKeyOrdinal::BeyondSafe(text) => text.len(),
+                                CheckedKeyOrdinal::Safe(_) => 0,
+                            })
+                            .sum::<usize>();
                         self.path.truncate(keep);
                         cost.release(released);
                         Self::reserve(&mut self.path, row.location.down.len(), at, cost)?;

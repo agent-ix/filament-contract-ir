@@ -4,6 +4,9 @@
 //! Public V2 reader and accessor controls for the FR-828 step identity read
 //! carrier (FR-322 "Protocol step identity reads"), over hand-built packages.
 
+// The library refusals these helpers return carry the kernel `Stop` inline.
+#![allow(clippy::result_large_err)]
+
 use super::*;
 use crate::support::checked_package::rebuild_complete_source_map;
 use filament_contract_model::{CheckedNodeKind, ProtocolForm, StepIdentityField};

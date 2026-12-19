@@ -965,8 +965,8 @@ fn work<'a>(
 }
 
 use super::{
-    CheckedFrameModification, CheckedNodeKind, CompositeTypeForm, ExpressionForm, ScalarTypeForm,
-    StateForm, TemporalForm, TemporalProfile, ValueForm, ReadContext,
+    CheckedFrameModification, CheckedNodeKind, CompositeTypeForm, ExpressionForm, ReadContext,
+    ScalarTypeForm, StateForm, TemporalForm, TemporalProfile, ValueForm,
 };
 use crate::checked_package::shared::CheckedPackageRefusalCause;
 use ix_trace_rs::implements;
@@ -1217,8 +1217,7 @@ fn declared_field_type(
         )
         && (multiplicity.lower, multiplicity.upper) != (1, Some(1));
     let element = if optional_clock_element {
-        cx
-            .formatted(format_args!("Option<{element}>"))?
+        cx.formatted(format_args!("Option<{element}>"))?
             .into_string()
     } else {
         element
@@ -1232,14 +1231,11 @@ fn declared_field_type(
             CollectionKind::Sequence => "Sequence",
             CollectionKind::OrderedSet => "OrderedSet",
         };
-        cx
-            .formatted(format_args!("{kind}<{element}>"))?
+        cx.formatted(format_args!("{kind}<{element}>"))?
             .into_string()
     };
     Ok(Some(if field.optional && !optional_clock_element {
-        cx
-            .formatted(format_args!("Option<{value}>"))?
-            .into_string()
+        cx.formatted(format_args!("Option<{value}>"))?.into_string()
     } else {
         value
     }))
@@ -1266,21 +1262,31 @@ fn selector_fits(
         RenderedCollectionType::Map(inner) if collection == "map" => {
             inner.split_once(", ").is_some_and(|(key, value)| {
                 value == member_type
-                    && match (key, selector_kind) {
-                        ("Text", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text)))
-                        | ("String", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text)))
-                        | ("Integer", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Integer)))
-                        | ("Boolean", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean)))
-                        | ("UUID", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Uuid)))
-                        | (
+                    && matches!(
+                        (key, selector_kind),
+                        (
+                            "Text",
+                            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text))
+                        ) | (
+                            "String",
+                            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text))
+                        ) | (
+                            "Integer",
+                            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Integer))
+                        ) | (
+                            "Boolean",
+                            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean))
+                        ) | (
+                            "UUID",
+                            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Uuid))
+                        ) | (
                             "Timestamp",
                             Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Timestamp)),
+                        ) | (
+                            "Bytes",
+                            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Bytes))
                         )
-                        | ("Bytes", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Bytes))) => {
-                            true
-                        }
-                        _ => false,
-                    }
+                    )
             })
         }
         RenderedCollectionType::OtherCollection(inner, kind) if collection == kind => {
@@ -1304,8 +1310,7 @@ fn check_resolved_path(
     let rows_at = binding_at(position, 2);
     let steps = bound(place, 1).map(typed_members).unwrap_or_default();
     let rows = bound(place, 2).map(typed_members).unwrap_or_default();
-    let fail =
-        |cx: &mut ReadContext, at| graph.issue(cx, position, Cause::MalformedClockPlace, at);
+    let fail = |cx: &mut ReadContext, at| graph.issue(cx, position, Cause::MalformedClockPlace, at);
     if steps.first().and_then(path_step_kind) == Some(PathStepKind::Slot) {
         return Err(fail(
             cx,
@@ -1410,12 +1415,9 @@ fn check_resolved_path(
             }
         } else if step_kind == Some(PathStepKind::Field) {
             let path_at = binding_at(position, 1).key("members").index(index);
-            let model_owner = owners
-                .recover(model_node)
-                .map_err(|_| fail(cx, path_at))?;
+            let model_owner = owners.recover(model_node).map_err(|_| fail(cx, path_at))?;
             let declaration = parent_type.unwrap_or_default();
-            let mut budget =
-                Budget::new(cx, model_owner.package.root, model_owner.package.bytes);
+            let mut budget = Budget::new(cx, model_owner.package.root, model_owner.package.bytes);
             let resolved = model_owner
                 .package
                 .resolve(
@@ -1493,16 +1495,13 @@ fn check_resolved_path(
             && matches!(step_kind, Some(PathStepKind::Tuple | PathStepKind::Union))
         {
             let path_at = binding_at(position, 1).key("members").index(index);
-            let model_owner = owners
-                .recover(model_node)
-                .map_err(|_| fail(cx, path_at))?;
+            let model_owner = owners.recover(model_node).map_err(|_| fail(cx, path_at))?;
             let (tuple_index, case) = if step_kind == Some(PathStepKind::Tuple) {
                 (bound(step, 1).and_then(integer_value), None)
             } else {
                 (None, text_member(step, 1))
             };
-            let mut budget =
-                Budget::new(cx, model_owner.package.root, model_owner.package.bytes);
+            let mut budget = Budget::new(cx, model_owner.package.root, model_owner.package.bytes);
             let joined = model_owner.package.aggregate_step_member(
                 declared,
                 tuple_index,
@@ -2128,7 +2127,7 @@ fn canonical_value_bytes(
 }
 
 // Canonical scalar equality reads the retained values directly. The closed
-// path schema uses text and nonnegative integers; the paid fallback preserves
+// path schema uses text and nonnegative integers; the reserved fallback preserves
 // the same canonical-encoding equality for other retained JSON shapes.
 fn same_literal_value(
     left: &super::CheckedJson,
@@ -2985,7 +2984,7 @@ fn find_id<T>(
 
 // The depth belongs to the retained identities themselves, including any
 // foreign-package operands. Memoizing by borrowed address visits a shared DAG
-// only once; both traversal scratch vectors are paid before each growth.
+// only once; both traversal scratch vectors are reserved before each growth.
 fn identity_depth<'a>(
     ids: impl Iterator<Item = &'a CheckedNodeId>,
     cx: &mut ReadContext,
@@ -3148,11 +3147,7 @@ fn check_reference_order<'g>(
         let Some(key) = key else {
             continue;
         };
-        work(
-            cx,
-            charge,
-            u64::try_from(key.1.len()).unwrap_or(u64::MAX),
-        )?;
+        work(cx, charge, u64::try_from(key.1.len()).unwrap_or(u64::MAX))?;
         if let Some(before) = previous.as_ref() {
             let order = match key.0.cmp(&before.0) {
                 Ordering::Equal => compare_keys(&key.1, &before.1, cx)?,
@@ -3328,15 +3323,13 @@ fn check_clock_predicates<'g>(
             let part_at = binding_at(position, 0).key("members").index(part_index);
             work(cx, part_at, 1)?;
             let predicate_at = part_at.key("members").index(0).key("value").key("target");
-            let predicate =
-                graph.target(cx, position, bound(part, 0), predicate_at, |kind| {
-                    kind != predicate_form
-                        && matches!(
-                            kind,
-                            CheckedNodeKind::Expression(_)
-                                | CheckedNodeKind::Value(ValueForm::Literal)
-                        )
-                })?;
+            let predicate = graph.target(cx, position, bound(part, 0), predicate_at, |kind| {
+                kind != predicate_form
+                    && matches!(
+                        kind,
+                        CheckedNodeKind::Expression(_) | CheckedNodeKind::Value(ValueForm::Literal)
+                    )
+            })?;
             if !graph.is_boolean(predicate) {
                 return Err(graph.issue(
                     cx,
@@ -3365,21 +3358,12 @@ fn check_clock_predicates<'g>(
                     &mut part_key,
                     graph.index.resolved_at(target, structural_keys),
                 )?;
-                let Some(next) = structural_order_key(
-                    graph,
-                    target,
-                    &mut active,
-                    cx,
-                    member_at.site().into(),
-                )?
+                let Some(next) =
+                    structural_order_key(graph, target, &mut active, cx, member_at.site().into())?
                 else {
                     continue;
                 };
-                work(
-                    cx,
-                    member_at,
-                    u64::try_from(next.len()).unwrap_or(u64::MAX),
-                )?;
+                work(cx, member_at, u64::try_from(next.len()).unwrap_or(u64::MAX))?;
                 if let Some(before) = previous_constraint.as_ref() {
                     if compare_keys(&next, before, cx)? != Ordering::Greater {
                         return Err(not_above(cx, member_at));
@@ -3997,9 +3981,7 @@ pub(super) fn validate_models<'a>(
                             check_resolved_path(&graph, target, place, model, owners, cx)?;
                             for (seen_model, seen_path) in &seen_places {
                                 work(cx, at, 1)?;
-                                if cx
-                                    .compare_ids(seen_model, &nodes[model].node_id)?
-                                    .is_eq()
+                                if cx.compare_ids(seen_model, &nodes[model].node_id)?.is_eq()
                                     && same_place_path(seen_path, path, cx, &at)?
                                 {
                                     return Err(graph.issue(
@@ -4318,10 +4300,9 @@ pub(super) fn validate_models<'a>(
                         .skip(first_constraint)
                     {
                         let at = at.key("members").index(constraint_index).key("target");
-                        let target =
-                            graph.target(cx, position, Some(constraint), at, |kind| {
-                                kind == CheckedNodeKind::TimedModel(Form::Constraint)
-                            })?;
+                        let target = graph.target(cx, position, Some(constraint), at, |kind| {
+                            kind == CheckedNodeKind::TimedModel(Form::Constraint)
+                        })?;
                         let constraint_body = graph.body(cx, target)?;
                         extend_place_slots(&mut slots, constraint_body, cx)?;
                         if bound(constraint_body, 0).and_then(spelling) == Some("parameter")
@@ -4331,12 +4312,7 @@ pub(super) fn validate_models<'a>(
                                 cx,
                             )?
                         {
-                            return Err(graph.issue(
-                                cx,
-                                position,
-                                Cause::TimedNodeReference,
-                                at,
-                            ));
+                            return Err(graph.issue(cx, position, Cause::TimedNodeReference, at));
                         }
                     }
                     if first_constraint >= 2 {
@@ -4349,8 +4325,7 @@ pub(super) fn validate_models<'a>(
                             cx,
                         )?;
                     }
-                    let family =
-                        guard_part_binds_unbounded_slot(&graph, position, part, at, cx)?;
+                    let family = guard_part_binds_unbounded_slot(&graph, position, part, at, cx)?;
                     let has_quantifier = is_guard_part_quantifier(typed_members(part).get(2));
                     if family && !has_quantifier {
                         return Err(graph.issue(cx, position, Cause::TimedNodeReference, at));
@@ -5277,9 +5252,8 @@ mod tests {
             Some("/semantic_graph/nodes/45")
         );
         assert!(budget.read_allocation_mark() > 0);
-        let needed = smallest_allowance(|limit| {
-            matches!(run(limit).0, Err(ValidationFailure::Refused(_)))
-        });
+        let needed =
+            smallest_allowance(|limit| matches!(run(limit).0, Err(ValidationFailure::Refused(_))));
         assert!(needed > 0);
         for limit in [needed - 1, 0] {
             let (outcome, budget) = run(limit);
@@ -5856,7 +5830,9 @@ mod tests {
             Err(ValidationFailure::Refused(_))
         ));
         if needed > 0 {
-            assert!(workspace_limited(&run(noncoprime, needed - 1).0.unwrap_err()));
+            assert!(workspace_limited(
+                &run(noncoprime, needed - 1).0.unwrap_err()
+            ));
         }
         assert_eq!(
             run("0", u64::MAX).1.visits(),

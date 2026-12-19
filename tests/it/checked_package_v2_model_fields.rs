@@ -18,11 +18,10 @@ use filament_contract_model::{
     CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
     CheckedPackageV2ReadResult, ExactTypeProjectionErrorCode, NativeJoinBudget,
-    SelectedEqualityApplicationRow, SelectedExactDeclarationForm,
-    SelectedExactDeclarationRow, SelectedExactFieldRow, SelectedExactIdentities,
-    SelectedExactIdentity, SelectedFactEqualityId, SelectedFactFieldId, SelectedFactIds,
-    SelectedFactRows, SelectedFactsErrorCode, SelectedSourceCollectionRow,
-    SelectedTupleDeclarationRow,
+    SelectedEqualityApplicationRow, SelectedExactDeclarationForm, SelectedExactDeclarationRow,
+    SelectedExactFieldRow, SelectedExactIdentities, SelectedExactIdentity, SelectedFactEqualityId,
+    SelectedFactFieldId, SelectedFactIds, SelectedFactRows, SelectedFactsErrorCode,
+    SelectedSourceCollectionRow, SelectedTupleDeclarationRow,
 };
 use filament_exact::{
     CardinalityBound, CollectionKind, CollectionType, Integer, MemberOwner, NodeKey,
@@ -53,9 +52,10 @@ fn visit_limit_refusal(error: &filament_contract_model::SelectedFactsError) -> b
     error.stop.is_none()
         && match error.code {
             SelectedFactsErrorCode::ExhaustedWork => true,
-            SelectedFactsErrorCode::Exact => error.exact.as_ref().is_some_and(|exact| {
-                exact.code == ExactTypeProjectionErrorCode::ExhaustedWork
-            }),
+            SelectedFactsErrorCode::Exact => error
+                .exact
+                .as_ref()
+                .is_some_and(|exact| exact.code == ExactTypeProjectionErrorCode::ExhaustedWork),
             SelectedFactsErrorCode::Equality => error.equality.as_ref().is_some_and(|equality| {
                 equality.code == filament_contract_model::AdmittedEqualityReadErrorCode::WorkLimit
             }),
@@ -2059,7 +2059,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
     let complete_needed = complete_budget.visits();
     assert!(complete_needed > 0);
     assert!(complete_budget.storage().live() > 0);
-    assert_eq!(&*complete.declarations, &[declaration.clone()]);
+    assert_eq!(&*complete.declarations, std::slice::from_ref(&declaration));
     assert_eq!(complete.fields.len(), 1);
     assert_eq!(complete.fields[0].row, field_row);
     assert_eq!(complete.fields[0].name.as_ref(), "total");
@@ -3488,7 +3488,10 @@ fn selected_tuple_positions_require_matching_unique_stage_rows() {
             denied_in_row = true;
         }
     }
-    assert!(denied_in_row, "a visit limit must stop inside the tuple row");
+    assert!(
+        denied_in_row,
+        "a visit limit must stop inside the tuple row"
+    );
     let two_rows = [row.clone(), long_row.clone()];
     let mut denied_in_second_row = false;
     for limit in 0..needed * 3 {
@@ -4729,10 +4732,7 @@ fn admitted_native_record_late_unsupported_field_respects_exact_work_boundary() 
                     package.project_exact_type(
                         &structural,
                         &witnesses,
-                        &mut filament_contract_model::NativeJoinBudget::new(
-                            needed - 1,
-                            u64::MAX
-                        )
+                        &mut filament_contract_model::NativeJoinBudget::new(needed - 1, u64::MAX)
                     ),
                     Err(exhausted.clone()),
                     "the second field must consume a visit before its leaf is inspected",
@@ -4743,9 +4743,30 @@ fn admitted_native_record_late_unsupported_field_respects_exact_work_boundary() 
             let diagnostic_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let unsupported = filament_contract_model::ExactTypeProjectionError {
                 code: ExactTypeProjectionErrorCode::UnsupportedExactType,
-                requested: Some(filament_contract_model::DiagnosticNode::copy(&structural, diagnostic_budget.bounds(), diagnostic_budget.storage()).unwrap()),
-                at: Some(filament_contract_model::DiagnosticNode::copy(&structural, diagnostic_budget.bounds(), diagnostic_budget.storage()).unwrap()),
-                form: Some(filament_contract_model::DiagnosticText::copy("model/record_value_type", diagnostic_budget.bounds(), diagnostic_budget.storage()).unwrap()),
+                requested: Some(
+                    filament_contract_model::DiagnosticNode::copy(
+                        &structural,
+                        diagnostic_budget.bounds(),
+                        diagnostic_budget.storage(),
+                    )
+                    .unwrap(),
+                ),
+                at: Some(
+                    filament_contract_model::DiagnosticNode::copy(
+                        &structural,
+                        diagnostic_budget.bounds(),
+                        diagnostic_budget.storage(),
+                    )
+                    .unwrap(),
+                ),
+                form: Some(
+                    filament_contract_model::DiagnosticText::copy(
+                        "model/record_value_type",
+                        diagnostic_budget.bounds(),
+                        diagnostic_budget.storage(),
+                    )
+                    .unwrap(),
+                ),
                 stop: None,
             };
             for limit in [needed, 100] {
@@ -4826,10 +4847,7 @@ fn admitted_native_record_late_unsupported_field_respects_exact_work_boundary() 
                     cloned.project_exact_type(
                         &structural,
                         &witnesses,
-                        &mut filament_contract_model::NativeJoinBudget::new(
-                            needed,
-                            u64::MAX
-                        )
+                        &mut filament_contract_model::NativeJoinBudget::new(needed, u64::MAX)
                     ),
                     Ok(projected.clone())
                 );
@@ -7968,8 +7986,7 @@ fn source_collection_rows_project_all_kinds_and_bounds() {
         .expect("complete collection rows join");
     assert_eq!(selected.source_collection_rows().count(), rows.len());
     for (row, requested) in &rows {
-        let mut projection_budget =
-            filament_contract_model::NativeJoinBudget::new(500, u64::MAX);
+        let mut projection_budget = filament_contract_model::NativeJoinBudget::new(500, u64::MAX);
         let projection = package
             .project_exact_type(requested, &selected, &mut projection_budget)
             .expect("collection projection");
@@ -8207,7 +8224,7 @@ fn source_collection_incremental_join_charges_prior_rows_before_copy() {
         .with_source_collection_rows(&package, [next.clone()], &mut refusal_budget)
         .expect_err("one below the populated-table allowance");
     assert_eq!(refusal.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-    assert!(refusal_budget.visits() <= populated_exact - 1);
+    assert!(refusal_budget.visits() < populated_exact);
     assert_eq!(refusal.at.as_deref(), Some(last_prior));
     assert_eq!(
         populated.clone().with_source_collection_rows(
@@ -9140,7 +9157,7 @@ fn complete_identity_witness_precharges_every_unrelated_census_candidate() {
             Some("complete_selected_model_candidate")
         );
         assert_eq!(empty_model.visit_denial().unwrap().visits, 1);
-        // The next unit-declaration candidate must be paid before node_kind,
+        // The next unit-declaration candidate must be reserved before node_kind,
         // even when all candidates happen to be unrelated non-units.
         let mut candidate = filament_contract_model::NativeJoinBudget::new(17, u64::MAX);
         let error = SelectedExactIdentities::empty()

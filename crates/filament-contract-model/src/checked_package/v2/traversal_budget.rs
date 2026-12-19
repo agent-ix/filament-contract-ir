@@ -20,8 +20,12 @@ pub trait CheckedTraversalBudget {
 }
 impl<B: CheckedTraversalBudget + ?Sized> CheckedTraversalBudget for &mut B {
     type Error = B::Error;
-    fn bounds(&self) -> &Bounds { (**self).bounds() }
-    fn storage(&self) -> &StorageBudget { (**self).storage() }
+    fn bounds(&self) -> &Bounds {
+        (**self).bounds()
+    }
+    fn storage(&self) -> &StorageBudget {
+        (**self).storage()
+    }
 }
 
 /// Borrow the original caller's value bounds, cancellation handle and live
@@ -38,14 +42,22 @@ impl<'a> CheckedNativeTraversalBudget<'a> {
 }
 impl CheckedTraversalBudget for CheckedNativeTraversalBudget<'_> {
     type Error = Stop;
-    fn bounds(&self) -> &Bounds { self.bounds }
-    fn storage(&self) -> &StorageBudget { self.storage }
+    fn bounds(&self) -> &Bounds {
+        self.bounds
+    }
+    fn storage(&self) -> &StorageBudget {
+        self.storage
+    }
 }
 
 impl CheckedTraversalBudget for NativeJoinBudget {
     type Error = Stop;
-    fn bounds(&self) -> &Bounds { NativeJoinBudget::bounds(self) }
-    fn storage(&self) -> &StorageBudget { NativeJoinBudget::storage(self) }
+    fn bounds(&self) -> &Bounds {
+        NativeJoinBudget::bounds(self)
+    }
+    fn storage(&self) -> &StorageBudget {
+        NativeJoinBudget::storage(self)
+    }
 }
 
 /// Poll the caller's cancellation handle.
@@ -86,15 +98,24 @@ pub(super) fn check_node<B: CheckedTraversalBudget + ?Sized>(
         for segment in &key.path {
             bounds.poll()?;
             match segment {
-                CheckedNodePathSegment::Name(name) => super::native_join_storage::check_text_bytes(bounds, name.len())?,
-                CheckedNodePathSegment::Dependency { package, .. } => super::native_join_storage::check_text_bytes(bounds, package.len())?,
+                CheckedNodePathSegment::Name(name) => {
+                    super::native_join_storage::check_text_bytes(bounds, name.len())?
+                }
+                CheckedNodePathSegment::Dependency { package, .. } => {
+                    super::native_join_storage::check_text_bytes(bounds, package.len())?
+                }
                 CheckedNodePathSegment::Node(child) => {
                     let mut seen = false;
                     for held in &nested {
                         bounds.poll()?;
-                        if std::ptr::eq(*held, child.as_ref()) { seen = true; break; }
+                        if std::ptr::eq(*held, child.as_ref()) {
+                            seen = true;
+                            break;
+                        }
                     }
-                    if !seen { nested.push(child)?; }
+                    if !seen {
+                        nested.push(child)?;
+                    }
                 }
                 _ => {}
             }
@@ -156,7 +177,10 @@ fn comparison_failure<E: From<Stop>>(
     match error {
         NodeComparisonFailure::Caller(error) => CheckedNodeComparisonError::Budget(error),
         NodeComparisonFailure::Allocation { requested, .. } => CheckedNodeComparisonError::Budget(
-            Stop::Physical(filament_exact::PhysicalStop::Allocation { requested_bytes: requested }).into(),
+            Stop::Physical(filament_exact::PhysicalStop::Allocation {
+                requested_bytes: requested,
+            })
+            .into(),
         ),
     }
 }
@@ -195,8 +219,8 @@ fn compare_projected<B: CheckedTraversalBudget + ?Sized>(
 
 /// Same retained-index, foreign-coordinate and unique wire-slot lookup rules
 /// as `position_of`, with no lazy whole-sidecar allocation. Canonical queries
-/// use the already-paid immutable index. A wire-slot query can use an existing
-/// slot index; otherwise each inspected candidate is paid by the caller.
+/// use the already-reserved immutable index. A wire-slot query can use an existing
+/// slot index; otherwise each inspected candidate is reserved by the caller.
 #[implements("FR-038-AC-666", "FR-038-AC-669", "FR-038-AC-670")]
 pub(super) fn node_position<B: CheckedTraversalBudget + ?Sized>(
     package: &super::CheckedPackageV2,
@@ -344,7 +368,10 @@ mod traversal_admission_tests {
         assert_eq!(storage.live(), 10);
         assert!(matches!(
             reserve(&mut caller, 7, locus()),
-            Err(Stop::Physical(PhysicalStop::WorkspaceLimit { bound: 16, .. }))
+            Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                bound: 16,
+                ..
+            }))
         ));
         assert_eq!(storage.live(), 10);
         drop(lease);
@@ -352,9 +379,16 @@ mod traversal_admission_tests {
         bounds.cancel().cancel(CancelCause::Requested);
         assert!(matches!(
             reserve(&mut caller, 1, locus()),
-            Err(Stop::Cancelled { cause: CancelCause::Requested })
+            Err(Stop::Cancelled {
+                cause: CancelCause::Requested
+            })
         ));
-        assert_eq!(poll(&caller), Err(Stop::Cancelled { cause: CancelCause::Requested }));
+        assert_eq!(
+            poll(&caller),
+            Err(Stop::Cancelled {
+                cause: CancelCause::Requested
+            })
+        );
         assert_eq!(storage.live(), 0);
     }
 }

@@ -2786,7 +2786,7 @@ pub(in crate::checked_package::v2) mod tests {
             Some(super::super::EqualityWitnessKind::TextType)
         );
         assert_eq!(
-            missing.at.as_deref().expect("paid diagnostic").clone(),
+            missing.at.as_deref().expect("leased diagnostic").clone(),
             serde_json::from_value(
                 wire["checked_term_data"]["equality_decisions"][0]["left"]["source_type"].clone()
             )
@@ -2981,7 +2981,7 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::AdmittedEqualityReadErrorCode::DuplicateEqualityWitness
         );
         assert_eq!(
-            duplicate.at.as_deref().expect("paid diagnostic").clone(),
+            duplicate.at.as_deref().expect("leased diagnostic").clone(),
             type_id
         );
     }
@@ -3340,7 +3340,7 @@ pub(in crate::checked_package::v2) mod tests {
             missing_source
                 .at
                 .as_deref()
-                .expect("paid diagnostic")
+                .expect("leased diagnostic")
                 .clone(),
             serde_json::from_value(source_root.clone()).expect("source root id")
         );
@@ -3368,7 +3368,11 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness
         );
         assert_eq!(
-            wrong_order.at.as_deref().expect("paid diagnostic").clone(),
+            wrong_order
+                .at
+                .as_deref()
+                .expect("leased diagnostic")
+                .clone(),
             serde_json::from_value(source_root).expect("source root id")
         );
     }
@@ -3783,7 +3787,7 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness
         );
         assert_eq!(
-            mismatch.at.as_deref().expect("paid diagnostic").clone(),
+            mismatch.at.as_deref().expect("leased diagnostic").clone(),
             unit_node
         );
         facts.retain(|row| {
@@ -3811,7 +3815,7 @@ pub(in crate::checked_package::v2) mod tests {
             Some(super::super::EqualityWitnessKind::DimensionDeclaration)
         );
         assert_eq!(
-            missing.at.as_deref().expect("paid diagnostic").clone(),
+            missing.at.as_deref().expect("leased diagnostic").clone(),
             dimension_node
         );
     }
@@ -3974,6 +3978,7 @@ pub(in crate::checked_package::v2) mod tests {
         assert_eq!(admitted.schedule(), EqualitySchedule::Enum);
         assert_eq!(admitted.left().source(), &shape);
         assert_eq!(admitted.enum_members().len(), 1);
+        #[allow(clippy::result_large_err)]
         let read_with_storage = |storage: u64| {
             package.admitted_equality(
                 &application,
@@ -4014,7 +4019,7 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness
         );
         assert_eq!(
-            mismatch.at.as_deref().expect("paid diagnostic").clone(),
+            mismatch.at.as_deref().expect("leased diagnostic").clone(),
             member_id
         );
     }
@@ -4109,7 +4114,7 @@ pub(in crate::checked_package::v2) mod tests {
             Some(super::super::EqualityWitnessKind::PlanType)
         );
         assert_eq!(
-            missing.at.as_deref().expect("paid diagnostic").clone(),
+            missing.at.as_deref().expect("leased diagnostic").clone(),
             serde_json::from_value(
                 wire["checked_term_data"]["equality_decisions"][0]["left"]["conversion_target"]
                     .clone()
@@ -4201,6 +4206,7 @@ pub(in crate::checked_package::v2) mod tests {
 
         let minimum = ample.visits();
         assert!(minimum > 0);
+        #[allow(clippy::result_large_err)]
         let read_with_storage = |storage: u64| {
             package.admitted_equality(
                 &application,
@@ -4303,7 +4309,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &[],
                 &mut super::super::NativeJoinBudget::new(minimum - 1, u64::MAX),
             )
-            .expect_err("one less work unit refuses");
+            .expect_err("one visit less refuses");
         assert_eq!(
             short.code,
             super::super::AdmittedEqualityReadErrorCode::WorkLimit

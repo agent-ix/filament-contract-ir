@@ -2690,11 +2690,8 @@ fn model_correspondence_winning_refusal_holds_its_diagnostic_lease() {
     settle(&mut case.package);
     index_fixture_node_ids(&mut case.package);
     let bytes = canonical(&case.package);
-    let result = read_under_storage_steps(
-        &bytes,
-        &case.evidence,
-        CheckedPackageReadLimits::bounded(),
-    );
+    let result =
+        read_under_storage_steps(&bytes, &case.evidence, CheckedPackageReadLimits::bounded());
     let Outcome::Refused(refusal) = &result else {
         panic!("expected a type mismatch: {result:?}");
     };

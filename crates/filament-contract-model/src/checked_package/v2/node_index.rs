@@ -837,7 +837,7 @@ pub(super) fn rebuild_keys<'a>(
 }
 
 /// One key-building implementation; the strict document caller supplies a
-/// borrowed, caller-paid fault and other callers retain their own policy.
+/// borrowed, caller-reserved fault and other callers retain their own policy.
 fn rebuild_keys_with_failure<'a>(
     count: usize,
     id_of: impl Fn(usize) -> &'a super::CheckedNodeId,
@@ -1635,7 +1635,6 @@ mod tests {
     use crate::checked_package::v2::native_join_budget::{
         NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
     };
-    use crate::checked_package::v2::read_charge::Site;
     use crate::checked_package::v2::structural_order_oracle::StructuralOrder;
     use crate::checked_package::v2::{CheckedNodeId, CheckedNodePathSegment};
     use filament_canonical::Node;
@@ -2050,7 +2049,7 @@ mod tests {
 #[cfg(test)]
 mod imported_body_storage_tests {
     use super::*;
-    use crate::checked_package::v2::{CheckedJson, NativeJoinBudget, TermNode, ReadContext};
+    use crate::checked_package::v2::{CheckedJson, NativeJoinBudget, ReadContext, TermNode};
     use ix_trace_rs::trace;
     #[test]
     #[trace("TC-472", "FR-038-AC-511")]

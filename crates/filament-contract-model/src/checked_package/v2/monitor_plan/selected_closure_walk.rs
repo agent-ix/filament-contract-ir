@@ -6,9 +6,7 @@
 
 use super::*;
 use crate::checked_package::v2::native_join_budget::{read_visit, NativeReadDenied};
-use crate::checked_package::v2::typed_terms::{
-    SelectedTermEdge, SelectedTermVisit,
-};
+use crate::checked_package::v2::typed_terms::{SelectedTermEdge, SelectedTermVisit};
 use crate::checked_package::v2::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -67,14 +65,15 @@ struct Walk<'a, 'b> {
 
 impl<'a> Walk<'a, '_> {
     fn error(&mut self, code: SelectedGraphWalkErrorCode, at: &CheckedNodeId) -> RuntimeWalkError {
-        let at = match super::super::DiagnosticNode::copy(at, self.budget.bounds(), self.budget.storage()) {
+        let at = match super::super::DiagnosticNode::copy(
+            at,
+            self.budget.bounds(),
+            self.budget.storage(),
+        ) {
             Ok(at) => at,
             Err(stop) => return stop.into(),
         };
-        RuntimeWalkError::Semantic(SelectedGraphWalkError {
-            code,
-            at,
-        })
+        RuntimeWalkError::Semantic(SelectedGraphWalkError { code, at })
     }
 
     fn charge(&mut self, _at: &CheckedNodeId) -> Result<(), RuntimeWalkError> {
@@ -124,18 +123,18 @@ impl<'a> Walk<'a, '_> {
                 source,
                 form: "monitor_graph_node",
             }));
-            self.charge(&id)?;
+            self.charge(id)?;
             if !self.seen_nodes.insert_unique(id)? {
                 continue;
             }
-            self.charge(&id)?;
-            let Some((position, node)) = self.package.node_with_position(&id) else {
+            self.charge(id)?;
+            let Some((position, node)) = self.package.node_with_position(id) else {
                 let code = if id.package.as_ref() == self.package.name() {
                     SelectedGraphWalkErrorCode::UnknownNode
                 } else {
                     SelectedGraphWalkErrorCode::ForeignDependency
                 };
-                return Err(self.error(code, &id));
+                return Err(self.error(code, id));
             };
             self.budget
                 .set_locus_source(NativeJoinLocusSource::GraphNode(position));
@@ -149,37 +148,33 @@ impl<'a> Walk<'a, '_> {
             self.edge(canonical, EdgeRole::SemanticType, &node.semantic_type)?;
             let term = self
                 .package
-                .term(&id)
+                .term(id)
                 .expect("admitted graph node has a retained typed term");
             let bounds = self.budget.bounds().clone();
             let owner = self.budget.storage().clone();
-            term.visit_selected_edges_bounded(canonical, &bounds, &owner, |event| {
-                match event {
-                    SelectedTermVisit::Term => self.charge(&id),
-                    SelectedTermVisit::Edge(kind, target) => {
-                        let role = match kind {
-                            SelectedTermEdge::Reference => EdgeRole::TermReference,
-                            SelectedTermEdge::Type => EdgeRole::TermType,
-                            SelectedTermEdge::OperationMember => EdgeRole::TermOperationMember,
-                            SelectedTermEdge::Dependency(package) => {
-                                if package != self.package.name() {
-                                    self.charge(target)?;
-                                    return Err(self.error(
-                                        SelectedGraphWalkErrorCode::ForeignDependency,
-                                        target,
-                                    ));
-                                }
-                                EdgeRole::TermDependency
-                            }
-                            SelectedTermEdge::Unsupported => {
+            term.visit_selected_edges_bounded(canonical, &bounds, &owner, |event| match event {
+                SelectedTermVisit::Term => self.charge(id),
+                SelectedTermVisit::Edge(kind, target) => {
+                    let role = match kind {
+                        SelectedTermEdge::Reference => EdgeRole::TermReference,
+                        SelectedTermEdge::Type => EdgeRole::TermType,
+                        SelectedTermEdge::OperationMember => EdgeRole::TermOperationMember,
+                        SelectedTermEdge::Dependency(package) => {
+                            if package != self.package.name() {
                                 self.charge(target)?;
-                                return Err(
-                                    self.error(SelectedGraphWalkErrorCode::UnsupportedTerm, target)
-                                );
+                                return Err(self
+                                    .error(SelectedGraphWalkErrorCode::ForeignDependency, target));
                             }
-                        };
-                        self.edge(canonical, role, target)
-                    }
+                            EdgeRole::TermDependency
+                        }
+                        SelectedTermEdge::Unsupported => {
+                            self.charge(target)?;
+                            return Err(
+                                self.error(SelectedGraphWalkErrorCode::UnsupportedTerm, target)
+                            );
+                        }
+                    };
+                    self.edge(canonical, role, target)
                 }
             })?;
         }
@@ -254,9 +249,7 @@ impl CheckedMonitorPlanRef<'_> {
         }));
         walk.seed(self.tick_unit())?;
         walk.visit()?;
-        Ok(SelectedGraphWalk {
-            nodes: walk.nodes,
-        })
+        Ok(SelectedGraphWalk { nodes: walk.nodes })
     }
 }
 
@@ -365,7 +358,9 @@ mod tests {
         assert!(!complete.nodes.contains(&frame));
         assert!(needed > complete.nodes.len() as u64);
         assert_eq!(
-            &plan.selected_graph_walk(&mut NativeJoinBudget::new(needed, u64::MAX)).unwrap(),
+            &plan
+                .selected_graph_walk(&mut NativeJoinBudget::new(needed, u64::MAX))
+                .unwrap(),
             &complete
         );
         let denied = plan

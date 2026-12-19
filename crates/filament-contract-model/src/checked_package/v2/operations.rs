@@ -34,8 +34,8 @@ use super::{
     CheckedNodeOwner, CheckedNodeTag, CheckedPackageLockV2, CheckedTerm, ClaimForm,
     CompositeTypeForm, CorrespondenceForm, ExpressionForm, FunctionForm, LawRole, LiteralKind,
     ModelForm, OperationConstraintKind, OperationMemberKind, OperationModeKind, ProtocolForm,
-    RawSemanticNodeV2 as CheckedSemanticNodeV2, RelationForm, ScalarTypeForm, StateForm,
-    TemporalForm, ValueForm, ReadContext,
+    RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext, RelationForm, ScalarTypeForm,
+    StateForm, TemporalForm, ValueForm,
 };
 use crate::checked_package::common::node_pointer;
 use crate::checked_package::common::ValidationFailure;
@@ -803,7 +803,7 @@ fn model_correspondence_literal_defect(
         return Ok(None);
     };
     // Keep the member path on the stack. Only a denied work charge or a
-    // malformed literal needs an owned pointer, paid before construction.
+    // malformed literal needs an owned pointer, reserved before construction.
     let members_at = stage_storage::node_path(position)
         .key("body")
         .key("members");
@@ -1026,38 +1026,17 @@ fn literal_defect<'t>(
         match term {
             CheckedTerm::Application { arguments, .. } => {
                 for (index, term) in arguments.iter().enumerate().rev() {
-                    child(
-                        cx,
-                        &mut steps,
-                        &mut pending,
-                        term,
-                        "arguments",
-                        Some(index),
-                    )?;
+                    child(cx, &mut steps, &mut pending, term, "arguments", Some(index))?;
                 }
             }
             CheckedTerm::Aggregate { members, .. } => {
                 for (index, term) in members.iter().enumerate().rev() {
-                    child(
-                        cx,
-                        &mut steps,
-                        &mut pending,
-                        term,
-                        "members",
-                        Some(index),
-                    )?;
+                    child(cx, &mut steps, &mut pending, term, "members", Some(index))?;
                 }
             }
             CheckedTerm::OperationAnchorBody(body) => {
                 for (index, term) in body.members.iter().enumerate().rev() {
-                    child(
-                        cx,
-                        &mut steps,
-                        &mut pending,
-                        term,
-                        "members",
-                        Some(index),
-                    )?;
+                    child(cx, &mut steps, &mut pending, term, "members", Some(index))?;
                 }
             }
             CheckedTerm::Binding { value, .. } => {
@@ -1198,8 +1177,7 @@ fn text_literal_membership(
         rest = u64::try_from(retained.len()).unwrap_or(u64::MAX);
     } else {
         for _ in retained.chars() {
-            cx
-                .execution
+            cx.execution
                 .bounds
                 .poll()
                 .map_err(ValidationFailure::Stopped)?;
@@ -1511,7 +1489,7 @@ fn is_model_deref_argument(argument: &CheckedTerm, graph: &Graph<'_>) -> bool {
         if operation.identity() == Some("filament.op.model.deref"))
 }
 
-/// Structural forwarding already paid for by one application's operation check.
+/// Structural forwarding already reserved by one application's operation check.
 #[derive(Default)]
 struct StructuralTypes {
     resolved: Vec<(usize, (usize, CheckedNodeKind))>,
@@ -2456,10 +2434,11 @@ fn check_type_argument_alias(
         CheckedPackageRefusalCause::TypeMismatch,
     );
     if let ValidationFailure::Refused(refusal) = &mut failure {
-        refusal.building_mut().type_argument_detail = Some(Box::new(CheckedTypeArgumentRefusalDetail {
-            expected: resolved,
-            actual: declaration.cloned(),
-        }));
+        refusal.building_mut().type_argument_detail =
+            Some(Box::new(CheckedTypeArgumentRefusalDetail {
+                expected: resolved,
+                actual: declaration.cloned(),
+            }));
     }
     Ok(Some(failure))
 }
@@ -2713,8 +2692,7 @@ fn operation_defect(
         }
     }
     if wire_member_kind == Some(Some(OperationMemberKind::TypeArgument)) {
-        if let Some(failure) =
-            check_type_argument_alias(application, &operation, lock, owners, cx)?
+        if let Some(failure) = check_type_argument_alias(application, &operation, lock, owners, cx)?
         {
             return Ok(Some(failure));
         }
@@ -2907,8 +2885,7 @@ fn operation_defect(
         return Ok(Some(failure));
     }
     if entry.member == Some(OperationMemberKind::Position) {
-        if let Some(failure) = check_tuple_position(application, &operation, graph, owners, cx)?
-        {
+        if let Some(failure) = check_tuple_position(application, &operation, graph, owners, cx)? {
             return Ok(Some(failure));
         }
     }
@@ -2970,15 +2947,7 @@ fn operation_defect(
                         cx,
                     )?
                 } else {
-                    check_model_member(
-                        application,
-                        &operation,
-                        kind,
-                        declaring,
-                        graph,
-                        owners,
-                        cx,
-                    )?
+                    check_model_member(application, &operation, kind, declaring, graph, owners, cx)?
                 };
                 if let Some(failure) = failure {
                     return Ok(Some(failure));
@@ -4426,8 +4395,7 @@ fn check_operands(
                         {
                             // Charge the two additional edges through the
                             // singleton aggregate and its element binding.
-                            work.cx
-                                .charge(2, || node_pointer(application.position))?;
+                            work.cx.charge(2, || node_pointer(application.position))?;
                         }
                     }
                 }
@@ -7288,13 +7256,7 @@ fn check_model_member(
                     cx,
                 );
             };
-            return check_member_result(
-                application,
-                owner.package,
-                Some(member_type),
-                graph,
-                cx,
-            );
+            return check_member_result(application, owner.package, Some(member_type), graph, cx);
         }
         Resolved::Operation(resolved) => {
             if object.interface {
@@ -7356,13 +7318,7 @@ fn check_model_member(
             }
         }
     };
-    check_member_result(
-        application,
-        owner.package,
-        member_type.as_ref(),
-        graph,
-        cx,
-    )
+    check_member_result(application, owner.package, member_type.as_ref(), graph, cx)
 }
 
 /// FR-322 steps 2 to 4 for an event field projection's `field` member: the
@@ -8157,8 +8113,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                     };
                     let mut segments = cx.vec(1).map_err(LeafWalkEnd::Work)?;
                     segments.push(
-                        cx
-                            .formatted(format_args!("field:{name}"))
+                        cx.formatted(format_args!("field:{name}"))
                             .map_err(LeafWalkEnd::Work)?,
                     );
                     edges.push((segments, cx.clone_id(target).map_err(LeafWalkEnd::Work)?));
@@ -8172,8 +8127,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                     let target = reference(member)?;
                     let mut segments = cx.vec(1).map_err(LeafWalkEnd::Work)?;
                     segments.push(
-                        cx
-                            .formatted(format_args!("position:{at}"))
+                        cx.formatted(format_args!("position:{at}"))
                             .map_err(LeafWalkEnd::Work)?,
                     );
                     edges.push((segments, cx.clone_id(target).map_err(LeafWalkEnd::Work)?));
@@ -8205,18 +8159,15 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                         let target = reference(member)?;
                         let mut segments = cx.vec(2).map_err(LeafWalkEnd::Work)?;
                         segments.push(
-                            cx
-                                .formatted(format_args!("member:{name}"))
+                            cx.formatted(format_args!("member:{name}"))
                                 .map_err(LeafWalkEnd::Work)?,
                         );
                         segments.push(
-                            cx
-                                .formatted(format_args!("position:{at}"))
+                            cx.formatted(format_args!("position:{at}"))
                                 .map_err(LeafWalkEnd::Work)?,
                         );
                         let target = cx.clone_id(target).map_err(LeafWalkEnd::Work)?;
-                        cx
-                            .push(&mut edges, (segments, target))
+                        cx.push(&mut edges, (segments, target))
                             .map_err(LeafWalkEnd::Work)?;
                     }
                 }
@@ -8487,9 +8438,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                     // visits: a record-free cycle.
                     return Err(LeafWalkEnd::Unresolved);
                 }
-                self.cx
-                    .push(held, composites)
-                    .map_err(LeafWalkEnd::Work)?;
+                self.cx.push(held, composites).map_err(LeafWalkEnd::Work)?;
             }
             Anchor::Leaf => {}
         }
@@ -8673,9 +8622,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
             if !lawful {
                 return Ok(Visited::Fault(LeafFault::Member(placed, "laws")));
             }
-            self.cx
-                .push(pins, Some(pin))
-                .map_err(LeafWalkEnd::Work)?;
+            self.cx.push(pins, Some(pin)).map_err(LeafWalkEnd::Work)?;
             return Ok(Visited::Done);
         }
         let component = self.component(edge.position)?;
@@ -8830,10 +8777,8 @@ fn check_leaf_count(
                                 | CompositeTypeForm::Bag
                                 | CompositeTypeForm::OrderedSet,
                             ),
-                        )) => {
-                            inner_type(result, graph, work.cx, work.structural, &operation_at)?
-                                .map(Some)
-                        }
+                        )) => inner_type(result, graph, work.cx, work.structural, &operation_at)?
+                            .map(Some),
                         Some(_) => Some(None),
                         None => None,
                     }
@@ -8857,13 +8802,7 @@ fn check_leaf_count(
             )))
         };
     };
-    let mut walk = LeafWalk::new(
-        *graph,
-        work.cx,
-        work.structural,
-        at.clone(),
-        operation_at,
-    );
+    let mut walk = LeafWalk::new(*graph, work.cx, work.structural, at.clone(), operation_at);
     let refuse = |code, path: JsonPointer, cause| Ok(Some(application.refuse(code, path, cause)));
     let walked = walk.count(&compared).and_then(|derived| {
         if operation.leaves.len() < derived {
@@ -8962,8 +8901,8 @@ mod tests {
         operand_type_node_typed, operation_defect, Application, ApplicationOperator, CheckedNodeId,
         CheckedNodeKind, CheckedNodeTag, CheckedPackageLockV2, CheckedPackageRefusalCause,
         CheckedPackageRefusalCode, CheckedSemanticNodeV2, DependencyReferences, ExpressionForm,
-        Graph, LawRole, MemberKind, ModelOwners, OperationWire, StructuralTypes,
-        SuppliedDependencies, TemporalForm, ValidationFailure, ReadContext,
+        Graph, LawRole, MemberKind, ModelOwners, OperationWire, ReadContext, StructuralTypes,
+        SuppliedDependencies, TemporalForm, ValidationFailure,
     };
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::{
@@ -9053,7 +8992,10 @@ mod tests {
                 crate::checked_package::shared::CheckedPackageLimit::Work
             );
             assert_eq!((incomplete.limit, incomplete.consumed), (1, 2));
-            assert_eq!(incomplete.path.as_ref().map(JsonPointer::as_str), Some(path));
+            assert_eq!(
+                incomplete.path.as_ref().map(JsonPointer::as_str),
+                Some(path)
+            );
             assert_eq!(budget.visits(), 1);
             assert_eq!(
                 budget.denial_locus(),
@@ -9961,14 +9903,17 @@ mod tests {
         drop(lookup);
         drop(budget);
         assert_eq!(storage.live(), 0);
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert!(run(needed).0.is_ok());
         let (denied, budget) = run(needed - 1);
         assert!(denied.as_ref().is_err_and(is_storage_failure));
-        assert_eq!(budget.storage().live(), 0, "a denied table is never reserved");
+        assert_eq!(
+            budget.storage().live(),
+            0,
+            "a denied table is never reserved"
+        );
     }
 
     #[trace("TC-048", "FR-038-AC-117")]
@@ -10893,8 +10838,7 @@ mod tests {
             )
             .expect("operand conformance"));
             let owner = owners.recover(&nodes[1]).expect("model declaration owner");
-            let mut budget =
-                Budget::new(&mut expected_cx, owner.package.root, owner.package.bytes);
+            let mut budget = Budget::new(&mut expected_cx, owner.package.root, owner.package.bytes);
             let Resolved::Field(field) = owner
                 .package
                 .resolve(owner.node, MemberKind::Field, "digit", &mut budget)
@@ -10902,7 +10846,6 @@ mod tests {
             else {
                 panic!("the selected member is a field")
             };
-            drop(budget);
             if let Some(member_type) = field.member_type.as_ref() {
                 check_member_result(
                     application,
@@ -10913,19 +10856,21 @@ mod tests {
                 )
                 .expect("member result check");
             } else {
-                assert!(owner
-                    .package
-                    .field_type_charged(
-                        field.declaration,
-                        &mut Budget::new(
-                            &mut expected_cx,
-                            owner.package.root,
-                            owner.package.bytes,
-                        ),
-                        "member_type",
-                    )
-                    .expect("fallback derivation is funded")
-                    .is_none());
+                assert!(
+                    owner
+                        .package
+                        .field_type_charged(
+                            field.declaration,
+                            &mut Budget::new(
+                                &mut expected_cx,
+                                owner.package.root,
+                                owner.package.bytes,
+                            ),
+                            "member_type",
+                        )
+                        .expect("fallback derivation is funded")
+                        .is_none()
+                );
             }
             let reads = if unsupported_field_type { 1_usize } else { 2 };
             let expected_total = admission_work + reads as u64 * expected_cx.consumed();
@@ -12438,7 +12383,7 @@ mod tests {
 
     /// The `text_profile` pin of an alias chain is memoised and charged, so a
     /// record whose 300 fields each name a different alias of one 300-link
-    /// chain costs the chain once (about 600 work units, inside the 1 000 the
+    /// chain costs the chain once (about 600 visits, inside the 1 000 the
     /// test context allows) rather than once per field, which would exhaust it.
     #[trace("TC-048", "FR-038-AC-44")]
     #[test]
@@ -12973,7 +12918,7 @@ mod tests {
         check_text_pin_population_dispatch(false);
     }
 
-    /// The pin is paid and inspected before kind availability and self-type
+    /// The pin is reserved and inspected before kind availability and self-type
     /// termination; these private states assert traversal order, not admission.
     #[trace("TC-048")]
     #[test]
@@ -13154,8 +13099,12 @@ mod tests {
             Ok(expected)
         );
         assert_eq!(second_cx.consumed(), 3);
-        let short =
-            StructuralTypes::default().resolve(&node_id('a'), &graph, &mut ReadContext::new(2), &at);
+        let short = StructuralTypes::default().resolve(
+            &node_id('a'),
+            &graph,
+            &mut ReadContext::new(2),
+            &at,
+        );
         let Err(ValidationFailure::Incomplete(incomplete)) = short else {
             panic!("third forwarding node must return Work: {short:?}");
         };

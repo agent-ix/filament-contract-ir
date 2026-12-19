@@ -8,7 +8,7 @@ use super::native_join_budget::PackageReadStage;
 use super::stage_storage::{self, Path, Position, Refusal, Site};
 use super::{
     CheckedLiteralRead, CheckedNodeId, CheckedNodeKind, CheckedPackageV2, CheckedSemanticNodeV2,
-    CheckedTerm, ClaimForm, LiteralKind, ScalarTypeForm, ReadContext,
+    CheckedTerm, ClaimForm, LiteralKind, ReadContext, ScalarTypeForm,
 };
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
@@ -524,11 +524,7 @@ pub(super) fn validate_carrier<Body>(
                 .index(p)
                 .key("occurrences")
                 .index(position);
-            stage_storage::work(
-                cx,
-                &Site::new(PackageReadStage::Graph, p, "claim", at),
-                1,
-            )?;
+            stage_storage::work(cx, &Site::new(PackageReadStage::Graph, p, "claim", at), 1)?;
             if occurrence.role == CheckedOccurrenceRole::Claim {
                 by_ordinal.push((occurrence.ordinal, position));
             }
@@ -1342,12 +1338,7 @@ pub(super) fn validate_bodies<Body>(
             }));
         for (time, time_at) in times {
             let CheckedTerm::Literal { type_id, .. } = time else {
-                return Err(fail(
-                    cx,
-                    Code::IllTyped,
-                    Some(Cause::TypeMismatch),
-                    time_at,
-                ));
+                return Err(fail(cx, Code::IllTyped, Some(Cause::TypeMismatch), time_at));
             };
             let valid = index.get(type_id).is_some_and(|&u| {
                 kinds[u] == CheckedNodeKind::ScalarType(ScalarTypeForm::Unit)
@@ -1361,12 +1352,7 @@ pub(super) fn validate_bodies<Body>(
                     })
             });
             if !valid || common_unit.is_some_and(|unit| unit != type_id) {
-                return Err(fail(
-                    cx,
-                    Code::IllTyped,
-                    Some(Cause::TypeMismatch),
-                    time_at,
-                ));
+                return Err(fail(cx, Code::IllTyped, Some(Cause::TypeMismatch), time_at));
             }
             common_unit = Some(type_id);
         }
@@ -1476,7 +1462,7 @@ fn validate_literal_values(
     id: &CheckedNodeId,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    // One paid path and a DFS frame list preserve arbitrary admitted depth.
+    // One reserved path and a DFS frame list preserve arbitrary admitted depth.
     // No pointer is materialized on the successful path.
     let mut path = cx.vec(at.len())?;
     path.extend_from_slice(at);
@@ -1558,8 +1544,8 @@ fn validate_literal_values(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::NativeJoinBudget;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
+    use crate::NativeJoinBudget;
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -1638,11 +1624,13 @@ mod tests {
             ])
         );
         assert_eq!(live_after, 0, "the join's tables are released");
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
-        assert!(run(needed).0.is_ok(), "the smallest sufficient bound admits");
+        assert!(
+            run(needed).0.is_ok(),
+            "the smallest sufficient bound admits"
+        );
         let (short, live_after) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         assert_eq!(live_after, 0);
@@ -1778,9 +1766,7 @@ mod tests {
         let (one_short, denied) = run(5);
         assert!(matches!(one_short, Err(ValidationFailure::Incomplete(_))));
         assert_eq!(denied.visits(), 5);
-        let locus = denied
-            .denial_locus()
-            .expect("the scan charge is refused");
+        let locus = denied.denial_locus().expect("the scan charge is refused");
         assert_eq!(
             locus.source,
             super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 4)
@@ -1844,11 +1830,13 @@ mod tests {
         let (outcome, live_after) = run(u64::MAX);
         assert_eq!(outcome.ok(), Some(()));
         assert_eq!(live_after, 0, "the table is released with the context");
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
-        assert!(run(needed).0.is_ok(), "the smallest sufficient bound admits");
+        assert!(
+            run(needed).0.is_ok(),
+            "the smallest sufficient bound admits"
+        );
         let (short, live_after) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         assert_eq!(live_after, 0);
@@ -1904,10 +1892,12 @@ mod tests {
         let order = order.expect("the order");
         let names_in_order: Vec<&str> = order.iter().map(|&p| names[p]).collect();
         assert_eq!(names_in_order, ["a", "b", "c", "m", "z"]);
-        assert_eq!(live_after, 0, "the order's block is released with the context");
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        assert_eq!(
+            live_after, 0,
+            "the order's block is released with the context"
+        );
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert_eq!(
             run(needed).0.ok(),
@@ -1989,12 +1979,21 @@ mod tests {
         assert_eq!(held, 42);
         assert!(outcome[..40].iter().all(|&recorded| recorded));
         assert_eq!(outcome[40..], [true, false, true, false, false]);
-        assert_eq!(live_after, 0, "the set's storage is released with the context");
+        assert_eq!(
+            live_after, 0,
+            "the set's storage is released with the context"
+        );
         let needed = smallest_unstopped(|limit| run(limit).2);
         assert!(needed > 0);
-        assert!(run(needed).0.is_some(), "the smallest sufficient bound admits");
+        assert!(
+            run(needed).0.is_some(),
+            "the smallest sufficient bound admits"
+        );
         let (short, _, stopped, locus, live_after) = run(needed - 1);
-        assert!(short.is_none() && stopped, "one byte short stops with the storage bound");
+        assert!(
+            short.is_none() && stopped,
+            "one byte short stops with the storage bound"
+        );
         assert_eq!(live_after, 0);
         // The set's growth is reserved as the claim; a limb block is reserved
         // as the exact-number library that parses it.
@@ -2035,9 +2034,8 @@ mod tests {
         let storage = budget.storage().clone();
         drop(budget);
         assert_eq!(storage.live(), 0, "the walk's frames are released");
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert!(run(needed).0.is_ok());
         let (short, budget) = run(needed - 1);
@@ -2117,9 +2115,8 @@ mod tests {
         let storage = budget.storage().clone();
         drop(budget);
         assert_eq!(storage.live(), 0);
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         check(run(needed).0);
         let (short, budget) = run(needed - 1);

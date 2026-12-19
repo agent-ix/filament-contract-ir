@@ -789,7 +789,7 @@ pub enum CheckedOperationMember {
         /// Declaring tuple node.
         declaration: CheckedNodeId,
         /// Exact position, including beyond the JSON safe integer range.
-position: StorageBox<CheckedOperationInteger>,
+        position: StorageBox<CheckedOperationInteger>,
     },
     /// An element type of a collection.
     Element {
@@ -1364,12 +1364,9 @@ impl CheckedOperationMember {
             let Some(value) = cx.exact_integer(text)? else {
                 return Ok(None);
             };
-            let value = CheckedOperationInteger::new(
-                value,
-                &cx.execution.bounds,
-                &cx.execution.storage,
-            )
-            .map_err(ValidationFailure::Stopped)?;
+            let value =
+                CheckedOperationInteger::new(value, &cx.execution.bounds, &cx.execution.storage)
+                    .map_err(ValidationFailure::Stopped)?;
             StorageBox::admitted(value, &cx.execution.bounds, &cx.execution.storage)
                 .map(Some)
                 .map_err(ValidationFailure::Stopped)
@@ -1473,8 +1470,7 @@ impl CheckedOperationMember {
                     Some(alias) => Some(CheckedTypeArgumentAlias {
                         package: cx
                             .boxed_str(need!(alias.get("package").and_then(TermNode::as_str)))?,
-                        node: cx
-                            .boxed_str(need!(alias.get("node").and_then(TermNode::as_str)))?,
+                        node: cx.boxed_str(need!(alias.get("node").and_then(TermNode::as_str)))?,
                     }),
                     None => None,
                 },
@@ -2037,8 +2033,7 @@ impl CheckedApplicationOperation {
 
     fn outside_read_raw(raw: CheckedJson) -> Result<Self, super::document_de::Error> {
         let record = if CheckedApplicationOperationRecord::wire_shape(super::TermNode::of(&raw)) {
-            let mut budget =
-                super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let mut budget = super::NativeJoinBudget::new(u64::MAX, u64::MAX);
             let context = super::document_de::DecodeContext::new(raw.document(), &mut budget);
             CheckedApplicationOperationRecord::deserialize(
                 context.value_by_id(raw.node().id()).expect("retained node"),
@@ -2051,8 +2046,7 @@ impl CheckedApplicationOperation {
 
     fn outside_read(mut record: CheckedApplicationOperationRecord) -> Self {
         let execution_point = if let Some(member) = record.member.clone() {
-            let mut budget =
-                super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let mut budget = super::NativeJoinBudget::new(u64::MAX, u64::MAX);
             let context = super::document_de::DecodeContext::new(member.document(), &mut budget);
             record
                 .decode_member_ids(&context)
@@ -2780,8 +2774,7 @@ fn map_operation_ids(
     );
 
     if let Some(member) = operation.record.member.clone() {
-        let mut budget =
-            super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut budget = super::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let context = super::document_de::DecodeContext::new(member.document(), &mut budget);
         operation
             .record
@@ -3055,7 +3048,7 @@ impl CheckedTerm {
         reference_targets::legacy(self, visitor);
     }
 
-    /// Visits borrowed references with each worklist allocation funded by the
+    /// Visits borrowed references with each worklist allocation bounded by the
     /// strict reader before growth, stopping at the original caller's denial.
     #[implements("FR-038-AC-511", "FR-038-AC-667", "FR-358-AC-13")]
     pub(super) fn visit_reference_targets_in<'a, 'b>(

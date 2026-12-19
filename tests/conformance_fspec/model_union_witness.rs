@@ -14,16 +14,15 @@
 
 use super::*;
 use filament_contract_model::{
-    ExactTypeProjectionError, ModelUnionScope, NativeJoinBudget, NativeJoinLocusSource, SelectedExactDeclarationForm, SelectedExactDeclarationRow,
-    SelectedExactIdentities, SelectedExactIdentity, SelectedModelEnumDeclarationRow,
-    SelectedModelEnumMemberRow, SelectedModelEnumRows, SelectedModelEnumShapeCaseRow,
-    SelectedModelEnumShapeRow, SelectedModelUnionCaseRow, SelectedModelUnionPayload,
-    SelectedModelUnionRow, SelectedSourceTupleRow, SelectedSourceUnionRow,
-    SelectedTupleDeclarationRow, SelectedTuplePositionRow, SelectedUnionMemberRow,
+    ExactTypeProjectionError, ModelUnionScope, NativeJoinBudget, NativeJoinLocusSource,
+    SelectedExactDeclarationForm, SelectedExactDeclarationRow, SelectedExactIdentities,
+    SelectedExactIdentity, SelectedModelEnumDeclarationRow, SelectedModelEnumMemberRow,
+    SelectedModelEnumRows, SelectedModelEnumShapeCaseRow, SelectedModelEnumShapeRow,
+    SelectedModelUnionCaseRow, SelectedModelUnionPayload, SelectedModelUnionRow,
+    SelectedSourceTupleRow, SelectedSourceUnionRow, SelectedTupleDeclarationRow,
+    SelectedTuplePositionRow, SelectedUnionMemberRow,
 };
-use filament_exact::{
-    EffectiveId, NodeKey, PathSegment, UnitId, ValueType,
-};
+use filament_exact::{EffectiveId, NodeKey, PathSegment, UnitId, ValueType};
 use ix_trace_rs::trace;
 
 #[path = "../it/support/fspec_tuple_inputs.rs"]
@@ -101,7 +100,9 @@ fn original_type(value: &Value) -> ValueType {
             _ => UnitId::Declared(key(&value["unit"]["node"])),
         }),
         "reference" => ValueType::Reference(effective(&value["effective"])),
-        "option" => filament_contract_model::exact_fixture::option(original_type(&value["element"])),
+        "option" => {
+            filament_contract_model::exact_fixture::option(original_type(&value["element"]))
+        }
         other => panic!("{other}: outside this test adapter's original-type forms"),
     }
 }
@@ -868,7 +869,12 @@ fn budget_case_b01_full_baseline_denies_the_last_visit() {
     let last = last_visit(&visits, |_| true).unwrap();
     assert_denied_at(&probe(&prepared, w - 1), &visits, last, "W-1");
     let zero = probe(&prepared, 0);
-    assert_denied_at(&zero, &visits, first_visit(&visits, 0).unwrap(), "zero limit");
+    assert_denied_at(
+        &zero,
+        &visits,
+        first_visit(&visits, 0).unwrap(),
+        "zero limit",
+    );
     assert_rows_are_leased(&prepared, "B-01");
 }
 
@@ -976,7 +982,9 @@ fn budget_case_b03_visits_accumulate_across_two_joins_on_one_budget() {
     assert_eq!(error.code.as_str(), "exhausted_work");
     let last = two_visits.len() - 1;
     assert_eq!(
-        short.visit_denial().map(|d| u64::try_from(d.visits).unwrap()),
+        short
+            .visit_denial()
+            .map(|d| u64::try_from(d.visits).unwrap()),
         Some(two_visits[last].amount)
     );
     let locus = short.denial_locus().unwrap();
@@ -1162,8 +1170,10 @@ fn budget_case_b08_unreached_row_costs_only_common_index_visits() {
         .position(|union| leaf(&union.structural_node) == "ix://acme/shapes/List")
         .expect("List is supplied");
     let is_list = |visit: &Visit| visit.source == NativeJoinLocusSource::ModelUnionRow(list);
-    let (extra, shared): (Vec<Visit>, Vec<Visit>) =
-        wide_visits.iter().copied().partition(|visit| is_list(visit));
+    let (extra, shared): (Vec<Visit>, Vec<Visit>) = wide_visits
+        .iter()
+        .copied()
+        .partition(|visit| is_list(visit));
     assert!(!extra.is_empty(), "the unreached row is not free");
     for visit in &extra {
         assert!(
@@ -1289,7 +1299,11 @@ fn any_admitted_non_clock_payload_is_joined_and_each_wrong_witness_is_refused() 
         let SelectedModelUnionPayload::Data { original_type, .. } = &row.cases[2].payload else {
             panic!("{native}: the Tick payload is data");
         };
-        assert_eq!(&**original_type, &self::original_type(&original), "{native}");
+        assert_eq!(
+            &**original_type,
+            &self::original_type(&original),
+            "{native}"
+        );
         // The same payload with another form's Exact type is refused at the payload.
         let wrong = if form == "bytes" {
             "json_object"
@@ -1580,8 +1594,7 @@ fn a_row_naming_another_packages_node_refuses_foreign_node() {
         ]),
     );
     let prepared = prepare_case(&vectors, "foreign", case, None).expect("prepares");
-    let error = join(&prepared, &mut ample())
-        .expect_err("a foreign node refuses");
+    let error = join(&prepared, &mut ample()).expect_err("a foreign node refuses");
     assert_eq!(
         (error.code.as_str(), error.form.as_deref()),
         ("foreign_node", Some("/model_unions/1/structural_node"))
@@ -1710,8 +1723,7 @@ fn quantity_object_and_composite_payloads_join_with_their_witnesses() {
             panic!("{case}: data");
         };
         *original_type = wrong.into();
-        let error = join(&tampered, &mut ample())
-            .expect_err("a wrong witness refuses");
+        let error = join(&tampered, &mut ample()).expect_err("a wrong witness refuses");
         assert_eq!(
             (error.code.as_str(), error.form.as_deref()),
             (
@@ -1784,8 +1796,7 @@ fn an_enum_family_payload_joins_with_its_enum_shape_witness() {
     assert_eq!(&**original_type, &expected);
     // Another Exact type for the same enum node is refused at the payload.
     let (wrong, _, _) = build(true, Some(ValueType::Boolean));
-    let error = join(&wrong, &mut ample())
-        .expect_err("a wrong enum witness refuses");
+    let error = join(&wrong, &mut ample()).expect_err("a wrong enum witness refuses");
     assert_eq!(
         (error.code.as_str(), error.form.as_deref()),
         (
@@ -1795,7 +1806,7 @@ fn an_enum_family_payload_joins_with_its_enum_shape_witness() {
     );
     // Without the enum rows the shape is not available.
     let (bare, _, _) = build(false, None);
-    let error = join(&bare, &mut ample())
-        .expect_err("the enum shape is unavailable without its rows");
+    let error =
+        join(&bare, &mut ample()).expect_err("the enum shape is unavailable without its rows");
     assert_eq!(error.code.as_str(), "unavailable_identity_witness");
 }

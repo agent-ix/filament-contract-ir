@@ -25,13 +25,13 @@ use super::model_members::{
     ModelOperationClass, NativeMemberTypeCost, NativeTypeRef, Owner, RelationshipDecl,
     SelectedTypeRef, SelectedVariantCase, SortedMap, SortedSet,
 };
-use super::traversal_budget::{self, CheckedTraversalBudget};
 use super::native_join_storage::{DiagnosticText, Leased, LeasedVec};
+use super::traversal_budget::{self, CheckedTraversalBudget};
 use super::NativeJoinLocus;
 use super::{CheckedNodeId, CheckedPackageV2, CheckedTerm, PackageReadStage, ReadContext};
 use crate::checked_package::common::ValidationFailure;
-use ix_trace_rs::implements;
 use filament_exact::{Needed, PhysicalStop, Stop, StorageBox, StorageLease};
+use ix_trace_rs::implements;
 use std::cmp::Ordering;
 use std::fmt;
 use std::mem::size_of;
@@ -57,12 +57,16 @@ impl<B: CheckedTraversalBudget + ?Sized> MemberTypeTraversalCost for TuplePositi
     fn reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
         let lease = traversal_budget::reserve(self.budget, bytes, self.locus)
             .map_err(CheckedModelTupleReadError::Budget)?;
-        self.storage.merge(lease).expect("tuple output uses one owner");
+        self.storage
+            .merge(lease)
+            .expect("tuple output uses one owner");
         Ok(())
     }
 
     fn release(&mut self, bytes: usize) {
-        self.storage.resize(self.storage.bytes() - bytes as u64).expect("shrinking is admitted");
+        self.storage
+            .resize(self.storage.bytes() - bytes as u64)
+            .expect("shrinking is admitted");
     }
 
     fn text_length(&mut self, bytes: usize) -> Result<(), Self::Error> {
@@ -71,14 +75,24 @@ impl<B: CheckedTraversalBudget + ?Sized> MemberTypeTraversalCost for TuplePositi
     }
 
     fn grow<T>(&mut self, list: &mut Vec<T>, capacity: usize) -> Result<(), Self::Error> {
-        let bytes =
-            capacity
-                .checked_mul(size_of::<T>())
-                .ok_or_else(|| CheckedModelTupleReadError::Budget(Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }).into()))?;
+        let bytes = capacity.checked_mul(size_of::<T>()).ok_or_else(|| {
+            CheckedModelTupleReadError::Budget(
+                Stop::Physical(PhysicalStop::Capacity {
+                    requested: Needed::Unrepresentable,
+                })
+                .into(),
+            )
+        })?;
         let previous = list.capacity() * size_of::<T>();
         self.reserve(bytes)?;
-        list.try_reserve_exact(capacity - list.len())
-            .map_err(|_| CheckedModelTupleReadError::Budget(Stop::Physical(PhysicalStop::Allocation { requested_bytes: bytes }).into()))?;
+        list.try_reserve_exact(capacity - list.len()).map_err(|_| {
+            CheckedModelTupleReadError::Budget(
+                Stop::Physical(PhysicalStop::Allocation {
+                    requested_bytes: bytes,
+                })
+                .into(),
+            )
+        })?;
         self.release(previous);
         Ok(())
     }
@@ -213,7 +227,7 @@ impl FieldTables {
     }
 
     /// The derived member type of one unambiguous field in `node`'s retained
-    /// table. Field-table admission has already paid to resolve every type
+    /// table. Field-table admission has already reserved to resolve every type
     /// alias, so repeated graph reads borrow this value instead of repeating
     /// that walk.
     pub(super) fn member_type(&self, node: &str, name: &str) -> Option<Option<&MemberType>> {
@@ -1863,19 +1877,32 @@ impl CheckedMemberType {
         mut member: MemberType,
         cost: &mut C,
     ) -> Result<Self, C::Error> {
-        enum Layer { Option, Collection(CollectionKind, Option<(u64, u64)>) }
+        enum Layer {
+            Option,
+            Collection(CollectionKind, Option<(u64, u64)>),
+        }
         let mut layers = Vec::new();
         let mut result = loop {
             cost.poll()?;
             match member {
                 MemberType::Option(element) => {
-                    if layers.len() == layers.capacity() { let capacity = layers.capacity().saturating_mul(2).max(4); cost.grow(&mut layers, capacity)?; }
+                    if layers.len() == layers.capacity() {
+                        let capacity = layers.capacity().saturating_mul(2).max(4);
+                        cost.grow(&mut layers, capacity)?;
+                    }
                     layers.push(Layer::Option);
                     member = *element;
                     cost.release(size_of::<MemberType>());
                 }
-                MemberType::Collection { kind, element, bounds } => {
-                    if layers.len() == layers.capacity() { let capacity = layers.capacity().saturating_mul(2).max(4); cost.grow(&mut layers, capacity)?; }
+                MemberType::Collection {
+                    kind,
+                    element,
+                    bounds,
+                } => {
+                    if layers.len() == layers.capacity() {
+                        let capacity = layers.capacity().saturating_mul(2).max(4);
+                        cost.grow(&mut layers, capacity)?;
+                    }
                     layers.push(Layer::Collection(kind, bounds));
                     member = *element;
                     cost.release(size_of::<MemberType>());
@@ -1891,23 +1918,49 @@ impl CheckedMemberType {
                 MemberType::JsonObject => break Self::JsonObject,
                 MemberType::Clock => break Self::Clock,
                 MemberType::ClockReference => break Self::ClockReference,
-                MemberType::IntRange(range) => break Self::IntRange { lower: range.lower, upper: range.upper },
-                MemberType::RationalRange(bounds) => break Self::RationalRange {
-                    numerator_min: bounds.numerator_min, numerator_max: bounds.numerator_max,
-                    denominator_min: bounds.denominator_min, denominator_max: bounds.denominator_max,
-                },
-                MemberType::DecimalRange(bounds) => break Self::DecimalRange {
-                    coefficient_min: bounds.coefficient_min, coefficient_max: bounds.coefficient_max,
-                    scale_min: bounds.scale_min, scale_max: bounds.scale_max,
-                },
-                MemberType::CarriedRational(bounds, unit) => break Self::CarriedRational {
-                    unit,
-                    carrier: Self::box_with_cost(Self::RationalRange {
-                        numerator_min: bounds.numerator_min, numerator_max: bounds.numerator_max,
-                        denominator_min: bounds.denominator_min, denominator_max: bounds.denominator_max,
-                    }, cost)?,
-                },
-                MemberType::TextBounds(bounds) => break Self::TextBounds { lower: bounds.lower, upper: bounds.upper, profile: bounds.profile },
+                MemberType::IntRange(range) => {
+                    break Self::IntRange {
+                        lower: range.lower,
+                        upper: range.upper,
+                    }
+                }
+                MemberType::RationalRange(bounds) => {
+                    break Self::RationalRange {
+                        numerator_min: bounds.numerator_min,
+                        numerator_max: bounds.numerator_max,
+                        denominator_min: bounds.denominator_min,
+                        denominator_max: bounds.denominator_max,
+                    }
+                }
+                MemberType::DecimalRange(bounds) => {
+                    break Self::DecimalRange {
+                        coefficient_min: bounds.coefficient_min,
+                        coefficient_max: bounds.coefficient_max,
+                        scale_min: bounds.scale_min,
+                        scale_max: bounds.scale_max,
+                    }
+                }
+                MemberType::CarriedRational(bounds, unit) => {
+                    break Self::CarriedRational {
+                        unit,
+                        carrier: Self::box_with_cost(
+                            Self::RationalRange {
+                                numerator_min: bounds.numerator_min,
+                                numerator_max: bounds.numerator_max,
+                                denominator_min: bounds.denominator_min,
+                                denominator_max: bounds.denominator_max,
+                            },
+                            cost,
+                        )?,
+                    }
+                }
+                MemberType::TextBounds(bounds) => {
+                    break Self::TextBounds {
+                        lower: bounds.lower,
+                        upper: bounds.upper,
+                        profile: bounds.profile,
+                    }
+                }
                 MemberType::Reference(node) => break Self::Reference(node),
                 MemberType::Record(node) => break Self::Record(node),
                 MemberType::Tuple(node) => break Self::Tuple(node),
@@ -1919,7 +1972,11 @@ impl CheckedMemberType {
             let element = Self::box_with_cost(result, cost)?;
             result = match layer {
                 Layer::Option => Self::Option(element),
-                Layer::Collection(kind, bounds) => Self::Collection { kind: kind.into(), element, bounds },
+                Layer::Collection(kind, bounds) => Self::Collection {
+                    kind: kind.into(),
+                    element,
+                    bounds,
+                },
             };
         }
         let scratch = layers.capacity() * size_of::<Layer>();
@@ -2186,7 +2243,7 @@ impl fmt::Display for CheckedModelRecordFieldsError {
 
 impl std::error::Error for CheckedModelRecordFieldsError {}
 
-/// One position in a funded selected model-tuple read.
+/// One position in a bounded selected model-tuple read.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckedModelTuplePosition {
     position: usize,
@@ -2219,7 +2276,7 @@ impl CheckedModelTuplePositions {
     }
 }
 
-/// Stable category for a funded tuple-read stop.
+/// Stable category for a bounded tuple-read stop.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckedModelTupleReadErrorCode {
     /// Original caller admission failure.
@@ -2361,8 +2418,15 @@ impl CheckedPackageV2 {
         if declaration.form != DeclarationForm::TupleValueType {
             return Err(Error::NotModelTupleType);
         }
-        let storage = budget.storage().reserve(0).map_err(|stop| Error::Budget(stop.into()))?;
-        let mut cost = TuplePositionCost { budget, locus, storage };
+        let storage = budget
+            .storage()
+            .reserve(0)
+            .map_err(|stop| Error::Budget(stop.into()))?;
+        let mut cost = TuplePositionCost {
+            budget,
+            locus,
+            storage,
+        };
         cost.visit()?;
         let model = self
             .models
@@ -2393,9 +2457,15 @@ impl CheckedPackageV2 {
                 member_type,
             });
         }
-        let TuplePositionCost { budget, storage, .. } = cost;
-        let positions = StorageBox::admitted(Leased::new((positions, storage)), budget.bounds(), budget.storage())
-            .map_err(|stop| Error::Budget(stop.into()))?;
+        let TuplePositionCost {
+            budget, storage, ..
+        } = cost;
+        let positions = StorageBox::admitted(
+            Leased::new((positions, storage)),
+            budget.bounds(),
+            budget.storage(),
+        )
+        .map_err(|stop| Error::Budget(stop.into()))?;
         Ok(CheckedModelTuplePositions { positions })
     }
 
@@ -2812,7 +2882,7 @@ impl<'a> CheckedBorrowedModelRecordFields<'a> {
     }
 }
 
-/// Stable funded field-read failure category.
+/// Stable bounded field-read failure category.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckedModelFieldReadErrorCode {
     /// Original caller admission or cancellation failure.
@@ -2825,7 +2895,7 @@ pub enum CheckedModelFieldReadErrorCode {
     Compare,
 }
 
-/// Funded field reads preserve original caller failures and native semantic errors.
+/// Bounded field reads preserve original caller failures and native semantic errors.
 #[derive(Debug, thiserror::Error)]
 pub enum CheckedModelFieldReadError<E> {
     /// Original caller error without conversion.
@@ -2939,7 +3009,7 @@ impl<B: CheckedTraversalBudget + ?Sized> FieldReadCost<'_, B> {
 }
 
 impl RetainedModels {
-    /// The original selected declaring-node resolver with paid comparisons.
+    /// The original selected declaring-node resolver with reserved comparisons.
     #[implements("FR-038-AC-670")]
     fn object_declaration_with_budget<B: CheckedTraversalBudget + ?Sized>(
         &self,

@@ -12,7 +12,7 @@ use super::source_object::is_source_declared_object_type;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     ApplicationOperator, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedPackageWireV2,
-    CheckedTerm, ClaimForm, ExpressionForm, FunctionForm, ModelForm, ScalarTypeForm, ReadContext,
+    CheckedTerm, ClaimForm, ExpressionForm, FunctionForm, ModelForm, ReadContext, ScalarTypeForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -755,17 +755,14 @@ mod metadata_tests {
             "the original claim occurrence joins: {result:?}"
         );
         drop(budget);
-        let needed = smallest_unstopped(|limit| {
-            run(&data, limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(&data, limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert!(run(&data, needed).0.is_ok());
         let (short, _, budget) = run(&data, needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         drop(short);
-        let locus = budget
-            .denial_locus()
-            .expect("the request that did not fit");
+        let locus = budget.denial_locus().expect("the request that did not fit");
         assert_eq!(
             locus.source,
             NativeJoinLocusSource::PackageRead(PackageReadStage::CheckedTermData, 0)

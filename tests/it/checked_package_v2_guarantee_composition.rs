@@ -570,8 +570,9 @@ fn a_composition_profile_is_joined_to_exactly_one_lock_selection() {
     let typed_term = selected_admitted
         .term(&node.node_id)
         .expect("typed component composition");
-    let encoded_term = filament_canonical::to_vec(typed_term, filament_canonical::Limits::new(u64::MAX))
-        .expect("typed term encoding");
+    let encoded_term =
+        filament_canonical::to_vec(typed_term, filament_canonical::Limits::new(u64::MAX))
+            .expect("typed term encoding");
     assert_eq!(
         serde_json::from_slice::<Value>(&encoded_term).expect("encoded term")
             ["composition_profile"],
@@ -589,8 +590,9 @@ fn a_composition_profile_is_joined_to_exactly_one_lock_selection() {
     let typed_term = unused_admitted
         .term(&node.node_id)
         .expect("typed component composition");
-    let encoded_term = filament_canonical::to_vec(typed_term, filament_canonical::Limits::new(u64::MAX))
-        .expect("typed term encoding");
+    let encoded_term =
+        filament_canonical::to_vec(typed_term, filament_canonical::Limits::new(u64::MAX))
+            .expect("typed term encoding");
     assert_eq!(
         serde_json::from_slice::<Value>(&encoded_term).expect("encoded term")
             ["composition_profile"],
@@ -2780,8 +2782,12 @@ mod source_map_check_lease {
             matches!(plain, CheckedPackageV2ReadResult::Admitted(_)),
             "{label}: the package admits, read {plain:?}"
         );
-        let report = assert_lease_properties(label, bytes, limits, evidence, &plain, ReadViewScope::Core);
-        assert!(report.live > 0 && report.visits > 0, "{label}: the read leases and visits");
+        let report =
+            assert_lease_properties(label, bytes, limits, evidence, &plain, ReadViewScope::Core);
+        assert!(
+            report.live > 0 && report.visits > 0,
+            "{label}: the read leases and visits"
+        );
     }
 
     #[trace("TC-474", "FR-038-AC-496", "FR-038-AC-612")]
@@ -2808,6 +2814,10 @@ mod source_map_check_lease {
         // package stage follows them.
         let (host, evidence) = hosted();
         let indexed = crate::checked_package_v2_refinement::indexed_package(&host);
-        assert_leased("composition and refinement", &canonical(&indexed), &evidence);
+        assert_leased(
+            "composition and refinement",
+            &canonical(&indexed),
+            &evidence,
+        );
     }
 }

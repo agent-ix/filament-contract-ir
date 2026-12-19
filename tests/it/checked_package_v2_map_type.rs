@@ -893,7 +893,9 @@ fn source_map_copy_allocation_follows_its_storage_charge_after_a_paid_prefix() {
         let allocations = allocation_counter::measure(|| {
             result = Some(initial.with_source_collection_rows(&package, [row.clone()], &mut short));
         });
-        let error = result.unwrap().expect_err("storage below the retained rows");
+        let error = result
+            .unwrap()
+            .expect_err("storage below the retained rows");
         assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
         assert!(workspace_limited(&error.stop));
         assert_eq!(error.requested, None);
@@ -1343,10 +1345,7 @@ fn unsupported_nested_bounded_quantities_refuse_without_comparing_cold_payloads(
             ordinary_allocations.bytes_total
         );
         assert_eq!(cold_budget.visit_denial(), ordinary_budget.visit_denial());
-        assert_eq!(
-            cold_budget.denial_locus(),
-            ordinary_budget.denial_locus()
-        );
+        assert_eq!(cold_budget.denial_locus(), ordinary_budget.denial_locus());
         assert_eq!(cold_budget.visit_denial(), None);
         assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
         assert!(workspace_limited(&error.stop));
@@ -1525,10 +1524,7 @@ fn unsupported_nested_compound_quantities_refuse_without_comparing_cold_exponent
             ordinary_allocations.bytes_total
         );
         assert_eq!(short.visit_denial(), ordinary_budget.visit_denial());
-        assert_eq!(
-            short.denial_locus(),
-            ordinary_budget.denial_locus()
-        );
+        assert_eq!(short.denial_locus(), ordinary_budget.denial_locus());
         assert_eq!(short.visit_denial(), None);
         assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
         assert!(workspace_limited(&error.stop));

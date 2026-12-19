@@ -19,10 +19,10 @@ use filament_contract_model::{
     SelectedSourcePopulation,
 };
 use filament_contract_model::{
-    CheckedCallableIdentity, CheckedCallableReadErrorCode,
-    CheckedSourceOperationReadErrorCode, ModelForm, SelectedOperationIdentity,
-    SelectedOperationMemberErrorCode as OperationError, SelectedOperationMemberRow,
-    SelectedOperationMembers, SelectedSourceOperationRow, SelectedSourceOperations,
+    CheckedCallableIdentity, CheckedCallableReadErrorCode, CheckedSourceOperationReadErrorCode,
+    ModelForm, SelectedOperationIdentity, SelectedOperationMemberErrorCode as OperationError,
+    SelectedOperationMemberRow, SelectedOperationMembers, SelectedSourceOperationRow,
+    SelectedSourceOperations,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -2705,12 +2705,7 @@ fn source_operation_signature_census_does_not_require_a_body() {
         .expect("an empty witness is a valid selected set");
     assert_eq!(
         package
-            .source_operations(
-                &selected_objects,
-                &missing,
-                &id("qualified:Order"),
-                64,
-            )
+            .source_operations(&selected_objects, &missing, &id("qualified:Order"), 64,)
             .expect_err("a declared operation without its anchor witness refuses")
             .code,
         CheckedSourceOperationReadErrorCode::UnavailableSignature

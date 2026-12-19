@@ -17,18 +17,17 @@
 //! length requested.
 
 use super::native_join_budget::{
-    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
-    PackageReadStage,
+    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
 };
 use super::ReadContext;
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
-    CheckedNodeId, CheckedNodePathSegment, CheckedPackageIncomplete, CheckedPackageLimit,
-    CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
-    CheckedPackageRefusalLocation, JsonPointer, push_index, push_key,
+    push_index, push_key, CheckedNodeId, CheckedNodePathSegment, CheckedPackageIncomplete,
+    CheckedPackageLimit, CheckedPackageRefusal, CheckedPackageRefusalCause,
+    CheckedPackageRefusalCode, CheckedPackageRefusalLocation, JsonPointer,
 };
-use std::mem::size_of;
 use filament_exact::{Needed, PhysicalStop, Stop, StorageLease};
+use std::mem::size_of;
 
 /// The locus form of an owned refusal or `incomplete` diagnostic.
 const DIAGNOSTIC_FORM: &str = "diagnostic";
@@ -56,12 +55,9 @@ impl<'a> Path<'a> {
     /// or parsing an owned diagnostic pointer.
     pub(super) fn graph_node_index(&self) -> Option<usize> {
         match self.steps() {
-            [
-                Step::Key("semantic_graph"),
-                Step::Key("nodes"),
-                Step::Index(index),
-                ..,
-            ] => Some(*index),
+            [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(index), ..] => {
+                Some(*index)
+            }
             _ => None,
         }
     }
@@ -115,9 +111,11 @@ impl<'a> Path<'a> {
         super::native_join_storage::check_text_bytes(bounds, length)?;
         let lease = owner.reserve(length as u64)?;
         let mut text = String::new();
-        text.try_reserve_exact(length).map_err(|_| Stop::Physical(PhysicalStop::Allocation {
-            requested_bytes: length,
-        }))?;
+        text.try_reserve_exact(length).map_err(|_| {
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: length,
+            })
+        })?;
         for step in self.steps() {
             bounds.poll()?;
             match step {
@@ -237,7 +235,7 @@ fn build_trail_pointer(trail: &Trail<'_>) -> JsonPointer {
 
 /// A position a charge or a refusal names: a fixed path, or a chain of borrowed
 /// steps of any depth.
-// A position is built on the stack at the moment a diagnostic is paid for;
+// A position is built on the stack at the moment a diagnostic is reserved;
 // boxing the stack path would be a heap request of its own.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug)]
@@ -403,14 +401,19 @@ impl<T> std::ops::DerefMut for ScratchVec<T> {
 
 impl<T> Default for ScratchVec<T> {
     fn default() -> Self {
-        Self { items: Vec::new(), _lease: None }
+        Self {
+            items: Vec::new(),
+            _lease: None,
+        }
     }
 }
 
 impl<'a, T> IntoIterator for &'a ScratchVec<T> {
     type Item = &'a T;
     type IntoIter = std::slice::Iter<'a, T>;
-    fn into_iter(self) -> Self::IntoIter { self.items.iter() }
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter()
+    }
 }
 
 pub(super) struct ScratchIntoIter<T> {
@@ -420,12 +423,18 @@ pub(super) struct ScratchIntoIter<T> {
 
 impl<T> Iterator for ScratchIntoIter<T> {
     type Item = T;
-    fn next(&mut self) -> Option<T> { self.items.next() }
-    fn size_hint(&self) -> (usize, Option<usize>) { self.items.size_hint() }
+    fn next(&mut self) -> Option<T> {
+        self.items.next()
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.items.size_hint()
+    }
 }
 
 impl<T> DoubleEndedIterator for ScratchIntoIter<T> {
-    fn next_back(&mut self) -> Option<T> { self.items.next_back() }
+    fn next_back(&mut self) -> Option<T> {
+        self.items.next_back()
+    }
 }
 
 impl<T> ExactSizeIterator for ScratchIntoIter<T> {}
@@ -435,13 +444,19 @@ impl<T> IntoIterator for ScratchVec<T> {
     type Item = T;
     type IntoIter = ScratchIntoIter<T>;
     fn into_iter(self) -> Self::IntoIter {
-        ScratchIntoIter { items: self.items.into_iter(), _lease: self._lease }
+        ScratchIntoIter {
+            items: self.items.into_iter(),
+            _lease: self._lease,
+        }
     }
 }
 
 impl<T> ScratchVec<T> {
     pub(super) fn push(&mut self, item: T) {
-        assert!(self.items.len() < self.items.capacity(), "reader scratch was sized before use");
+        assert!(
+            self.items.len() < self.items.capacity(),
+            "reader scratch was sized before use"
+        );
         self.items.push(item);
     }
 }
@@ -452,16 +467,26 @@ pub(super) fn scratch_vec<T>(
     capacity: usize,
 ) -> Result<ScratchVec<T>, ValidationFailure> {
     let bytes = std::alloc::Layout::array::<T>(capacity)
-        .map_err(|_| ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Capacity {
-            requested: Needed::from_size((capacity as u128).saturating_mul(size_of::<T>() as u128)),
-        })))?.size();
+        .map_err(|_| {
+            ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Capacity {
+                requested: Needed::from_size(
+                    (capacity as u128).saturating_mul(size_of::<T>() as u128),
+                ),
+            }))
+        })?
+        .size();
     reserve(cx, site, bytes)?;
     let lease = Some(budget(cx).take_read_allocation(bytes as u64));
     let mut items = Vec::new();
-    items.try_reserve_exact(capacity).map_err(|_| ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Allocation {
-        requested_bytes: bytes,
-    })))?;
-    Ok(ScratchVec { items, _lease: lease })
+    items.try_reserve_exact(capacity).map_err(|_| {
+        ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes: bytes,
+        }))
+    })?;
+    Ok(ScratchVec {
+        items,
+        _lease: lease,
+    })
 }
 
 /// The position of the first of `keys` that repeats an earlier one, found on a
@@ -676,17 +701,13 @@ pub(super) fn refuse(
     site: &Site<'_>,
     refusal: Refusal<'_>,
 ) -> ValidationFailure {
-    if let Err(stop) = diagnostic(
-        cx,
-        site,
-        refusal.bytes(),
-    ) {
+    if let Err(stop) = diagnostic(cx, site, refusal.bytes()) {
         return stop;
     }
     refusal.build()
 }
 
-/// A walk's refusal, paid through its existing caller-owned diagnostic sink
+/// A walk's refusal, reserved through its existing caller-owned diagnostic sink
 /// before the pointer, record, location or node clone is built.
 pub(super) fn refuse_charged(
     cx: &dyn super::read_charge::ChargeAt,
@@ -752,7 +773,7 @@ pub(super) fn charge_amount_at(
     super::natural::work_at(cx, site, amount)
 }
 
-/// Moves a pointer whose String buffer was already paid by the canonical
+/// Moves a pointer whose String buffer was already reserved by the canonical
 /// reader. Only new record/location storage and an actual String-to-Box shrink
 /// request are charged here; the original buffer is never charged twice.
 pub(super) fn refuse_held_pointer(
@@ -769,11 +790,7 @@ pub(super) fn refuse_held_pointer(
     let bytes = size_of::<CheckedPackageRefusal>()
         .saturating_add(size_of::<CheckedPackageRefusalLocation>())
         .saturating_add(shrink);
-    if let Err(stop) = diagnostic(
-        cx,
-        site,
-        bytes,
-    ) {
+    if let Err(stop) = diagnostic(cx, site, bytes) {
         return stop;
     }
     ValidationFailure::refused(code, JsonPointer::from_escaped(pointer))
@@ -788,11 +805,7 @@ pub(super) fn incomplete(
     consumed: u64,
     path: Path<'_>,
 ) -> ValidationFailure {
-    if let Err(stop) = diagnostic(
-        cx,
-        site,
-        path.pointer_len(),
-    ) {
+    if let Err(stop) = diagnostic(cx, site, path.pointer_len()) {
         return stop;
     }
     ValidationFailure::Incomplete(CheckedPackageIncomplete {
@@ -825,10 +838,10 @@ mod tests {
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::evidence::CheckedPackageEvidence;
     use crate::checked_package::v2::{
-        CheckedNodeKind, ExtensionForm, RawCheckedPackageWireV2, ValueForm, test_support::node_id,
+        test_support::node_id, CheckedNodeKind, ExtensionForm, RawCheckedPackageWireV2, ValueForm,
     };
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn wire(report: &[&str], required: &[&str]) -> RawCheckedPackageWireV2 {
         let definition = json!({"authority": "test", "identity": "stage"});
@@ -967,17 +980,12 @@ mod tests {
             let mut budget = budget(limit);
             let result = {
                 let mut cx = ReadContext::over(&mut budget);
-                super::super::validate_capabilities(
-                    &wire,
-                    &CheckedPackageEvidence::new(),
-                    &mut cx,
-                )
+                super::super::validate_capabilities(&wire, &CheckedPackageEvidence::new(), &mut cx)
             };
             (result, budget)
         };
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert!(run(needed).0.is_ok());
         let (stop, short) = run(needed - 1);
@@ -1003,17 +1011,12 @@ mod tests {
             let mut budget = budget(limit);
             let result = {
                 let mut cx = ReadContext::over(&mut budget);
-                super::super::validate_capabilities(
-                    &wire,
-                    &CheckedPackageEvidence::new(),
-                    &mut cx,
-                )
+                super::super::validate_capabilities(&wire, &CheckedPackageEvidence::new(), &mut cx)
             };
             (result, budget)
         };
         let (result, roomy) = run(u64::MAX);
-        let ValidationFailure::Refused(refusal) =
-            result.expect_err("a repeated feature refuses")
+        let ValidationFailure::Refused(refusal) = result.expect_err("a repeated feature refuses")
         else {
             panic!("a refusal");
         };
@@ -1028,9 +1031,8 @@ mod tests {
         drop(roomy);
         assert_eq!(storage.live(), 0);
 
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(matches!(run(needed).0, Err(ValidationFailure::Refused(_))));
         let (stop, short) = run(needed - 1);
         assert!(stop.as_ref().is_err_and(is_storage_failure), "{stop:?}");
@@ -1104,7 +1106,8 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-505")]
     #[test]
-    fn extension_region_table_is_denied_one_byte_short_and_a_refusal_follows_the_sufficient_bound() {
+    fn extension_region_table_is_denied_one_byte_short_and_a_refusal_follows_the_sufficient_bound()
+    {
         let (wire, kinds) = extension_with_two_regions();
         let run = |limit: u64| {
             let mut budget = budget(limit);
@@ -1126,20 +1129,25 @@ mod tests {
             refusal.loci[0].path.as_ref().map(JsonPointer::as_str),
             Some("/source_map/0/regions")
         );
-        assert!(unlimited.storage().live() > 0, "the refusal holds its diagnostic");
+        assert!(
+            unlimited.storage().live() > 0,
+            "the refusal holds its diagnostic"
+        );
         let storage = unlimited.storage().clone();
         drop(refusal);
         drop(unlimited);
         assert_eq!(storage.live(), 0);
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert!(matches!(run(needed).0, Err(ValidationFailure::Refused(_))));
         let (stop, short) = run(needed - 1);
         assert!(stop.as_ref().is_err_and(is_storage_failure), "{stop:?}");
         let locus = short.denial_locus().expect("locus");
-        assert_eq!(locus.source, NativeJoinLocusSource::PackageRead(PackageReadStage::Extension, 0));
+        assert_eq!(
+            locus.source,
+            NativeJoinLocusSource::PackageRead(PackageReadStage::Extension, 0)
+        );
         assert!(matches!(locus.form, "extension" | "diagnostic"));
         assert_eq!(short.storage().live(), 0);
     }
@@ -1165,9 +1173,8 @@ mod tests {
         let storage = budget.storage().clone();
         drop(budget);
         assert_eq!(storage.live(), 0);
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         run(needed).0.expect("the smallest sufficient bound admits");
     }

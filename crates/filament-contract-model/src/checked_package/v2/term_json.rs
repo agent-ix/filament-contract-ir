@@ -18,7 +18,7 @@ use super::native_join_budget::PackageReadStage;
 use super::read_charge::{Denied as ReadDenied, ReadStorage, Site as ReadSite};
 use super::stage_storage::{self, Position, Refusal, Site};
 use super::term_view::NodeIdRead;
-use super::{BodyTerm, StepIdentityField, StepIdentityKind, TermItems, TermNode, ReadContext};
+use super::{BodyTerm, ReadContext, StepIdentityField, StepIdentityKind, TermItems, TermNode};
 use crate::checked_package::common::{
     ReferenceMember, ReferenceSite, Step, TermField, TermTag, Trail, ValidationFailure,
 };
@@ -549,7 +549,6 @@ struct Storage<'x, 'm, 'b> {
 }
 
 impl ReadStorage for Storage<'_, '_, '_> {
-
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
         ReadStorage::known_name(&**self.shared.cx.borrow(), text)
     }
@@ -786,9 +785,8 @@ mod tests {
                     outcome
                 };
                 let work = run(u64::MAX);
-                let needed = smallest_unstopped(|limit| {
-                    run(limit).as_ref().is_err_and(is_storage_failure)
-                });
+                let needed =
+                    smallest_unstopped(|limit| run(limit).as_ref().is_err_and(is_storage_failure));
                 assert_eq!(run(needed), work);
                 assert!(run(needed - 1).is_err_and(|failure| is_storage_failure(&failure)));
                 (needed, work)

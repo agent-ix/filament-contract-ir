@@ -27,7 +27,7 @@ pub(super) struct ValidatedSources<'a> {
 }
 
 impl ValidatedSources<'_> {
-    /// Lends the ordered suffix beginning at the caller-funded lower bound.
+    /// Lends the ordered suffix beginning at the caller-bounded lower bound.
     #[implements("FR-038-AC-612", "FR-038-AC-663")]
     pub(super) fn at_or_after_using<E>(
         &self,
@@ -46,7 +46,7 @@ impl ValidatedSources<'_> {
         Ok(&self.entries[low..])
     }
 
-    /// Searches the paid table; the caller funds each comparison it reaches.
+    /// Searches the reserved table; the caller bounds each comparison it reaches.
     #[implements("FR-038-AC-612", "FR-038-AC-663")]
     pub(super) fn find_using<E>(
         &self,
@@ -88,7 +88,8 @@ where
         .clone()
         .fold(0_usize, |total, (_, held)| total.saturating_add(held.len()));
     // Every occurrence the graph holds, ascending and without repeats.
-    let mut expected: stage_storage::ScratchVec<Key<'_>> = stage_storage::scratch_vec(cx, &site(0, root), occurrences)?;
+    let mut expected: stage_storage::ScratchVec<Key<'_>> =
+        stage_storage::scratch_vec(cx, &site(0, root), occurrences)?;
     expected.extend(nodes.flat_map(|(node, held)| {
         held.iter()
             .map(move |occurrence| (node, &occurrence.role, occurrence.ordinal))
@@ -283,18 +284,24 @@ mod tests {
         };
         let (table, measured) = build(u64::MAX);
         let table = table.expect("the original occurrence relation is valid");
-        assert!(measured.storage().live() > 0, "the table holds live storage");
+        assert!(
+            measured.storage().live() > 0,
+            "the table holds live storage"
+        );
         assert_eq!(measured.visits(), 0);
-        let needed = smallest_unstopped(|limit| {
-            build(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| build(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert!(
             build(needed).0.is_ok(),
             "the smallest sufficient bound admits"
         );
         let (short, budget) = build(needed - 1);
-        assert!(short.as_ref().is_err_and(is_storage_failure), "{:?}", short.as_ref().err());
+        assert!(
+            short.as_ref().is_err_and(is_storage_failure),
+            "{:?}",
+            short.as_ref().err()
+        );
         assert_eq!(
             budget.denial_locus().unwrap().source,
             NativeJoinLocusSource::PackageRead(PackageReadStage::SourceMap, 2)

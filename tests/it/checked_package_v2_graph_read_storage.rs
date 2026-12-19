@@ -13,8 +13,8 @@
 
 use crate::support::checked_package::{canonical, evidence_for, v2_all_families};
 use filament_contract_model::{
-    CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2BudgetedReadResult, NativeJoinBudget,
-    NativeJoinLocusSource, PackageReadStage,
+    CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
+    NativeJoinBudget, NativeJoinLocusSource, PackageReadStage,
 };
 use filament_exact::{Needed, PhysicalStop, Stop};
 use ix_trace_rs::trace;
@@ -66,7 +66,10 @@ pub fn denial_at(read: Reader<'_>, limit: u64) -> Option<(Request, u64)> {
         return None;
     };
     assert_eq!(bound, limit, "the stop names the caller's bound");
-    assert!(needed > limit, "the stop is at a reservation past the bound");
+    assert!(
+        needed > limit,
+        "the stop is at a reservation past the bound"
+    );
     let locus = budget.denial_locus().expect("a storage stop has a locus");
     let NativeJoinLocusSource::PackageRead(stage, index) = locus.source else {
         panic!("a read denial is at a package read locus: {locus:?}");

@@ -192,11 +192,7 @@ fn a_sufficient_budget_returns_the_unlimited_budgets_outcome_over_the_corpus() {
         assert_eq!(budgeted(input, &mut again), reference, "{label}");
         assert_eq!(again.visits(), work, "{label}");
         assert_eq!(again.visit_denial(), unlimited.visit_denial(), "{label}");
-        assert_eq!(
-            again.denial_locus(),
-            unlimited.denial_locus(),
-            "{label}"
-        );
+        assert_eq!(again.denial_locus(), unlimited.denial_locus(), "{label}");
     }
     assert!(admitted >= 2, "the corpus admits genuine packages");
 }
@@ -241,11 +237,7 @@ fn a_repeated_insufficient_read_stops_at_the_same_place() {
                 input.label
             );
             if first.2.is_some() || first.4 {
-                assert!(
-                    first.3.is_some(),
-                    "{}: a denial has a locus",
-                    input.label
-                );
+                assert!(first.3.is_some(), "{}: a denial has a locus", input.label);
                 assert!(
                     matches!(
                         first.0,
@@ -345,4 +337,3 @@ fn core_outcome_comparison_does_not_lower_but_explicit_view_proof_visits_every_n
     assert_eq!(full.nodes, nodes);
     assert_eq!(full.lower_calls, 2 * nodes);
 }
-

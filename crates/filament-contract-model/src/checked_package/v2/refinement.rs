@@ -181,16 +181,27 @@ mod unit_record_binder_tests {
         );
         let held = budget.storage().clone();
         drop(budget);
-        assert_eq!(held.live(), 0, "the signature's copies are released with its owner");
+        assert_eq!(
+            held.live(),
+            0,
+            "the signature's copies are released with its owner"
+        );
         let storage = smallest_unstopped(|limit| {
-            run(u64::MAX, limit).0.as_ref().is_err_and(is_storage_failure)
+            run(u64::MAX, limit)
+                .0
+                .as_ref()
+                .is_err_and(is_storage_failure)
         });
         assert!(storage > 0, "the signature copies reserve live storage");
-        assert!(run(work, storage).0.is_ok(), "the sufficient bounds succeed");
+        assert!(
+            run(work, storage).0.is_ok(),
+            "the sufficient bounds succeed"
+        );
         let (result, budget) = run(u64::MAX, storage - 1);
         assert!(
             result.as_ref().is_err_and(is_storage_failure),
-            "a short storage bound publishes no signature: {:?}", result.as_ref().err()
+            "a short storage bound publishes no signature: {:?}",
+            result.as_ref().err()
         );
         let held = budget.storage().clone();
         drop(result);
@@ -198,7 +209,10 @@ mod unit_record_binder_tests {
         assert_eq!(held.live(), 0);
         let (result, budget) = run(work - 1, u64::MAX);
         let Err(ValidationFailure::Incomplete(incomplete)) = result else {
-            panic!("a short visit limit is incomplete: {:?}", result.as_ref().err());
+            panic!(
+                "a short visit limit is incomplete: {:?}",
+                result.as_ref().err()
+            );
         };
         assert_eq!(
             incomplete.path.as_ref().unwrap().as_str(),
@@ -1819,12 +1833,7 @@ fn canonical_order(
     if let Some(internal) = abstract_internal {
         for (index, pair) in internal.windows(2).enumerate() {
             if pair[0] >= pair[1] {
-                return Err(order_defect(
-                    cx,
-                    position,
-                    "abstract_internal",
-                    index + 1,
-                ));
+                return Err(order_defect(cx, position, "abstract_internal", index + 1));
             }
         }
     }
@@ -2304,8 +2313,7 @@ impl RefinementGraph<'_, '_> {
     ) -> Result<Vec<(&str, &str)>, ValidationFailure> {
         charge_amount_at(cx, at, self.terms.len() as u64)?;
         let site = super::natural::site(cx, at);
-        let mut table: Vec<(&str, &str)> =
-            super::stage_storage::vec(cx, &site, self.terms.len())?;
+        let mut table: Vec<(&str, &str)> = super::stage_storage::vec(cx, &site, self.terms.len())?;
         let selected = self
             .local_node(selected_root)
             .and_then(|root| match &root.owner {
@@ -2797,11 +2805,8 @@ fn validate_rows(
         } else if let Some(source) = &row.source_node {
             // FR-375 order: the class resolves before any `source_node` check.
             if operations.is_none() {
-                operations = Some(graph.declared_operations(
-                    cx,
-                    &node.semantic_type,
-                    root.key("steps"),
-                )?);
+                operations =
+                    Some(graph.declared_operations(cx, &node.semantic_type, root.key("steps"))?);
             }
             RefinementGraph::require_declared_operation_class(
                 cx,
@@ -3076,18 +3081,10 @@ fn check_headers(
                 .and_then(|node| node.owner.as_ref()),
         };
         let Some(super::CheckedNodeOwner::ModelRoot { identity, .. }) = root_identity else {
-            return Err(wrong_binding(
-                cx,
-                root.key("body").key("abstract"),
-                locus,
-            ));
+            return Err(wrong_binding(cx, root.key("body").key("abstract"), locus));
         };
         if graph.key_owner_identity(protocol) != Some(identity.as_ref()) {
-            return Err(wrong_binding(
-                cx,
-                root.key("body").key("protocol"),
-                locus,
-            ));
+            return Err(wrong_binding(cx, root.key("body").key("protocol"), locus));
         }
     }
     let selected = lock.profile_selections.iter().any(|selection| {
@@ -3327,8 +3324,7 @@ pub(super) fn validate_occurrences(
         let Some(body) = graph.terms[position].as_ref() else {
             continue;
         };
-        let Some(generated_count) =
-            proof_eligible(body, owners, graph.dependencies, cx, position)?
+        let Some(generated_count) = proof_eligible(body, owners, graph.dependencies, cx, position)?
         else {
             continue;
         };
@@ -3710,13 +3706,8 @@ pub(super) fn validate_catalog_graph(
             &graph.nodes[position].node_id,
             cx,
         )?;
-        let concrete_memory = protocol_memory_models(
-            &local,
-            &graph.nodes[position].semantic_type,
-            None,
-            root,
-            cx,
-        )?;
+        let concrete_memory =
+            protocol_memory_models(&local, &graph.nodes[position].semantic_type, None, root, cx)?;
         compare_concrete_memory(
             &catalog.concrete,
             concrete_memory,
@@ -3805,9 +3796,7 @@ pub(super) fn validate_catalog_graph(
                                     _ => None,
                                 })
                         })
-                        .map(|(selected, identity)| {
-                            selected.models.operation_classes(identity, cx)
-                        })
+                        .map(|(selected, identity)| selected.models.operation_classes(identity, cx))
                         .transpose()?
                         .unwrap_or_default(),
                 };
@@ -3935,8 +3924,9 @@ fn operation_class(
         .into_string();
     let node = owned_class_key(operation.node, package, cx)?;
     let binder_types = match operation.binder_types {
-        Some(types) => BinderSignature::Known(types)
-            .map(cx, |id, cx| owned_class_key(id, package, cx))?,
+        Some(types) => {
+            BinderSignature::Known(types).map(cx, |id, cx| owned_class_key(id, package, cx))?
+        }
         None => BinderSignature::Unspecified,
     };
     Ok(DeclaredGraphClass {
@@ -3964,11 +3954,8 @@ impl CatalogSignatures<'_, '_> {
                 let Some(owner) = owners.record_by_key(key) else {
                     return Ok(None);
                 };
-                let mut budget = super::model_members::Budget::new(
-                    cx,
-                    owner.package.root,
-                    owner.package.bytes,
-                );
+                let mut budget =
+                    super::model_members::Budget::new(cx, owner.package.root, owner.package.bytes);
                 owner.package.record_binder_types(owner.node, &mut budget)
             }
             Self::External(models) => models.record_binder_types(key, cx),
@@ -3995,11 +3982,8 @@ impl CatalogSignatures<'_, '_> {
                 let Some(owner) = owners.owner_by_key(context) else {
                     return Ok(None);
                 };
-                let mut budget = super::model_members::Budget::new(
-                    cx,
-                    owner.package.root,
-                    owner.package.bytes,
-                );
+                let mut budget =
+                    super::model_members::Budget::new(cx, owner.package.root, owner.package.bytes);
                 owner.package.effective_operation_binder_types_with(
                     owner.node,
                     name,
@@ -4007,9 +3991,7 @@ impl CatalogSignatures<'_, '_> {
                     &mut budget,
                 )
             }
-            Self::External(models) => {
-                models.operation_binder_types(context, name, with_result, cx)
-            }
+            Self::External(models) => models.operation_binder_types(context, name, with_result, cx),
         }
     }
 }
@@ -4174,9 +4156,7 @@ fn protocol_classes(
                         protocol_clause_path(&clause_name.qualified_name),
                         trigger_type,
                     ) {
-                        let class = cx
-                            .formatted(format_args!("activate {name}"))?
-                            .into_string();
+                        let class = cx.formatted(format_args!("activate {name}"))?.into_string();
                         let node = copy_class_key(clause.id, package, cx)?;
                         let binder_types =
                             binder_signature(trigger_type, nodes, signatures, at, cx)?
@@ -5179,8 +5159,7 @@ mod tests {
         let typed = CheckedTerm::decode_admitted(&wire).expect("closed refinement");
         let document = super::super::CheckedJson::from_value(&wire).expect("document");
         let run = |limit| {
-            let mut budget =
-                super::super::NativeJoinBudget::new(u64::MAX, limit);
+            let mut budget = super::super::NativeJoinBudget::new(u64::MAX, limit);
             let outcome = {
                 let cx = super::super::read_charge::WalkBudget::new(&mut budget);
                 let site = super::super::read_charge::Site::new(
@@ -5204,9 +5183,8 @@ mod tests {
         let (outcome, _, live_after) = run(u64::MAX);
         outcome.expect("refinement rows admitted");
         assert_eq!(live_after, 0, "the row walk's storage is released");
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0, "the row walk reserves live storage");
         run(needed).0.expect("the smallest sufficient bound admits");
         let (outcome, locus, live_after) = run(needed - 1);
@@ -5302,7 +5280,8 @@ mod tests {
         .expect("closed refinement");
         let run = |limit: u64| {
             let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
-            let found = local_dependencies(&body, &mut super::super::ReadContext::over(&mut budget));
+            let found =
+                local_dependencies(&body, &mut super::super::ReadContext::over(&mut budget));
             let storage = budget.storage().clone();
             drop(budget);
             (found, storage.live())
@@ -5317,10 +5296,12 @@ mod tests {
             found, expected,
             "abstract, rows, types, history and operations"
         );
-        assert_eq!(live_after, 0, "the vector's blocks are released with the owner");
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        assert_eq!(
+            live_after, 0,
+            "the vector's blocks are released with the owner"
+        );
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert_eq!(
             run(needed).0.ok(),
@@ -5435,13 +5416,19 @@ mod tests {
             );
             drop(classes);
             assert_eq!(live_after, 0, "the traversal's storage is released");
-            let needed = smallest_unstopped(|limit| {
-                run(limit).0.as_ref().is_err_and(is_storage_failure)
-            });
+            let needed =
+                smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
             assert!(needed > 0);
-            assert!(run(needed).0.is_ok(), "the smallest sufficient bound admits");
+            assert!(
+                run(needed).0.is_ok(),
+                "the smallest sufficient bound admits"
+            );
             let (short, live_after) = run(needed - 1);
-            assert!(short.as_ref().is_err_and(is_storage_failure), "{:?}", short.as_ref().err());
+            assert!(
+                short.as_ref().is_err_and(is_storage_failure),
+                "{:?}",
+                short.as_ref().err()
+            );
             assert_eq!(live_after, 0);
         }
     }

@@ -11,7 +11,8 @@ use super::stage_storage::{self, Path, Refusal, Site as StorageSite};
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2,
     CheckedRational, CheckedSemanticNodeV2, CheckedTerm, ClockConfiguration, CompositeTypeForm,
-    FunctionForm, LiteralKind, NativeJoinBudget, ScalarTypeForm, TemporalForm, TemporalProfile, ValueForm, ReadContext,
+    FunctionForm, LiteralKind, NativeJoinBudget, ReadContext, ScalarTypeForm, TemporalForm,
+    TemporalProfile, ValueForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -277,7 +278,8 @@ impl ClockBudget<'_> {
         code: CheckedMonitorClockReadErrorCode,
         at: &CheckedNodeId,
     ) -> CheckedMonitorClockReadError {
-        let at = match super::DiagnosticNode::copy(at, self.budget.bounds(), self.budget.storage()) {
+        let at = match super::DiagnosticNode::copy(at, self.budget.bounds(), self.budget.storage())
+        {
             Ok(at) => at,
             Err(stop) => return self.stopped(stop),
         };
@@ -290,7 +292,10 @@ impl ClockBudget<'_> {
     }
 
     fn charge(&mut self) -> Result<(), CheckedMonitorClockReadError> {
-        self.budget.bounds().poll().map_err(|stop| self.stopped(stop))?;
+        self.budget
+            .bounds()
+            .poll()
+            .map_err(|stop| self.stopped(stop))?;
         if !self.budget.visit(1) {
             return Err(CheckedMonitorClockReadError {
                 code: CheckedMonitorClockReadErrorCode::WorkLimit,
@@ -301,7 +306,6 @@ impl ClockBudget<'_> {
         }
         Ok(())
     }
-
 }
 
 fn selected_row<'a, T>(
@@ -783,12 +787,7 @@ impl Site<'_> {
         self.refusal(Code::InvalidSemanticGraph, None, self.at(slot), cx)
     }
     fn typed(&self, slot: usize, cx: &mut ReadContext) -> ValidationFailure {
-        self.refusal(
-            Code::IllTyped,
-            Some(Cause::TypeMismatch),
-            self.at(slot),
-            cx,
-        )
+        self.refusal(Code::IllTyped, Some(Cause::TypeMismatch), self.at(slot), cx)
     }
     fn premise(&self, at: Path<'_>, cx: &mut ReadContext) -> ValidationFailure {
         self.refusal(Code::InvalidPackage, Some(Cause::InvalidValue), at, cx)
@@ -854,11 +853,8 @@ fn outcome<Body>(
             return Some(false);
         }
         let instance_fields = graph.fields::<3>(*instance)?;
-        let [
-            ("subject", subject),
-            ("subformula", subformula),
-            ("origin", origin),
-        ] = instance_fields.as_slice()
+        let [("subject", subject), ("subformula", subformula), ("origin", origin)] =
+            instance_fields.as_slice()
         else {
             return Some(false);
         };
@@ -948,11 +944,7 @@ fn activation_type<Body>(
             return Some(false);
         }
         let fields = graph.fields::<3>(*record)?;
-        let [
-            ("subformula", subformula),
-            ("origin", origin),
-            ("status", _),
-        ] = fields.as_slice()
+        let [("subformula", subformula), ("origin", origin), ("status", _)] = fields.as_slice()
         else {
             return Some(false);
         };
@@ -1330,7 +1322,7 @@ pub(super) fn validate_dependencies<Body>(
 
 #[cfg(test)]
 mod admission_storage_tests {
-    use super::super::{CheckedJson, test_support::node_id};
+    use super::super::{test_support::node_id, CheckedJson};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -1474,7 +1466,10 @@ mod admission_storage_tests {
                 filament_exact::PhysicalStop::WorkspaceLimit { .. }
             )))
         ));
-        assert_eq!(allocated, 0, "a denied request cannot allocate an unleased pointer");
+        assert_eq!(
+            allocated, 0,
+            "a denied request cannot allocate an unleased pointer"
+        );
         assert_eq!(budget.storage().live(), 0);
         for duplicate in [false, true] {
             let mut changed = nodes.clone();

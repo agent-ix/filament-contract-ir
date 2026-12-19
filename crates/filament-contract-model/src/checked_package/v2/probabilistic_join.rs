@@ -23,7 +23,7 @@ use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     BoundedDomainForm, CheckedBindingNameKind, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner,
     CheckedNodePathSegment, CheckedTerm, ExpressionForm, LiteralKind, ProbabilisticForm,
-    RawCheckedPackageWireV2, ScalarTypeForm, TimedModelForm, ValueForm, ReadContext,
+    RawCheckedPackageWireV2, ReadContext, ScalarTypeForm, TimedModelForm, ValueForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -142,12 +142,7 @@ fn binding_at(position: usize, member: usize) -> Path<'static> {
         .key("value")
 }
 
-fn fail(
-    cx: &mut ReadContext,
-    holder: usize,
-    at: Path<'static>,
-    cause: Cause,
-) -> ValidationFailure {
+fn fail(cx: &mut ReadContext, holder: usize, at: Path<'static>, cause: Cause) -> ValidationFailure {
     stage_storage::refuse(
         cx,
         &Site::new(PackageReadStage::Graph, holder, FORM, at),
@@ -160,11 +155,7 @@ fn invalid(cx: &mut ReadContext, holder: usize, at: Path<'static>) -> Validation
 }
 
 fn visit(cx: &mut ReadContext, holder: usize, at: Path<'static>) -> Result<(), ValidationFailure> {
-    stage_storage::work(
-        cx,
-        &Site::new(PackageReadStage::Graph, holder, FORM, at),
-        1,
-    )
+    stage_storage::work(cx, &Site::new(PackageReadStage::Graph, holder, FORM, at), 1)
 }
 
 /// Compares caller text in byte order, paying before each byte is inspected.
@@ -188,11 +179,7 @@ fn compare_caller_text(
     use std::cmp::Ordering;
 
     for (left, right) in left.bytes().zip(right.bytes()) {
-        stage_storage::work(
-            cx,
-            &Site::new(PackageReadStage::Graph, holder, FORM, at),
-            1,
-        )?;
+        stage_storage::work(cx, &Site::new(PackageReadStage::Graph, holder, FORM, at), 1)?;
         match left.cmp(&right) {
             Ordering::Equal => {}
             order => return Ok(order),

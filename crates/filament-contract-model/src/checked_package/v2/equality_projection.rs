@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Structural admission and bounded reads of producer-selected equality decisions.
 
+// Refusals carry the kernel `Stop` and their diagnostics inline, so a
+// caller receives the original stop without a further allocation.
+#![allow(clippy::result_large_err)]
+
 use super::checked_term_data::{CheckedEqualityOperator, CheckedTermDataV2};
 use super::dispatch_projection::{self, data_site};
 use super::exact_projection::SelectedSourceUnitRow;
 use super::extension::integer_range_bounds;
+use super::native_join_storage::{self, LeasedVec};
 use super::operations::is_type_shaped;
 use super::stage_storage::{self, Path};
 use super::{
     ApplicationOperator, BoundedDomainForm, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2,
     CheckedPackageWireV2, CheckedResolvedEqualityUnitForm, CheckedTerm, ExpressionForm, ModelForm,
-    NativeJoinBudget, ScalarTypeForm, ValueForm, ReadContext,
+    NativeJoinBudget, ReadContext, ScalarTypeForm, ValueForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceMapEntry};
@@ -28,7 +33,6 @@ use filament_semantic_value::reader_admission::{
     EqualityMaterializationLocus, ReaderSeal,
 };
 use ix_trace_rs::implements;
-use super::native_join_storage::{self, LeasedVec};
 
 fn argument_type<'a, Body>(
     argument: &'a CheckedTerm,
@@ -671,7 +675,6 @@ fn check_text(work: &NativeJoinBudget, value: &str) -> Result<(), AdmittedEquali
         .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))
 }
 
-
 fn read_error(
     budget: &mut NativeJoinBudget,
     code: AdmittedEqualityReadErrorCode,
@@ -680,7 +683,8 @@ fn read_error(
     attempted_work: u64,
 ) -> AdmittedEqualityReadError {
     let owned = (|| {
-        let application = super::DiagnosticNode::copy(application, budget.bounds(), budget.storage())?;
+        let application =
+            super::DiagnosticNode::copy(application, budget.bounds(), budget.storage())?;
         let at = if at == &*application {
             application.clone()
         } else {
@@ -743,7 +747,8 @@ impl<T> Copy for EqualityRows<'_, T> {}
 
 impl<'a, T> IntoIterator for EqualityRows<'a, T> {
     type Item = &'a T;
-    type IntoIter = std::iter::Chain<std::slice::Iter<'a, T>, std::iter::Copied<std::slice::Iter<'a, &'a T>>>;
+    type IntoIter =
+        std::iter::Chain<std::slice::Iter<'a, T>, std::iter::Copied<std::slice::Iter<'a, &'a T>>>;
 
     fn into_iter(self) -> Self::IntoIter {
         let (all, selected) = match self {
@@ -1375,17 +1380,14 @@ fn join_compound_root(
     charge_work(work, application, root)?;
     let owner = package.node(root).and_then(|node| node.owner.as_ref());
     match owner {
-        Some(CheckedNodeOwner::Source { .. }) => {
-
-            join_source_unit(
-                package,
-                application,
-                root,
-                &UnitId::Declared(key.clone()),
-                source_rows,
-                work,
-            )
-        }
+        Some(CheckedNodeOwner::Source { .. }) => join_source_unit(
+            package,
+            application,
+            root,
+            &UnitId::Declared(key.clone()),
+            source_rows,
+            work,
+        ),
         Some(CheckedNodeOwner::Model { identity, node }) => {
             let mut selected = false;
             for model in package.models.selected_models() {
@@ -1442,7 +1444,8 @@ fn validate_dimension_terms(
     rows: EqualityRows<'_, SelectedEqualityFactRow>,
     work: &mut NativeJoinBudget,
 ) -> Result<(), AdmittedEqualityReadError> {
-    let mut seen = LeasedVec::<&CheckedNodeId>::with_capacity(work.storage(), 0).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    let mut seen = LeasedVec::<&CheckedNodeId>::with_capacity(work.storage(), 0)
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
     for declaration in rows {
         charge_work(work, application, &declaration.structural_node)?;
         if declaration.checked_application != *application
@@ -1453,7 +1456,8 @@ fn validate_dimension_terms(
         {
             continue;
         }
-        seen.insert_unique(&declaration.structural_node).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+        seen.insert_unique(&declaration.structural_node)
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         let body = match package.term(&declaration.structural_node) {
             Some(CheckedTerm::NominalBody(body)) => body,
             Some(_)
@@ -1643,16 +1647,29 @@ fn quantity_unit(
     }
     let dimensions = |terms: &[super::CheckedUnitDimensionTerm],
                       role,
-                      work: &mut NativeJoinBudget| -> Result<LeasedVec<(NodeKey, Integer)>, AdmittedEqualityReadError> {
-        let mut result = LeasedVec::with_capacity(work.storage(), terms.len()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+                      work: &mut NativeJoinBudget|
+     -> Result<LeasedVec<(NodeKey, Integer)>, AdmittedEqualityReadError> {
+        let mut result = LeasedVec::with_capacity(work.storage(), terms.len())
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         for term in terms {
-            let fact = selected_fact(package, application, application_row, rows,
-                &term.dimension, EqualityWitnessKind::BaseDimensionTerm,
-                |fact| matches!(fact, EqualityFactWitness::DimensionDeclaration { unit_id: id, operand_position, role: r, .. }
-                    if id == unit_id && *operand_position == binding.0 && *r == role), work)?;
+            let fact = selected_fact(
+                package,
+                application,
+                application_row,
+                rows,
+                &term.dimension,
+                EqualityWitnessKind::BaseDimensionTerm,
+                |fact| {
+                    matches!(fact, EqualityFactWitness::DimensionDeclaration { unit_id: id, operand_position, role: r, .. }
+                    if id == unit_id && *operand_position == binding.0 && *r == role)
+                },
+                work,
+            )?;
             let exponent = Integer::parse_canonical(&term.exponent, work.bounds(), work.storage())
                 .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
-            result.push((fact.structural_key.clone(), exponent)).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            result
+                .push((fact.structural_key.clone(), exponent))
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         }
         Ok(result)
     };
@@ -1690,7 +1707,8 @@ fn quantity_unit(
             let dimension_terms =
                 dimensions(dimension_terms, EqualityDimensionRole::BaseDimension, work)?;
 
-            let mut edges = LeasedVec::with_capacity(work.storage(), path.len()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            let mut edges = LeasedVec::with_capacity(work.storage(), path.len())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
 
             let mut source = &unit.unit;
             for (ordinal, edge) in path.iter().enumerate() {
@@ -1699,7 +1717,7 @@ fn quantity_unit(
                     application,
                     application_row,
                     rows,
-                    &source,
+                    source,
                     EqualityWitnessKind::ConversionEdgeTarget,
                     |fact| {
                         matches!(fact, EqualityFactWitness::ConversionEdge { unit_id: id, operand_position, ordinal: n, .. }
@@ -1737,15 +1755,15 @@ fn quantity_unit(
                     ));
                 }
                 if matches!(
-                    package.node(&source).and_then(|node| node.owner.as_ref()),
+                    package.node(source).and_then(|node| node.owner.as_ref()),
                     Some(CheckedNodeOwner::Source { .. })
                 ) {
-                    let Some(CheckedTerm::NominalBody(body)) = package.term(&source) else {
+                    let Some(CheckedTerm::NominalBody(body)) = package.term(source) else {
                         return Err(read_error(
                             work,
                             AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
                             application,
-                            &source,
+                            source,
                             0,
                         ));
                     };
@@ -1756,7 +1774,7 @@ fn quantity_unit(
                             work,
                             AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
                             application,
-                            &source,
+                            source,
                             0,
                         ));
                     };
@@ -1768,7 +1786,7 @@ fn quantity_unit(
                             work,
                             AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
                             application,
-                            &source,
+                            source,
                             0,
                         ));
                     }
@@ -1813,11 +1831,13 @@ fn quantity_unit(
                     )?;
                 }
 
-                edges.push(EqualityUnitEdgeDescriptor {
-                    target: target.clone(),
-                    scale: checked_rational(scale, application, &fact.structural_node, work)?,
-                    offset: checked_rational(offset, application, &fact.structural_node, work)?,
-                }).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+                edges
+                    .push(EqualityUnitEdgeDescriptor {
+                        target: target.clone(),
+                        scale: checked_rational(scale, application, &fact.structural_node, work)?,
+                        offset: checked_rational(offset, application, &fact.structural_node, work)?,
+                    })
+                    .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
 
                 source = &edge.target;
             }
@@ -1832,12 +1852,17 @@ fn quantity_unit(
             }
             let (dimension_terms, mut storage) = dimension_terms.into_parts();
             let (edges, edge_storage) = edges.into_parts();
-            storage.merge(edge_storage).expect("unit descriptor uses one owner");
-            (EqualityUnitForm::Declared {
-                dimension_node: dimension_key,
-                dimension_terms,
-                path: edges,
-            }, storage)
+            storage
+                .merge(edge_storage)
+                .expect("unit descriptor uses one owner");
+            (
+                EqualityUnitForm::Declared {
+                    dimension_node: dimension_key,
+                    dimension_terms,
+                    path: edges,
+                },
+                storage,
+            )
         }
         CheckedResolvedEqualityUnitForm::Compound {
             dimension_terms,
@@ -1885,7 +1910,9 @@ fn quantity_unit(
                     ));
                 }
             }
-            let (dimension_terms, storage) = dimensions(dimension_terms, EqualityDimensionRole::CompoundBase, work)?.into_parts();
+            let (dimension_terms, storage) =
+                dimensions(dimension_terms, EqualityDimensionRole::CompoundBase, work)?
+                    .into_parts();
             (EqualityUnitForm::Compound { dimension_terms }, storage)
         }
     };
@@ -1899,10 +1926,13 @@ fn quantity_unit(
         work,
     )?;
 
-    Ok((EqualityUnitDescriptor {
-        id: unit_id.clone(),
-        form,
-    }, storage))
+    Ok((
+        EqualityUnitDescriptor {
+            id: unit_id.clone(),
+            form,
+        },
+        storage,
+    ))
 }
 
 fn enum_descriptors(
@@ -1925,8 +1955,10 @@ fn enum_descriptors(
         ordered: bool,
         members: LeasedVec<String>,
     }
-    let mut declarations = LeasedVec::<EnumDraft>::with_capacity(work.storage(), 0).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
-    let mut members = LeasedVec::with_capacity(work.storage(), decision.enum_members.len()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    let mut declarations = LeasedVec::<EnumDraft>::with_capacity(work.storage(), 0)
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    let mut members = LeasedVec::with_capacity(work.storage(), decision.enum_members.len())
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
     let ValueType::Enum(expected_shape) = compared_type else {
         return Err(missing_witness(
             application,
@@ -1935,11 +1967,14 @@ fn enum_descriptors(
             work,
         ));
     };
-    let mut expected_variants = LeasedVec::with_capacity(work.storage(), 0).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    let mut expected_variants = LeasedVec::with_capacity(work.storage(), 0)
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
     for variant in expected_shape.variants() {
         charge_work(work, application, &decision.left.source_type)?;
 
-        expected_variants.push(variant).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+        expected_variants
+            .push(variant)
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
     }
     if decision.enum_members.len() != expected_variants.len() {
         return Err(missing_witness(
@@ -2079,8 +2114,12 @@ fn enum_descriptors(
                 ));
             }
 
-            let (case, lease) = native_join_storage::copy_text(case, work.storage()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
-            declaration_row.members.push(case.into_string()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            let (case, lease) = native_join_storage::copy_text(case, work.storage())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            declaration_row
+                .members
+                .push(case.into_string())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
             declaration_row.members.retain_payload(lease);
         } else {
             if *ordinal != 0 {
@@ -2093,38 +2132,53 @@ fn enum_descriptors(
                 ));
             }
 
-            let mut names = LeasedVec::with_capacity(work.storage(), 0).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
-            let (case, lease) = native_join_storage::copy_text(case, work.storage()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
-            names.push(case.into_string()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            let mut names = LeasedVec::with_capacity(work.storage(), 0)
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            let (case, lease) = native_join_storage::copy_text(case, work.storage())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            names
+                .push(case.into_string())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
             names.retain_payload(lease);
-            declarations.push(EnumDraft {
-                key: declaration.clone(),
-                ordered: *ordered,
-                members: names,
-            }).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            declarations
+                .push(EnumDraft {
+                    key: declaration.clone(),
+                    ordered: *ordered,
+                    members: names,
+                })
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         }
 
-        let (case, lease) = native_join_storage::copy_text(case, work.storage()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
-        members.push(EqualityEnumMemberDescriptor {
-            variant: variant.clone(),
-            declaration: declaration.clone(),
-            member: member.clone(),
-            ordered: *ordered,
-            position: *ordinal,
-            case,
-        }).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+        let (case, lease) = native_join_storage::copy_text(case, work.storage())
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+        members
+            .push(EqualityEnumMemberDescriptor {
+                variant: variant.clone(),
+                declaration: declaration.clone(),
+                member: member.clone(),
+                ordered: *ordered,
+                position: *ordinal,
+                case,
+            })
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         members.retain_payload(lease);
     }
-    let mut output = LeasedVec::with_capacity(work.storage(), declarations.len()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    let mut output = LeasedVec::with_capacity(work.storage(), declarations.len())
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
     let (declarations, _draft_storage) = declarations.into_parts();
     for declaration in declarations {
         let (names, lease) = declaration.members.into_parts();
-        output.push(EqualityEnumDeclarationDescriptor { key: declaration.key, ordered: declaration.ordered, members: names }).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+        output
+            .push(EqualityEnumDeclarationDescriptor {
+                key: declaration.key,
+                ordered: declaration.ordered,
+                members: names,
+            })
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         output.retain_payload(lease);
     }
     Ok((output, members))
 }
-
 
 /// An admitted equality decision held together with the storage leases of
 /// the unit, enum-declaration and enum-member buffers it retains.
@@ -2330,7 +2384,8 @@ impl CheckedPackageV2 {
         }
 
         let mut row = None;
-        let mut seen_rows = LeasedVec::with_capacity(work.storage(), 0).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+        let mut seen_rows = LeasedVec::with_capacity(work.storage(), 0)
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         for candidate in application_rows {
             charge_work(work, application, &candidate.application)?;
             if candidate.application.package.as_ref() != self.wire.name.as_ref() {
@@ -2342,7 +2397,10 @@ impl CheckedPackageV2 {
                     0,
                 ));
             }
-            if seen_rows.binary_search(&(&candidate.application, &candidate.occurrence)).is_ok() {
+            if seen_rows
+                .binary_search(&(&candidate.application, &candidate.occurrence))
+                .is_ok()
+            {
                 return Err(read_error(
                     work,
                     AdmittedEqualityReadErrorCode::DuplicateEqualityWitness,
@@ -2352,7 +2410,9 @@ impl CheckedPackageV2 {
                 ));
             }
 
-            seen_rows.insert_unique((&candidate.application, &candidate.occurrence)).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            seen_rows
+                .insert_unique((&candidate.application, &candidate.occurrence))
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
 
             let candidate_source = self.source_position(
                 &candidate.application,
@@ -2422,7 +2482,8 @@ impl CheckedPackageV2 {
             ));
         };
 
-        let mut units = LeasedVec::with_capacity(work.storage(), decision.units.len()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+        let mut units = LeasedVec::with_capacity(work.storage(), decision.units.len())
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         for unit in &decision.units {
             let (projected, storage) = quantity_unit(
                 self,
@@ -2435,7 +2496,9 @@ impl CheckedPackageV2 {
                 work,
             )?;
 
-            units.push(projected).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            units
+                .push(projected)
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
             units.retain_payload(storage);
         }
         charge_work(work, application, &decision.left.source_type)?;
@@ -2507,14 +2570,23 @@ impl CheckedPackageV2 {
             }
             enum_descriptors(self, application, row, decision, compared, fact_rows, work)?
         } else {
-            (LeasedVec::with_capacity(work.storage(), 0).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?, LeasedVec::with_capacity(work.storage(), 0).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?)
+            (
+                LeasedVec::with_capacity(work.storage(), 0)
+                    .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?,
+                LeasedVec::with_capacity(work.storage(), 0)
+                    .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?,
+            )
         };
 
         let (units, mut retained_storage) = units.into_parts();
         let (enum_members, member_storage) = enum_members.into_parts();
-        retained_storage.merge(member_storage).expect("equality descriptor uses one owner");
+        retained_storage
+            .merge(member_storage)
+            .expect("equality descriptor uses one owner");
         let (enum_declarations, declaration_storage) = enum_declarations.into_parts();
-        retained_storage.merge(declaration_storage).expect("equality descriptor uses one owner");
+        retained_storage
+            .merge(declaration_storage)
+            .expect("equality descriptor uses one owner");
         let descriptor = EqualityDecisionDescriptor {
             location: row.location.clone(),
             operator: match decision.operator {
@@ -2531,9 +2603,13 @@ impl CheckedPackageV2 {
 
         // The minted decision keeps the descriptor's buffers, so their leases
         // move into the result with it; a refused mint releases them here.
-        let decision = mint_admitted_equality_decision(ReaderSeal, descriptor, work.bounds(), work.storage())
-            .map_err(|cause| materialization_refusal(work, application, cause))?;
-        let retained = RetainedDecision { decision, _storage: retained_storage };
+        let decision =
+            mint_admitted_equality_decision(ReaderSeal, descriptor, work.bounds(), work.storage())
+                .map_err(|cause| materialization_refusal(work, application, cause))?;
+        let retained = RetainedDecision {
+            decision,
+            _storage: retained_storage,
+        };
         StorageBox::admitted(retained, work.bounds(), work.storage())
             .map(LeasedEqualityDecision)
             .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))

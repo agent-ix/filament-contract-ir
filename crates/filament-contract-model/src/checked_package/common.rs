@@ -2333,7 +2333,9 @@ pub(in crate::checked_package) mod storage_probe {
     /// The smallest storage bound, in bytes, under which `stopped(bound)` is
     /// false: the live need of a deterministic run. A bound one byte lower
     /// stops the run.
-    pub(in crate::checked_package) fn smallest_unstopped(mut stopped: impl FnMut(u64) -> bool) -> u64 {
+    pub(in crate::checked_package) fn smallest_unstopped(
+        mut stopped: impl FnMut(u64) -> bool,
+    ) -> u64 {
         let mut high = 1_u64 << 32;
         assert!(!stopped(high), "a roomy bound admits the run");
         let mut low = 0;

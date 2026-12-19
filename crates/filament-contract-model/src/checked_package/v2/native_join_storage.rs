@@ -3,8 +3,8 @@
 
 use super::exact_projection::{
     charge_native_work, ExactTypeProjectionError, SelectedExactDeclarationRow,
-    SelectedExactFieldRow, SelectedSourceCollectionRow,
-    SelectedSourceEnumRow, SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow,
+    SelectedExactFieldRow, SelectedSourceCollectionRow, SelectedSourceEnumRow,
+    SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow,
 };
 use super::{CheckedNodeId, CheckedNodePathSegment, NativeJoinBudget};
 use filament_exact::{
@@ -35,7 +35,10 @@ pub(super) struct Leased<T> {
 
 impl<T> Leased<T> {
     pub(super) fn new((value, storage): (T, StorageLease)) -> Self {
-        Self { value, _storage: storage }
+        Self {
+            value,
+            _storage: storage,
+        }
     }
 }
 
@@ -62,9 +65,17 @@ pub struct DiagnosticNode(StorageBox<Leased<CheckedNodeId>>);
 
 impl DiagnosticNode {
     /// Copy an admitted structural key using the caller's live storage.
-    pub fn copy(node: &CheckedNodeId, bounds: &Bounds, owner: &StorageBudget) -> Result<Self, Stop> {
+    pub fn copy(
+        node: &CheckedNodeId,
+        bounds: &Bounds,
+        owner: &StorageBudget,
+    ) -> Result<Self, Stop> {
         bounds.poll()?;
-        Ok(Self(StorageBox::admitted(Leased::new(copy_node(node, owner)?), bounds, owner)?))
+        Ok(Self(StorageBox::admitted(
+            Leased::new(copy_node(node, owner)?),
+            bounds,
+            owner,
+        )?))
     }
 }
 
@@ -83,20 +94,42 @@ impl DiagnosticText {
     /// Copy diagnostic text using the caller's bounds and storage.
     pub fn copy(text: &str, bounds: &Bounds, owner: &StorageBudget) -> Result<Self, Stop> {
         check_text_bytes(bounds, text.len())?;
-        Ok(Self(StorageBox::admitted(Leased::new(copy_text(text, owner)?), bounds, owner)?))
+        Ok(Self(StorageBox::admitted(
+            Leased::new(copy_text(text, owner)?),
+            bounds,
+            owner,
+        )?))
     }
 
-    pub(super) fn pair(left: &str, right: &str, bounds: &Bounds, owner: &StorageBudget) -> Result<Self, Stop> {
-        let length = left.len().checked_add(right.len()).and_then(|length| length.checked_add(1))
-            .ok_or(Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }))?;
+    pub(super) fn pair(
+        left: &str,
+        right: &str,
+        bounds: &Bounds,
+        owner: &StorageBudget,
+    ) -> Result<Self, Stop> {
+        let length = left
+            .len()
+            .checked_add(right.len())
+            .and_then(|length| length.checked_add(1))
+            .ok_or(Stop::Physical(PhysicalStop::Capacity {
+                requested: Needed::Unrepresentable,
+            }))?;
         check_text_bytes(bounds, length)?;
         let lease = owner.reserve(length as u64)?;
         let mut text = String::new();
-        text.try_reserve_exact(length).map_err(|_| Stop::Physical(PhysicalStop::Allocation { requested_bytes: length }))?;
+        text.try_reserve_exact(length).map_err(|_| {
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: length,
+            })
+        })?;
         text.push_str(left);
         text.push('/');
         text.push_str(right);
-        Ok(Self(StorageBox::admitted(Leased::new((text.into_boxed_str(), lease)), bounds, owner)?))
+        Ok(Self(StorageBox::admitted(
+            Leased::new((text.into_boxed_str(), lease)),
+            bounds,
+            owner,
+        )?))
     }
 }
 
@@ -123,23 +156,36 @@ pub struct LeasedVec<T> {
 }
 
 impl<T> LeasedVec<T> {
-    pub(in crate::checked_package) fn with_capacity(owner: &StorageBudget, capacity: usize) -> Result<Self, Stop> {
+    pub(in crate::checked_package) fn with_capacity(
+        owner: &StorageBudget,
+        capacity: usize,
+    ) -> Result<Self, Stop> {
         let bytes = Self::allocation_size(capacity)?;
         let storage = owner.reserve(bytes as u64)?;
         let payload = owner.reserve(0)?;
         let mut items = Vec::new();
-        items.try_reserve_exact(capacity).map_err(|_| Stop::Physical(PhysicalStop::Allocation {
-            requested_bytes: bytes,
-        }))?;
-        Ok(Self { items, storage, payload })
+        items.try_reserve_exact(capacity).map_err(|_| {
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: bytes,
+            })
+        })?;
+        Ok(Self {
+            items,
+            storage,
+            payload,
+        })
     }
 
     fn allocation_size(capacity: usize) -> Result<usize, Stop> {
-        std::alloc::Layout::array::<T>(capacity).map(|layout| layout.size()).map_err(|_| {
-            Stop::Physical(PhysicalStop::Capacity {
-                requested: Needed::from_size((capacity as u128).saturating_mul(std::mem::size_of::<T>() as u128)),
+        std::alloc::Layout::array::<T>(capacity)
+            .map(|layout| layout.size())
+            .map_err(|_| {
+                Stop::Physical(PhysicalStop::Capacity {
+                    requested: Needed::from_size(
+                        (capacity as u128).saturating_mul(std::mem::size_of::<T>() as u128),
+                    ),
+                })
             })
-        })
     }
 
     pub(in crate::checked_package) fn push(&mut self, item: T) -> Result<(), Stop> {
@@ -166,26 +212,46 @@ impl<T> LeasedVec<T> {
         self.items.pop()
     }
 
-    pub(in crate::checked_package) fn sort_by(&mut self, compare: impl FnMut(&T, &T) -> std::cmp::Ordering) {
+    pub(in crate::checked_package) fn sort_by(
+        &mut self,
+        compare: impl FnMut(&T, &T) -> std::cmp::Ordering,
+    ) {
         self.items.sort_unstable_by(compare);
     }
 
     fn room(&mut self) -> Result<(), Stop> {
         if self.items.len() == self.items.capacity() {
-            let capacity = self.items.capacity().checked_mul(2).map(|size| size.max(4)).ok_or(
-                Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }),
-            )?;
+            let capacity = self
+                .items
+                .capacity()
+                .checked_mul(2)
+                .map(|size| size.max(4))
+                .ok_or(Stop::Physical(PhysicalStop::Capacity {
+                    requested: Needed::Unrepresentable,
+                }))?;
             let bytes = Self::allocation_size(capacity)?;
             let old = self.storage.bytes();
-            let requested = old.checked_add(bytes as u64).ok_or(Stop::Physical(PhysicalStop::Capacity {
-                requested: Needed::from_size(u128::from(old) + bytes as u128),
-            }))?;
+            let requested =
+                old.checked_add(bytes as u64)
+                    .ok_or(Stop::Physical(PhysicalStop::Capacity {
+                        requested: Needed::from_size(u128::from(old) + bytes as u128),
+                    }))?;
             self.storage.resize(requested)?;
-            if self.items.try_reserve_exact(capacity - self.items.len()).is_err() {
-                self.storage.resize(old).expect("shrinking an admitted reservation is infallible");
-                return Err(Stop::Physical(PhysicalStop::Allocation { requested_bytes: bytes }));
+            if self
+                .items
+                .try_reserve_exact(capacity - self.items.len())
+                .is_err()
+            {
+                self.storage
+                    .resize(old)
+                    .expect("shrinking an admitted reservation is infallible");
+                return Err(Stop::Physical(PhysicalStop::Allocation {
+                    requested_bytes: bytes,
+                }));
             }
-            self.storage.resize(bytes as u64).expect("shrinking an admitted reservation is infallible");
+            self.storage
+                .resize(bytes as u64)
+                .expect("shrinking an admitted reservation is infallible");
         }
         Ok(())
     }
@@ -193,12 +259,16 @@ impl<T> LeasedVec<T> {
     /// Transfer a reservation for an independently owned payload into the
     /// vector's lifetime, after accepting that payload.
     pub(super) fn retain_payload(&mut self, lease: StorageLease) {
-        self.payload.merge(lease).expect("retained payload belongs to the caller's storage owner");
+        self.payload
+            .merge(lease)
+            .expect("retained payload belongs to the caller's storage owner");
     }
 
     /// Transfer a retained vector and its reservation together.
     pub(super) fn into_parts(mut self) -> (Vec<T>, StorageLease) {
-        self.storage.merge(self.payload).expect("vector and payload use one owner");
+        self.storage
+            .merge(self.payload)
+            .expect("vector and payload use one owner");
         (self.items, self.storage)
     }
 }
@@ -216,7 +286,10 @@ impl<K: Ord, V> LeasedMap<K, V> {
     where
         K: std::borrow::Borrow<Q>,
     {
-        self.0.binary_search_by(|(prior, _)| prior.borrow().cmp(key)).ok().map(|position| &self.0[position].1)
+        self.0
+            .binary_search_by(|(prior, _)| prior.borrow().cmp(key))
+            .ok()
+            .map(|position| &self.0[position].1)
     }
 
     pub(super) fn contains_key<Q: Ord + ?Sized>(&self, key: &Q) -> bool
@@ -228,7 +301,10 @@ impl<K: Ord, V> LeasedMap<K, V> {
 
     pub(super) fn insert(&mut self, key: K, value: V) -> Result<Option<V>, Stop> {
         match self.0.binary_search_by(|(prior, _)| prior.cmp(&key)) {
-            Ok(position) => Ok(Some(std::mem::replace(&mut self.0.items[position].1, value))),
+            Ok(position) => Ok(Some(std::mem::replace(
+                &mut self.0.items[position].1,
+                value,
+            ))),
             Err(position) => {
                 self.0.insert(position, (key, value))?;
                 Ok(None)
@@ -306,7 +382,10 @@ impl<T> Clone for RetainedRows<T> {
 }
 
 impl<T> RetainedRows<T> {
-    pub(super) fn publish(rows: LeasedVec<T>, budget: &NativeJoinBudget) -> Result<Self, ExactTypeProjectionError> {
+    pub(super) fn publish(
+        rows: LeasedVec<T>,
+        budget: &NativeJoinBudget,
+    ) -> Result<Self, ExactTypeProjectionError> {
         if rows.is_empty() {
             return Ok(Self::default());
         }
@@ -354,7 +433,10 @@ impl<T: IdentityRow> IdentityRows<T> {
     }
 
     pub(super) fn shared(&self, id: &CheckedNodeId) -> Option<&StorageBox<Leased<T>>> {
-        self.0.binary_search_by(|row| row.node().cmp(id)).ok().map(|index| &self.0[index])
+        self.0
+            .binary_search_by(|row| row.node().cmp(id))
+            .ok()
+            .map(|index| &self.0[index])
     }
 
     pub(super) fn contains_key(&self, id: &CheckedNodeId) -> bool {
@@ -381,11 +463,19 @@ impl<T: IdentityRow> IdentityRows<T> {
         self.0.is_empty()
     }
 
-    pub(super) fn edit(&self, budget: &NativeJoinBudget) -> Result<IdentityRowEdit<T>, ExactTypeProjectionError> {
-        let mut rows = LeasedVec::with_capacity(budget.storage(), self.0.len()).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+    pub(super) fn edit(
+        &self,
+        budget: &NativeJoinBudget,
+    ) -> Result<IdentityRowEdit<T>, ExactTypeProjectionError> {
+        let mut rows = LeasedVec::with_capacity(budget.storage(), self.0.len())
+            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
         for row in self.0.iter() {
-            budget.bounds().poll().map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-            rows.push(row.clone()).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+            budget
+                .bounds()
+                .poll()
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+            rows.push(row.clone())
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
         }
         Ok(IdentityRowEdit(rows))
     }
@@ -422,38 +512,69 @@ impl<T: IdentityRow> IdentityRowEdit<T> {
         self.0.binary_search_by(|row| row.node().cmp(id)).is_ok()
     }
 
-    pub(super) fn insert(&mut self, row: T, budget: &NativeJoinBudget) -> Result<(), ExactTypeProjectionError> {
-        let lease = budget.storage().reserve(row.owned_bytes()).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+    pub(super) fn insert(
+        &mut self,
+        row: T,
+        budget: &NativeJoinBudget,
+    ) -> Result<(), ExactTypeProjectionError> {
+        let lease = budget
+            .storage()
+            .reserve(row.owned_bytes())
+            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
         self.insert_leased(row, lease, budget)
     }
 
-    pub(super) fn insert_claim(&mut self, row: RowClaim<'_, T>, budget: &NativeJoinBudget) -> Result<(), ExactTypeProjectionError> {
+    pub(super) fn insert_claim(
+        &mut self,
+        row: RowClaim<'_, T>,
+        budget: &NativeJoinBudget,
+    ) -> Result<(), ExactTypeProjectionError> {
         match row {
             RowClaim::Owned(row) => self.insert(row, budget),
             RowClaim::Shared(row) => self.insert_shared(row, budget),
             RowClaim::Borrowed(row) => {
-                let (row, lease) = row.copy_for_storage(budget.storage()).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+                let (row, lease) = row
+                    .copy_for_storage(budget.storage())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
                 self.insert_leased(row, lease, budget)
             }
         }
     }
 
-    pub(super) fn insert_leased(&mut self, row: T, lease: StorageLease, budget: &NativeJoinBudget) -> Result<(), ExactTypeProjectionError> {
-        let row = StorageBox::admitted(Leased::new((row, lease)), budget.bounds(), budget.storage())
-            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+    pub(super) fn insert_leased(
+        &mut self,
+        row: T,
+        lease: StorageLease,
+        budget: &NativeJoinBudget,
+    ) -> Result<(), ExactTypeProjectionError> {
+        let row =
+            StorageBox::admitted(Leased::new((row, lease)), budget.bounds(), budget.storage())
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
         self.insert_shared(row, budget)
     }
 
-    fn insert_shared(&mut self, row: StorageBox<Leased<T>>, budget: &NativeJoinBudget) -> Result<(), ExactTypeProjectionError> {
-        let position = self.0.binary_search_by(|prior| prior.node().cmp(row.node()));
+    fn insert_shared(
+        &mut self,
+        row: StorageBox<Leased<T>>,
+        budget: &NativeJoinBudget,
+    ) -> Result<(), ExactTypeProjectionError> {
+        let position = self
+            .0
+            .binary_search_by(|prior| prior.node().cmp(row.node()));
         match position {
             Ok(index) => self.0.replace(index, row),
-            Err(index) => self.0.insert(index, row).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?,
+            Err(index) => self
+                .0
+                .insert(index, row)
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?,
         }
         Ok(())
     }
 
-    pub(super) fn publish(self, budget: &NativeJoinBudget) -> Result<IdentityRows<T>, ExactTypeProjectionError> {
+    pub(super) fn publish(
+        self,
+        budget: &NativeJoinBudget,
+    ) -> Result<IdentityRows<T>, ExactTypeProjectionError> {
         RetainedRows::publish(self.0, budget).map(IdentityRows)
     }
 }
@@ -461,7 +582,11 @@ impl<T: IdentityRow> IdentityRowEdit<T> {
 /// Owned bytes of a structural node path. Text and nested operand handles
 /// are shared with their original backing owners.
 pub(super) fn node_owned_bytes(id: &CheckedNodeId) -> u64 {
-    filament_exact::length_amount(id.path.capacity().saturating_mul(std::mem::size_of::<CheckedNodePathSegment>()))
+    filament_exact::length_amount(
+        id.path
+            .capacity()
+            .saturating_mul(std::mem::size_of::<CheckedNodePathSegment>()),
+    )
 }
 
 pub(super) fn declaration_owned_bytes(row: &SelectedExactDeclarationRow) -> u64 {
@@ -473,8 +598,12 @@ pub(super) fn declaration_owned_bytes(row: &SelectedExactDeclarationRow) -> u64 
 pub(super) fn field_owned_bytes(row: &SelectedExactFieldRow) -> u64 {
     node_owned_bytes(&row.record_node)
         .saturating_add(filament_exact::length_amount(row.selected_document.len()))
-        .saturating_add(filament_exact::length_amount(row.record_original_identity.len()))
-        .saturating_add(filament_exact::length_amount(row.field_original_identity.len()))
+        .saturating_add(filament_exact::length_amount(
+            row.record_original_identity.len(),
+        ))
+        .saturating_add(filament_exact::length_amount(
+            row.field_original_identity.len(),
+        ))
 }
 
 fn vector_bytes<T>(items: &Vec<T>) -> u64 {
@@ -494,15 +623,30 @@ fn optional_node_bytes(node: &Option<CheckedNodeId>) -> u64 {
 }
 
 fn qualified_bytes(names: &Vec<Box<str>>) -> u64 {
-    names.iter().fold(vector_bytes(names), |bytes, name| bytes.saturating_add(text_bytes(name)))
+    names.iter().fold(vector_bytes(names), |bytes, name| {
+        bytes.saturating_add(text_bytes(name))
+    })
 }
 
-fn source_owner_bytes(node: &CheckedNodeId, authority: &str, identity: &str, qualified: &Vec<Box<str>>) -> u64 {
-    node_owned_bytes(node).saturating_add(text_bytes(authority)).saturating_add(text_bytes(identity)).saturating_add(qualified_bytes(qualified))
+fn source_owner_bytes(
+    node: &CheckedNodeId,
+    authority: &str,
+    identity: &str,
+    qualified: &Vec<Box<str>>,
+) -> u64 {
+    node_owned_bytes(node)
+        .saturating_add(text_bytes(authority))
+        .saturating_add(text_bytes(identity))
+        .saturating_add(qualified_bytes(qualified))
 }
 
 fn collection_bytes(layers: &Vec<super::SelectedClockCollectionLayer>) -> u64 {
-    layers.iter().fold(vector_bytes(layers), |bytes, layer| bytes.saturating_add(text_bytes(&layer.kind)).saturating_add(text_bytes(&layer.minimum)).saturating_add(text_bytes(&layer.maximum)))
+    layers.iter().fold(vector_bytes(layers), |bytes, layer| {
+        bytes
+            .saturating_add(text_bytes(&layer.kind))
+            .saturating_add(text_bytes(&layer.minimum))
+            .saturating_add(text_bytes(&layer.maximum))
+    })
 }
 
 /// Accumulate the storage for independently copied members of a retained row.
@@ -513,7 +657,10 @@ pub(super) struct RowCopy<'a> {
 
 impl<'a> RowCopy<'a> {
     pub(super) fn new(owner: &'a StorageBudget) -> Result<Self, Stop> {
-        Ok(Self { owner, lease: owner.reserve(0)? })
+        Ok(Self {
+            owner,
+            lease: owner.reserve(0)?,
+        })
     }
 
     pub(super) fn node(&mut self, node: &CheckedNodeId) -> Result<CheckedNodeId, Stop> {
@@ -542,7 +689,10 @@ impl<'a> RowCopy<'a> {
         Ok(out)
     }
 
-    pub(super) fn tuple(mut self, row: &super::SelectedTupleDeclarationRow) -> Result<(super::SelectedTupleDeclarationRow, StorageLease), Stop> {
+    pub(super) fn tuple(
+        mut self,
+        row: &super::SelectedTupleDeclarationRow,
+    ) -> Result<(super::SelectedTupleDeclarationRow, StorageLease), Stop> {
         let row = super::SelectedTupleDeclarationRow {
             structural_node: self.node(&row.structural_node)?,
             selected_document: self.text(&row.selected_document)?,
@@ -552,36 +702,48 @@ impl<'a> RowCopy<'a> {
         Ok((row, self.lease))
     }
 
-    pub(super) fn unit(mut self, row: &super::SelectedSourceUnitRow) -> Result<(super::SelectedSourceUnitRow, StorageLease), Stop> {
+    pub(super) fn unit(
+        mut self,
+        row: &super::SelectedSourceUnitRow,
+    ) -> Result<(super::SelectedSourceUnitRow, StorageLease), Stop> {
         let row = super::SelectedSourceUnitRow {
             structural_node: self.node(&row.structural_node)?,
             source_authority: self.text(&row.source_authority)?,
             source_identity: self.text(&row.source_identity)?,
-            qualified_declaration: self.vector(&row.qualified_declaration, |copy, part| copy.text(part))?,
+            qualified_declaration: self
+                .vector(&row.qualified_declaration, |copy, part| copy.text(part))?,
             unit_id: row.unit_id.clone(),
         };
         Ok((row, self.lease))
     }
 
-    pub(super) fn model_enum(mut self, row: &super::SelectedModelEnumShapeRow) -> Result<(super::SelectedModelEnumShapeRow, StorageLease), Stop> {
+    pub(super) fn model_enum(
+        mut self,
+        row: &super::SelectedModelEnumShapeRow,
+    ) -> Result<(super::SelectedModelEnumShapeRow, StorageLease), Stop> {
         let row = super::SelectedModelEnumShapeRow {
             structural_node: self.node(&row.structural_node)?,
             selected_document: self.text(&row.selected_document)?,
             original_identity: self.text(&row.original_identity)?,
             node_key: row.node_key.clone(),
             shape: row.shape.clone(),
-            cases: self.vector(&row.cases, |copy, case| Ok(super::SelectedModelEnumShapeCaseRow {
-                case: copy.text(&case.case)?,
-                structural_node: copy.node(&case.structural_node)?,
-                member_key: case.member_key.clone(),
-                member_original_identity: copy.text(&case.member_original_identity)?,
-                variant: case.variant.clone(),
-            }))?,
+            cases: self.vector(&row.cases, |copy, case| {
+                Ok(super::SelectedModelEnumShapeCaseRow {
+                    case: copy.text(&case.case)?,
+                    structural_node: copy.node(&case.structural_node)?,
+                    member_key: case.member_key.clone(),
+                    member_original_identity: copy.text(&case.member_original_identity)?,
+                    variant: case.variant.clone(),
+                })
+            })?,
         };
         Ok((row, self.lease))
     }
 
-    pub(super) fn enum_declaration(mut self, row: &super::SelectedModelEnumDeclarationRow) -> Result<(super::SelectedModelEnumDeclarationRow, StorageLease), Stop> {
+    pub(super) fn enum_declaration(
+        mut self,
+        row: &super::SelectedModelEnumDeclarationRow,
+    ) -> Result<(super::SelectedModelEnumDeclarationRow, StorageLease), Stop> {
         let row = super::SelectedModelEnumDeclarationRow {
             structural_node: self.node(&row.structural_node)?,
             selected_document: self.text(&row.selected_document)?,
@@ -591,7 +753,10 @@ impl<'a> RowCopy<'a> {
         Ok((row, self.lease))
     }
 
-    pub(super) fn enum_member(mut self, row: &super::SelectedModelEnumMemberRow) -> Result<(super::SelectedModelEnumMemberRow, StorageLease), Stop> {
+    pub(super) fn enum_member(
+        mut self,
+        row: &super::SelectedModelEnumMemberRow,
+    ) -> Result<(super::SelectedModelEnumMemberRow, StorageLease), Stop> {
         let row = super::SelectedModelEnumMemberRow {
             structural_node: self.node(&row.structural_node)?,
             declaration_node: self.node(&row.declaration_node)?,
@@ -604,128 +769,201 @@ impl<'a> RowCopy<'a> {
         Ok((row, self.lease))
     }
 
-    pub(super) fn model_union(mut self, row: &super::SelectedModelUnionRow) -> Result<(super::SelectedModelUnionRow, StorageLease), Stop> {
+    pub(super) fn model_union(
+        mut self,
+        row: &super::SelectedModelUnionRow,
+    ) -> Result<(super::SelectedModelUnionRow, StorageLease), Stop> {
         use super::SelectedModelUnionPayload::{Clock, Data, None};
         let row = super::SelectedModelUnionRow {
             structural_node: self.node(&row.structural_node)?,
             selected_document: self.text(&row.selected_document)?,
             type_handle: row.type_handle.clone(),
             settled_key: row.settled_key.clone(),
-            cases: self.vector(&row.cases, |copy, case| Ok(super::SelectedModelUnionCaseRow {
-                rank: case.rank,
-                position: case.position,
-                name: copy.text(&case.name)?,
-                original_case: case.original_case.clone(),
-                member: case.member.clone(),
-                payload: match &case.payload {
-                    None => None,
-                    Clock { payload_type } => Clock { payload_type: copy.text(payload_type)? },
-                    Data { node, original_type } => Data { node: copy.node(node)?, original_type: original_type.clone() },
-                },
-            }))?,
+            cases: self.vector(&row.cases, |copy, case| {
+                Ok(super::SelectedModelUnionCaseRow {
+                    rank: case.rank,
+                    position: case.position,
+                    name: copy.text(&case.name)?,
+                    original_case: case.original_case.clone(),
+                    member: case.member.clone(),
+                    payload: match &case.payload {
+                        None => None,
+                        Clock { payload_type } => Clock {
+                            payload_type: copy.text(payload_type)?,
+                        },
+                        Data {
+                            node,
+                            original_type,
+                        } => Data {
+                            node: copy.node(node)?,
+                            original_type: original_type.clone(),
+                        },
+                    },
+                })
+            })?,
         };
         Ok((row, self.lease))
     }
 
-    fn clock_layers(&mut self, layers: &[super::SelectedClockCollectionLayer]) -> Result<Vec<super::SelectedClockCollectionLayer>, Stop> {
-        self.vector(layers, |copy, layer| Ok(super::SelectedClockCollectionLayer {
-            kind: copy.text(&layer.kind)?,
-            minimum: copy.text(&layer.minimum)?,
-            maximum: copy.text(&layer.maximum)?,
-        }))
+    fn clock_layers(
+        &mut self,
+        layers: &[super::SelectedClockCollectionLayer],
+    ) -> Result<Vec<super::SelectedClockCollectionLayer>, Stop> {
+        self.vector(layers, |copy, layer| {
+            Ok(super::SelectedClockCollectionLayer {
+                kind: copy.text(&layer.kind)?,
+                minimum: copy.text(&layer.minimum)?,
+                maximum: copy.text(&layer.maximum)?,
+            })
+        })
     }
 
-    fn source_union(mut self, row: &SelectedSourceUnionRow) -> Result<(SelectedSourceUnionRow, StorageLease), Stop> {
+    fn source_union(
+        mut self,
+        row: &SelectedSourceUnionRow,
+    ) -> Result<(SelectedSourceUnionRow, StorageLease), Stop> {
         let row = SelectedSourceUnionRow {
             structural_node: self.node(&row.structural_node)?,
             source_authority: self.text(&row.source_authority)?,
             source_identity: self.text(&row.source_identity)?,
-            qualified_declaration: self.vector(&row.qualified_declaration, |copy, part| copy.text(part))?,
+            qualified_declaration: self
+                .vector(&row.qualified_declaration, |copy, part| copy.text(part))?,
             type_handle: row.type_handle.clone(),
             settled_key: row.settled_key.clone(),
-            members: self.vector(&row.members, |copy, member| Ok(super::SelectedUnionMemberRow {
-                member: member.member.clone(),
-                payload_nodes: copy.vector(&member.payload_nodes, |copy, node| copy.node(node))?,
-                payload: member.payload.clone(),
-                clock_payload: copy.vector(&member.clock_payload, |copy, entry| Ok(super::SelectedUnionClockPayloadRow {
-                    ordinal: entry.ordinal,
-                    presence: entry.presence,
-                    member_type: copy.text(&entry.member_type)?,
-                    collections: copy.clock_layers(&entry.collections)?,
-                }))?,
-            }))?,
+            members: self.vector(&row.members, |copy, member| {
+                Ok(super::SelectedUnionMemberRow {
+                    member: member.member.clone(),
+                    payload_nodes: copy
+                        .vector(&member.payload_nodes, |copy, node| copy.node(node))?,
+                    payload: member.payload.clone(),
+                    clock_payload: copy.vector(&member.clock_payload, |copy, entry| {
+                        Ok(super::SelectedUnionClockPayloadRow {
+                            ordinal: entry.ordinal,
+                            presence: entry.presence,
+                            member_type: copy.text(&entry.member_type)?,
+                            collections: copy.clock_layers(&entry.collections)?,
+                        })
+                    })?,
+                })
+            })?,
         };
         Ok((row, self.lease))
     }
 
-    fn source_record(mut self, row: &SelectedSourceRecordRow) -> Result<(SelectedSourceRecordRow, StorageLease), Stop> {
+    fn source_record(
+        mut self,
+        row: &SelectedSourceRecordRow,
+    ) -> Result<(SelectedSourceRecordRow, StorageLease), Stop> {
         let row = SelectedSourceRecordRow {
             structural_node: self.node(&row.structural_node)?,
             source_authority: self.text(&row.source_authority)?,
             source_identity: self.text(&row.source_identity)?,
-            qualified_declaration: self.vector(&row.qualified_declaration, |copy, part| copy.text(part))?,
+            qualified_declaration: self
+                .vector(&row.qualified_declaration, |copy, part| copy.text(part))?,
             record_key: row.record_key.clone(),
-            members: self.vector(&row.members, |copy, member| Ok(super::SelectedSourceRecordMemberRow {
-                original_member_identity: copy.text(&member.original_member_identity)?,
-                admitted_name: copy.text(&member.admitted_name)?,
-                presence: member.presence,
-                type_node: member.type_node.as_ref().map(|node| copy.node(node)).transpose()?,
-                value_type: member.value_type.clone(),
-                member_type: member.member_type.as_deref().map(|text| copy.text(text)).transpose()?,
-                collections: copy.clock_layers(&member.collections)?,
-            }))?,
+            members: self.vector(&row.members, |copy, member| {
+                Ok(super::SelectedSourceRecordMemberRow {
+                    original_member_identity: copy.text(&member.original_member_identity)?,
+                    admitted_name: copy.text(&member.admitted_name)?,
+                    presence: member.presence,
+                    type_node: member
+                        .type_node
+                        .as_ref()
+                        .map(|node| copy.node(node))
+                        .transpose()?,
+                    value_type: member.value_type.clone(),
+                    member_type: member
+                        .member_type
+                        .as_deref()
+                        .map(|text| copy.text(text))
+                        .transpose()?,
+                    collections: copy.clock_layers(&member.collections)?,
+                })
+            })?,
         };
         Ok((row, self.lease))
     }
 
-    fn source_tuple(mut self, row: &SelectedSourceTupleRow) -> Result<(SelectedSourceTupleRow, StorageLease), Stop> {
+    fn source_tuple(
+        mut self,
+        row: &SelectedSourceTupleRow,
+    ) -> Result<(SelectedSourceTupleRow, StorageLease), Stop> {
         let row = SelectedSourceTupleRow {
             structural_node: self.node(&row.structural_node)?,
             source_authority: self.text(&row.source_authority)?,
             source_identity: self.text(&row.source_identity)?,
-            qualified_declaration: self.vector(&row.qualified_declaration, |copy, part| copy.text(part))?,
+            qualified_declaration: self
+                .vector(&row.qualified_declaration, |copy, part| copy.text(part))?,
             type_handle: row.type_handle.clone(),
-            positions: self.vector(&row.positions, |copy, position| Ok(super::SelectedTuplePositionRow {
-                ordinal: position.ordinal,
-                type_node: position.type_node.as_ref().map(|node| copy.node(node)).transpose()?,
-                value_type: position.value_type.clone(),
-                member_type: position.member_type.as_deref().map(|text| copy.text(text)).transpose()?,
-                collections: copy.clock_layers(&position.collections)?,
-            }))?,
+            positions: self.vector(&row.positions, |copy, position| {
+                Ok(super::SelectedTuplePositionRow {
+                    ordinal: position.ordinal,
+                    type_node: position
+                        .type_node
+                        .as_ref()
+                        .map(|node| copy.node(node))
+                        .transpose()?,
+                    value_type: position.value_type.clone(),
+                    member_type: position
+                        .member_type
+                        .as_deref()
+                        .map(|text| copy.text(text))
+                        .transpose()?,
+                    collections: copy.clock_layers(&position.collections)?,
+                })
+            })?,
         };
         Ok((row, self.lease))
     }
 
-    fn source_enum(mut self, row: &SelectedSourceEnumRow) -> Result<(SelectedSourceEnumRow, StorageLease), Stop> {
+    fn source_enum(
+        mut self,
+        row: &SelectedSourceEnumRow,
+    ) -> Result<(SelectedSourceEnumRow, StorageLease), Stop> {
         let declaration = &row.declaration;
         let row = SelectedSourceEnumRow {
             declaration: super::SelectedEnumDeclarationRow {
                 structural_node: self.node(&declaration.structural_node)?,
                 source_authority: self.text(&declaration.source_authority)?,
                 source_identity: self.text(&declaration.source_identity)?,
-                qualified_declaration: self.vector(&declaration.qualified_declaration, |copy, part| copy.text(part))?,
+                qualified_declaration: self
+                    .vector(&declaration.qualified_declaration, |copy, part| {
+                        copy.text(part)
+                    })?,
                 node_key: declaration.node_key.clone(),
                 shape: declaration.shape.clone(),
             },
-            members: self.vector(&row.members, |copy, member| Ok(super::SelectedEnumMemberRow {
-                structural_node: copy.node(&member.structural_node)?,
-                source_authority: copy.text(&member.source_authority)?,
-                source_identity: copy.text(&member.source_identity)?,
-                declaration_node: copy.node(&member.declaration_node)?,
-                declaration_qualified_name: copy.vector(&member.declaration_qualified_name, |copy, part| copy.text(part))?,
-                case: copy.text(&member.case)?,
-                member_key: member.member_key.clone(),
-                variant: member.variant.clone(),
-            }))?,
+            members: self.vector(&row.members, |copy, member| {
+                Ok(super::SelectedEnumMemberRow {
+                    structural_node: copy.node(&member.structural_node)?,
+                    source_authority: copy.text(&member.source_authority)?,
+                    source_identity: copy.text(&member.source_identity)?,
+                    declaration_node: copy.node(&member.declaration_node)?,
+                    declaration_qualified_name: copy
+                        .vector(&member.declaration_qualified_name, |copy, part| {
+                            copy.text(part)
+                        })?,
+                    case: copy.text(&member.case)?,
+                    member_key: member.member_key.clone(),
+                    variant: member.variant.clone(),
+                })
+            })?,
         };
         Ok((row, self.lease))
     }
 
-    fn source_collection(mut self, row: &SelectedSourceCollectionRow) -> Result<(SelectedSourceCollectionRow, StorageLease), Stop> {
+    fn source_collection(
+        mut self,
+        row: &SelectedSourceCollectionRow,
+    ) -> Result<(SelectedSourceCollectionRow, StorageLease), Stop> {
         let row = SelectedSourceCollectionRow {
             structural_node: self.node(&row.structural_node)?,
             base_node: self.node(&row.base_node)?,
-            key_node: row.key_node.as_ref().map(|node| self.node(node)).transpose()?,
+            key_node: row
+                .key_node
+                .as_ref()
+                .map(|node| self.node(node))
+                .transpose()?,
             element_node: self.node(&row.element_node)?,
             value_type: row.value_type.clone(),
         };
@@ -738,13 +976,31 @@ impl IdentityRow for SelectedSourceUnionRow {
         RowCopy::new(owner)?.source_union(self)
     }
 
-    fn node(&self) -> &CheckedNodeId { &self.structural_node }
+    fn node(&self) -> &CheckedNodeId {
+        &self.structural_node
+    }
     fn owned_bytes(&self) -> u64 {
         self.members.iter().fold(
-            source_owner_bytes(self.node(), &self.source_authority, &self.source_identity, &self.qualified_declaration).saturating_add(vector_bytes(&self.members)),
+            source_owner_bytes(
+                self.node(),
+                &self.source_authority,
+                &self.source_identity,
+                &self.qualified_declaration,
+            )
+            .saturating_add(vector_bytes(&self.members)),
             |bytes, member| {
-                let bytes = member.payload_nodes.iter().fold(bytes.saturating_add(vector_bytes(&member.payload_nodes)), |bytes, node| bytes.saturating_add(node_owned_bytes(node)));
-                member.clock_payload.iter().fold(bytes.saturating_add(vector_bytes(&member.clock_payload)), |bytes, clock| bytes.saturating_add(text_bytes(&clock.member_type)).saturating_add(collection_bytes(&clock.collections)))
+                let bytes = member.payload_nodes.iter().fold(
+                    bytes.saturating_add(vector_bytes(&member.payload_nodes)),
+                    |bytes, node| bytes.saturating_add(node_owned_bytes(node)),
+                );
+                member.clock_payload.iter().fold(
+                    bytes.saturating_add(vector_bytes(&member.clock_payload)),
+                    |bytes, clock| {
+                        bytes
+                            .saturating_add(text_bytes(&clock.member_type))
+                            .saturating_add(collection_bytes(&clock.collections))
+                    },
+                )
             },
         )
     }
@@ -755,11 +1011,26 @@ impl IdentityRow for SelectedSourceRecordRow {
         RowCopy::new(owner)?.source_record(self)
     }
 
-    fn node(&self) -> &CheckedNodeId { &self.structural_node }
+    fn node(&self) -> &CheckedNodeId {
+        &self.structural_node
+    }
     fn owned_bytes(&self) -> u64 {
         self.members.iter().fold(
-            source_owner_bytes(self.node(), &self.source_authority, &self.source_identity, &self.qualified_declaration).saturating_add(vector_bytes(&self.members)),
-            |bytes, member| bytes.saturating_add(text_bytes(&member.original_member_identity)).saturating_add(text_bytes(&member.admitted_name)).saturating_add(optional_node_bytes(&member.type_node)).saturating_add(optional_text_bytes(&member.member_type)).saturating_add(collection_bytes(&member.collections)),
+            source_owner_bytes(
+                self.node(),
+                &self.source_authority,
+                &self.source_identity,
+                &self.qualified_declaration,
+            )
+            .saturating_add(vector_bytes(&self.members)),
+            |bytes, member| {
+                bytes
+                    .saturating_add(text_bytes(&member.original_member_identity))
+                    .saturating_add(text_bytes(&member.admitted_name))
+                    .saturating_add(optional_node_bytes(&member.type_node))
+                    .saturating_add(optional_text_bytes(&member.member_type))
+                    .saturating_add(collection_bytes(&member.collections))
+            },
         )
     }
 }
@@ -769,11 +1040,24 @@ impl IdentityRow for SelectedSourceTupleRow {
         RowCopy::new(owner)?.source_tuple(self)
     }
 
-    fn node(&self) -> &CheckedNodeId { &self.structural_node }
+    fn node(&self) -> &CheckedNodeId {
+        &self.structural_node
+    }
     fn owned_bytes(&self) -> u64 {
         self.positions.iter().fold(
-            source_owner_bytes(self.node(), &self.source_authority, &self.source_identity, &self.qualified_declaration).saturating_add(vector_bytes(&self.positions)),
-            |bytes, member| bytes.saturating_add(optional_node_bytes(&member.type_node)).saturating_add(optional_text_bytes(&member.member_type)).saturating_add(collection_bytes(&member.collections)),
+            source_owner_bytes(
+                self.node(),
+                &self.source_authority,
+                &self.source_identity,
+                &self.qualified_declaration,
+            )
+            .saturating_add(vector_bytes(&self.positions)),
+            |bytes, member| {
+                bytes
+                    .saturating_add(optional_node_bytes(&member.type_node))
+                    .saturating_add(optional_text_bytes(&member.member_type))
+                    .saturating_add(collection_bytes(&member.collections))
+            },
         )
     }
 }
@@ -783,11 +1067,29 @@ impl IdentityRow for SelectedSourceEnumRow {
         RowCopy::new(owner)?.source_enum(self)
     }
 
-    fn node(&self) -> &CheckedNodeId { &self.declaration.structural_node }
+    fn node(&self) -> &CheckedNodeId {
+        &self.declaration.structural_node
+    }
     fn owned_bytes(&self) -> u64 {
         self.members.iter().fold(
-            source_owner_bytes(self.node(), &self.declaration.source_authority, &self.declaration.source_identity, &self.declaration.qualified_declaration).saturating_add(vector_bytes(&self.members)),
-            |bytes, member| bytes.saturating_add(source_owner_bytes(&member.structural_node, &member.source_authority, &member.source_identity, &member.declaration_qualified_name)).saturating_add(node_owned_bytes(&member.declaration_node)).saturating_add(text_bytes(&member.case)),
+            source_owner_bytes(
+                self.node(),
+                &self.declaration.source_authority,
+                &self.declaration.source_identity,
+                &self.declaration.qualified_declaration,
+            )
+            .saturating_add(vector_bytes(&self.members)),
+            |bytes, member| {
+                bytes
+                    .saturating_add(source_owner_bytes(
+                        &member.structural_node,
+                        &member.source_authority,
+                        &member.source_identity,
+                        &member.declaration_qualified_name,
+                    ))
+                    .saturating_add(node_owned_bytes(&member.declaration_node))
+                    .saturating_add(text_bytes(&member.case))
+            },
         )
     }
 }
@@ -797,9 +1099,14 @@ impl IdentityRow for SelectedSourceCollectionRow {
         RowCopy::new(owner)?.source_collection(self)
     }
 
-    fn node(&self) -> &CheckedNodeId { &self.structural_node }
+    fn node(&self) -> &CheckedNodeId {
+        &self.structural_node
+    }
     fn owned_bytes(&self) -> u64 {
-        node_owned_bytes(self.node()).saturating_add(node_owned_bytes(&self.base_node)).saturating_add(optional_node_bytes(&self.key_node)).saturating_add(node_owned_bytes(&self.element_node))
+        node_owned_bytes(self.node())
+            .saturating_add(node_owned_bytes(&self.base_node))
+            .saturating_add(optional_node_bytes(&self.key_node))
+            .saturating_add(node_owned_bytes(&self.element_node))
     }
 }
 
@@ -808,9 +1115,13 @@ impl IdentityRow for super::SelectedTupleDeclarationRow {
         RowCopy::new(owner)?.tuple(self)
     }
 
-    fn node(&self) -> &CheckedNodeId { &self.structural_node }
+    fn node(&self) -> &CheckedNodeId {
+        &self.structural_node
+    }
     fn owned_bytes(&self) -> u64 {
-        node_owned_bytes(self.node()).saturating_add(text_bytes(&self.selected_document)).saturating_add(text_bytes(&self.original_identity))
+        node_owned_bytes(self.node())
+            .saturating_add(text_bytes(&self.selected_document))
+            .saturating_add(text_bytes(&self.original_identity))
     }
 }
 
@@ -819,9 +1130,16 @@ impl IdentityRow for super::SelectedSourceUnitRow {
         RowCopy::new(owner)?.unit(self)
     }
 
-    fn node(&self) -> &CheckedNodeId { &self.structural_node }
+    fn node(&self) -> &CheckedNodeId {
+        &self.structural_node
+    }
     fn owned_bytes(&self) -> u64 {
-        source_owner_bytes(self.node(), &self.source_authority, &self.source_identity, &self.qualified_declaration)
+        source_owner_bytes(
+            self.node(),
+            &self.source_authority,
+            &self.source_identity,
+            &self.qualified_declaration,
+        )
     }
 }
 
@@ -830,20 +1148,34 @@ impl IdentityRow for super::SelectedModelEnumShapeRow {
         RowCopy::new(owner)?.model_enum(self)
     }
 
-    fn node(&self) -> &CheckedNodeId { &self.structural_node }
+    fn node(&self) -> &CheckedNodeId {
+        &self.structural_node
+    }
     fn owned_bytes(&self) -> u64 {
         self.cases.iter().fold(
-            node_owned_bytes(self.node()).saturating_add(text_bytes(&self.selected_document)).saturating_add(text_bytes(&self.original_identity)).saturating_add(vector_bytes(&self.cases)),
-            |bytes, case| bytes.saturating_add(text_bytes(&case.case)).saturating_add(node_owned_bytes(&case.structural_node)).saturating_add(text_bytes(&case.member_original_identity)),
+            node_owned_bytes(self.node())
+                .saturating_add(text_bytes(&self.selected_document))
+                .saturating_add(text_bytes(&self.original_identity))
+                .saturating_add(vector_bytes(&self.cases)),
+            |bytes, case| {
+                bytes
+                    .saturating_add(text_bytes(&case.case))
+                    .saturating_add(node_owned_bytes(&case.structural_node))
+                    .saturating_add(text_bytes(&case.member_original_identity))
+            },
         )
     }
 }
 
 impl IdentityRow for super::SelectedModelEnumDeclarationRow {
-    fn node(&self) -> &CheckedNodeId { &self.structural_node }
+    fn node(&self) -> &CheckedNodeId {
+        &self.structural_node
+    }
 
     fn owned_bytes(&self) -> u64 {
-        node_owned_bytes(self.node()).saturating_add(text_bytes(&self.selected_document)).saturating_add(text_bytes(&self.original_identity))
+        node_owned_bytes(self.node())
+            .saturating_add(text_bytes(&self.selected_document))
+            .saturating_add(text_bytes(&self.original_identity))
     }
 
     fn copy_for_storage(&self, owner: &StorageBudget) -> Result<(Self, StorageLease), Stop> {
@@ -852,10 +1184,13 @@ impl IdentityRow for super::SelectedModelEnumDeclarationRow {
 }
 
 impl IdentityRow for super::SelectedModelEnumMemberRow {
-    fn node(&self) -> &CheckedNodeId { &self.structural_node }
+    fn node(&self) -> &CheckedNodeId {
+        &self.structural_node
+    }
 
     fn owned_bytes(&self) -> u64 {
-        node_owned_bytes(self.node()).saturating_add(node_owned_bytes(&self.declaration_node))
+        node_owned_bytes(self.node())
+            .saturating_add(node_owned_bytes(&self.declaration_node))
             .saturating_add(text_bytes(&self.selected_document))
             .saturating_add(text_bytes(&self.enum_original_identity))
             .saturating_add(text_bytes(&self.member_original_identity))
@@ -872,56 +1207,92 @@ impl IdentityRow for super::SelectedModelUnionRow {
         RowCopy::new(owner)?.model_union(self)
     }
 
-    fn node(&self) -> &CheckedNodeId { &self.structural_node }
+    fn node(&self) -> &CheckedNodeId {
+        &self.structural_node
+    }
     fn owned_bytes(&self) -> u64 {
         self.cases.iter().fold(
-            node_owned_bytes(self.node()).saturating_add(text_bytes(&self.selected_document)).saturating_add(vector_bytes(&self.cases)),
-            |bytes, case| bytes.saturating_add(text_bytes(&case.name)).saturating_add(match &case.payload {
-                super::SelectedModelUnionPayload::None => 0,
-                super::SelectedModelUnionPayload::Data { node, .. } => node_owned_bytes(node),
-                super::SelectedModelUnionPayload::Clock { payload_type } => text_bytes(payload_type),
-            }),
+            node_owned_bytes(self.node())
+                .saturating_add(text_bytes(&self.selected_document))
+                .saturating_add(vector_bytes(&self.cases)),
+            |bytes, case| {
+                bytes
+                    .saturating_add(text_bytes(&case.name))
+                    .saturating_add(match &case.payload {
+                        super::SelectedModelUnionPayload::None => 0,
+                        super::SelectedModelUnionPayload::Data { node, .. } => {
+                            node_owned_bytes(node)
+                        }
+                        super::SelectedModelUnionPayload::Clock { payload_type } => {
+                            text_bytes(payload_type)
+                        }
+                    })
+            },
         )
     }
 }
 
 /// Copy an immutable text into an independently owned backing buffer.
-pub(super) fn copy_text(value: &str, owner: &StorageBudget) -> Result<(Box<str>, StorageLease), Stop> {
+pub(super) fn copy_text(
+    value: &str,
+    owner: &StorageBudget,
+) -> Result<(Box<str>, StorageLease), Stop> {
     let lease = owner.reserve(value.len() as u64)?;
     let mut text = String::new();
-    text.try_reserve_exact(value.len()).map_err(|_| Stop::Physical(PhysicalStop::Allocation {
-        requested_bytes: value.len(),
-    }))?;
+    text.try_reserve_exact(value.len()).map_err(|_| {
+        Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes: value.len(),
+        })
+    })?;
     text.push_str(value);
     Ok((text.into_boxed_str(), lease))
 }
 
 /// Copy a structural key's owned path while sharing its immutable segments.
-pub(super) fn copy_node(value: &CheckedNodeId, owner: &StorageBudget) -> Result<(CheckedNodeId, StorageLease), Stop> {
+pub(super) fn copy_node(
+    value: &CheckedNodeId,
+    owner: &StorageBudget,
+) -> Result<(CheckedNodeId, StorageLease), Stop> {
     let mut path = LeasedVec::with_capacity(owner, value.path.len())?;
     for segment in &value.path {
         path.push(segment.clone())?;
     }
     let (path, lease) = path.into_parts();
-    Ok((CheckedNodeId { package: value.package.clone(), path, ordinal: value.ordinal }, lease))
+    Ok((
+        CheckedNodeId {
+            package: value.package.clone(),
+            path,
+            ordinal: value.ordinal,
+        },
+        lease,
+    ))
 }
 
-pub(super) fn copy_declaration_row(row: &SelectedExactDeclarationRow, owner: &StorageBudget) -> Result<(SelectedExactDeclarationRow, StorageLease), Stop> {
+pub(super) fn copy_declaration_row(
+    row: &SelectedExactDeclarationRow,
+    owner: &StorageBudget,
+) -> Result<(SelectedExactDeclarationRow, StorageLease), Stop> {
     let (structural_node, mut lease) = copy_node(&row.structural_node, owner)?;
     let (selected_document, document) = copy_text(&row.selected_document, owner)?;
     let (original_identity, original) = copy_text(&row.original_identity, owner)?;
     lease.merge(document).expect("copied row uses one owner");
     lease.merge(original).expect("copied row uses one owner");
-    Ok((SelectedExactDeclarationRow {
-        structural_node,
-        selected_document,
-        form: row.form,
-        original_identity,
-        exact_identity: row.exact_identity.clone(),
-    }, lease))
+    Ok((
+        SelectedExactDeclarationRow {
+            structural_node,
+            selected_document,
+            form: row.form,
+            original_identity,
+            exact_identity: row.exact_identity.clone(),
+        },
+        lease,
+    ))
 }
 
-pub(super) fn copy_field_row(row: &SelectedExactFieldRow, owner: &StorageBudget) -> Result<(SelectedExactFieldRow, StorageLease), Stop> {
+pub(super) fn copy_field_row(
+    row: &SelectedExactFieldRow,
+    owner: &StorageBudget,
+) -> Result<(SelectedExactFieldRow, StorageLease), Stop> {
     let (record_node, mut lease) = copy_node(&row.record_node, owner)?;
     let (selected_document, document) = copy_text(&row.selected_document, owner)?;
     let (record_original_identity, record) = copy_text(&row.record_original_identity, owner)?;
@@ -929,13 +1300,16 @@ pub(super) fn copy_field_row(row: &SelectedExactFieldRow, owner: &StorageBudget)
     lease.merge(document).expect("copied row uses one owner");
     lease.merge(record).expect("copied row uses one owner");
     lease.merge(field).expect("copied row uses one owner");
-    Ok((SelectedExactFieldRow {
-        record_node,
-        selected_document,
-        record_original_identity,
-        field_original_identity,
-        member_id: row.member_id.clone(),
-    }, lease))
+    Ok((
+        SelectedExactFieldRow {
+            record_node,
+            selected_document,
+            record_original_identity,
+            field_original_identity,
+            member_id: row.member_id.clone(),
+        },
+        lease,
+    ))
 }
 
 pub(super) fn preflight_enum_shape(
@@ -944,14 +1318,9 @@ pub(super) fn preflight_enum_shape(
     at: &CheckedNodeId,
 ) -> Result<(), ExactTypeProjectionError> {
     for variant in value.variants() {
-        check_text_bytes(budget.bounds(), variant.case().len()).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-        charge_native_work(
-            budget,
-            at,
-            at,
-            "native_enum_footprint",
-            1,
-        )?;
+        check_text_bytes(budget.bounds(), variant.case().len())
+            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+        charge_native_work(budget, at, at, "native_enum_footprint", 1)?;
     }
     Ok(())
 }
@@ -1027,15 +1396,10 @@ pub(super) fn preflight_effective(
 ) -> Result<(), ExactTypeProjectionError> {
     for original in value.owner_chain() {
         for text in [original.package(), original.node()] {
-            check_text_bytes(budget.bounds(), text.len()).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+            check_text_bytes(budget.bounds(), text.len())
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
         }
-        charge_native_work(
-            budget,
-            at,
-            at,
-            "native_effective_footprint",
-            1,
-        )?;
+        charge_native_work(budget, at, at, "native_effective_footprint", 1)?;
     }
     Ok(())
 }

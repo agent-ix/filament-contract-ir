@@ -337,7 +337,8 @@ impl SelectedExactIdentities {
         // Existing acquisition paths own the complete native row checks. Only
         // temporary, fully precharged copies are passed to these paths; no
         // reconstructed subset is ever returned as a complete witness.
-        let mut declarations = storage::LeasedVec::with_capacity(budget.storage(), 0).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+        let mut declarations = storage::LeasedVec::with_capacity(budget.storage(), 0)
+            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
         for (id, row) in self.declarations.iter() {
             check_row_key(id, &row.structural_node, budget)?;
             charge_native_work(
@@ -350,10 +351,14 @@ impl SelectedExactIdentities {
             if let SelectedExactIdentity::Object(id) = &row.exact_identity {
                 storage::preflight_effective(id, budget, &row.structural_node)?;
             }
-            let (row, lease) = storage::copy_declaration_row(row, budget.storage()).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-            declarations.push((row, Some(lease))).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+            let (row, lease) = storage::copy_declaration_row(row, budget.storage())
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+            declarations
+                .push((row, Some(lease)))
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
         }
-        let mut fields = storage::LeasedVec::with_capacity(budget.storage(), 0).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+        let mut fields = storage::LeasedVec::with_capacity(budget.storage(), 0)
+            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
         for row in self.fields.iter() {
             charge_native_work(
                 budget,
@@ -362,8 +367,11 @@ impl SelectedExactIdentities {
                 "recheck_field",
                 1,
             )?;
-            let (row, lease) = storage::copy_field_row(row, budget.storage()).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-            fields.push((row, Some(lease))).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+            let (row, lease) = storage::copy_field_row(row, budget.storage())
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+            fields
+                .push((row, Some(lease)))
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
         }
         {
             let (declarations, _declaration_storage) = declarations.into_parts();
@@ -425,11 +433,7 @@ impl SelectedExactIdentities {
                     budget,
                 )?;
             }
-            scratch.with_source_union_claims(
-                package,
-                self.source_unions.claims(),
-                budget,
-            )?;
+            scratch.with_source_union_claims(package, self.source_unions.claims(), budget)?;
         }
         if !self.source_records.is_empty() {
             let mut scratch = self.clone();
@@ -448,11 +452,7 @@ impl SelectedExactIdentities {
                     budget,
                 )?;
             }
-            scratch.with_source_record_claims(
-                package,
-                self.source_records.claims(),
-                budget,
-            )?;
+            scratch.with_source_record_claims(package, self.source_records.claims(), budget)?;
         }
         if !self.source_tuples.is_empty() {
             let mut scratch = self.clone();
@@ -471,11 +471,7 @@ impl SelectedExactIdentities {
                     budget,
                 )?;
             }
-            scratch.with_source_tuple_claims(
-                package,
-                self.source_tuples.claims(),
-                budget,
-            )?;
+            scratch.with_source_tuple_claims(package, self.source_tuples.claims(), budget)?;
         }
         if !self.source_enums.is_empty() {
             let mut scratch = self.clone();
@@ -499,11 +495,7 @@ impl SelectedExactIdentities {
                     budget,
                 )?;
             }
-            scratch.with_source_enum_claims(
-                package,
-                self.source_enums.claims(),
-                budget,
-            )?;
+            scratch.with_source_enum_claims(package, self.source_enums.claims(), budget)?;
         }
         // Model-union rows: every retained row is re-validated against the
         // package and these identities (node, owner document, census, case
@@ -844,7 +836,13 @@ fn require(
     if found {
         return Ok(());
     }
-    Err(super::exact_diagnostic(budget, ExactTypeProjectionErrorCode::IncompleteIdentityWitness, at, Some(at), super::ExactDiagnosticForm::Literal(form)))
+    Err(super::exact_diagnostic(
+        budget,
+        ExactTypeProjectionErrorCode::IncompleteIdentityWitness,
+        at,
+        Some(at),
+        super::ExactDiagnosticForm::Literal(form),
+    ))
 }
 
 fn validate_admitted_tuple(
@@ -1041,8 +1039,11 @@ fn term_uses_type(
     budget: &mut NativeJoinBudget,
     at: &CheckedNodeId,
 ) -> Result<bool, ExactTypeProjectionError> {
-    let mut pending = storage::LeasedVec::with_capacity(budget.storage(), 1).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-    pending.push(term).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+    let mut pending = storage::LeasedVec::with_capacity(budget.storage(), 1)
+        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+    pending
+        .push(term)
+        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
     while let Some(term) = pending.pop() {
         charge_native_work(budget, at, at, "collection_type_use", 1)?;
         match term {
@@ -1057,8 +1058,9 @@ fn term_uses_type(
                 }
             }
             CheckedTerm::Binding { value, .. } => {
-
-                pending.push(value).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+                pending
+                    .push(value)
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
             }
             CheckedTerm::Aggregate { members, .. }
             | CheckedTerm::Application {
@@ -1075,7 +1077,11 @@ fn term_uses_type(
                     }
                     charge_native_work(budget, at, at, "collection_operation_type_use", 1)?;
                     let declaration = operation.member_declaration().map_err(|_| {
-                        witness_error(at, ExactTypeProjectionErrorCode::UnsupportedExactType, budget)
+                        witness_error(
+                            at,
+                            ExactTypeProjectionErrorCode::UnsupportedExactType,
+                            budget,
+                        )
                     })?;
                     if declaration == Some(target) {
                         return Ok(true);
@@ -1084,21 +1090,27 @@ fn term_uses_type(
                 for member in members.iter().rev() {
                     charge_native_work(budget, at, at, "collection_use_child", 1)?;
 
-                    pending.push(member).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+                    pending
+                        .push(member)
+                        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
                 }
             }
             CheckedTerm::OperationAnchorBody(body) => {
                 for member in body.members.iter().rev() {
                     charge_native_work(budget, at, at, "collection_use_child", 1)?;
 
-                    pending.push(member).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+                    pending
+                        .push(member)
+                        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
                 }
             }
             CheckedTerm::ExtensionForm { clauses, .. } => {
                 for clause in clauses.iter().rev() {
                     charge_native_work(budget, at, at, "collection_use_child", 1)?;
 
-                    pending.push(clause).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+                    pending
+                        .push(clause)
+                        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
                 }
             }
             CheckedTerm::DependencyReference { .. }
@@ -1216,10 +1228,10 @@ impl SelectedExactIdentities {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use super::super::{SelectedExactDeclarationForm, SelectedExactDeclarationRow};
     use super::*;
     use ix_trace_rs::trace;
+    use std::sync::Arc;
 
     #[trace("TC-467", "FR-352-AC-24", "FR-352-AC-26")]
     #[test]
@@ -1354,10 +1366,15 @@ mod tests {
         let mut wrong = row.clone();
         wrong.form = SelectedExactDeclarationForm::DeclaredUnit;
         let mut rows = storage::LeasedVec::with_capacity(fixture_budget.storage(), 1).unwrap();
-        let lease = fixture_budget.storage().reserve(storage::declaration_owned_bytes(&wrong)).unwrap();
+        let lease = fixture_budget
+            .storage()
+            .reserve(storage::declaration_owned_bytes(&wrong))
+            .unwrap();
         rows.push(wrong).unwrap();
         rows.retain_payload(lease);
-        wrong_form.declarations = super::super::DeclarationRows(storage::RetainedRows::publish(rows, &fixture_budget).unwrap());
+        wrong_form.declarations = super::super::DeclarationRows(
+            storage::RetainedRows::publish(rows, &fixture_budget).unwrap(),
+        );
         assert_eq!(
             wrong_form
                 .validate_and_rebind(&package, &mut NativeJoinBudget::new(u64::MAX, u64::MAX))
@@ -1370,10 +1387,15 @@ mod tests {
         foreign.structural_node.package = "unselected".into();
         let at = foreign.structural_node.clone();
         let mut rows = storage::LeasedVec::with_capacity(fixture_budget.storage(), 1).unwrap();
-        let lease = fixture_budget.storage().reserve(storage::declaration_owned_bytes(&foreign)).unwrap();
+        let lease = fixture_budget
+            .storage()
+            .reserve(storage::declaration_owned_bytes(&foreign))
+            .unwrap();
         rows.push(foreign).unwrap();
         rows.retain_payload(lease);
-        two_defects.declarations = super::super::DeclarationRows(storage::RetainedRows::publish(rows, &fixture_budget).unwrap());
+        two_defects.declarations = super::super::DeclarationRows(
+            storage::RetainedRows::publish(rows, &fixture_budget).unwrap(),
+        );
         let before = two_defects.clone();
         let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let error = two_defects

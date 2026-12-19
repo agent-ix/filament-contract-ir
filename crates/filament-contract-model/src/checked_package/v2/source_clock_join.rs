@@ -6,6 +6,10 @@
 //! place's row, a parameter constraint or reset, and the `operation_bodies`
 //! carrier that only the producer's identity rows show.
 
+// Refusals carry the kernel `Stop` and their diagnostics inline, so a
+// caller receives the original stop without a further allocation.
+#![allow(clippy::result_large_err)]
+
 use std::collections::BTreeMap;
 
 use super::exact_projection::{

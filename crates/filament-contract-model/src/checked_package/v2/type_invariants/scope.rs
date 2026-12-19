@@ -9,7 +9,7 @@ use super::super::stage_storage::{self, Path};
 use super::super::structural::typed_aggregate;
 use super::super::ApplicationOperator;
 use super::super::{
-    CheckedNodeId, CheckedNodeKind, CheckedPackageWireV2, CheckedTerm, ValueForm, ReadContext,
+    CheckedNodeId, CheckedNodeKind, CheckedPackageWireV2, CheckedTerm, ReadContext, ValueForm,
 };
 use super::{
     at, id_visits, malformed, parameter_binding, position, site, work, TypeInvariantFormRow,

@@ -1987,7 +1987,10 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
         expected: MemberType,
         mut read: impl FnMut(
             &mut NativeJoinBudget,
-        ) -> Result<Option<super::super::native_join_storage::Leased<MemberType>>, RuntimeTypeBudgetDenied>,
+        ) -> Result<
+            Option<super::super::native_join_storage::Leased<MemberType>>,
+            RuntimeTypeBudgetDenied,
+        >,
     ) {
         let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let result = read(&mut ample).unwrap();
@@ -2006,7 +2009,10 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
                 read(&mut short).is_err(),
                 "storage {storage} must refuse before ownership"
             );
-            assert!(matches!(short.read_stop(), Some(filament_exact::Stop::Physical(_))));
+            assert!(matches!(
+                short.read_stop(),
+                Some(filament_exact::Stop::Physical(_))
+            ));
             assert_eq!(short.storage().live(), 0);
         }
         let mut short = NativeJoinBudget::new(visits - 1, u64::MAX);
@@ -2047,7 +2053,10 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
         .duration_unit_node(&mut NativeMemberTypeCost::new(Some(&mut no_key_storage)))
         .expect_err("the canonical duration lookup key needs paid temporary text storage");
     assert_eq!(no_key_storage.storage().live(), 0);
-    assert!(matches!(no_key_storage.read_stop(), Some(filament_exact::Stop::Physical(_))));
+    assert!(matches!(
+        no_key_storage.read_stop(),
+        Some(filament_exact::Stop::Physical(_))
+    ));
     for (type_ref, expected) in [
         (
             SelectedTypeRef::Declared("ix://acme/orders/ClockRef".into()),
@@ -2165,12 +2174,21 @@ fn runtime_and_ordinary_slots_share_all_multiplicity_decisions() {
         assert_eq!(model.slot_type(slot), expected);
         let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         assert_eq!(
-            model.slot_type_runtime(slot, &mut budget).unwrap().as_deref(),
+            model
+                .slot_type_runtime(slot, &mut budget)
+                .unwrap()
+                .as_deref(),
             expected.as_ref()
         );
         let visits = budget.visits();
         let mut exact = NativeJoinBudget::new(visits, u64::MAX);
-        assert_eq!(model.slot_type_runtime(slot, &mut exact).unwrap().as_deref(), expected.as_ref());
+        assert_eq!(
+            model
+                .slot_type_runtime(slot, &mut exact)
+                .unwrap()
+                .as_deref(),
+            expected.as_ref()
+        );
         assert_eq!(exact.visits(), visits);
     }
 }
@@ -2227,7 +2245,10 @@ fn runtime_duration_lookup_preserves_exact_owner_and_global_selection() {
         assert_eq!(model.own_seconds_declared, owns_seconds);
         let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         assert_eq!(
-            model.element_type_runtime(&duration, &mut budget).unwrap().as_deref(),
+            model
+                .element_type_runtime(&duration, &mut budget)
+                .unwrap()
+                .as_deref(),
             expected.clone().map(MemberType::Quantity).as_ref()
         );
         assert_eq!(
@@ -2491,10 +2512,7 @@ fn tc_234_a_reference_to_clock_is_a_data_member() {
     }
     let mut cx = ReadContext::new(u64::MAX);
     let id = MemberType::ClockReference
-        .node_id_in(
-            &model.checked_package,
-            &mut Budget::new(&mut cx, 0, BYTES),
-        )
+        .node_id_in(&model.checked_package, &mut Budget::new(&mut cx, 0, BYTES))
         .expect("no limit is reached");
     let expected = Some(CheckedNodeId {
         package: model.checked_package.clone(),

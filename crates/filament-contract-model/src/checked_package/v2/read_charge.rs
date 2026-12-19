@@ -7,8 +7,7 @@
 
 use super::budgeted_read::denial;
 use super::native_join_budget::{
-    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
-    PackageReadStage,
+    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedOperandEntry;
@@ -65,7 +64,9 @@ pub(in crate::checked_package) trait ReadStorage {
     }
 
     /// Check a borrowed path spelling against the caller's value limits.
-    fn node_id_text(&mut self, _text: &str) -> Result<(), Denied> { Ok(()) }
+    fn node_id_text(&mut self, _text: &str) -> Result<(), Denied> {
+        Ok(())
+    }
 
     /// Admits `bytes` of heap about to be requested at `site`, or refuses.
     fn reserve(&mut self, bytes: u128, site: Site) -> Result<(), Denied>;
@@ -109,12 +110,18 @@ pub(super) fn shared_text<S: ReadStorage + ?Sized>(
 
 impl ReadStorage for NativeJoinBudget {
     fn node_id_work(&mut self, _units: u128) -> Result<(), Denied> {
-        if self.poll_read() { Ok(()) } else { Err(Denied) }
+        if self.poll_read() {
+            Ok(())
+        } else {
+            Err(Denied)
+        }
     }
 
     fn node_id_text(&mut self, text: &str) -> Result<(), Denied> {
-        super::native_join_storage::check_text_bytes(self.bounds(), text.len())
-            .map_err(|stop| { self.record_read_stop(stop); Denied })
+        super::native_join_storage::check_text_bytes(self.bounds(), text.len()).map_err(|stop| {
+            self.record_read_stop(stop);
+            Denied
+        })
     }
 
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
@@ -359,12 +366,18 @@ pub(super) fn new_arc<T>(
 
 /// Publish a retained vector's existing allocation and acquire the shared
 /// owner allocation under the same caller's storage budget.
-pub(super) fn retain_vec<T>(budget: &mut NativeJoinBudget, site: Site, items: Vec<T>) -> Result<filament_exact::StorageBox<super::native_join_storage::Leased<Vec<T>>>, ValidationFailure> {
+pub(super) fn retain_vec<T>(
+    budget: &mut NativeJoinBudget,
+    site: Site,
+    items: Vec<T>,
+) -> Result<filament_exact::StorageBox<super::native_join_storage::Leased<Vec<T>>>, ValidationFailure>
+{
     budget.set_active_locus(Some(site.locus()));
     let bytes = allocation_size::<T>(items.capacity())?;
     let lease = budget.take_read_allocation(bytes as u64);
     let payload = super::native_join_storage::Leased::new((items, lease));
-    filament_exact::StorageBox::admitted(payload, budget.bounds(), budget.storage()).map_err(ValidationFailure::Stopped)
+    filament_exact::StorageBox::admitted(payload, budget.bounds(), budget.storage())
+        .map_err(ValidationFailure::Stopped)
 }
 
 /// Sets no active locus: the stage is over.
@@ -569,7 +582,9 @@ mod term_fault_storage_tests {
                 (result, held, budget)
             };
             let (result, required, ample) = run(u64::MAX);
-            assert!(matches!(result, ValidationFailure::Refused(ref refusal) if refusal.code == code));
+            assert!(
+                matches!(result, ValidationFailure::Refused(ref refusal) if refusal.code == code)
+            );
             assert!(required > 0);
             assert_eq!(ample.storage().live(), required);
             drop(ample);

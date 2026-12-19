@@ -206,10 +206,10 @@ struct EnumVisits<'b> {
 }
 impl EnumVisits<'_> {
     fn row(&mut self, index: usize, form: &'static str) {
-            self.native.set_active_locus(Some(NativeJoinLocus {
-                source: NativeJoinLocusSource::ReachedRow(index),
-                form,
-            }));
+        self.native.set_active_locus(Some(NativeJoinLocus {
+            source: NativeJoinLocusSource::ReachedRow(index),
+            form,
+        }));
     }
     fn inspect(&mut self, node: &CheckedNodeId) -> Result<(), RuntimeEnumError> {
         self.native.bounds().poll()?;
@@ -254,7 +254,6 @@ impl EnumVisits<'_> {
             stop,
         }
     }
-
 }
 
 impl<'a> SelectedModelEnums<'a> {
@@ -270,8 +269,13 @@ impl<'a> SelectedModelEnums<'a> {
     ) -> Result<Self, SelectedModelEnumError> {
         budget.begin();
         let mut cx = EnumVisits { native: budget };
-        Self::from_stage_rows_inner(package, declarations.into_iter().map(storage::RowClaim::Owned), members.into_iter().map(storage::RowClaim::Owned), &mut cx)
-            .map_err(|error| cx.public_error(error))
+        Self::from_stage_rows_inner(
+            package,
+            declarations.into_iter().map(storage::RowClaim::Owned),
+            members.into_iter().map(storage::RowClaim::Owned),
+            &mut cx,
+        )
+        .map_err(|error| cx.public_error(error))
     }
 
     fn from_stage_rows_inner<'r>(
@@ -280,7 +284,9 @@ impl<'a> SelectedModelEnums<'a> {
         members: impl IntoIterator<Item = storage::RowClaim<'r, SelectedModelEnumMemberRow>>,
         cx: &mut EnumVisits<'_>,
     ) -> Result<Self, RuntimeEnumError> {
-        let mut selected_declarations = storage::IdentityRows::default().edit(cx.native).map_err(row_error)?;
+        let mut selected_declarations = storage::IdentityRows::default()
+            .edit(cx.native)
+            .map_err(row_error)?;
         let mut original_declarations = storage::LeasedVec::with_capacity(cx.native.storage(), 0)?;
         let mut exact_keys = storage::LeasedVec::with_capacity(cx.native.storage(), 0)?;
         for (index, row) in declarations.into_iter().enumerate() {
@@ -290,46 +296,28 @@ impl<'a> SelectedModelEnums<'a> {
             cx.text(&row.selected_document)?;
             cx.text(&row.original_identity)?;
             if package.node(node).is_none() {
-                return Err(cx.refusal(
-                    SelectedModelEnumErrorCode::UnknownNode,
-                    node,
-                ));
+                return Err(cx.refusal(SelectedModelEnumErrorCode::UnknownNode, node));
             }
             if package.node_kind(node) != Some(CheckedNodeKind::Model(ModelForm::VariantType)) {
-                return Err(cx.refusal(
-                    SelectedModelEnumErrorCode::WrongForm,
-                    node,
-                ));
+                return Err(cx.refusal(SelectedModelEnumErrorCode::WrongForm, node));
             }
             let Some((document, original, form)) = package.models.selected_declaration(node) else {
-                return Err(cx.refusal(
-                    SelectedModelEnumErrorCode::UnavailableWitness,
-                    node,
-                ));
+                return Err(cx.refusal(SelectedModelEnumErrorCode::UnavailableWitness, node));
             };
             if form != DeclarationForm::VariantType
                 || is_enum_runtime(package, node, cx)? != Some(true)
             {
-                return Err(cx.refusal(
-                    SelectedModelEnumErrorCode::WrongForm,
-                    node,
-                ));
+                return Err(cx.refusal(SelectedModelEnumErrorCode::WrongForm, node));
             }
             let Some(checked) = package.node(node) else {
-                return Err(cx.refusal(
-                    SelectedModelEnumErrorCode::UnknownNode,
-                    node,
-                ));
+                return Err(cx.refusal(SelectedModelEnumErrorCode::UnknownNode, node));
             };
             if document != row.selected_document.as_ref()
                 || original != row.original_identity.as_ref()
                 || !matches!(&checked.owner, Some(CheckedNodeOwner::Model { identity, node })
                     if identity.as_ref() == document && node.as_ref() == original)
             {
-                return Err(cx.refusal(
-                    SelectedModelEnumErrorCode::MismatchedWitness,
-                    node,
-                ));
+                return Err(cx.refusal(SelectedModelEnumErrorCode::MismatchedWitness, node));
             }
             cx.text(&row.selected_document)?;
             cx.text(&row.original_identity)?;
@@ -337,15 +325,18 @@ impl<'a> SelectedModelEnums<'a> {
                 || !original_declarations.insert_unique((document, original))?
                 || !exact_keys.insert_unique(row.node_key.clone())?
             {
-                return Err(cx.refusal(
-                    SelectedModelEnumErrorCode::ConflictingWitness,
-                    node,
-                ));
+                return Err(cx.refusal(SelectedModelEnumErrorCode::ConflictingWitness, node));
             }
-            selected_declarations.insert_claim(row, cx.native).map_err(row_error)?;
+            selected_declarations
+                .insert_claim(row, cx.native)
+                .map_err(row_error)?;
         }
-        let declarations = selected_declarations.publish(cx.native).map_err(row_error)?;
-        let mut selected_members = storage::IdentityRows::default().edit(cx.native).map_err(row_error)?;
+        let declarations = selected_declarations
+            .publish(cx.native)
+            .map_err(row_error)?;
+        let mut selected_members = storage::IdentityRows::default()
+            .edit(cx.native)
+            .map_err(row_error)?;
         let mut original_members = storage::LeasedVec::with_capacity(cx.native.storage(), 0)?;
         for (index, row) in members.into_iter().enumerate() {
             cx.row(index, "model_enum_member");
@@ -357,23 +348,14 @@ impl<'a> SelectedModelEnums<'a> {
             cx.text(&row.member_original_identity)?;
             cx.text(&row.case)?;
             let Some(checked) = package.node(node) else {
-                return Err(cx.refusal(
-                    SelectedModelEnumErrorCode::UnknownNode,
-                    node,
-                ));
+                return Err(cx.refusal(SelectedModelEnumErrorCode::UnknownNode, node));
             };
             if package.node_kind(node) != Some(CheckedNodeKind::Value(ValueForm::EnumValue)) {
-                return Err(cx.refusal(
-                    SelectedModelEnumErrorCode::WrongForm,
-                    node,
-                ));
+                return Err(cx.refusal(SelectedModelEnumErrorCode::WrongForm, node));
             }
             cx.inspect(&row.declaration_node)?;
             let Some(declaration) = declarations.get(&row.declaration_node) else {
-                return Err(cx.refusal(
-                    SelectedModelEnumErrorCode::UnavailableWitness,
-                    node,
-                ));
+                return Err(cx.refusal(SelectedModelEnumErrorCode::UnavailableWitness, node));
             };
             for dependency in &checked.dependencies {
                 cx.inspect(dependency)?;
@@ -383,20 +365,14 @@ impl<'a> SelectedModelEnums<'a> {
                 || checked.semantic_type != row.declaration_node
                 || !checked.dependencies.contains(&row.declaration_node)
             {
-                return Err(cx.refusal(
-                    SelectedModelEnumErrorCode::MismatchedWitness,
-                    node,
-                ));
+                return Err(cx.refusal(SelectedModelEnumErrorCode::MismatchedWitness, node));
             }
             cx.text(&row.case)?;
             let Some(case) = package
                 .models
                 .selected_variant_case(&row.declaration_node, &row.case)
             else {
-                return Err(cx.refusal(
-                    SelectedModelEnumErrorCode::MismatchedWitness,
-                    node,
-                ));
+                return Err(cx.refusal(SelectedModelEnumErrorCode::MismatchedWitness, node));
             };
             cx.visit(node)?;
             if case.payload.is_some()
@@ -405,27 +381,30 @@ impl<'a> SelectedModelEnums<'a> {
                     type_id, value_kind: LiteralKind::Enum, value,
                 }) if type_id == &row.declaration_node && value.as_str() == Some(row.case.as_ref()))
             {
-                return Err(cx.refusal(
-                    SelectedModelEnumErrorCode::MismatchedWitness,
-                    node,
-                ));
+                return Err(cx.refusal(SelectedModelEnumErrorCode::MismatchedWitness, node));
             }
             cx.text(&row.selected_document)?;
             cx.text(&row.member_original_identity)?;
             if selected_members.contains_key(node)
-                || !original_members.insert_unique((declaration.selected_document.as_ref(), case.identity.as_ref()))?
+                || !original_members.insert_unique((
+                    declaration.selected_document.as_ref(),
+                    case.identity.as_ref(),
+                ))?
                 || !exact_keys.insert_unique(row.member_key.clone())?
             {
-                return Err(cx.refusal(
-                    SelectedModelEnumErrorCode::ConflictingWitness,
-                    node,
-                ));
+                return Err(cx.refusal(SelectedModelEnumErrorCode::ConflictingWitness, node));
             }
-            selected_members.insert_claim(row, cx.native).map_err(row_error)?;
+            selected_members
+                .insert_claim(row, cx.native)
+                .map_err(row_error)?;
         }
         let members = selected_members.publish(cx.native).map_err(row_error)?;
         drop(original_members);
-        Ok(Self { package, declarations, members })
+        Ok(Self {
+            package,
+            declarations,
+            members,
+        })
     }
 
     /// Return the validated declaration row for this admitted package instance.
@@ -437,7 +416,8 @@ impl<'a> SelectedModelEnums<'a> {
     ) -> Result<&SelectedModelEnumDeclarationRow, SelectedModelEnumError> {
         budget.begin();
         let mut cx = EnumVisits { native: budget };
-        self.read_declaration_inner(package, node, &mut cx).map_err(|error| cx.public_error(error))
+        self.read_declaration_inner(package, node, &mut cx)
+            .map_err(|error| cx.public_error(error))
     }
 
     fn read_declaration_inner(
@@ -461,7 +441,8 @@ impl<'a> SelectedModelEnums<'a> {
     ) -> Result<&SelectedModelEnumMemberRow, SelectedModelEnumError> {
         budget.begin();
         let mut cx = EnumVisits { native: budget };
-        self.read_member_inner(package, node, &mut cx).map_err(|error| cx.public_error(error))
+        self.read_member_inner(package, node, &mut cx)
+            .map_err(|error| cx.public_error(error))
     }
 
     fn read_member_inner(
@@ -485,7 +466,8 @@ impl<'a> SelectedModelEnums<'a> {
     ) -> Result<(), SelectedModelEnumError> {
         budget.begin();
         let mut cx = EnumVisits { native: budget };
-        self.read_shape_inner(package, row, &mut cx).map_err(|error| cx.public_error(error))
+        self.read_shape_inner(package, row, &mut cx)
+            .map_err(|error| cx.public_error(error))
     }
     fn read_shape_inner(
         &self,
@@ -502,19 +484,13 @@ impl<'a> SelectedModelEnums<'a> {
             || declaration.selected_document != row.selected_document
             || declaration.original_identity != row.original_identity
         {
-            return Err(cx.refusal(
-                SelectedModelEnumErrorCode::MismatchedWitness,
-                node,
-            ));
+            return Err(cx.refusal(SelectedModelEnumErrorCode::MismatchedWitness, node));
         }
         for variant in row.shape.variants() {
             cx.text(variant.case())?;
         }
         if row.shape.variants().count() != row.cases.len() {
-            return Err(cx.refusal(
-                SelectedModelEnumErrorCode::MismatchedWitness,
-                node,
-            ));
+            return Err(cx.refusal(SelectedModelEnumErrorCode::MismatchedWitness, node));
         }
         let selected = package
             .models
@@ -527,17 +503,11 @@ impl<'a> SelectedModelEnums<'a> {
                     .and_then(|model| model.variant_types.get(&entry.node))
             });
         let Some(declared_cases) = selected else {
-            return Err(cx.refusal(
-                SelectedModelEnumErrorCode::UnavailableWitness,
-                node,
-            ));
+            return Err(cx.refusal(SelectedModelEnumErrorCode::UnavailableWitness, node));
         };
         cx.visit(node)?;
         if declared_cases.len() != row.cases.len() {
-            return Err(cx.refusal(
-                SelectedModelEnumErrorCode::MismatchedWitness,
-                node,
-            ));
+            return Err(cx.refusal(SelectedModelEnumErrorCode::MismatchedWitness, node));
         }
         let mut cases = storage::LeasedVec::with_capacity(cx.native.storage(), 0)?;
         for (index, ((case, variant), canonical_name)) in row
@@ -587,10 +557,7 @@ impl<'a> SelectedModelEnums<'a> {
             }
         }
         if member_count != row.cases.len() {
-            return Err(cx.refusal(
-                SelectedModelEnumErrorCode::MismatchedWitness,
-                node,
-            ));
+            return Err(cx.refusal(SelectedModelEnumErrorCode::MismatchedWitness, node));
         }
         Ok(())
     }
@@ -619,7 +586,12 @@ pub(super) fn join_shapes_runtime<'a>(
     budget: &mut NativeJoinBudget,
 ) -> Result<storage::LeasedVec<SelectedModelEnumShapeRow>, RuntimeEnumError> {
     let mut cx = EnumVisits { native: budget };
-    let enums = SelectedModelEnums::from_stage_rows_inner(package, rows.declarations.iter().map(storage::RowClaim::Borrowed), rows.members.iter().map(storage::RowClaim::Borrowed), &mut cx)?;
+    let enums = SelectedModelEnums::from_stage_rows_inner(
+        package,
+        rows.declarations.iter().map(storage::RowClaim::Borrowed),
+        rows.members.iter().map(storage::RowClaim::Borrowed),
+        &mut cx,
+    )?;
     let mut selected = storage::LeasedVec::with_capacity(cx.native.storage(), 0)?;
     for (index, row) in rows.shapes.iter().enumerate() {
         cx.row(index, "model_enum_shape_join");
@@ -661,10 +633,7 @@ pub(super) fn join_shapes_runtime<'a>(
             found |= &row.structural_node == id;
         }
         if !found {
-            return Err(cx.refusal(
-                SelectedModelEnumErrorCode::UnavailableWitness,
-                id,
-            ));
+            return Err(cx.refusal(SelectedModelEnumErrorCode::UnavailableWitness, id));
         }
     }
     Ok(selected)
@@ -698,5 +667,9 @@ fn is_enum_runtime(
 }
 
 fn row_error(error: super::ExactTypeProjectionError) -> RuntimeEnumError {
-    RuntimeEnumError::Stopped(error.stop.expect("selected enum row storage preserves its typed stop"))
+    RuntimeEnumError::Stopped(
+        error
+            .stop
+            .expect("selected enum row storage preserves its typed stop"),
+    )
 }

@@ -12,10 +12,10 @@ use super::structural::{reference_type_target_ref, typed_parameter_binding};
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2,
     CheckedSemanticNodeV2 as AdmittedSemanticNodeV2, CheckedTerm, ClaimForm, CompositeTypeForm,
-    LiteralKind, ModelForm, RawSemanticNodeV2 as CheckedSemanticNodeV2, ScalarTypeForm,
-    TemporalForm, ValueForm, ReadContext,
+    LiteralKind, ModelForm, RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext,
+    ScalarTypeForm, TemporalForm, ValueForm,
 };
-use crate::checked_package::common::{ValidationFailure, node_pointer};
+use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::{
     CheckedOccurrenceRole, CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
     JsonPointer,

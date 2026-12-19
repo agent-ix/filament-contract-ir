@@ -358,7 +358,13 @@ fn read_with_evidence(
 
 /// TC-3217 / FR-110-AC-16: the catalog-free strict entry retains a paired
 /// opaque value-law row, while the catalog-bound entry keeps FR-038-AC-56.
-#[trace("TC-3217", "FR-110-AC-16", "FR-038-AC-56", "FR-038-AC-495", "FR-038-AC-669")]
+#[trace(
+    "TC-3217",
+    "FR-110-AC-16",
+    "FR-038-AC-56",
+    "FR-038-AC-495",
+    "FR-038-AC-669"
+)]
 #[test]
 fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
     let mut f = fixture();
@@ -554,7 +560,10 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
             if refusal.cause == Some(CheckedPackageRefusalCause::OperationLawUnselected)
     ));
     let strict_visits = strict_budget.visits();
-    assert!(strict_visits < required, "the structural fallback visits the package again");
+    assert!(
+        strict_visits < required,
+        "the structural fallback visits the package again"
+    );
     // A visit cap the strict read fits under but its structural fallback does
     // not leaves the strict refusal as the verdict: the fallback only
     // classifies it, and its cap does not mask it.

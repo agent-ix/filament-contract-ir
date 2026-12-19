@@ -14,8 +14,7 @@
 
 use crate::support::checked_package::{
     canonical, evidence_for, family_key, json_depth, least_storage_bound, node_id, pointer,
-    refresh_identity, settle,
-    v2_all_families, v2_reference_chain,
+    refresh_identity, settle, v2_all_families, v2_reference_chain,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodeTag, CheckedPackageEvidence, CheckedPackageLimit,
@@ -861,7 +860,10 @@ fn tc_048_a_document_past_the_nesting_cap_refuses_at_the_cap() {
     let read = |bound: u64| {
         let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, bound);
         filament_contract_model::CheckedPackageV2::read_with_budget(
-            &deep, limits, &evidence, &mut budget,
+            &deep,
+            limits,
+            &evidence,
+            &mut budget,
         )
     };
     let refused_at_cap = |result: &filament_contract_model::CheckedPackageV2BudgetedReadResult| {
@@ -869,7 +871,10 @@ fn tc_048_a_document_past_the_nesting_cap_refuses_at_the_cap() {
             if refusal.loci[0].path.as_ref().map(|path| path.as_str()) == Some(cap_pointer.as_str()))
     };
     let least = least_storage_bound(1 << 30, |bound| refused_at_cap(&read(bound)));
-    assert!(least > cap_pointer.len() as u64, "the refusal leases its cap pointer");
+    assert!(
+        least > cap_pointer.len() as u64,
+        "the refusal leases its cap pointer"
+    );
     let short = read(least - 1);
     assert!(
         matches!(

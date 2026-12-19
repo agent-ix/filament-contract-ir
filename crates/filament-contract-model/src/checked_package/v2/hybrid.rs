@@ -5,8 +5,8 @@ use super::native_join_budget::PackageReadStage;
 use super::stage_storage::{self, Refusal, Site};
 use super::{
     CheckedNodeKind, CheckedTerm, HybridForm, LiteralKind,
-    RawSemanticNodeV2 as CheckedSemanticNodeV2, ScalarTypeForm, TemporalForm, TermNode, ValueForm,
-    ReadContext,
+    RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext, ScalarTypeForm, TemporalForm,
+    TermNode, ValueForm,
 };
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
@@ -40,12 +40,7 @@ impl Path {
     }
     fn holder(&self) -> usize {
         match self.steps[..self.len] {
-            [
-                Step::Key("semantic_graph"),
-                Step::Key("nodes"),
-                Step::Index(index),
-                ..,
-            ] => index,
+            [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(index), ..] => index,
             _ => unreachable!("hybrid positions are graph-node positions"),
         }
     }
@@ -257,10 +252,7 @@ fn index_position(
     let Some((candidate, position)) = index.iter().nth(low) else {
         return Ok(None);
     };
-    Ok(cx
-        .compare_ids(candidate, key)?
-        .is_eq()
-        .then_some(*position))
+    Ok(cx.compare_ids(candidate, key)?.is_eq().then_some(*position))
 }
 fn node_at<'a>(
     target: &CheckedNodeId,
@@ -487,10 +479,7 @@ fn dedup_ids<T>(
     }
     let mut last = 0;
     for read in 1..rows.len() {
-        if !cx
-            .compare_ids(key(&rows[last]), key(&rows[read]))?
-            .is_eq()
-        {
+        if !cx.compare_ids(key(&rows[last]), key(&rows[read]))?.is_eq() {
             last += 1;
             rows.swap(last, read);
         }
@@ -762,14 +751,7 @@ fn reads_allowed<'a>(
                     match expected {
                         Some(expected)
                             if same_id(
-                                scalar_base_type(
-                                    &node.semantic_type,
-                                    nodes,
-                                    kinds,
-                                    index,
-                                    cx,
-                                    at,
-                                )?,
+                                scalar_base_type(&node.semantic_type, nodes, kinds, index, cx, at)?,
                                 expected,
                                 cx,
                             )? => {}
@@ -1093,14 +1075,7 @@ pub(super) fn validate_models(
                 ));
             }
             let invariant = target(bound(mode_term, 0)).expect("strict hybrid reference");
-            if !term_type(
-                invariant,
-                ScalarTypeForm::Boolean,
-                nodes,
-                kinds,
-                index,
-                cx,
-            )? {
+            if !term_type(invariant, ScalarTypeForm::Boolean, nodes, kinds, index, cx)? {
                 return Err(issue(
                     Code::IllTyped,
                     Some(Cause::NonBooleanRoot),
@@ -1239,14 +1214,7 @@ pub(super) fn validate_models(
                     ));
                 }
                 let condition = target(bound(item, 1)).expect("strict hybrid reference");
-                if !term_type(
-                    condition,
-                    ScalarTypeForm::Boolean,
-                    nodes,
-                    kinds,
-                    index,
-                    cx,
-                )? {
+                if !term_type(condition, ScalarTypeForm::Boolean, nodes, kinds, index, cx)? {
                     return Err(issue(
                         Code::IllTyped,
                         Some(Cause::NonBooleanRoot),
@@ -1511,9 +1479,7 @@ pub(super) fn validate_claims(
                 optional_node(trigger, nodes, index, cx)?
             {
                 kinds.get(target_position) == Some(&CheckedNodeKind::Value(ValueForm::Parameter))
-                    && cx
-                        .compare_ids(&node.semantic_type, &model.node_id)?
-                        .is_eq()
+                    && cx.compare_ids(&node.semantic_type, &model.node_id)?.is_eq()
                     && parameter_name_level(decoded.term(target_position))
                         .is_some_and(|(_, level)| level == 1)
             } else {
@@ -1547,8 +1513,7 @@ pub(super) fn validate_claims(
                 let Some(variable) = target(bound(entry, 0)) else {
                     continue;
                 };
-                let Some((variable_position, variable_node)) =
-                    node_at(variable, nodes, index, cx)?
+                let Some((variable_position, variable_node)) = node_at(variable, nodes, index, cx)?
                 else {
                     continue;
                 };
@@ -1640,9 +1605,7 @@ pub(super) fn validate_claims(
                 ));
             }
             let Some(initializer_type) = initializer
-                .map(|(_, node)| {
-                    scalar_base_type(&node.semantic_type, nodes, kinds, index, cx, at)
-                })
+                .map(|(_, node)| scalar_base_type(&node.semantic_type, nodes, kinds, index, cx, at))
                 .transpose()?
                 .flatten()
             else {
@@ -1781,8 +1744,7 @@ pub(super) fn validate_claims(
             if !seen.insert(formula_key, cx)? {
                 continue;
             }
-            let Some((formula_position, formula)) = node_at(formula_key, nodes, index, cx)?
-            else {
+            let Some((formula_position, formula)) = node_at(formula_key, nodes, index, cx)? else {
                 continue;
             };
             if kinds.get(formula_position)
@@ -1879,11 +1841,7 @@ fn entry<'d>(
     ))
 }
 
-fn reference(
-    value: TermNode<'_>,
-    at: Path,
-    cx: &mut ReadContext,
-) -> Result<(), ValidationFailure> {
+fn reference(value: TermNode<'_>, at: Path, cx: &mut ReadContext) -> Result<(), ValidationFailure> {
     match value.view() {
         Some(super::TermView::Reference { .. }) => Ok(()),
         _ => Err(malformed(at, cx)),
@@ -1899,9 +1857,9 @@ fn literal<'d>(
     match value.view() {
         Some(super::TermView::Literal {
             value_kind, value, ..
-        }) if Some(value_kind) == LiteralKind::from_wire(kind) => value
-            .as_str()
-            .ok_or_else(|| malformed(at.key("value"), cx)),
+        }) if Some(value_kind) == LiteralKind::from_wire(kind) => {
+            value.as_str().ok_or_else(|| malformed(at.key("value"), cx))
+        }
         _ => Err(malformed(at, cx)),
     }
 }
@@ -2078,11 +2036,11 @@ pub(super) fn check_wire(
 
 #[cfg(test)]
 mod budget_tests {
+    use super::super::{smallest_allowance, workspace_limited};
     use super::super::{
         ApplicationOperator, CheckedApplicationOperation, CheckedDeclaration, CheckedJson,
         CheckedNodeOwner, NativeJoinBudget,
     };
-    use super::super::{smallest_allowance, workspace_limited};
     use super::*;
     use crate::checked_package::shared::{
         CheckedNodePathSegment as Segment, CheckedOccurrence, CheckedPackageLimit,
@@ -2397,7 +2355,10 @@ mod budget_tests {
             panic!("last scalar-base visit must refuse")
         };
         assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-        assert_eq!(incomplete.path.unwrap().as_str(), "/semantic_graph/nodes/10");
+        assert_eq!(
+            incomplete.path.unwrap().as_str(),
+            "/semantic_graph/nodes/10"
+        );
         assert_eq!(budget.visits(), needed - 1);
         assert_eq!(
             budget.visit_denial(),
@@ -2469,7 +2430,10 @@ mod budget_tests {
         );
         assert_eq!(budget.visits(), 1);
         let needed = smallest_allowance(|limit| {
-            matches!(run(&f, limit, u64::MAX).0, Err(ValidationFailure::Refused(_)))
+            matches!(
+                run(&f, limit, u64::MAX).0,
+                Err(ValidationFailure::Refused(_))
+            )
         });
         assert!(matches!(
             run(&f, needed, u64::MAX).0,
@@ -2496,7 +2460,10 @@ mod budget_tests {
         assert_eq!(refusal.primary_path().unwrap().as_str(), path);
         assert_eq!(budget.visits(), 0);
         let needed = smallest_allowance(|limit| {
-            matches!(run(&f, limit, u64::MAX).0, Err(ValidationFailure::Refused(_)))
+            matches!(
+                run(&f, limit, u64::MAX).0,
+                Err(ValidationFailure::Refused(_))
+            )
         });
         assert!(needed > 0);
         let (short, budget) = run(&f, needed - 1, u64::MAX);

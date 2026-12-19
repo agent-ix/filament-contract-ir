@@ -16,7 +16,7 @@
 use super::native_join_budget::PackageReadStage;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
-    CheckedNodeKind, CheckedNodeTag, GraphIndex, RawSemanticNodeV2, ScalarTypeForm, ReadContext,
+    CheckedNodeKind, CheckedNodeTag, GraphIndex, RawSemanticNodeV2, ReadContext, ScalarTypeForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedPackageRefusalCode;
@@ -104,7 +104,7 @@ mod tests {
     use super::*;
     use crate::checked_package::shared::CheckedPackageRefusal;
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     use super::super::{
         ClaimForm, CompositeTypeForm, CorrespondenceForm, ExpressionForm, ExtensionForm,

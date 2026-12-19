@@ -2323,7 +2323,10 @@ fn a_body_location_origin_name_is_visited_once_whatever_its_length() {
     }
     let base = least_admitting_work(&short);
     let needed = least_admitting_work(&long);
-    assert_eq!(needed, base, "the {extra}-byte longer name needs no more visits");
+    assert_eq!(
+        needed, base,
+        "the {extra}-byte longer name needs no more visits"
+    );
     assert!(matches!(
         read_fold_with_work(&long, needed),
         CheckedPackageV2ReadResult::Admitted(_)

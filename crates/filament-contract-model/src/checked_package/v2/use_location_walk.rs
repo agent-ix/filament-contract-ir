@@ -806,7 +806,7 @@ pub(super) fn sort_indices<C: Charge>(
 }
 
 /// The existing merge owner over caller-prepared scalar buffers. Historical
-/// admission and funded SDK preparation share every ordering step.
+/// admission and bounded SDK preparation share every ordering step.
 #[implements("FR-038-AC-666", "FR-038-AC-669")]
 pub(super) fn sort_prepared_indices<C: Charge>(
     order: Vec<usize>,
@@ -1312,7 +1312,7 @@ mod tests {
             Step::Cycle(0)
         ));
         let stored = cost.cx.budget_mut().read_allocation_mark();
-        let paid = cost.cx.consumed();
+        let before = cost.cx.consumed();
         for _ in 0..256 {
             walk.reset(&term, Mode::Expression, &mut cost).unwrap();
             assert!(
@@ -1329,16 +1329,16 @@ mod tests {
             stored,
             "one live workspace block serves every reset; none reserves another graph block"
         );
-        assert!(cost.cx.consumed() > paid);
-        assert!(cost.cx.consumed() - paid < 256 * 1024,
+        assert!(cost.cx.consumed() > before);
+        assert!(cost.cx.consumed() - before < 256 * 1024,
             "each real reset/walk pays scalar lookup/traversal work, not 1001 stamp initializations");
         // Epoch wrap is the only full stamp clear, and pays that whole scan
         // before making an old generation current again.
         walk.epoch = u64::MAX;
         walk.active[0] = 1;
-        let paid = cost.cx.consumed();
+        let before = cost.cx.consumed();
         walk.reset(&term, Mode::Expression, &mut cost).unwrap();
-        assert!(cost.cx.consumed() - paid >= graph.nodes.len() as u64);
+        assert!(cost.cx.consumed() - before >= graph.nodes.len() as u64);
         assert!(matches!(
             walk.next(&graph, &mut cost).unwrap(),
             Step::Node(0)

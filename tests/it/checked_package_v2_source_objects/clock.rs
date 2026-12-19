@@ -9,6 +9,9 @@
 //! output of FSL's emit test harness; their sources and provenance are in the
 //! README beside them.
 
+// The library refusals these helpers return carry the kernel `Stop` inline.
+#![allow(clippy::result_large_err)]
+
 use super::*;
 use filament_contract_model::{
     SelectedClockCollectionLayer, SelectedSourceClockRows, SelectedSourceObjectError,

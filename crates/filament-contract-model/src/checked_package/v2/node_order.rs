@@ -16,7 +16,7 @@ pub struct CheckedNodeOrderRank<'order> {
     brand: PhantomData<&'order mut &'order ()>,
 }
 
-/// One preparation's immutable borrowed IDs and funded scalar index.
+/// One preparation's immutable borrowed IDs and bounded scalar index.
 /// Ranks cannot escape the factory closure or be mixed with another index.
 pub struct CheckedNodeOrderIndex<'ids, 'order> {
     table: NodeRankTable<'ids, CheckedNodeId>,
@@ -53,11 +53,25 @@ impl<'order> CheckedNodeOrderIndex<'_, 'order> {
     ) -> Result<Option<CheckedNodeOrderRank<'order>>, CheckedNodeComparisonError<B::Error>> {
         let _ = locus;
         traversal_budget::check_node(id, budget).map_err(CheckedNodeComparisonError::Budget)?;
-        let rank = self.table.rank_probe_bounded(id, budget.bounds(), budget.storage())
+        let rank = self
+            .table
+            .rank_probe_bounded(id, budget.bounds(), budget.storage())
             .map_err(|stop| CheckedNodeComparisonError::Budget(stop.into()))?;
-        let Some(rank) = rank else { return Ok(None); };
-        budget.bounds().poll().map_err(|stop| CheckedNodeComparisonError::Budget(stop.into()))?;
-        Ok(self.root_ranks.binary_search(&rank).ok().map(|_| CheckedNodeOrderRank { rank, brand: PhantomData }))
+        let Some(rank) = rank else {
+            return Ok(None);
+        };
+        budget
+            .bounds()
+            .poll()
+            .map_err(|stop| CheckedNodeComparisonError::Budget(stop.into()))?;
+        Ok(self
+            .root_ranks
+            .binary_search(&rank)
+            .ok()
+            .map(|_| CheckedNodeOrderRank {
+                rank,
+                brand: PhantomData,
+            }))
     }
 }
 
@@ -103,23 +117,40 @@ pub fn with_checked_node_order<'ids, B: CheckedTraversalBudget + ?Sized, R>(
     ) -> Result<R, CheckedNodeComparisonError<B::Error>>,
 ) -> Result<R, CheckedNodeComparisonError<B::Error>> {
     let _ = locus;
-    for id in ids { traversal_budget::check_node(id, budget).map_err(CheckedNodeComparisonError::Budget)?; }
-    let table = NodeRankTable::build_bounded(ids.iter().copied(), ids.len(), budget.bounds(), budget.storage())
-        .map_err(|stop| CheckedNodeComparisonError::Budget(stop.into()))?;
+    for id in ids {
+        traversal_budget::check_node(id, budget).map_err(CheckedNodeComparisonError::Budget)?;
+    }
+    let table = NodeRankTable::build_bounded(
+        ids.iter().copied(),
+        ids.len(),
+        budget.bounds(),
+        budget.storage(),
+    )
+    .map_err(|stop| CheckedNodeComparisonError::Budget(stop.into()))?;
     let mut ranks = LeasedVec::with_capacity(budget.storage(), ids.len())
         .map_err(|stop| CheckedNodeComparisonError::Budget(stop.into()))?;
     let mut root_ranks = LeasedVec::with_capacity(budget.storage(), ids.len())
         .map_err(|stop| CheckedNodeComparisonError::Budget(stop.into()))?;
     for id in ids {
-        budget.bounds().poll().map_err(|stop| CheckedNodeComparisonError::Budget(stop.into()))?;
-        let rank = table.rank_index(id).expect("input node belongs to rank table");
-        ranks.push(rank)
+        budget
+            .bounds()
+            .poll()
             .map_err(|stop| CheckedNodeComparisonError::Budget(stop.into()))?;
-        root_ranks.push(rank)
+        let rank = table
+            .rank_index(id)
+            .expect("input node belongs to rank table");
+        ranks
+            .push(rank)
+            .map_err(|stop| CheckedNodeComparisonError::Budget(stop.into()))?;
+        root_ranks
+            .push(rank)
             .map_err(|stop| CheckedNodeComparisonError::Budget(stop.into()))?;
     }
     root_ranks.sort_by(usize::cmp);
-    budget.bounds().poll().map_err(|stop| CheckedNodeComparisonError::Budget(stop.into()))?;
+    budget
+        .bounds()
+        .poll()
+        .map_err(|stop| CheckedNodeComparisonError::Budget(stop.into()))?;
     use_index(
         CheckedNodeOrderIndex {
             table,

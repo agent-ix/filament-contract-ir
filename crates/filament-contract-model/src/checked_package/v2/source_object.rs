@@ -3,6 +3,10 @@
 
 //! Source-declared object types (FR-362 through FR-368).
 
+// Refusals carry the kernel `Stop` and their diagnostics inline, so a
+// caller receives the original stop without a further allocation.
+#![allow(clippy::result_large_err)]
+
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedSemanticNodeV2, CheckedTerm,
     ModelForm, RelationForm,

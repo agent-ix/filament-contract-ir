@@ -11,8 +11,8 @@ use super::callable::{
 use super::source_object::is_source_declared_object_type;
 use super::structural::typed_anchor_body;
 use super::{
-    CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2,
-    CheckedTerm, SelectedOperationMemberError, SelectedOperationMemberErrorCode as Code,
+    CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedTerm,
+    SelectedOperationMemberError, SelectedOperationMemberErrorCode as Code,
     SelectedSourceObjectOperation, SelectedSourceObjects, StateForm,
 };
 use ix_trace_rs::implements;
@@ -341,18 +341,17 @@ impl CheckedPackageV2 {
                 });
             };
             visit(&mut work, limit, context)?;
-            if anchor.context == context {
-                if anchors
+            if anchor.context == context
+                && anchors
                     .insert(witness.source_identity.as_ref(), witness)
                     .is_some()
-                {
-                    return Err(CheckedSourceOperationReadError {
-                        code: ErrorCode::MismatchedWitness,
-                        context: context.clone(),
-                        work,
-                        limit,
-                    });
-                }
+            {
+                return Err(CheckedSourceOperationReadError {
+                    code: ErrorCode::MismatchedWitness,
+                    context: context.clone(),
+                    work,
+                    limit,
+                });
             }
         }
 

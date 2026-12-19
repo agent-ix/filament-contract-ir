@@ -8,7 +8,7 @@ use super::stage_storage::{self, Path};
 use super::{
     BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedNodePathSegment,
     CheckedOccurrenceRole, CheckedPackageRefusalCode, CheckedPackageV2, CheckedTerm, FunctionForm,
-    RawSemanticNodeV2, RelationForm, ScalarTypeForm, ValueForm, ReadContext,
+    RawSemanticNodeV2, ReadContext, RelationForm, ScalarTypeForm, ValueForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use ix_trace_rs::implements;
@@ -316,8 +316,7 @@ pub(super) fn validate(
             } else {
                 kinds.get(function) == Some(&CheckedNodeKind::Function(FunctionForm::Predicate))
             };
-            let Some(result_type) = index.get_charged(&nodes[function].semantic_type, cx)?
-            else {
+            let Some(result_type) = index.get_charged(&nodes[function].semantic_type, cx)? else {
                 return Err(failure(cx, owner, position));
             };
             let valid_result = if role == 3 {
@@ -582,7 +581,7 @@ mod tests {
         result.expect("matching predicates and integer order admit");
         fixture.check(used).0.expect("exact allowance admits");
         let Err(ValidationFailure::Incomplete(record)) = fixture.check(used - 1).0 else {
-            panic!("one unpaid step must preserve the original incomplete outcome");
+            panic!("one denied step must preserve the original incomplete outcome");
         };
         assert_eq!(record.limit_kind, super::super::CheckedPackageLimit::Work);
         assert!(record

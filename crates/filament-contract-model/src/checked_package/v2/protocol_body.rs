@@ -10,8 +10,8 @@ use super::stage_storage::{
 use super::{
     ApplicationOperator, BoundedDomainForm, CheckedFairnessTarget, CheckedNodeKind,
     CheckedPackageLockV2, CheckedPackageV2, CheckedSelectionRole, CheckedTerm, CompositeTypeForm,
-    ExpressionForm, LiteralKind, ModelForm, ProtocolForm, RawSemanticNodeV2, RelationForm,
-    ScalarTypeForm, StateClauseKind, StateForm, TemporalForm, ValueForm, ReadContext,
+    ExpressionForm, LiteralKind, ModelForm, ProtocolForm, RawSemanticNodeV2, ReadContext,
+    RelationForm, ScalarTypeForm, StateClauseKind, StateForm, TemporalForm, ValueForm,
 };
 use crate::checked_package::common::{Trail, ValidationFailure};
 use crate::checked_package::shared::{
@@ -3891,8 +3891,7 @@ fn validate_protocol_membership(
     index: &GraphIndex<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let (owners, mut repeated) =
-        collect_protocol_membership(nodes, kinds, validated, index, cx)?;
+    let (owners, mut repeated) = collect_protocol_membership(nodes, kinds, validated, index, cx)?;
 
     validate_protocol_fairness(
         &ProtocolFairnessContext {
@@ -4665,8 +4664,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
             c0.push(trigger);
         }
         c0.extend(captures.iter().copied());
-        let mut known: Vec<Vec<ProtocolBinderOrigin>> =
-            cx.filled(check.nodes.len(), Vec::new())?;
+        let mut known: Vec<Vec<ProtocolBinderOrigin>> = cx.filled(check.nodes.len(), Vec::new())?;
         let mut model_population_positions = cx.vec(0)?;
         for (position, node) in check.nodes.iter().enumerate() {
             node_work(cx, check.position)?;
@@ -4898,14 +4896,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                         // A same-name lexical binding cannot launder an actual
                         // protocol-stage parameter into a local one.
                         if !self.known[position].is_empty()
-                            || !locals.contains(
-                                scope,
-                                position,
-                                name,
-                                &arm_binders,
-                                cx,
-                                owner,
-                            )?
+                            || !locals.contains(scope, position, name, &arm_binders, cx, owner)?
                         {
                             cx.insert_sorted(&mut reads, position)?;
                         }
@@ -4985,17 +4976,12 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                                                 Some(locals.arm(scope, position, ordinal, cx)?);
                                             for binder in binders {
                                                 cx.insert_sorted(&mut arm_binders, binder)?;
-                                                arm_scope = Some(
-                                                    locals.bind_node(arm_scope, binder, cx)?,
-                                                );
+                                                arm_scope =
+                                                    Some(locals.bind_node(arm_scope, binder, cx)?);
                                             }
-                                            cx.push(
-                                                &mut pending,
-                                                SlotWalk::Term(body, arm_scope),
-                                            )?;
+                                            cx.push(&mut pending, SlotWalk::Term(body, arm_scope))?;
                                         }
-                                        cx
-                                            .push(&mut pending, SlotWalk::Term(scrutinee, scope))?;
+                                        cx.push(&mut pending, SlotWalk::Term(scrutinee, scope))?;
                                         continue;
                                     }
                                 }
@@ -5401,15 +5387,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
             if let Some(binder) = group_value(replication, "binder") {
                 let with_binder = self.introduce(self.target(binder), &base, cx)?;
                 if let Some(until) = group_value(replication, "until") {
-                    self.slot(
-                        role,
-                        until,
-                        &with_binder,
-                        "role-lifetime",
-                        None,
-                        None,
-                        cx,
-                    )?;
+                    self.slot(role, until, &with_binder, "role-lifetime", None, None, cx)?;
                 }
             }
         }
@@ -5860,8 +5838,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
             level_set = self.introduce(earlier, &level_set, cx)?;
             let later = self.target(group_value(retry, "later").expect("later"));
             level_set = self.introduce(later, &level_set, cx)?;
-            let mut captured =
-                PositionSet::of(&[&self.captures, &registration, &activation], cx)?;
+            let mut captured = PositionSet::of(&[&self.captures, &registration, &activation], cx)?;
             let retry_allowed = captured.with(&[earlier, later], cx)?;
             self.slot(
                 template,
@@ -6644,8 +6621,7 @@ fn check_clause_causality(
             continue;
         };
         if nested[position] {
-            guard_never_exits_by_control[position] =
-                guard_never_exits(check, args, position, cx)?;
+            guard_never_exits_by_control[position] = guard_never_exits(check, args, position, cx)?;
         }
     }
     let mut steps = cx.filled(check.nodes.len(), false)?;
@@ -7635,8 +7611,7 @@ mod tests {
                     check_clause(&check, arguments, &validated, &mut cx)
                 }
             };
-            let mut ample =
-                super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let mut ample = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
             let ample_result = run(&mut ample);
             assert!(
                 ample_result.is_ok(),
@@ -7668,7 +7643,11 @@ mod tests {
             let mut repeated = super::super::NativeJoinBudget::new(u64::MAX, needed);
             assert!(run(&mut repeated).is_ok());
             assert!(run(&mut repeated).is_ok());
-            assert_eq!(repeated.storage().live(), 0, "scratch is released between runs");
+            assert_eq!(
+                repeated.storage().live(),
+                0,
+                "scratch is released between runs"
+            );
             assert_eq!(repeated.visits(), 2 * work);
         }
     }
@@ -7861,8 +7840,8 @@ mod tests {
                 "profile_selections":definitions.into_iter().map(|definition| json!({"role":"protocol_profile","definition":definition})).collect::<Vec<_>>(),
                 "definition_selections":[], "required_features":[], "dependency_selections":[]
             })).unwrap();
-            let named =
-                selected_protocol_profile(&term, &lock, 0, &mut ReadContext::new(u64::MAX)).unwrap();
+            let named = selected_protocol_profile(&term, &lock, 0, &mut ReadContext::new(u64::MAX))
+                .unwrap();
             assert_eq!(serde_json::to_value(named.unwrap()).unwrap(), b);
             assert!(validate_envelope(ProtocolForm::Role, &term, &id, named).is_ok());
             let mut unselected = lock;

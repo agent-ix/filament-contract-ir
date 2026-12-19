@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
-//! Funded reference-only traversal shares the original iterative term owner.
+//! Bounded reference-only traversal shares the original iterative term owner.
 
 use filament_contract_model::{
     ApplicationOperator, CheckedApplicationOperation, CheckedArtifactRef, CheckedDeclaredNodeId,
     CheckedDimensionOperand, CheckedJson, CheckedNativeTraversalBudget, CheckedNodeId,
     CheckedNodePathSegment, CheckedOperationAnchorBody, CheckedPackageNodeRef, CheckedRational,
-    CheckedReferenceTraversalError, CheckedTerm, CheckedTraversalBudget, DimensionTerm, LiteralKind,
-    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, NominalBody,
+    CheckedReferenceTraversalError, CheckedTerm, CheckedTraversalBudget, DimensionTerm,
+    LiteralKind, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, NominalBody,
     RefinementField, RefinementHistory, RefinementHistoryUpdate, RefinementKey, RefinementObject,
     RefinementOpen, RefinementStep, RefinementStepArgument, RefinementStepTarget,
 };
@@ -383,12 +383,15 @@ fn funded_reference_targets_stop_on_every_storage_bound_below_the_need_with_a_ca
     for bound in 0..=(1u64 << 16) {
         let mut ledger = Ledger::bounded(bound);
         let mut prefix = Vec::new();
-        let result =
-            term.visit_reference_targets_with_budget(&mut ledger, locus(), |target, _| {
-                prefix.push(target);
-                Ok(())
-            });
-        assert_eq!(ledger.storage.live(), 0, "nothing stays live after the walk");
+        let result = term.visit_reference_targets_with_budget(&mut ledger, locus(), |target, _| {
+            prefix.push(target);
+            Ok(())
+        });
+        assert_eq!(
+            ledger.storage.live(),
+            0,
+            "nothing stays live after the walk"
+        );
         match result {
             Ok(()) => {
                 assert_eq!(prefix, expected);
@@ -486,7 +489,8 @@ fn funded_reference_walk_is_iterative_and_revisits_repeated_shared_identity_edge
     "FR-358-AC-21"
 )]
 #[test]
-fn funded_reference_skipped_nominal_foreign_and_open_argument_forms_match_plain_and_observe_cancel() {
+fn funded_reference_skipped_nominal_foreign_and_open_argument_forms_match_plain_and_observe_cancel()
+{
     let term = equivalence(false);
     let mut ledger = Ledger::unlimited();
     assert!(collect(&term, &mut ledger).unwrap().is_empty());
@@ -522,8 +526,8 @@ fn funded_reference_skipped_nominal_foreign_and_open_argument_forms_match_plain_
 
 #[trace("FR-038-AC-667", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
 #[test]
-fn funded_reference_native_adapter_stops_on_a_small_storage_bound_and_returns_original_cancel_cause()
-{
+fn funded_reference_native_adapter_stops_on_a_small_storage_bound_and_returns_original_cancel_cause(
+) {
     let term = all_forms();
     let bounds = filament_contract_model::exact_fixture::bounds();
     let measured_storage = StorageBudget::new(StorageClass::Workspace, 1 << 30);
@@ -596,6 +600,9 @@ fn funded_reference_stack_holds_live_storage_during_the_walk_and_releases_it() {
     })
     .unwrap();
     assert_eq!(visited, 2);
-    assert!(peak > 0, "the pending stack holds live storage during the walk");
+    assert!(
+        peak > 0,
+        "the pending stack holds live storage during the walk"
+    );
     assert_eq!(caller.storage.live(), 0, "the stack releases on completion");
 }

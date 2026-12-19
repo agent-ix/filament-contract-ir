@@ -2,12 +2,12 @@
 //! Bounded borrowed nominal reads for FR-354. Identity payloads originate in
 //! the FSL stage; a caller-created row alone grants no producer authority.
 
+use super::super::native_join_storage::{check_text_bytes, LeasedVec};
 use super::super::{
     CheckedDeclaration, CheckedNodeId, CheckedNodeOwner, CheckedNodePathSegment, CheckedPackageV2,
     CheckedSemanticNodeV2, CheckedTerm, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
 };
 use super::{CheckedRational, DimensionTerm, NominalBodyKind};
-use super::super::native_join_storage::{check_text_bytes, LeasedVec};
 use filament_exact::{NodeKey, Stop, UnitId};
 
 /// A producer-issued identity with its closed nominal form.
@@ -91,10 +91,10 @@ impl Budget<'_> {
 
     fn graph_locus(&mut self, position: usize) {
         if self.native.active_locus().is_some() {
-                self.native.set_active_locus(Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::GraphNode(position),
-                    form: "selected_unit_definition",
-                }));
+            self.native.set_active_locus(Some(NativeJoinLocus {
+                source: NativeJoinLocusSource::GraphNode(position),
+                form: "selected_unit_definition",
+            }));
         }
     }
 
@@ -103,13 +103,21 @@ impl Budget<'_> {
     }
 
     fn stopped<'a>(&self, node: &'a CheckedNodeId, stop: Stop) -> NominalReadError<'a> {
-        NominalReadError { code: NominalReadCode::Stopped, node, stop: Some(stop) }
+        NominalReadError {
+            code: NominalReadCode::Stopped,
+            node,
+            stop: Some(stop),
+        }
     }
 
     fn error<'a>(&self, code: NominalReadCode, node: &'a CheckedNodeId) -> NominalReadError<'a> {
         let stop = self.native.read_stop().cloned();
         NominalReadError {
-            code: if stop.is_some() { NominalReadCode::Stopped } else { code },
+            code: if stop.is_some() {
+                NominalReadCode::Stopped
+            } else {
+                code
+            },
             node,
             stop,
         }
@@ -125,21 +133,33 @@ impl Budget<'_> {
         }
         Ok(())
     }
-    fn text<'a>(&mut self, text: &str, node: &'a CheckedNodeId) -> Result<(), NominalReadError<'a>> {
+    fn text<'a>(
+        &mut self,
+        text: &str,
+        node: &'a CheckedNodeId,
+    ) -> Result<(), NominalReadError<'a>> {
         check_text_bytes(self.native.bounds(), text.len()).map_err(|stop| self.stopped(node, stop))
     }
     fn identity<'a>(&mut self, root: &'a CheckedNodeId) -> Result<(), NominalReadError<'a>> {
         let mut pending = self.vector();
-        pending.push(root).map_err(|stop| self.stopped(root, stop))?;
+        pending
+            .push(root)
+            .map_err(|stop| self.stopped(root, stop))?;
         while let Some(node) = pending.pop() {
             self.charge(1, root)?;
-            check_text_bytes(self.native.bounds(), node.package.len()).map_err(|stop| self.stopped(root, stop))?;
+            check_text_bytes(self.native.bounds(), node.package.len())
+                .map_err(|stop| self.stopped(root, stop))?;
             for segment in &node.path {
                 self.charge(1, root)?;
                 match segment {
-                    CheckedNodePathSegment::Name(name) => check_text_bytes(self.native.bounds(), name.len()).map_err(|stop| self.stopped(root, stop))?,
+                    CheckedNodePathSegment::Name(name) => {
+                        check_text_bytes(self.native.bounds(), name.len())
+                            .map_err(|stop| self.stopped(root, stop))?
+                    }
                     CheckedNodePathSegment::Node(child) => {
-                        pending.push(child).map_err(|stop| self.stopped(root, stop))?;
+                        pending
+                            .push(child)
+                            .map_err(|stop| self.stopped(root, stop))?;
                     }
                     CheckedNodePathSegment::Index(_)
                     | CheckedNodePathSegment::Operand(_)
@@ -162,7 +182,7 @@ impl Budget<'_> {
         package: &'a CheckedPackageV2,
         id: &'a CheckedNodeId,
     ) -> Result<(usize, &'a CheckedSemanticNodeV2), NominalReadError<'a>> {
-        // Identity work is paid before comparing the key in the retained index.
+        // Identity work is reserved before comparing the key in the retained index.
         self.identity(id)?;
         let (position, node) = package
             .node_with_position(id)
@@ -335,11 +355,17 @@ impl CheckedPackageV2 {
                 return Err(budget.error(NominalReadCode::UnsupportedForm, row.node));
             };
 
-            if !nodes.insert_unique(row.node).map_err(|stop| budget.stopped(row.node, stop))? {
+            if !nodes
+                .insert_unique(row.node)
+                .map_err(|stop| budget.stopped(row.node, stop))?
+            {
                 return Err(budget.error(NominalReadCode::ConflictingWitness, row.node));
             }
 
-            if !identities.insert_unique(key).map_err(|stop| budget.stopped(row.node, stop))? {
+            if !identities
+                .insert_unique(key)
+                .map_err(|stop| budget.stopped(row.node, stop))?
+            {
                 return Err(budget.error(NominalReadCode::ConflictingWitness, row.node));
             }
             let CheckedTerm::NominalBody(body) = &node.body else {
@@ -373,21 +399,25 @@ impl CheckedPackageV2 {
                 .transpose()?;
             budget.graph_locus(dimension_position);
 
-            pending.push((dimension_position, dimension)).map_err(|stop| budget.stopped(row.node, stop))?;
+            pending
+                .push((dimension_position, dimension))
+                .map_err(|stop| budget.stopped(row.node, stop))?;
             if let Some(position) = positions.and_then(|positions| positions.get(index)) {
                 budget.graph_locus(*position);
             }
 
-            units.push(UnitRead {
-                node,
-                identity,
-                dimension,
-                dimension_base: *dimension_base,
-                dimension_terms,
-                target,
-                scale,
-                offset,
-            }).map_err(|stop| budget.stopped(row.node, stop))?;
+            units
+                .push(UnitRead {
+                    node,
+                    identity,
+                    dimension,
+                    dimension_base: *dimension_base,
+                    dimension_terms,
+                    target,
+                    scale,
+                    offset,
+                })
+                .map_err(|stop| budget.stopped(row.node, stop))?;
         }
         let mut requests = budget.vector();
         for (index, id) in requested.iter().enumerate() {
@@ -396,7 +426,10 @@ impl CheckedPackageV2 {
             }
             budget.identity(id)?;
 
-            if !requests.insert_unique(id).map_err(|stop| budget.stopped(id, stop))? {
+            if !requests
+                .insert_unique(id)
+                .map_err(|stop| budget.stopped(id, stop))?
+            {
                 return Err(budget.error(NominalReadCode::ConflictingWitness, id));
             }
             if !nodes.binary_search(&id).is_ok() {
@@ -433,7 +466,10 @@ impl CheckedPackageV2 {
             next += 1;
             budget.identity(&dimension.node_id)?;
 
-            if !seen.insert_unique(&dimension.node_id).map_err(|stop| budget.stopped(&dimension.node_id, stop))? {
+            if !seen
+                .insert_unique(&dimension.node_id)
+                .map_err(|stop| budget.stopped(&dimension.node_id, stop))?
+            {
                 continue;
             }
             let CheckedTerm::NominalBody(body) = &dimension.body else {
@@ -444,26 +480,31 @@ impl CheckedPackageV2 {
             };
             for term in terms {
                 // A child lookup changes the active coordinate; each sibling term
-                // starts again at its already-paid parent dimension position.
+                // starts again at its already-reserved parent dimension position.
                 budget.graph_locus(position);
                 budget.charge(1, &dimension.node_id)?;
                 budget.text(&term.exponent, &dimension.node_id)?;
                 let (child_position, child) =
                     budget.node_with_position(self, &term.dimension_node_id)?;
 
-                pending.push((child_position, child)).map_err(|stop| budget.stopped(&dimension.node_id, stop))?;
+                pending
+                    .push((child_position, child))
+                    .map_err(|stop| budget.stopped(&dimension.node_id, stop))?;
             }
             budget.graph_locus(position);
             if let Some(metadata) = dimension_positions.as_mut() {
-
-                metadata.push(position).map_err(|stop| budget.stopped(&dimension.node_id, stop))?;
+                metadata
+                    .push(position)
+                    .map_err(|stop| budget.stopped(&dimension.node_id, stop))?;
             }
 
-            dimensions.push(DimensionRead {
-                node: dimension,
-                base: *base,
-                terms,
-            }).map_err(|stop| budget.stopped(&dimension.node_id, stop))?;
+            dimensions
+                .push(DimensionRead {
+                    node: dimension,
+                    base: *base,
+                    terms,
+                })
+                .map_err(|stop| budget.stopped(&dimension.node_id, stop))?;
         }
         Ok(UnitDefinitionRead { units, dimensions })
     }
@@ -503,7 +544,14 @@ impl CheckedPackageV2 {
             if row.declaration != selected.node || !declared {
                 return Err(budget.error(NominalReadCode::ForeignWitness, row.node));
             }
-            if !nodes.insert_unique(row.node).map_err(|stop| budget.stopped(row.node, stop))? || !keys.insert_unique(row.identity).map_err(|stop| budget.stopped(row.node, stop))? || row.identity == identity {
+            if !nodes
+                .insert_unique(row.node)
+                .map_err(|stop| budget.stopped(row.node, stop))?
+                || !keys
+                    .insert_unique(row.identity)
+                    .map_err(|stop| budget.stopped(row.node, stop))?
+                || row.identity == identity
+            {
                 return Err(budget.error(NominalReadCode::ConflictingWitness, row.node));
             }
             let member = budget.node(self, row.node)?;
@@ -533,12 +581,14 @@ impl CheckedPackageV2 {
             let row = matched
                 .ok_or_else(|| budget.error(NominalReadCode::MissingWitness, &node.node_id))?;
             let member = budget.node(self, row.node)?;
-            members.push(EnumMemberRead {
-                node: member,
-                identity: row.identity,
-                case,
-                position,
-            }).map_err(|stop| budget.stopped(row.node, stop))?;
+            members
+                .push(EnumMemberRead {
+                    node: member,
+                    identity: row.identity,
+                    case,
+                    position,
+                })
+                .map_err(|stop| budget.stopped(row.node, stop))?;
         }
         Ok(EnumRead {
             node,

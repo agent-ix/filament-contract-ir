@@ -27,17 +27,15 @@
 //! (FR-038 "The timed interval form" stage 1); the term's own closed shape is
 //! [`crate::checked_package::common::validate_term`]'s, later.
 
-use super::TermNode;
 use super::budgeted_read::denial;
 use super::checked_json::CheckedJson;
 use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
-use super::read_charge::{self, WalkBudget, Site, WalkReservation};
+use super::read_charge::{self, Site, WalkBudget, WalkReservation};
 use super::stage_storage::{self, Refusal};
-use super::temporal::{
-    interval_bound_outside_pattern_node, timed_null_upper_is_closed_node,
-};
+use super::temporal::{interval_bound_outside_pattern_node, timed_null_upper_is_closed_node};
+use super::TermNode;
+use super::{body_grammar, BodyGrammar, CheckedNodeId, CheckedNodeKind, CheckedNodeTag};
 use super::{ApplicationOperator, BodyTerm, RawCheckedPackageWireV2 as CheckedPackageWireV2};
-use super::{BodyGrammar, CheckedNodeId, CheckedNodeKind, CheckedNodeTag, body_grammar};
 use crate::checked_package::common::TermField;
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{CheckedPackageRefusalCause, CheckedPackageRefusalCode};
@@ -1107,16 +1105,16 @@ pub(super) fn nested_application_refusal<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Place, check, check_term, scan_members};
+    use super::{check, check_term, scan_members, Place};
     use crate::checked_package::common::Trail;
     use crate::checked_package::shared::{CheckedPackageRefusalCode, JsonPointer};
-    use crate::checked_package::v2::NativeJoinBudget;
     use crate::checked_package::v2::read_charge::with_unmetered_walk as unmetered;
+    use crate::checked_package::v2::NativeJoinBudget;
     use crate::checked_package::v2::{
         CheckedNodeTag, ExtensionForm, HybridForm, RawCheckedPackageWireV2, TimedModelForm,
     };
     use ix_trace_rs::trace;
-    use serde_json::{Map, Value, json};
+    use serde_json::{json, Map, Value};
 
     /// `value` nested in `levels` arrays, each moved into the next: `json!`
     /// would copy the value below it, recursively.
@@ -1416,10 +1414,12 @@ mod tests {
     #[trace("TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
     fn flat_faults_reserve_the_complete_final_diagnostic() {
+        use crate::checked_package::common::storage_probe::{
+            is_storage_failure, smallest_unstopped,
+        };
         use crate::checked_package::common::{Step, ValidationFailure};
         use crate::checked_package::shared::CheckedPackageRefusalCause as Cause;
-        use crate::checked_package::v2::read_charge::{WalkBudget, SinkCell, Site};
-        use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
+        use crate::checked_package::v2::read_charge::{SinkCell, Site, WalkBudget};
         use crate::checked_package::v2::{PackageReadStage, TermNode};
 
         let id = serde_json::from_value(json!({

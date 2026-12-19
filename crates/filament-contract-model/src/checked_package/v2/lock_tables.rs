@@ -19,8 +19,8 @@ use super::model_members::{
 use super::{
     identity, member_pointer, refuse, CheckedDependencyClockSelection, CheckedDependencySelection,
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedNodeTag, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedRefinementInternal, RawSemanticNodeV2, ScalarTypeForm,
-    TemporalBinding, ValidationFailure, ReadContext,
+    CheckedPackageRefusalCode, CheckedRefinementInternal, RawSemanticNodeV2, ReadContext,
+    ScalarTypeForm, TemporalBinding, ValidationFailure,
 };
 use crate::checked_package::common::{is_nonempty, node_pointer};
 use ix_trace_rs::string_edge;
@@ -293,8 +293,7 @@ pub(super) fn selected_model_roots<'a>(
         }
     }
     let count = nodes.iter().filter(|node| owner(node).is_some()).count();
-    let mut roots: Vec<(&str, usize)> =
-        Budget::lock_node(cx, 0, true).vec(count, "model_roots")?;
+    let mut roots: Vec<(&str, usize)> = Budget::lock_node(cx, 0, true).vec(count, "model_roots")?;
     roots.extend(
         nodes
             .iter()
@@ -678,7 +677,9 @@ mod tests {
         prepare: impl Fn() -> T,
         body: impl Fn(T, &mut ReadContext) -> Result<(), ValidationFailure>,
     ) {
-        use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
+        use crate::checked_package::common::storage_probe::{
+            is_storage_failure, smallest_unstopped,
+        };
         let roomy = run_under(u64::MAX, prepare(), &body);
         assert!(roomy.failure.is_none(), "the run succeeds without a limit");
         assert_eq!(roomy.live_after, 0, "scratch is released");
@@ -726,10 +727,7 @@ mod tests {
             |(), cx| validate_dependency_selections(&selections, cx),
         );
         let features: Vec<Box<str>> = ["x", "y", "z"].iter().map(|name| (*name).into()).collect();
-        assert_lock_bounded(
-            || (),
-            |(), cx| validate_required_features(&features, cx),
-        );
+        assert_lock_bounded(|| (), |(), cx| validate_required_features(&features, cx));
         let rows: Vec<CheckedRefinementInternal> = [("A", ["a", "b", "c"]), ("B", ["d", "e", "f"])]
             .iter()
             .map(|(refinement, internal)| CheckedRefinementInternal {
@@ -814,14 +812,8 @@ mod tests {
             model_root(4, "acme/billing"),
             source_unit(5, &["filament", "kg"]),
         ];
-        assert_lock_bounded(
-            || (),
-            |(), cx| selected_model_roots(&nodes, cx).map(drop),
-        );
-        assert_lock_bounded(
-            || (),
-            |(), cx| checked_unit_refs(&nodes, &[], cx).map(drop),
-        );
+        assert_lock_bounded(|| (), |(), cx| selected_model_roots(&nodes, cx).map(drop));
+        assert_lock_bounded(|| (), |(), cx| checked_unit_refs(&nodes, &[], cx).map(drop));
         let roots = selected_model_roots(&nodes, &mut ReadContext::new(u64::MAX)).expect("roots");
         assert_eq!(
             roots,
@@ -906,7 +898,8 @@ mod tests {
             )],
             vec![model.clone()],
         );
-        merge_durations(&refs, extras, &mut models, &mut ReadContext::new(u64::MAX)).expect("merged");
+        merge_durations(&refs, extras, &mut models, &mut ReadContext::new(u64::MAX))
+            .expect("merged");
         assert_eq!(models[0].unit_refs.len(), refs.len() + 1);
         assert!(models[0]
             .unit_refs

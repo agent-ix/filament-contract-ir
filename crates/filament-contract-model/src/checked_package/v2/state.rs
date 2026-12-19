@@ -41,8 +41,8 @@ use super::structural::{
 };
 use super::{
     ApplicationOperator, CheckedNodeKind, CheckedTerm, CompositeTypeForm, ExecutionPoint,
-    ExpressionForm, ModelForm, RawSemanticNodeV2 as CheckedSemanticNodeV2, ScalarTypeForm,
-    StateClauseKind, StateForm, TermNode, ValueForm, ReadContext,
+    ExpressionForm, ModelForm, RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext,
+    ScalarTypeForm, StateClauseKind, StateForm, TermNode, ValueForm,
 };
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
@@ -61,9 +61,16 @@ pub(super) struct ImportedSource {
 }
 
 pub(super) fn release_imported_sources(sources: Vec<ImportedSource>, cx: &mut ReadContext) {
-    let bytes = sources.iter().fold(sources.capacity().saturating_mul(std::mem::size_of::<ImportedSource>()), |bytes, source| {
-        bytes.saturating_add(source.authority.len()).saturating_add(source.clause.len())
-    });
+    let bytes = sources.iter().fold(
+        sources
+            .capacity()
+            .saturating_mul(std::mem::size_of::<ImportedSource>()),
+        |bytes, source| {
+            bytes
+                .saturating_add(source.authority.len())
+                .saturating_add(source.clause.len())
+        },
+    );
     drop(sources);
     super::read_charge::ReadStorage::release(cx, bytes as u64);
 }
@@ -568,9 +575,7 @@ fn validate_placement(
                         ValidationFailure::Stopped(filament_exact::Stop::Physical(match refusal {
                             filament_walk::Refusal::Denied { requested } => {
                                 filament_exact::PhysicalStop::Capacity {
-                                    requested: filament_exact::Needed::from_size(
-                                        requested as u128,
-                                    ),
+                                    requested: filament_exact::Needed::from_size(requested as u128),
                                 }
                             }
                             filament_walk::Refusal::Allocation { requested } => {
@@ -911,8 +916,7 @@ fn check_clause(
         })?;
         parameters.push(parameter);
     }
-    let signature_refusal =
-        |cx: &mut ReadContext| ineligible(cx, clause, arguments_at.index(0));
+    let signature_refusal = |cx: &mut ReadContext| ineligible(cx, clause, arguments_at.index(0));
     // The anchor's context: the anchor itself for an invariant, else the
     // operation anchor's `context`.
     let anchor_body = if model_clause {
@@ -997,11 +1001,7 @@ fn check_clause(
         let expected = slot_type
             .node_id_in(
                 &clause.node_id.package,
-                &mut super::model_members::Budget::new(
-                    cx,
-                    owner.package.root,
-                    owner.package.bytes,
-                ),
+                &mut super::model_members::Budget::new(cx, owner.package.root, owner.package.bytes),
             )?
             .ok_or_else(|| {
                 refuse_at(
@@ -1359,11 +1359,7 @@ fn check_transition(
             || owner.package.slot_type_charged(
                 slot,
                 false,
-                &mut super::model_members::Budget::new(
-                    cx,
-                    owner.package.root,
-                    owner.package.bytes,
-                ),
+                &mut super::model_members::Budget::new(cx, owner.package.root, owner.package.bytes),
                 "member_type",
             )? != Some(MemberType::Boolean)
             || graph.node(&parameter.semantic_type).map(|(_, kind)| kind)
@@ -1408,9 +1404,7 @@ fn check_transition(
             .get(clause_position)
             .and_then(Option::as_ref)
             .and_then(typed_clause_body)
-            .ok_or_else(|| {
-                model_refusal(cx, ModelRefusal::malformed(), target_path(), target)
-            })?;
+            .ok_or_else(|| model_refusal(cx, ModelRefusal::malformed(), target_path(), target))?;
         let matched_anchor = graph
             .node(clause_body.anchor)
             .and_then(|_| graph.index.get(clause_body.anchor).copied())
@@ -1509,9 +1503,8 @@ mod placement_budget_tests {
         let (outcome, live_after) = run(u64::MAX);
         outcome.expect("placement admitted");
         assert_eq!(live_after, 0, "the cursor's storage is released");
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert!(run(needed).0.is_ok());
         let (short, live_after) = run(needed - 1);

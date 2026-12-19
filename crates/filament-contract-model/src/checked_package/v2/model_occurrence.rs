@@ -57,7 +57,8 @@ pub(super) fn validate(
     let mut seen = cx.filled(nodes.len(), false)?;
     // The first `generated` ordinal-zero entry of each model root, by identity
     // and entry position. A repeated entry of a root fills no further slot.
-    let mut roots: stage_storage::ScratchVec<Root<'_>> = stage_storage::scratch_vec(cx, &site(root), model_roots)?;
+    let mut roots: stage_storage::ScratchVec<Root<'_>> =
+        stage_storage::scratch_vec(cx, &site(root), model_roots)?;
     for (entry_index, entry) in source_map.iter().enumerate() {
         if entry.role != CheckedOccurrenceRole::Generated || entry.ordinal != 0 {
             continue;
@@ -133,11 +134,11 @@ pub(super) fn validate(
 #[cfg(test)]
 mod tests {
     use super::super::native_join_budget::NativeJoinBudget;
-    use super::super::{ModelForm, test_support::node_id};
+    use super::super::{test_support::node_id, ModelForm};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn region(start: u64) -> Value {
         json!([{"source": {"authority": "agent-ix", "identity": "example"},

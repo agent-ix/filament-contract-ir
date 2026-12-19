@@ -194,7 +194,10 @@ fn visit_steps(wire: &Value, document: &Value) -> (Vec<VisitStep>, u64) {
                     prefix: budget.visits(),
                     amount: denial.visits,
                     form: budget.denial_locus().expect("a denial locus").form,
-                    path: incomplete.path.as_ref().map(|path| path.as_str().to_owned()),
+                    path: incomplete
+                        .path
+                        .as_ref()
+                        .map(|path| path.as_str().to_owned()),
                 });
                 limit = budget.visits() + u64::try_from(denial.visits).unwrap();
             }

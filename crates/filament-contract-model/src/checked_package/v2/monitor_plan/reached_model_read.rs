@@ -41,18 +41,12 @@ pub(super) struct ReachedModelRead {
 #[derive(Debug)]
 pub(super) enum ReachedModelError {
     Walk(RuntimeWalkError),
-    Exact {
-        error: ExactTypeProjectionError,
-    },
+    Exact { error: ExactTypeProjectionError },
     Types(SelectedTypeDeclarationsError),
-    Enum {
-        error: SelectedModelEnumError,
-    },
+    Enum { error: SelectedModelEnumError },
     Native(NativeReadDenied),
     Stopped(Stop),
-    UnresolvedDependency {
-        at: super::super::DiagnosticNode,
-    },
+    UnresolvedDependency { at: super::super::DiagnosticNode },
 }
 impl From<Stop> for ReachedModelError {
     fn from(stop: Stop) -> Self {
@@ -75,10 +69,7 @@ impl From<super::super::model_members::RuntimeTypeBudgetDenied> for ReachedModel
         }
     }
 }
-fn charge(
-    budget: &mut NativeJoinBudget,
-    at: &CheckedNodeId,
-) -> Result<(), ReachedModelError> {
+fn charge(budget: &mut NativeJoinBudget, at: &CheckedNodeId) -> Result<(), ReachedModelError> {
     read_node_work(budget, at)?;
     Ok(())
 }
@@ -213,7 +204,10 @@ impl CheckedMonitorPlanRef<'_> {
                 | MemberType::CarriedRational(_, id) => {
                     pending.push((
                         storage::Leased::new(storage::copy_node(id, budget.storage())?),
-                        budget.active_locus().expect("reached parent context").source,
+                        budget
+                            .active_locus()
+                            .expect("reached parent context")
+                            .source,
                     ))?;
                     break;
                 }
@@ -260,7 +254,10 @@ impl CheckedMonitorPlanRef<'_> {
                 form: "reached_pending",
             }));
 
-            pending.push((storage::Leased::new(storage::copy_node(id, budget.storage())?), source))?;
+            pending.push((
+                storage::Leased::new(storage::copy_node(id, budget.storage())?),
+                source,
+            ))?;
         }
         let mut visited = storage::LeasedVec::<&CheckedNodeId>::with_capacity(budget.storage(), 0)?;
         while let Some((id, source)) = pending.pop() {
@@ -269,7 +266,9 @@ impl CheckedMonitorPlanRef<'_> {
                 form: "reached_model_node",
             }));
             charge(budget, &id)?;
-            let (graph_position, canonical) = self.package.node_with_position(&id)
+            let (graph_position, canonical) = self
+                .package
+                .node_with_position(&id)
                 .ok_or_else(|| unresolved(budget, &id))?;
             budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
 
@@ -318,7 +317,10 @@ impl CheckedMonitorPlanRef<'_> {
                         charge(budget, &id)?;
 
                         pending.push((
-                            storage::Leased::new(storage::copy_node(&term.dimension_node_id, budget.storage())?),
+                            storage::Leased::new(storage::copy_node(
+                                &term.dimension_node_id,
+                                budget.storage(),
+                            )?),
                             budget
                                 .active_locus()
                                 .expect("reached parent context")
@@ -345,8 +347,7 @@ impl CheckedMonitorPlanRef<'_> {
                     budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
                     charge(budget, &id)?;
                     let member = model
-                        .element_type_runtime(position, budget)
-                        ?
+                        .element_type_runtime(position, budget)?
                         .ok_or_else(|| unresolved(budget, &id))?;
                     self.follow_member_type(&member, &mut pending, budget, &id)?;
                 }
@@ -361,8 +362,7 @@ impl CheckedMonitorPlanRef<'_> {
                     charge(budget, &id)?;
                     if let Some(payload) = &case.payload {
                         let member = model
-                            .element_type_runtime(payload, budget)
-                            ?
+                            .element_type_runtime(payload, budget)?
                             .ok_or_else(|| unresolved(budget, &id))?;
                         self.follow_member_type(&member, &mut pending, budget, &id)?;
                     }
@@ -414,18 +414,12 @@ impl CheckedMonitorPlanRef<'_> {
                         budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
                         charge(budget, &id)?;
                         for parameter in &operation.parameters {
-                            if let Some(member) = model
-                                .slot_type_runtime(parameter, budget)
-                                ?
-                            {
+                            if let Some(member) = model.slot_type_runtime(parameter, budget)? {
                                 self.follow_member_type(&member, &mut pending, budget, &id)?;
                             }
                         }
                         if let Some(result) = &operation.result {
-                            if let Some(member) = model
-                                .slot_type_runtime(result, budget)
-                                ?
-                            {
+                            if let Some(member) = model.slot_type_runtime(result, budget)? {
                                 self.follow_member_type(&member, &mut pending, budget, &id)?;
                             }
                         }
@@ -458,7 +452,7 @@ impl CheckedMonitorPlanRef<'_> {
                     source: NativeJoinLocusSource::ReachedRow(index),
                     form: "reached_graph_set",
                 }));
-                charge(budget, &id)?;
+                charge(budget, id)?;
             }
             reached.sort_by(Ord::cmp);
             self.followed_model_nodes(&mut reached, budget)?;
@@ -466,7 +460,8 @@ impl CheckedMonitorPlanRef<'_> {
             let mut model_declarations = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
             let mut model_records = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
             let mut model_enums = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
-            let mut source_unit_declarations = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
+            let mut source_unit_declarations =
+                storage::LeasedVec::with_capacity(budget.storage(), 0)?;
             for (reached_index, id) in reached.iter().enumerate() {
                 budget.set_active_locus(Some(NativeJoinLocus {
                     source: NativeJoinLocusSource::ReachedRow(reached_index),
@@ -483,11 +478,9 @@ impl CheckedMonitorPlanRef<'_> {
 
                     model_declarations.insert_unique(identity)?;
                     if form == DeclarationForm::RecordValueType {
-
                         model_records.insert_unique(identity)?;
                     }
                     if form == DeclarationForm::VariantType {
-
                         model_enums.insert_unique(identity)?;
                     }
                 }
@@ -499,7 +492,6 @@ impl CheckedMonitorPlanRef<'_> {
                 {
                     match node.owner.as_ref() {
                         Some(CheckedNodeOwner::Model { identity, node }) => {
-
                             model_declarations.insert_unique((identity.as_ref(), node.as_ref()))?;
                         }
                         Some(CheckedNodeOwner::Source {
@@ -507,7 +499,6 @@ impl CheckedMonitorPlanRef<'_> {
                             identity,
                         }) => {
                             if let Some(declaration) = &node.declaration {
-
                                 source_unit_declarations.insert_unique((
                                     authority.as_ref(),
                                     identity.as_ref(),
@@ -606,7 +597,8 @@ impl CheckedMonitorPlanRef<'_> {
                         row.original_identity.as_ref(),
                     ))
                 {
-                    let (row, lease) = storage::RowCopy::new(budget.storage())?.enum_declaration(row)?;
+                    let (row, lease) =
+                        storage::RowCopy::new(budget.storage())?.enum_declaration(row)?;
                     enum_declarations.push(row)?;
                     enum_declarations.retain_payload(lease);
                 }
@@ -650,8 +642,13 @@ impl CheckedMonitorPlanRef<'_> {
             let identities = {
                 let (declarations, _declaration_storage) = declarations.into_parts();
                 let (fields, _field_storage) = fields.into_parts();
-                SelectedExactIdentities::admit_stage_rows(self.package, declarations, fields, budget)
-                    .map_err(|error| ReachedModelError::Exact { error })?
+                SelectedExactIdentities::admit_stage_rows(
+                    self.package,
+                    declarations,
+                    fields,
+                    budget,
+                )
+                .map_err(|error| ReachedModelError::Exact { error })?
             };
             let selected_enums =
                 crate::checked_package::v2::model_enum_witness::join_shapes_runtime(
@@ -763,9 +760,8 @@ mod tests {
         ExactTypeProjectionErrorCode, SelectedExactDeclarationForm, SelectedExactIdentity,
     };
     use crate::{
-        SelectedModelEnumErrorCode, SelectedModelUnionPayload,
-        SelectedMonitorClosureRows, SelectedMonitorTypeClosureError,
-        SelectedMonitorTypeClosureErrorCode,
+        SelectedModelEnumErrorCode, SelectedModelUnionPayload, SelectedMonitorClosureRows,
+        SelectedMonitorTypeClosureError, SelectedMonitorTypeClosureErrorCode,
     };
     use filament_exact::{
         CollectionKind, CollectionType, MemberOwner, NodeKey, PathSegment, Presence, UnitId,
@@ -1627,7 +1623,10 @@ mod tests {
                 .expect("the measured visits suffice");
             let rows = parts.view(&authority);
             let error = plan_for(&package)
-                .project_selected_type_closure(rows, &mut NativeJoinBudget::new(spent - 1, u64::MAX))
+                .project_selected_type_closure(
+                    rows,
+                    &mut NativeJoinBudget::new(spent - 1, u64::MAX),
+                )
                 .expect_err("one visit fewer");
             assert!(is_visit_limit(error.code), "{error:?}");
             let rows = parts.view(&authority);
@@ -1678,7 +1677,9 @@ mod tests {
         error.code == SelectedMonitorTypeClosureErrorCode::Stopped
             && matches!(
                 error.stop,
-                Some(Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. }))
+                Some(Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                ))
             )
     }
 
@@ -1941,7 +1942,10 @@ mod tests {
             .expect("the measured visits on a clone");
         assert_eq!(cloned.layout_context(), closure.layout_context());
         assert_eq!(clone_budget.visits(), spent);
-        assert!(clone_budget.storage().live() > 0, "the clone's closure holds storage");
+        assert!(
+            clone_budget.storage().live() > 0,
+            "the clone's closure holds storage"
+        );
         // The layout read itself, visit step by visit step.
         let clock = claim_clock(&plan, &package);
         let rows = parts.view(&authority);
@@ -2031,7 +2035,9 @@ mod tests {
     fn identity_text_keeps_the_original_live_storage_owner() {
         use super::super::layout_context::node_identity_text;
         use filament_exact::{PhysicalStop, Stop, StorageBudget, StorageClass};
-        let key = key("identity much longer than sixty-four bytes: 0123456789012345678901234567890123456789");
+        let key = key(
+            "identity much longer than sixty-four bytes: 0123456789012345678901234567890123456789",
+        );
         let bounds = crate::exact_fixture::bounds();
         let owner = StorageBudget::new(StorageClass::Workspace, 1 << 20);
         let budget = NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &owner);
@@ -2042,9 +2048,16 @@ mod tests {
         assert_eq!(owner.live(), 0);
 
         let denied_owner = StorageBudget::new(StorageClass::Workspace, 0);
-        let denied = NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &denied_owner);
+        let denied =
+            NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &denied_owner);
         let error = node_identity_text(&key, &denied).unwrap_err();
-        assert!(matches!(error.stop, Some(Stop::Physical(PhysicalStop::WorkspaceLimit { bound: 0, .. }))));
+        assert!(matches!(
+            error.stop,
+            Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                bound: 0,
+                ..
+            }))
+        ));
         assert_eq!(denied_owner.live(), 0);
     }
 
@@ -2068,16 +2081,29 @@ mod tests {
         .expect("declared");
         assert_eq!(name.as_ref(), "Example.Timed");
         let bounds = crate::exact_fixture::bounds();
-        let owner = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, "Example.Timed".len() as u64);
+        let owner = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            "Example.Timed".len() as u64,
+        );
         let mut exact = NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &owner);
-        let measured = super::super::layout_context::declared_name(&package, timed_root, &mut exact).unwrap();
+        let measured =
+            super::super::layout_context::declared_name(&package, timed_root, &mut exact).unwrap();
         assert_eq!(owner.live(), "Example.Timed".len() as u64);
         drop(measured);
         assert_eq!(owner.live(), 0);
-        let short = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, "Example.Timed".len() as u64 - 1);
+        let short = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            "Example.Timed".len() as u64 - 1,
+        );
         let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &short);
-        let error = super::super::layout_context::declared_name(&package, timed_root, &mut budget).unwrap_err();
-        assert!(matches!(error.stop, Some(filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. }))));
+        let error = super::super::layout_context::declared_name(&package, timed_root, &mut budget)
+            .unwrap_err();
+        assert!(matches!(
+            error.stop,
+            Some(filament_exact::Stop::Physical(
+                filament_exact::PhysicalStop::WorkspaceLimit { .. }
+            ))
+        ));
         assert_eq!(short.live(), 0);
     }
 
@@ -2820,7 +2846,11 @@ mod tests {
         assert_eq!(cloned_closure.exact_types(), closure.exact_types());
         assert_eq!(cloned_closure.equalities(), closure.equalities());
         drop((closure, cloned_closure));
-        assert_eq!(budget.storage().live(), 0, "dropping the closure releases its storage");
+        assert_eq!(
+            budget.storage().live(),
+            0,
+            "dropping the closure releases its storage"
+        );
     }
 
     #[trace("TC-470", "FR-357-AC-3")]
@@ -2906,7 +2936,8 @@ mod tests {
         let mut limits = *crate::exact_fixture::bounds().limits();
         limits.text_input_bytes = u64::try_from(width).unwrap() - 1;
         let bounds = filament_exact::Bounds::new(limits, filament_exact::Cancel::new());
-        let owner = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let owner =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut narrow = NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &owner);
         let refusal =
             read(&long_applications, &mut narrow).expect_err("key text exceeds the value bound");
@@ -3278,13 +3309,7 @@ mod tests {
                 .types,
             result.types
         );
-        match read(
-            &package,
-            &declarations,
-            &fields,
-            &source_units,
-            needed - 1,
-        ) {
+        match read(&package, &declarations, &fields, &source_units, needed - 1) {
             Err(ReachedModelError::Native(_))
             | Err(ReachedModelError::Walk(RuntimeWalkError::Native(_))) => {}
             Err(ReachedModelError::Exact { error, .. }) => assert_eq!(
@@ -3314,7 +3339,8 @@ mod tests {
         let (declarations, fields, units) = producer_rows(&baseline);
         let (expected, needed) = read_measured(&baseline, &declarations, &fields, &units, u64::MAX);
         let expected = expected.expect("baseline reached facts");
-        let (actual, visits) = read_measured(&with_unrelated, &declarations, &fields, &units, needed);
+        let (actual, visits) =
+            read_measured(&with_unrelated, &declarations, &fields, &units, needed);
         let actual = actual.expect("unrelated selected model uses the same visits");
         assert_eq!(visits, needed);
         assert_eq!(actual.types, expected.types);
@@ -3593,7 +3619,11 @@ mod tests {
         assert_eq!(read(&mut exact).unwrap().types, complete.types);
         assert_eq!(exact.visits(), used);
         drop(complete);
-        assert_eq!(generous.storage().live(), 0, "dropping the read releases its storage");
+        assert_eq!(
+            generous.storage().live(),
+            0,
+            "dropping the read releases its storage"
+        );
         for limit in [0, used - 1] {
             let mut budget = NativeJoinBudget::new(limit, u64::MAX);
             budget.set_active_locus(caller);
@@ -3667,7 +3697,9 @@ mod tests {
         };
         matches!(
             stop,
-            Some(Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. }))
+            Some(Stop::Physical(
+                filament_exact::PhysicalStop::WorkspaceLimit { .. }
+            ))
         )
     }
 
@@ -3810,7 +3842,9 @@ mod tests {
                 assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
                 assert!(matches!(
                     error.stop,
-                    Some(Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. }))
+                    Some(Stop::Physical(
+                        filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                    ))
                 ));
             }
             Ok(Ok(_)) => panic!("one byte below the least bound completed"),

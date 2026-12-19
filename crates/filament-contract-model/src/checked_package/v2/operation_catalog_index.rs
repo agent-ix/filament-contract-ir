@@ -849,7 +849,11 @@ mod tests {
                     &mut budget,
                 ));
             });
-            (result.expect("catalog was read"), allocations.bytes_total, budget)
+            (
+                result.expect("catalog was read"),
+                allocations.bytes_total,
+                budget,
+            )
         }
         let stopped = |limit| {
             matches!(measure(limit).0, Err(CatalogStop::Budget(ref failure))

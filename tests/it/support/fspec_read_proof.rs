@@ -268,14 +268,7 @@ pub(crate) fn read_and_account(
     let plain = CheckedPackageV2::read(bytes, limits, evidence);
     crate::without_fspec_instrumentation(|| {
         let label = format!("{}:{} / {}", location.file(), location.line(), test_name());
-        assert_lease_properties(
-            &label,
-            bytes,
-            limits,
-            evidence,
-            &plain,
-            ReadViewScope::Core,
-        );
+        assert_lease_properties(&label, bytes, limits, evidence, &plain, ReadViewScope::Core);
     });
     plain
 }

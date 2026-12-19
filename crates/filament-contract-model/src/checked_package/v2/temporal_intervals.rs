@@ -5,7 +5,7 @@ use super::stage_storage::{self, Path, Refusal, Site};
 use super::use_location_walk::{self as walk, Charge, CheckedUseLocationLocus as Locus};
 use super::{
     CheckedNodeKind, CheckedOccurrenceRole, CheckedPackageRefusalCode, CheckedPackageWireV2,
-    CheckedTerm, OperationMemberKind, TemporalForm, ReadContext,
+    CheckedTerm, OperationMemberKind, ReadContext, TemporalForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedSourceRegion;
@@ -75,16 +75,10 @@ pub(super) fn check_shape<Body>(
                     return Err(malformed(cx, at.key(field).key("end")));
                 }
                 if region.source.authority.is_empty() {
-                    return Err(malformed(
-                        cx,
-                        at.key(field).key("source").key("authority"),
-                    ));
+                    return Err(malformed(cx, at.key(field).key("source").key("authority")));
                 }
                 if region.source.identity.is_empty() {
-                    return Err(malformed(
-                        cx,
-                        at.key(field).key("source").key("identity"),
-                    ));
+                    return Err(malformed(cx, at.key(field).key("source").key("identity")));
                 }
             }
         }
@@ -193,7 +187,9 @@ pub(super) fn validate_maps<Body>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
+    use super::super::{
+        NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
+    };
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -213,8 +209,7 @@ mod tests {
             "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2","nodes":[],"operand_rows":[]},"source_map":entries,"capability_report":[],"diagnostics":{"catalog":definition,"entries":[]}
         })).unwrap();
         for allowance in 0..=8 {
-            let mut budget =
-                NativeJoinBudget::new(11 + allowance, u64::MAX);
+            let mut budget = NativeJoinBudget::new(11 + allowance, u64::MAX);
             assert!(budget.visit(11));
             assert!(budget.reserve_read(7));
             let result = check_shape(&wire, &mut ReadContext::over(&mut budget));

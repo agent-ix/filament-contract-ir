@@ -21,7 +21,10 @@ use crate::support::fspec_text_inputs;
 
 /// A storage bound below the live need stops with the typed workspace limit.
 fn workspace_limited(stop: &Option<Stop>) -> bool {
-    matches!(stop, Some(Stop::Physical(PhysicalStop::WorkspaceLimit { .. })))
+    matches!(
+        stop,
+        Some(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    )
 }
 
 fn node(name: &str, tag: &str, form: &str, ty: &str, dependencies: &[&str], body: Value) -> Value {
@@ -92,15 +95,22 @@ fn original_limits_survive_stage_projection_and_later_shared_exhaustion() {
     let mut shared = NativeJoinBudget::new(work, storage);
     let joined = SelectedExactIdentities::from_stage_rows(&package, [], [], &mut shared).unwrap();
     assert_eq!(joined, identities);
-    let first = package.project_exact_type(&integer, &joined, &mut shared).unwrap();
+    let first = package
+        .project_exact_type(&integer, &joined, &mut shared)
+        .unwrap();
     assert_eq!(first, expected);
     assert_eq!(shared.visits(), stage_visits + projection_visits);
     assert_eq!(shared.storage().live(), stage_live + projection_live);
-    let error = package.project_exact_type(&integer, &joined, &mut shared).unwrap_err();
+    let error = package
+        .project_exact_type(&integer, &joined, &mut shared)
+        .unwrap_err();
     assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
     assert!(shared.visit_denial().is_some());
     assert!(shared.visits() <= shared.visit_limit());
-    assert_eq!((shared.visit_limit(), shared.storage().bound()), (work, storage));
+    assert_eq!(
+        (shared.visit_limit(), shared.storage().bound()),
+        (work, storage)
+    );
     drop(error);
     drop(first);
     assert_eq!(shared.storage().live(), stage_live);
@@ -109,17 +119,29 @@ fn original_limits_survive_stage_projection_and_later_shared_exhaustion() {
 
     let mut shared = NativeJoinBudget::new(u64::MAX, 1_000_000);
     let joined = SelectedExactIdentities::from_stage_rows(&package, [], [], &mut shared).unwrap();
-    let first = package.project_exact_type(&integer, &joined, &mut shared).unwrap();
+    let first = package
+        .project_exact_type(&integer, &joined, &mut shared)
+        .unwrap();
     let live = shared.storage().live();
-    let pressure = shared.storage().reserve(shared.storage().bound() - live).unwrap();
-    let error = package.project_exact_type(&integer, &joined, &mut shared).unwrap_err();
+    let pressure = shared
+        .storage()
+        .reserve(shared.storage().bound() - live)
+        .unwrap();
+    let error = package
+        .project_exact_type(&integer, &joined, &mut shared)
+        .unwrap_err();
     assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
     assert!(workspace_limited(&error.stop));
     drop(pressure);
     assert_eq!(shared.storage().live(), live);
     drop(first);
     assert_eq!(shared.storage().live(), stage_live);
-    assert_eq!(package.project_exact_type(&integer, &joined, &mut shared).unwrap(), expected);
+    assert_eq!(
+        package
+            .project_exact_type(&integer, &joined, &mut shared)
+            .unwrap(),
+        expected
+    );
 }
 
 #[trace("TC-467", "FR-358-AC-9", "FR-357-AC-15")]
@@ -151,7 +173,9 @@ fn external_charges_compose_with_native_stage_and_projection() {
     let joined = SelectedExactIdentities::from_stage_rows(&package, [], [], &mut exact).unwrap();
     assert_eq!(joined, selected);
     assert_eq!(
-        package.project_exact_type(&integer, &joined, &mut exact).unwrap(),
+        package
+            .project_exact_type(&integer, &joined, &mut exact)
+            .unwrap(),
         expected
     );
     assert_eq!(exact.visits(), work_limit);
@@ -312,12 +336,16 @@ fn exact_projection_charges_complete_values_and_semantic_diagnostics() {
     assert_eq!(exact.visits(), required);
     assert_eq!(exact.visit_denial(), None);
     let mut short = NativeJoinBudget::new(required - 1, u64::MAX);
-    let error = admitted.project_exact_type(&integer, &identities, &mut short).unwrap_err();
+    let error = admitted
+        .project_exact_type(&integer, &identities, &mut short)
+        .unwrap_err();
     assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
     assert!(short.visit_denial().is_some());
     assert!(short.visits() <= short.visit_limit());
     let mut short = NativeJoinBudget::new(required, live - 1);
-    let error = admitted.project_exact_type(&integer, &identities, &mut short).unwrap_err();
+    let error = admitted
+        .project_exact_type(&integer, &identities, &mut short)
+        .unwrap_err();
     assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
     assert!(workspace_limited(&error.stop));
     assert!(error.requested.is_none() && error.at.is_none() && error.form.is_none());
@@ -331,14 +359,14 @@ fn exact_projection_charges_complete_values_and_semantic_diagnostics() {
     let held = SelectedExactIdentities::from_stage_rows(&admitted, [], [], &mut shared)
         .expect("prior stage is affordable");
     assert_eq!(shared.storage().live(), stage_storage);
-    let pressure = shared.storage().reserve(shared.storage().bound() - stage_storage).unwrap();
+    let pressure = shared
+        .storage()
+        .reserve(shared.storage().bound() - stage_storage)
+        .unwrap();
     let shared_error = admitted
         .project_exact_type(&integer, &staged, &mut shared)
         .unwrap_err();
-    assert_eq!(
-        shared_error.code,
-        ExactTypeProjectionErrorCode::Stopped
-    );
+    assert_eq!(shared_error.code, ExactTypeProjectionErrorCode::Stopped);
     assert!(workspace_limited(&shared_error.stop));
     drop(pressure);
     drop(held);
@@ -628,12 +656,16 @@ fn standalone_text_bounds_preserve_every_profile_and_exact_paid_limits() {
             assert_eq!(exact.visits(), required);
             assert_eq!(exact.storage().live(), 0);
             let mut short = NativeJoinBudget::new(required - 1, u64::MAX);
-            let error = admitted.project_exact_type(&requested, &identities, &mut short).unwrap_err();
+            let error = admitted
+                .project_exact_type(&requested, &identities, &mut short)
+                .unwrap_err();
             assert!(short.visit_denial().is_some());
             assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
             assert!(short.visits() <= short.visit_limit());
             let mut short = NativeJoinBudget::new(required, live - 1);
-            let error = admitted.project_exact_type(&requested, &identities, &mut short).unwrap_err();
+            let error = admitted
+                .project_exact_type(&requested, &identities, &mut short)
+                .unwrap_err();
             assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
             assert!(workspace_limited(&error.stop));
             assert_eq!(short.storage().live(), 0);
@@ -649,7 +681,10 @@ fn standalone_text_bounds_preserve_every_profile_and_exact_paid_limits() {
         let first = package
             .project_exact_type(&requested, &identities, &mut shared)
             .unwrap();
-        let pressure = shared.storage().reserve(shared.storage().bound() - shared.storage().live()).unwrap();
+        let pressure = shared
+            .storage()
+            .reserve(shared.storage().bound() - shared.storage().live())
+            .unwrap();
         let error = package
             .project_exact_type(&requested, &identities, &mut shared)
             .unwrap_err();
@@ -696,11 +731,13 @@ fn standalone_text_bounds_keep_maximum_length_and_refuse_larger_without_narrowin
                 ExactTypeProjectionErrorCode::UnsupportedExactType
             );
             assert_eq!(
-                error.at.as_ref().map(|node| &**node),
-                Some(&serde_json::from_value(
+                error.at.as_deref(),
+                Some(
+                    &serde_json::from_value(
                         wire["semantic_graph"]["nodes"][position]["semantic_type"].clone()
                     )
-                    .unwrap())
+                    .unwrap()
+                )
             );
             assert_eq!(budget.visit_denial(), None);
         }
@@ -858,7 +895,9 @@ fn native_options_preserve_nested_shape_bounds_and_every_paid_prefix() {
         }
         for storage in [0, live - 1] {
             let mut short = NativeJoinBudget::new(required, storage);
-            let error = package.project_exact_type(&requested, &identities, &mut short).unwrap_err();
+            let error = package
+                .project_exact_type(&requested, &identities, &mut short)
+                .unwrap_err();
             assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
             assert!(workspace_limited(&error.stop));
             assert_eq!(short.storage().live(), 0);

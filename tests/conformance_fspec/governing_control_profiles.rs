@@ -105,7 +105,11 @@ fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
             "{id}: no partial admission or refusal after a storage denial: {stopped:#?}"
         );
         drop(stopped);
-        assert_eq!(short_storage.storage().live(), 0, "{id}: nothing stays live");
+        assert_eq!(
+            short_storage.storage().live(),
+            0,
+            "{id}: nothing stays live"
+        );
         if work > 0 {
             let mut short = NativeJoinBudget::new(work - 1, u64::MAX);
             let result = read(&mut short);

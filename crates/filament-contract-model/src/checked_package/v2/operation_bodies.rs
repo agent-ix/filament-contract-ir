@@ -10,7 +10,7 @@ use super::model_fields::RetainedModels;
 use super::model_members::Budget;
 use super::native_join_budget::PackageReadStage;
 use super::operation_effects::{
-    Key, first_repeated, has_uncovered_operation, join_member, key_of, sorted_keys,
+    first_repeated, has_uncovered_operation, join_member, key_of, sorted_keys, Key,
 };
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{CheckedJson, CheckedSemanticNodeV2, RawCheckedPackageWireV2};
@@ -174,13 +174,7 @@ fn refused(
 }
 
 fn invalid(cx: &mut ReadContext, row: usize, at: Path<'static>) -> ValidationFailure {
-    refused(
-        cx,
-        row,
-        Code::InvalidPackage,
-        Some(Cause::InvalidValue),
-        at,
-    )
+    refused(cx, row, Code::InvalidPackage, Some(Cause::InvalidValue), at)
 }
 
 /// Whether `node` is owned by the operation member `member`. The member
@@ -192,8 +186,6 @@ fn owned_by(node: &CheckedSemanticNodeV2<CheckedJson>, member: &str) -> bool {
         Some(CheckedNodeOwner::Model { node, .. }) if node.as_ref() == member
     )
 }
-
-/// The source-declared object types as (owner identity, type name, node).
 
 /// A source body clause function: its (owner identity, type, operation) and node.
 type SourceBody<'a> = ((&'a str, &'a str, &'a str), &'a CheckedNodeId);
@@ -249,7 +241,8 @@ pub(super) fn validate(
     };
     let nodes = &wire.semantic_graph.nodes;
     // Graph positions by node ID, to resolve a body reference.
-    let mut by_id: stage_storage::ScratchVec<usize> = stage_storage::scratch_vec(cx, &site(0, rows_at()), nodes.len())?;
+    let mut by_id: stage_storage::ScratchVec<usize> =
+        stage_storage::scratch_vec(cx, &site(0, rows_at()), nodes.len())?;
     by_id.extend(0..nodes.len());
     by_id.sort_unstable_by(|&left, &right| nodes[left].node_id.cmp(&nodes[right].node_id));
     // Dispatch candidates by selection-key declaration, to join a row to its candidates.
@@ -258,7 +251,8 @@ pub(super) fn validate(
         .as_ref()
         .map_or(&[][..], |data| data.dispatch_tables.as_slice());
     let count = tables.iter().map(|table| table.candidates.len()).sum();
-    let mut candidates: stage_storage::ScratchVec<Candidate<'_>> = stage_storage::scratch_vec(cx, &site(0, rows_at()), count)?;
+    let mut candidates: stage_storage::ScratchVec<Candidate<'_>> =
+        stage_storage::scratch_vec(cx, &site(0, rows_at()), count)?;
     // The carrier runs before `checked_term_data` validation, so it joins only
     // a candidate whose receiver is in its table's family (the family owner's
     // package, and `operation_in_family`); any other candidate is left to
@@ -359,7 +353,8 @@ pub(super) fn validate(
     )?;
     let repeated = first_repeated(&covered);
     // The members that own a body clause function.
-    let mut owned: stage_storage::ScratchVec<&str> = stage_storage::scratch_vec(cx, &site(0, rows_at()), nodes.len())?;
+    let mut owned: stage_storage::ScratchVec<&str> =
+        stage_storage::scratch_vec(cx, &site(0, rows_at()), nodes.len())?;
     owned.extend(nodes.iter().enumerate().filter_map(|(position, node)| {
         match (
             node.owner.as_ref(),

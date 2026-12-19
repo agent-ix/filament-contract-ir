@@ -333,10 +333,10 @@ fn charge_work(
 mod tests {
     use super::super::native_join_budget::{NativeJoinBudget, NativeJoinLocus, PackageReadStage};
     use super::super::read_charge::Denied;
-    use filament_exact::{PhysicalStop, Stop};
     use super::super::{CheckedJson, TermNode};
     use super::*;
     use crate::checked_package::shared::JsonPointer;
+    use filament_exact::{PhysicalStop, Stop};
     use ix_trace_rs::trace;
     use serde_json::json;
     use std::sync::Arc;
@@ -474,7 +474,8 @@ mod tests {
         let Stop::Physical(PhysicalStop::Allocation { requested_bytes }) = stop.clone() else {
             panic!("the stop is the allocation failure, not a storage denial: {stop:?}");
         };
-        let (bytes, _) = requests.blocks[requests.count - 1].expect("the failed block was reserved");
+        let (bytes, _) =
+            requests.blocks[requests.count - 1].expect("the failed block was reserved");
         assert_eq!(bytes, requested_bytes as u128);
         assert_eq!(
             super::super::contract_package::ContractRootViewError::from(

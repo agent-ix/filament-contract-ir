@@ -416,7 +416,11 @@ fn model_enum_runtime_full_view_matches_direct_field_and_literal_types_with_cumu
         (types.clone(), literal.clone())
     );
     assert_eq!(
-        read(&package.clone(), &mut NativeJoinBudget::new(needed, u64::MAX)).unwrap(),
+        read(
+            &package.clone(),
+            &mut NativeJoinBudget::new(needed, u64::MAX)
+        )
+        .unwrap(),
         (types, literal)
     );
     assert_eq!(ample.storage().live(), 0);

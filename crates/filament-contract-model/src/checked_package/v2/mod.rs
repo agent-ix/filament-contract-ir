@@ -19,8 +19,8 @@ pub use checked_json::{CheckedJson, CheckedJsonError};
 pub(in crate::checked_package) use document_de::{exact_vec, DecodeContext};
 mod model_operations;
 pub use model_operations::{
-    CheckedModelOperation, CheckedModelOperations,
-    CheckedOperationParameter, CheckedOperationReadError, CheckedOperationReadErrorCode,
+    CheckedModelOperation, CheckedModelOperations, CheckedOperationParameter,
+    CheckedOperationReadError, CheckedOperationReadErrorCode,
 };
 mod checked_term_data;
 mod clause_populations;
@@ -109,8 +109,7 @@ mod use_location_read;
 mod use_location_walk;
 mod use_locations;
 pub use use_location_read::{
-    CheckedUseLocationRead, CheckedUseLocationReadError,
-    CheckedUseLocations,
+    CheckedUseLocationRead, CheckedUseLocationReadError, CheckedUseLocations,
 };
 pub use use_location_walk::CheckedUseLocationLocus;
 mod claim_names;
@@ -166,6 +165,10 @@ mod timed_model;
 mod typed_terms;
 mod vocabulary;
 
+pub use body_location_read::{
+    CheckedBodyLocationCursorError, CheckedBodyLocationCursorErrorCode, CheckedBodyLocationRead,
+    CheckedBodyLocationReadError, CheckedBodyLocationsWithBudget,
+};
 pub use callable::{
     CheckedCallable, CheckedCallableIdentity, CheckedCallableRead, CheckedCallableReadError,
     CheckedCallableReadErrorCode, CheckedCallableTable,
@@ -200,9 +203,9 @@ pub use contract_package::{
 };
 pub use dispatch_projection::{CheckedDispatchReadError, CheckedDispatchView};
 pub use equality_projection::{
-    AdmittedEqualityReadError, AdmittedEqualityReadErrorCode, EqualityDimensionRole, LeasedEqualityDecision,
+    AdmittedEqualityReadError, AdmittedEqualityReadErrorCode, EqualityDimensionRole,
     EqualityFactWitness, EqualityOperandTypeRole, EqualityUnitRole, EqualityWitnessKind,
-    SelectedEqualityApplicationRow, SelectedEqualityFactRow,
+    LeasedEqualityDecision, SelectedEqualityApplicationRow, SelectedEqualityFactRow,
 };
 pub use execution_point_accessor::{CheckedExecutionPointError, CheckedExecutionPointRefusal};
 pub use guarantee_terms::{
@@ -241,10 +244,6 @@ pub use monitor_plan::{
     SelectedMonitorClosureRows, SelectedMonitorLayoutContext, SelectedMonitorTimeSource,
     SelectedMonitorTypeClosure, SelectedMonitorTypeClosureError,
     SelectedMonitorTypeClosureErrorCode,
-};
-pub use body_location_read::{
-    CheckedBodyLocationCursorError, CheckedBodyLocationCursorErrorCode, CheckedBodyLocationRead,
-    CheckedBodyLocationReadError, CheckedBodyLocationsWithBudget,
 };
 pub use native_join_budget::{
     NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, NativeJoinVisitDenial,
@@ -1940,7 +1939,6 @@ impl ContextSource<'_> {
 }
 
 impl read_charge::ReadStorage for ReadContext<'_> {
-
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
         self.source.budget().known_name(text)
     }
@@ -2701,7 +2699,7 @@ impl CheckedPackageV2 {
     }
 
     /// Finds the canonical local handle for an identity using the caller's
-    /// funded comparison. The callback receives the borrowed candidate row and
+    /// bounded comparison. The callback receives the borrowed candidate row and
     /// must charge before inspecting it; its typed error is returned unchanged.
     /// Handles are scoped to this retained index, shared by package clones,
     /// and distinct across independent admissions.
@@ -3063,7 +3061,7 @@ struct ValidatedGraph<'w> {
     terms: Vec<CheckedTerm>,
     declarations: DeclarationIndex,
     lowering_facts: Vec<lower::LoweringNodeFacts>,
-    /// The source-map check's paid table, when a graph phase already needs it.
+    /// The source-map check's reserved table, when a graph phase already needs it.
     source_map_index: Option<source_map::ValidatedSources<'w>>,
     /// Result of the one admitted declaration-set/own-node resolver, by row.
     own_claim_rows: stage_storage::ScratchVec<bool>,
@@ -3112,7 +3110,11 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
     }
     let structural_keys = node_index::check(document, wire, evidence, budget)?;
     flat_wire::check_interval_bounds(wire, &flat_kinds, budget)?;
-    let flat_bytes = filament_exact::length_amount(flat_kinds.capacity().saturating_mul(std::mem::size_of::<CheckedNodeKind>()));
+    let flat_bytes = filament_exact::length_amount(
+        flat_kinds
+            .capacity()
+            .saturating_mul(std::mem::size_of::<CheckedNodeKind>()),
+    );
     drop(flat_kinds);
     budget.release_read_allocation(flat_bytes);
     let mut cx = ReadContext::over(budget);
@@ -3160,66 +3162,80 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         )?,
     };
     cx.with_validation_scratch(|cx| identity::validate_equivalence_occurrences(wire, &kinds, cx))?;
-    cx.with_validation_scratch(|cx| state::validate_imported_sources(
-        &wire.semantic_graph.nodes,
-        &wire.source_map,
-        &source_map_index,
-        &imported_sources,
-        wire.checked_term_data.as_ref().map_or(&[], |data| {
-            data.use_locations.as_deref().unwrap_or_default()
-        }),
-        &graph_index,
-        cx,
-    ))?;
+    cx.with_validation_scratch(|cx| {
+        state::validate_imported_sources(
+            &wire.semantic_graph.nodes,
+            &wire.source_map,
+            &source_map_index,
+            &imported_sources,
+            wire.checked_term_data.as_ref().map_or(&[], |data| {
+                data.use_locations.as_deref().unwrap_or_default()
+            }),
+            &graph_index,
+            cx,
+        )
+    })?;
     cx.with_validation_scratch(|cx| extension::validate_source_regions(wire, &kinds, cx))?;
-    cx.with_validation_scratch(|cx| temporal_intervals::validate_maps(wire, &kinds, &terms, &graph_index, cx))?;
+    cx.with_validation_scratch(|cx| {
+        temporal_intervals::validate_maps(wire, &kinds, &terms, &graph_index, cx)
+    })?;
     cx.with_validation_scratch(|cx| validate_capabilities(wire, evidence, cx))?;
 
     cx.with_validation_scratch(|cx| validate_diagnostics(wire, limits, cx))?;
     let models = RetainedModels::build(declarations, models, &mut Budget::node(&mut cx, 0))?;
-    cx.with_validation_scratch(|cx| operation_effects::validate(
-        wire.operation_effects.as_deref(),
-        wire,
-        &kinds,
-        &terms,
-        &models,
-        cx,
-    ))?;
+    cx.with_validation_scratch(|cx| {
+        operation_effects::validate(
+            wire.operation_effects.as_deref(),
+            wire,
+            &kinds,
+            &terms,
+            &models,
+            cx,
+        )
+    })?;
     // Runs before `checked_term_data` validation (FR-322 check order).
     // Candidates whose receiver is outside the table's family are skipped here
     // and refused by dispatch validation.
-    cx.with_validation_scratch(|cx| operation_bodies::validate(
-        wire.operation_bodies.as_deref(),
-        wire,
-        &kinds,
-        &terms,
-        &models,
-        cx,
-    ))?;
-    cx.with_validation_scratch(|cx| probabilistic_join::validate(wire, &kinds, &terms, &models, &structural_keys, cx))?;
-    cx.with_validation_scratch(|cx| requirement_records::validate(
-        wire.requirement_items.as_deref(),
-        wire.path_condition_frames.as_deref(),
-        &wire.semantic_graph.nodes,
-        &kinds,
-        &terms,
-        &graph_index,
-        &structural_keys,
-        &wire.semantic_graph.operand_rows,
-        &wire.source_map,
-        evidence,
-        cx,
-    ))?;
-    cx.with_validation_scratch(|cx| clause_populations::validate(
-        wire,
-        &kinds,
-        &terms,
-        &graph_index,
-        &structural_keys,
-        &models,
-        &own_claim_rows,
-        cx,
-    ))?;
+    cx.with_validation_scratch(|cx| {
+        operation_bodies::validate(
+            wire.operation_bodies.as_deref(),
+            wire,
+            &kinds,
+            &terms,
+            &models,
+            cx,
+        )
+    })?;
+    cx.with_validation_scratch(|cx| {
+        probabilistic_join::validate(wire, &kinds, &terms, &models, &structural_keys, cx)
+    })?;
+    cx.with_validation_scratch(|cx| {
+        requirement_records::validate(
+            wire.requirement_items.as_deref(),
+            wire.path_condition_frames.as_deref(),
+            &wire.semantic_graph.nodes,
+            &kinds,
+            &terms,
+            &graph_index,
+            &structural_keys,
+            &wire.semantic_graph.operand_rows,
+            &wire.source_map,
+            evidence,
+            cx,
+        )
+    })?;
+    cx.with_validation_scratch(|cx| {
+        clause_populations::validate(
+            wire,
+            &kinds,
+            &terms,
+            &graph_index,
+            &structural_keys,
+            &models,
+            &own_claim_rows,
+            cx,
+        )
+    })?;
     let use_indexes = use_locations::AdmissionIndexes {
         graph: &graph_index,
         sources: &source_map_index,
@@ -3254,16 +3270,18 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &mut cx,
         )?
     };
-    cx.with_validation_scratch(|cx| type_invariants::validate(
-        wire,
-        &graph_index,
-        catalog,
-        &kinds,
-        &terms,
-        &models,
-        &documents,
-        cx,
-    ))?;
+    cx.with_validation_scratch(|cx| {
+        type_invariants::validate(
+            wire,
+            &graph_index,
+            catalog,
+            &kinds,
+            &terms,
+            &models,
+            &documents,
+            cx,
+        )
+    })?;
     let protocol_requirement_joins = protocol_requirement_occurrences::admit(
         wire,
         &kinds,
@@ -4653,12 +4671,12 @@ fn selected_body_document(
     position: usize,
     cx: &mut ReadContext,
 ) -> Result<filament_canonical::Document, ValidationFailure> {
-    struct Paid<'p, 'm> {
+    struct Reserving<'p, 'm> {
         cx: &'p mut ReadContext<'m>,
         site: read_charge::Site,
         denied: bool,
     }
-    impl filament_canonical::Reservation for Paid<'_, '_> {
+    impl filament_canonical::Reservation for Reserving<'_, '_> {
         fn reserve(&mut self, bytes: usize) -> Result<(), filament_canonical::ReservationDenied> {
             read_charge::ReadStorage::reserve(self.cx, bytes as u128, self.site).map_err(|_| {
                 self.denied = true;
@@ -4673,15 +4691,15 @@ fn selected_body_document(
             Ok(())
         }
     }
-    let mut paid = Paid {
+    let mut reserving = Reserving {
         cx,
         site: read_charge::Site::new(PackageReadStage::Graph, position, "import_body"),
         denied: false,
     };
     let limits = filament_canonical::Limits::new(u64::MAX);
-    let stop = |paid: &Paid<'_, '_>| {
-        if paid.denied {
-            read_charge::ReadStorage::denial(paid.cx)
+    let stop = |reserving: &Reserving<'_, '_>| {
+        if reserving.denied {
+            read_charge::ReadStorage::denial(reserving.cx)
         } else {
             refuse(
                 CheckedPackageRefusalCode::MalformedWire,
@@ -4690,18 +4708,21 @@ fn selected_body_document(
         }
     };
     let mut count = Count(0);
-    if filament_canonical::encode_with_reservation(&mut count, body, limits, &mut paid).is_err() {
-        return Err(stop(&paid));
+    if filament_canonical::encode_with_reservation(&mut count, body, limits, &mut reserving)
+        .is_err()
+    {
+        return Err(stop(&reserving));
     }
-    if filament_canonical::Reservation::reserve(&mut paid, count.0).is_err() {
-        return Err(stop(&paid));
+    if filament_canonical::Reservation::reserve(&mut reserving, count.0).is_err() {
+        return Err(stop(&reserving));
     }
     let mut held = Vec::with_capacity(count.0);
-    if filament_canonical::encode_with_reservation(&mut held, body, limits, &mut paid).is_err() {
-        return Err(stop(&paid));
+    if filament_canonical::encode_with_reservation(&mut held, body, limits, &mut reserving).is_err()
+    {
+        return Err(stop(&reserving));
     }
-    filament_canonical::read_exact_with_reservation(&held, u64::MAX, &mut paid)
-        .map_err(|_| stop(&paid))
+    filament_canonical::read_exact_with_reservation(&held, u64::MAX, &mut reserving)
+        .map_err(|_| stop(&reserving))
 }
 
 /// Compare a selected import's complete content after resolving each graph-
@@ -4862,8 +4883,7 @@ fn validate_graph<'w>(
                     .is_some()
             {
                 if import_index.is_none() {
-                    import_index =
-                        Some(dependencies.structural_import_index(structural_keys, cx)?);
+                    import_index = Some(dependencies.structural_import_index(structural_keys, cx)?);
                 }
                 match import_index.as_ref().and_then(
                     |lookup: &dependency_references::StructuralImportIndex<'_>| {
@@ -4879,7 +4899,7 @@ fn validate_graph<'w>(
                         {
                             Some((selected_node, selected_row)) => {
                                 // The selected body is retained as a typed term; the
-                                // comparison reads its document form, paid for first.
+                                // comparison reads its document form, reserved first.
                                 let selected_body =
                                     selected_body_document(&selected_node.body, position, cx)?;
                                 imported_node_matches(
@@ -5359,14 +5379,7 @@ fn validate_graph<'w>(
         structural_keys,
         cx,
     )?;
-    refinement::validate_dependencies(
-        &graph.nodes,
-        &kinds,
-        &terms,
-        &index,
-        structural_keys,
-        cx,
-    )?;
+    refinement::validate_dependencies(&graph.nodes, &kinds, &terms, &index, structural_keys, cx)?;
     let imported_nominals = validate_nominal_nodes(
         &graph.nodes,
         &kinds,
@@ -5385,9 +5398,12 @@ fn validate_graph<'w>(
     validate_protocol_references(&graph.nodes, &kinds, &index, &graph.operand_rows, cx)?;
     step_read::validate(&graph.nodes, &kinds, &terms, &index, structural_keys)?;
     // FR-322 step 2: retain each selected declaration's model declaration node key.
-    let owners = ModelOwners::build(models, &graph.nodes, &mut Budget::node(cx, 0), |_, _| {
-        Ok(())
-    })?;
+    let owners = ModelOwners::build(
+        models,
+        &graph.nodes,
+        &mut Budget::node(cx, 0),
+        |_, _| Ok(()),
+    )?;
     extension::validate(wire, &kinds, &terms, &index, evidence, &owners, cx)?;
     let declarations = owners.index_charged(&mut Budget::node(cx, 0))?;
     frame::validate_frame_semantics(frames, &graph.nodes, &kinds, &index, &owners, cx)?;
@@ -5470,14 +5486,7 @@ fn validate_graph<'w>(
         models,
         cx,
     )?;
-    abstraction::validate_abstraction(
-        &graph.nodes,
-        &kinds,
-        structural_keys,
-        &index,
-        &owners,
-        cx,
-    )?;
+    abstraction::validate_abstraction(&graph.nodes, &kinds, structural_keys, &index, &owners, cx)?;
     guarantee_composition::validate(
         &graph.nodes,
         &kinds,
@@ -6435,12 +6444,11 @@ mod test_support {
 #[cfg(test)]
 mod tests {
     use super::{
-        body_grammar, node_pointer, reference_requires_cycle_edge, validate_recursion,
-        validate_recursion_group_paths, validate_value_body, BodyGrammar,
-        CheckedDependencySelection, CheckedNodeKind, CheckedPackageRefusalCode,
-        CheckedSemanticNodeV2, CorrespondenceForm, EdgeSite, ExpressionForm, ReferenceMember,
-        ReferenceSite, smallest_allowance, StateForm, Step, Trail, ValidationFailure, ReadContext,
-        workspace_limited,
+        body_grammar, node_pointer, reference_requires_cycle_edge, smallest_allowance,
+        validate_recursion, validate_recursion_group_paths, validate_value_body, workspace_limited,
+        BodyGrammar, CheckedDependencySelection, CheckedNodeKind, CheckedPackageRefusalCode,
+        CheckedSemanticNodeV2, CorrespondenceForm, EdgeSite, ExpressionForm, ReadContext,
+        ReferenceMember, ReferenceSite, StateForm, Step, Trail, ValidationFailure,
         DEPENDENCY_SELECTION_MEMBERS,
     };
     use ix_trace_rs::trace;
@@ -7233,7 +7241,7 @@ mod tests {
         let Err(ValidationFailure::Incomplete(incomplete)) =
             validate_recursion(&nodes, &adjacency, &mut short, &at)
         else {
-            panic!("one unit less must stop at the first unpaid edge");
+            panic!("one unit less must stop at the first denied edge");
         };
         assert_eq!(incomplete.limit_kind, super::CheckedPackageLimit::Work);
         assert_eq!(incomplete.limit, minimum - 1);
@@ -7246,7 +7254,7 @@ mod tests {
 
         // Apply the continue-after-denial mutation to the actual Tarjan walk,
         // then restore normal propagation. The observer must detect the
-        // unpaid edge visit that the production branch prevents.
+        // unreserved edge visit that the production branch prevents.
         super::work_probe::reset();
         super::work_probe::continue_after_denial(true);
         let mut mutant = ReadContext::new(minimum - 1);
@@ -7429,8 +7437,12 @@ mod tests {
                 let wire = tc_451_private_owned_wire();
                 let package = super::CheckedPackageV2 {
                     correlation: Default::default(),
-                    protocol_requirement_joins: crate::checked_package::v2::retained_vector(Vec::new()),
-                    schedulability_claim_index: crate::checked_package::v2::retained_vector(Vec::new()),
+                    protocol_requirement_joins: crate::checked_package::v2::retained_vector(
+                        Vec::new(),
+                    ),
+                    schedulability_claim_index: crate::checked_package::v2::retained_vector(
+                        Vec::new(),
+                    ),
                     monitor_plan_index: crate::checked_package::v2::retained_vector(Vec::new()),
                     terminal_rows: std::sync::Arc::new(Vec::new()),
                     probabilistic_claims: std::sync::Arc::new(Vec::new()),
@@ -7928,13 +7940,7 @@ mod admitted_document_bridge_tests {
                 let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let mut cx = ReadContext::over(&mut budget);
                 cx.at_node(7, "body");
-                decode_admitted_body(
-                    kind,
-                    &body,
-                    &[CheckedOperandEntry::Node(19)],
-                    7,
-                    &mut cx,
-                )
+                decode_admitted_body(kind, &body, &[CheckedOperandEntry::Node(19)], 7, &mut cx)
             };
             let term = run(u64::MAX).expect("closed body");
             match kind {
@@ -8234,23 +8240,21 @@ mod namespace_fault_storage_tests {
             .iter()
             .map(|node| node.body.clone())
             .collect();
-        let run = |budget: &mut NativeJoinBudget| {
-            match validate_graph(
-                &catalog,
-                &wire,
-                &bodies,
-                CheckedPackageReadLimits::bounded(),
-                &mut ReadContext::over(budget),
-                &[],
-                &dependencies,
-                &evidence,
-                &[],
-                false,
-                false,
-            ) {
-                Err(failure) => failure,
-                Ok(_) => panic!("foreign unselected namespace must refuse"),
-            }
+        let run = |budget: &mut NativeJoinBudget| match validate_graph(
+            &catalog,
+            &wire,
+            &bodies,
+            CheckedPackageReadLimits::bounded(),
+            &mut ReadContext::over(budget),
+            &[],
+            &dependencies,
+            &evidence,
+            &[],
+            false,
+            false,
+        ) {
+            Err(failure) => failure,
+            Ok(_) => panic!("foreign unselected namespace must refuse"),
         };
         let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let expected = run(&mut ample);
@@ -8287,7 +8291,10 @@ mod namespace_fault_storage_tests {
         assert!(workspace_limited(&run(&mut short)));
         assert!(matches!(
             short.denial_locus().map(|locus| locus.source),
-            Some(NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, _))
+            Some(NativeJoinLocusSource::PackageRead(
+                PackageReadStage::Graph,
+                _
+            ))
         ));
         let mut zero = NativeJoinBudget::new(u64::MAX, 0);
         assert!(workspace_limited(&run(&mut zero)));
@@ -8338,9 +8345,8 @@ mod header_fault_storage_tests {
         assert_eq!(refusal.primary_path().unwrap().as_str(), "/name");
         assert!(ample.read_allocation_mark() > 0);
         assert_eq!(ample.visits(), 0);
-        let needed = smallest_allowance(|limit| {
-            run(&mut NativeJoinBudget::new(0, limit)) == expected
-        });
+        let needed =
+            smallest_allowance(|limit| run(&mut NativeJoinBudget::new(0, limit)) == expected);
         assert!(needed > 0);
         let mut exact = NativeJoinBudget::new(0, needed);
         assert_eq!(run(&mut exact), expected);

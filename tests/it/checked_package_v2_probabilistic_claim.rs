@@ -538,7 +538,7 @@ pub(crate) fn accounting_fixture() -> (Value, &'static str, Value) {
         ],
     ));
     mean.confidence = confident.confidence.clone();
-    // Many claims, so the unpaid heap of the read, if any, passes the
+    // Many claims, so the unreserved heap of the read, if any, passes the
     // registry's bound: the keys are cloned and the rationals, the integer
     // and the fairness names are built once per claim.
     let claims: Vec<(String, Value)> = (0..96)
@@ -2114,7 +2114,9 @@ fn tc495_probabilistic_formula_and_guard_roots_keep_the_claim_owner() {
                 declaration: owner.clone(),
                 occurrence: 0,
                 slot: Slot::Formula,
-            }, &mut use_budget_1)
+            },
+            &mut use_budget_1,
+        )
         .unwrap();
     let mut visits = 0;
     while let Some(view) = formula.next_location().unwrap() {
@@ -2129,7 +2131,9 @@ fn tc495_probabilistic_formula_and_guard_roots_keep_the_claim_owner() {
                 declaration: owner,
                 occurrence: 0,
                 slot: Slot::ActivationGuard,
-            }, &mut use_budget_2)
+            },
+            &mut use_budget_2,
+        )
         .unwrap();
     assert!(guard.next_location().unwrap().is_none());
 }

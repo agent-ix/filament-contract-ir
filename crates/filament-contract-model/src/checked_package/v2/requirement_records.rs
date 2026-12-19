@@ -6,7 +6,7 @@
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     CheckedNodeKind, CheckedSemanticNodeV2, CheckedTerm, GraphIndex, LiteralKind, ModelForm,
-    PackageReadStage, RawSemanticNodeV2, ScalarTypeForm, ValueForm, ReadContext,
+    PackageReadStage, RawSemanticNodeV2, ReadContext, ScalarTypeForm, ValueForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence};
@@ -1901,20 +1901,18 @@ fn path_condition_frame_index(
     let site = Site::new(PackageReadStage::Graph, 0, "path_condition_frames", at);
     let mut entries = stage_storage::vec(cx, &site, frames.len())?;
     for (frame_id, frame) in frames.iter().enumerate() {
-        let guard_position = index
-            .get_charged(&frame.guard.node, cx)?
-            .ok_or_else(|| {
-                refuse(
-                    frame_id,
-                    Path::root()
-                        .key("path_condition_frames")
-                        .index(frame_id)
-                        .key("guard"),
-                    Cause::InvalidValue,
-                    Some(&frame.guard.node),
-                    cx,
-                )
-            })?;
+        let guard_position = index.get_charged(&frame.guard.node, cx)?.ok_or_else(|| {
+            refuse(
+                frame_id,
+                Path::root()
+                    .key("path_condition_frames")
+                    .index(frame_id)
+                    .key("guard"),
+                Cause::InvalidValue,
+                Some(&frame.guard.node),
+                cx,
+            )
+        })?;
         entries.push((
             (
                 frame.parent.and_then(|parent| usize::try_from(parent).ok()),
@@ -2209,12 +2207,7 @@ fn walk_owner_expression<'a>(
                     *inside = 1;
                 }
                 push_owner_task(pending, OwnerWalkTask::Leave(position), cx, walk_site)?;
-                push_owner_task(
-                    pending,
-                    OwnerWalkTask::Term(term, terminal),
-                    cx,
-                    walk_site,
-                )?;
+                push_owner_task(pending, OwnerWalkTask::Term(term, terminal), cx, walk_site)?;
             }
             OwnerWalkTask::Term(term, terminal) => match term {
                 CheckedTerm::Reference { target } => {
@@ -2375,12 +2368,7 @@ fn walk_owner_expression<'a>(
                     }
                 }
                 CheckedTerm::Binding { value, .. } => {
-                    push_owner_task(
-                        pending,
-                        OwnerWalkTask::Term(value, terminal),
-                        cx,
-                        walk_site,
-                    )?;
+                    push_owner_task(pending, OwnerWalkTask::Term(value, terminal), cx, walk_site)?;
                 }
                 _ => {}
             },
@@ -3311,8 +3299,7 @@ mod tests {
             .enumerate()
             .map(|(position, id)| (id, position))
             .collect();
-        let mut budget =
-            NativeJoinBudget::new(1_000_000, 1 << 16);
+        let mut budget = NativeJoinBudget::new(1_000_000, 1 << 16);
         let mut cx = ReadContext::over(&mut budget);
         let at = Path::root();
         let site = Site::new(PackageReadStage::Graph, 0, "requirement_items", at);
@@ -3419,8 +3406,7 @@ mod tests {
             .enumerate()
             .map(|(position, id)| (id, position))
             .collect();
-        let mut budget =
-            NativeJoinBudget::new(1_000_000, 1 << 16);
+        let mut budget = NativeJoinBudget::new(1_000_000, 1 << 16);
         let mut visits = vec![0_usize; 3];
         {
             let mut cx = ReadContext::over(&mut budget);
@@ -3462,7 +3448,7 @@ mod tests {
         assert_eq!(
             budget.visits(),
             3,
-            "one work unit per node for the owner, as before the guard"
+            "one visit per node for the owner, as before the guard"
         );
     }
 

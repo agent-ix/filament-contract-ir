@@ -59,7 +59,7 @@ use super::state::resolve_operation;
 use super::term_view::TermNode;
 use super::{
     BodyTerm, BoundedDomainForm, CheckedNodeKind, CheckedSemanticNodeV2, CorrespondenceForm,
-    ModelForm, RelationForm, ScalarTypeForm, ReadContext,
+    ModelForm, ReadContext, RelationForm, ScalarTypeForm,
 };
 use crate::checked_package::common::{
     validate_term, Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure,
@@ -1699,15 +1699,17 @@ fn selected_variant_member_type(
     match case.payload.as_ref() {
         Some(payload) => {
             let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
-            let member_type =
-                owner.package.element_type_runtime(payload, budget.reader_budget("member_type"));
+            let member_type = owner
+                .package
+                .element_type_runtime(payload, budget.reader_budget("member_type"));
             member_type.map_err(|_| budget.reader_denial())
         }
         None => {
             let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
             let reader = budget.reader_budget("member_type");
             reader.bounds().poll().map_err(ValidationFailure::Stopped)?;
-            let (id, lease) = copy_node(type_id, reader.storage()).map_err(ValidationFailure::Stopped)?;
+            let (id, lease) =
+                copy_node(type_id, reader.storage()).map_err(ValidationFailure::Stopped)?;
             Ok(Some(Leased::new((MemberType::Variant(id), lease))))
         }
     }
@@ -1738,8 +1740,9 @@ fn selected_tuple_member_type(
         return Ok(None);
     };
     let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
-    let member_type =
-        owner.package.element_type_runtime(type_ref, budget.reader_budget("member_type"));
+    let member_type = owner
+        .package
+        .element_type_runtime(type_ref, budget.reader_budget("member_type"));
     member_type.map_err(|_| budget.reader_denial())
 }
 
@@ -1764,12 +1767,10 @@ fn check_object<Body: super::model_members::EmptyAggregateBody>(
             .is_model_declaration_node(declaring, kind.tag())
         {
             for (index, field) in entry.fields.iter().enumerate() {
-                let resolved = graph.owners.resolve_member(
-                    declaring,
-                    MemberKind::Field,
-                    &field.name,
-                    cx,
-                )?;
+                let resolved =
+                    graph
+                        .owners
+                        .resolve_member(declaring, MemberKind::Field, &field.name, cx)?;
                 let (owner, resolved) = match resolved {
                     Ok(resolved) => resolved,
                     Err(refusal) => {
@@ -2024,8 +2025,7 @@ fn check_keys(
             )
         }));
     }
-    if let Some(repeat) = super::graph_storage::first_repeat(rows.iter().map(|row| &row.0), cx)?
-    {
+    if let Some(repeat) = super::graph_storage::first_repeat(rows.iter().map(|row| &row.0), cx)? {
         let (_, at, id, position) = &rows[repeat];
         cx.at_node(*position, "correspondence");
         return Err(conflict(*at, id, cx));
@@ -2132,18 +2132,19 @@ mod document_storage_tests {
         };
         let status_id = declaration_id("acme/orders", DeclarationForm::VariantType, STATUS);
         let result_id = declaration_id("acme/orders", DeclarationForm::VariantType, RESULT);
-        let mut budget =
-            NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut cx = ReadContext::over(&mut budget);
 
         assert_eq!(
             selected_variant_member_type(status_owner, &status_id, "Ready", &mut cx)
-                .expect("enum case type derivation is admitted").as_deref(),
+                .expect("enum case type derivation is admitted")
+                .as_deref(),
             Some(&MemberType::Variant(status_id.clone()))
         );
         assert_eq!(
             selected_variant_member_type(result_owner, &result_id, "Pair", &mut cx)
-                .expect("union payload type derivation is admitted").as_deref(),
+                .expect("union payload type derivation is admitted")
+                .as_deref(),
             Some(&MemberType::Tuple(declaration_id(
                 "acme/orders",
                 DeclarationForm::TupleValueType,
@@ -2152,12 +2153,14 @@ mod document_storage_tests {
         );
         assert_eq!(
             selected_tuple_member_type(tuple_owner, "0", &mut cx)
-                .expect("tuple position type derivation is admitted").as_deref(),
+                .expect("tuple position type derivation is admitted")
+                .as_deref(),
             Some(&MemberType::Boolean)
         );
         assert_eq!(
             selected_tuple_member_type(tuple_owner, "1", &mut cx)
-                .expect("tuple position type derivation is admitted").as_deref(),
+                .expect("tuple position type derivation is admitted")
+                .as_deref(),
             Some(&MemberType::Integer)
         );
         assert!(
@@ -2199,8 +2202,7 @@ mod document_storage_tests {
             "populations": [],
             "frames": []
         }));
-        let mut budget =
-            NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut cx = ReadContext::over(&mut budget);
         let context = Parse::new(&mut cx, &[], 0, &node.node_id);
         let body = match read_body(TermNode::of(&node.body), &Path::root(), &context) {
@@ -2361,13 +2363,10 @@ mod document_storage_tests {
             type_id: nodes[4].node_id.clone(),
             members: Vec::new(),
         };
-        assert!(value_view_type_matches(
-            Some(&structural_keys[3]),
-            &wrapper_view,
-            &graph,
-            &mut cx,
-        )
-        .expect("semantic type operand resolves through structural keys"));
+        assert!(
+            value_view_type_matches(Some(&structural_keys[3]), &wrapper_view, &graph, &mut cx,)
+                .expect("semantic type operand resolves through structural keys")
+        );
     }
 
     #[trace("FR-451-AC-10", "FR-322-AC-380")]
@@ -2573,9 +2572,8 @@ mod document_storage_tests {
                 result.unwrap();
             }
             drop(budget);
-            let needed = smallest_unstopped(|limit| {
-                run(limit).0.as_ref().is_err_and(is_storage_failure)
-            });
+            let needed =
+                smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
             assert!(needed > 0);
             assert_eq!(run(needed).0.is_ok(), !target);
             let (short, _, budget) = run(needed - 1);
@@ -2677,10 +2675,7 @@ mod document_storage_tests {
         let needed =
             smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
-        assert!(matches!(
-            run(needed).0,
-            Err(ValidationFailure::Refused(_))
-        ));
+        assert!(matches!(run(needed).0, Err(ValidationFailure::Refused(_))));
         let (short, _, short_budget) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         assert_eq!(

@@ -4,8 +4,8 @@
 //! Work and order of the requirement-record structural-key orderings.
 
 use super::{
-    GraphIndex, RowKey, ReadContext, key_order, named_record_order, row_key_order,
-    sort_by_structural_key, sort_charged,
+    key_order, named_record_order, row_key_order, sort_by_structural_key, sort_charged, GraphIndex,
+    ReadContext, RowKey,
 };
 use crate::checked_package::shared::checked_node_comparisons;
 use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment as Segment};
@@ -479,9 +479,7 @@ fn record_sort_on_an_unranked_graph_stops_typed_wherever_the_budget_runs_out() {
     let mut retired = input.clone();
     retired.sort_unstable_by(|left, right| keys[*left].cmp(&keys[*right]));
     assert_eq!(sorted, retired);
-    let needed = smallest_unstopped(|limit| {
-        sort(limit).0.as_ref().is_err_and(|failure| is_storage_failure(failure))
-    });
+    let needed = smallest_unstopped(|limit| sort(limit).0.as_ref().is_err_and(is_storage_failure));
     let scratch = (keys.len() * std::mem::size_of::<usize>()) as u64;
     assert!(
         needed > scratch,
@@ -491,7 +489,7 @@ fn record_sort_on_an_unranked_graph_stops_typed_wherever_the_budget_runs_out() {
     for limit in cuts {
         let (result, _, live_after) = sort(limit);
         assert!(
-            result.as_ref().is_err_and(|failure| is_storage_failure(failure)),
+            result.as_ref().is_err_and(is_storage_failure),
             "bound {limit} of {needed}: {result:?}"
         );
         assert_eq!(live_after, 0, "bound {limit}");

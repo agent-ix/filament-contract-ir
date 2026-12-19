@@ -48,7 +48,7 @@ use super::model_fields::{
 };
 use super::{
     CheckedNodeOwner, CheckedNodeTag, CheckedSemanticNodeV2, CheckedTerm, NativeJoinBudget,
-    NativeJoinLocus, NativeJoinLocusSource, PackageReadStage, ValidationFailure, ReadContext,
+    NativeJoinLocus, NativeJoinLocusSource, PackageReadStage, ReadContext, ValidationFailure,
 };
 use crate::checked_package::evidence::CheckedPackageEvidence;
 use crate::checked_package::shared::{
@@ -1647,7 +1647,7 @@ pub(super) enum RuntimeTypeBudgetDenied {
     Stopped(filament_exact::Stop),
 }
 
-/// Caller-owned admission for the bounded member-type resolver used by funded reads.
+/// Caller-owned admission for the bounded member-type resolver used by bounded reads.
 pub(super) trait MemberTypeTraversalCost {
     /// The original caller error.
     type Error;
@@ -1701,7 +1701,10 @@ pub(super) struct NativeMemberTypeCost<'a> {
 impl<'a> NativeMemberTypeCost<'a> {
     pub(super) fn new(budget: Option<&'a mut NativeJoinBudget>) -> Self {
         let storage = budget.as_ref().map(|budget| {
-            budget.storage().reserve(0).expect("zero storage is admitted")
+            budget
+                .storage()
+                .reserve(0)
+                .expect("zero storage is admitted")
         });
         Self { budget, storage }
     }
@@ -1752,8 +1755,14 @@ impl MemberTypeTraversalCost for NativeMemberTypeCost<'_> {
 
     fn reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
         if let Some(budget) = self.budget.as_ref() {
-            let lease = budget.storage().reserve(bytes as u64).map_err(|stop| self.stopped(stop))?;
-            self.storage.as_mut().expect("bounded resolver").merge(lease)
+            let lease = budget
+                .storage()
+                .reserve(bytes as u64)
+                .map_err(|stop| self.stopped(stop))?;
+            self.storage
+                .as_mut()
+                .expect("bounded resolver")
+                .merge(lease)
                 .expect("one resolver storage owner");
         }
         Ok(())
@@ -1761,19 +1770,27 @@ impl MemberTypeTraversalCost for NativeMemberTypeCost<'_> {
 
     fn release(&mut self, bytes: usize) {
         if let Some(lease) = &mut self.storage {
-            lease.resize(lease.bytes() - bytes as u64).expect("a lease can shrink");
+            lease
+                .resize(lease.bytes() - bytes as u64)
+                .expect("a lease can shrink");
         }
     }
 
     fn grow<T>(&mut self, list: &mut Vec<T>, capacity: usize) -> Result<(), Self::Error> {
         use filament_exact::{Needed, PhysicalStop, Stop};
-        let bytes = std::alloc::Layout::array::<T>(capacity).map_err(|_| {
-            self.stopped(Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }))
-        })?.size();
+        let bytes = std::alloc::Layout::array::<T>(capacity)
+            .map_err(|_| {
+                self.stopped(Stop::Physical(PhysicalStop::Capacity {
+                    requested: Needed::Unrepresentable,
+                }))
+            })?
+            .size();
         let previous = list.capacity() * size_of::<T>();
         self.reserve(bytes)?;
         list.try_reserve_exact(capacity - list.len()).map_err(|_| {
-            self.stopped(Stop::Physical(PhysicalStop::Allocation { requested_bytes: bytes }))
+            self.stopped(Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: bytes,
+            }))
         })?;
         self.release(previous);
         Ok(())
@@ -2471,7 +2488,7 @@ impl DomainModel {
     }
 
     /// The proper ancestors of `node` along its declared supertypes; one
-    /// work unit per supertype edge followed.
+    /// visit per supertype edge followed.
     pub(super) fn ancestors(
         &self,
         node: &str,
@@ -2637,9 +2654,9 @@ impl DomainModel {
     /// FR-322 step 3: the member of `kind` named `name` among the exposed
     /// effective members of the object, record or event type `node`; only an
     /// object type owns an operation. A field is selected from the field table
-    /// built at admission, one work unit per exposed or hidden entry of that
+    /// built at admission, one visit per exposed or hidden entry of that
     /// table; an operation walks the ancestors, and every ancestor edge, member
-    /// and redefinition pair visited is one work unit.
+    /// and redefinition pair visited is one visit.
     #[implements("FR-038-AC-640")]
     pub(super) fn resolve(
         &self,
@@ -2772,7 +2789,8 @@ impl DomainModel {
         &self,
         type_ref: &SelectedTypeRef,
         budget: &mut NativeJoinBudget,
-    ) -> Result<Option<super::native_join_storage::Leased<MemberType>>, RuntimeTypeBudgetDenied> {
+    ) -> Result<Option<super::native_join_storage::Leased<MemberType>>, RuntimeTypeBudgetDenied>
+    {
         let mut cost = NativeMemberTypeCost::new(Some(budget));
         let element = self.element_type_with_cost(type_ref, &mut cost)?;
         Ok(element.map(|element| cost.finish(element)))
@@ -2982,15 +3000,9 @@ impl DomainModel {
                 return Ok(None);
             };
             return Ok(Some(match bounds {
-                ValueBounds::Integer(range) => {
-                    MemberType::IntRange(*range)
-                }
-                ValueBounds::Decimal(bounds) => {
-                    MemberType::DecimalRange(*bounds)
-                }
-                ValueBounds::Rational(bounds, None) => {
-                    MemberType::RationalRange(*bounds)
-                }
+                ValueBounds::Integer(range) => MemberType::IntRange(*range),
+                ValueBounds::Decimal(bounds) => MemberType::DecimalRange(*bounds),
+                ValueBounds::Rational(bounds, None) => MemberType::RationalRange(*bounds),
                 ValueBounds::Rational(bounds, Some(unit)) => {
                     MemberType::CarriedRational(*bounds, cost.clone_node(unit)?)
                 }
@@ -3193,7 +3205,7 @@ impl DomainModel {
     /// depth, through nested tuples, variants, options, records and collection
     /// element types.
     /// FR-322 refuses `=` and `!=` over such a value because equality would
-    /// read its clocks. Every list the walk grows is paid through `budget`.
+    /// read its clocks. Every list the walk grows is reserved through `budget`.
     pub(super) fn bears_clock<'a>(
         &'a self,
         name: &'a str,
@@ -3268,7 +3280,9 @@ impl DomainModel {
     /// FR-322 step 4 over one declared `typeRef` and multiplicity; `None`
     /// when the tables give the slot no type.
     pub(super) fn slot_type(&self, slot: &TypedSlot) -> Option<MemberType> {
-        self.slot_type_inner(slot, &mut NativeMemberTypeCost::new(None)).ok().flatten()
+        self.slot_type_inner(slot, &mut NativeMemberTypeCost::new(None))
+            .ok()
+            .flatten()
     }
 
     #[implements("FR-322-AC-478", "FR-040-AC-40", "FSpec-FR-154-AC-52")]
@@ -3342,7 +3356,8 @@ impl DomainModel {
         &self,
         slot: &TypedSlot,
         budget: &mut NativeJoinBudget,
-    ) -> Result<Option<super::native_join_storage::Leased<MemberType>>, RuntimeTypeBudgetDenied> {
+    ) -> Result<Option<super::native_join_storage::Leased<MemberType>>, RuntimeTypeBudgetDenied>
+    {
         let mut cost = NativeMemberTypeCost::new(Some(budget));
         let element = self.slot_type_inner(slot, &mut cost)?;
         Ok(element.map(|element| cost.finish(element)))
@@ -6970,7 +6985,7 @@ impl References<'_> {
             _ => return Ok(false),
         };
         // Every followed edge names an alias or collection; a longer path
-        // repeats a node. Each lookup is paid before it is inspected.
+        // repeats a node. Each lookup is reserved before it is inspected.
         let limit = self.model.aliases.len() + self.value_declarations.len();
         for _ in 0..=limit {
             budget.charge_form(1, SET_FORM)?;
@@ -8192,7 +8207,7 @@ mod structural_member_type_tests {
     fn selected_rational_bounds_preserve_canonical_signed_64_values() {
         use super::{
             document::admit_document, Budget, CheckedPackageRefusalCause, ModelRefusal,
-            RationalValueError, SelectionFailure, UnitRefs, ValueBounds, View, ReadContext,
+            RationalValueError, ReadContext, SelectionFailure, UnitRefs, ValueBounds, View,
         };
 
         let selected = |lower: serde_json::Value, upper: serde_json::Value| {

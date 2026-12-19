@@ -46,7 +46,6 @@ impl ReadSite {
             form,
         }
     }
-
 }
 
 /// The node bodies of the graph being validated as handles into the retained
@@ -64,7 +63,6 @@ struct ContextSink<'a, 'b> {
 }
 
 impl ReadStorage for ContextSink<'_, '_> {
-
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
         ReadStorage::known_name(&*self.cx, text)
     }
@@ -383,9 +381,11 @@ impl<'b> ReadContext<'b> {
         use crate::checked_package::shared::NodeComparisonEvent;
         left.cmp_bounded(right, &mut |event| match event {
             NodeComparisonEvent::Reserve(bytes) => self.reserve(bytes),
-            NodeComparisonEvent::Step => {
-                self.budget_mut().bounds().poll().map_err(ValidationFailure::Stopped)
-            }
+            NodeComparisonEvent::Step => self
+                .budget_mut()
+                .bounds()
+                .poll()
+                .map_err(ValidationFailure::Stopped),
         })
     }
 
@@ -802,7 +802,9 @@ impl<'g> GraphIndex<'g> {
         }
         if !sorted {
             let buffer = cx.vec::<(&CheckedNodeId, usize)>(entries.len())?;
-            let bytes = buffer.capacity().saturating_mul(std::mem::size_of::<(&CheckedNodeId, usize)>());
+            let bytes = buffer
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(&CheckedNodeId, usize)>());
             entries = super::use_location_walk::sort_prepared_values(
                 entries,
                 buffer,
@@ -816,7 +818,9 @@ impl<'g> GraphIndex<'g> {
             cx.release(bytes as u64);
         }
         let walked = cx.filled(entries.len(), 0_u32)?;
-        let bytes = entries.capacity().saturating_mul(std::mem::size_of::<(&CheckedNodeId, usize)>())
+        let bytes = entries
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(&CheckedNodeId, usize)>())
             .saturating_add(walked.capacity().saturating_mul(std::mem::size_of::<u32>()));
         let scratch = Some(cx.budget_mut().take_read_allocation(bytes as u64));
         Ok(Self {
@@ -843,7 +847,9 @@ impl<'g> GraphIndex<'g> {
             return Ok(self);
         };
         let mut ranks = cx.vec(structural_keys.len())?;
-        let bytes = ranks.capacity().saturating_mul(std::mem::size_of::<usize>());
+        let bytes = ranks
+            .capacity()
+            .saturating_mul(std::mem::size_of::<usize>());
         let scratch = Some(cx.budget_mut().take_read_allocation(bytes as u64));
         for key in structural_keys {
             let Some(rank) = table.rank_index(key) else {
@@ -950,7 +956,7 @@ impl<'g> GraphIndex<'g> {
         self.find_using(id, |_, left, right| cx.compare_ids(left, right))
     }
 
-    /// Reuse the graph's paid ordered entries with the caller's comparison
+    /// Reuse the graph's reserved ordered entries with the caller's comparison
     /// accounting, without constructing another graph index.
     #[implements("FR-038-AC-663")]
     pub(super) fn find_using<E>(
@@ -1295,7 +1301,9 @@ mod chain_walk_tests {
     #[test]
     fn sorted_inserts_are_reserved_before_the_block_grows() {
         use super::super::ReadContext;
-        use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
+        use crate::checked_package::common::storage_probe::{
+            is_storage_failure, smallest_unstopped,
+        };
         use crate::NativeJoinBudget;
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
@@ -1324,7 +1332,10 @@ mod chain_walk_tests {
         assert!(needed > 0);
         assert!(run(needed).0.is_some());
         let (refused, partial, stopped) = run(needed - 1);
-        assert!(refused.is_none() && stopped, "the short run stops with the storage bound");
+        assert!(
+            refused.is_none() && stopped,
+            "the short run stops with the storage bound"
+        );
         assert!(partial.len() < 5, "the short run did not complete");
     }
 }
@@ -1456,7 +1467,10 @@ mod rank_tests {
         assert_eq!(live_after, 0);
         let needed = smallest_unstopped(|limit| run(limit).1);
         assert!(needed > 0);
-        assert!(run(needed).0, "the smallest sufficient bound admits the ranks");
+        assert!(
+            run(needed).0,
+            "the smallest sufficient bound admits the ranks"
+        );
         let (_, failed, live_after) = run(needed - 1);
         assert!(failed, "one byte fewer is refused");
         assert_eq!(live_after, 0);
@@ -1587,9 +1601,10 @@ mod denial_pointer_tests {
                     assert!(cx.reserve_as(request, None).is_err());
                     first
                 };
-                let Err(ValidationFailure::Stopped(Stop::Physical(
-                    PhysicalStop::WorkspaceLimit { bound, .. },
-                ))) = result
+                let Err(ValidationFailure::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                    bound,
+                    ..
+                }))) = result
                 else {
                     panic!("oversized request must stop: {result:?}");
                 };
@@ -1607,7 +1622,10 @@ mod denial_pointer_tests {
         let mut cx = ReadContext::over(&mut budget);
         cx.at_node(8, "claim");
         let failure = cx.reserve_as(1, Some("exact_number")).unwrap_err();
-        assert!(matches!(failure, ValidationFailure::Stopped(_)), "{failure:?}");
+        assert!(
+            matches!(failure, ValidationFailure::Stopped(_)),
+            "{failure:?}"
+        );
         assert_eq!(
             budget.denial_locus().expect("library locus").form,
             "exact_number"
@@ -1707,11 +1725,9 @@ mod comparison_funding_tests {
                 Path::root().key("actual").index(3).build()
             })
             .unwrap_err();
-            assert!(
-                matches!(failure, ValidationFailure::Incomplete(
+            assert!(matches!(failure, ValidationFailure::Incomplete(
                     crate::checked_package::shared::CheckedPackageIncomplete { path: Some(ref path), .. })
-                if path.as_str() == "/actual/3")
-            );
+                if path.as_str() == "/actual/3"));
             assert_eq!(budget.visits(), 1);
             assert_eq!(budget.active_locus(), Some(previous));
             assert_eq!(

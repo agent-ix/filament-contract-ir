@@ -4,6 +4,9 @@
 //! TC-484: the identity-row join half of FR-369-AC-25 and FR-369-AC-26
 //! (`SelectedSourceObjects::join_probabilistic`, QSL-2645).
 
+// The library refusals these helpers return carry the kernel `Stop` inline.
+#![allow(clippy::result_large_err)]
+
 use super::super::*;
 use super::{
     aggregate, declared, id_value, int_literal, package, range, rational, redeclare, redepend,
@@ -949,7 +952,7 @@ fn the_join_resumes_a_budget_that_an_earlier_operation_denied() {
     assert_eq!(storage.live(), 0);
 }
 
-/// A package that holds no probabilistic node joins at one work unit for each
+/// A package that holds no probabilistic node joins at one visit for each
 /// node it meets.
 #[trace("TC-484", "FR-369-AC-25")]
 #[test]

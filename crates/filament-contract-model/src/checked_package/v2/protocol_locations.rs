@@ -331,11 +331,7 @@ fn intake_term_ordinal(
     cx: &mut ReadContext,
 ) -> Result<u64, ValidationFailure> {
     if wire > MAX_SAFE {
-        return Err(malformed(
-            cx,
-            index,
-            at(array, index).key("term_ordinal"),
-        ));
+        return Err(malformed(cx, index, at(array, index).key("term_ordinal")));
     }
     Ok(wire)
 }

@@ -7,13 +7,13 @@
 //! walk its body again. Two distinct node identities per key suffice to find a
 //! read different from any linked binder. Function references are boundaries;
 //! expression and value-container references propagate their term summaries.
-//! All arenas and worklists are prepaid. Paths are parent edges, materialized
+//! All arenas and worklists are reserved. Paths are parent edges, materialized
 //! only for a refused read, after the diagnostic reservation.
 
 use super::super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     parameter_name_level, work_at_path, Application, CheckedNodeKind, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedTerm, Graph, ValidationFailure, ValueForm, ReadContext,
+    CheckedPackageRefusalCode, CheckedTerm, Graph, ReadContext, ValidationFailure, ValueForm,
 };
 use crate::checked_package::common::{Step, Trail};
 use std::ops::Range;

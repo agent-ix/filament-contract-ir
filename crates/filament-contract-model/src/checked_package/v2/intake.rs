@@ -755,24 +755,12 @@ pub(super) fn check_lossless_source(
     let cx = &mut cx;
     let root = TermNode::from_ref(document.root());
     let root_at = super::stage_storage::Path::root();
-    compare_root(
-        root,
-        "capability_report",
-        &wire.capability_report,
-        &[],
-        cx,
-    )?;
+    compare_root(root, "capability_report", &wire.capability_report, &[], cx)?;
     compare_root(root, "contract_version", &wire.contract_version, &[], cx)?;
     compare_root(root, "diagnostics", &wire.diagnostics, &["entries"], cx)?;
     compare_root(root, "lock", &wire.lock, &[], cx)?;
     compare_root(root, "name", &wire.name, &[], cx)?;
-    compare_root(
-        root,
-        "semantic_graph",
-        &wire.semantic_graph,
-        &["nodes"],
-        cx,
-    )?;
+    compare_root(root, "semantic_graph", &wire.semantic_graph, &["nodes"], cx)?;
 
     let nodes_at = root_at.key("semantic_graph").key("nodes");
     let nodes = root
@@ -942,19 +930,13 @@ fn compare_optional_rows<T: serde::Serialize>(
 ) -> Result<(), ValidationFailure> {
     let Some(typed) = typed else {
         return if root.get(key).is_some() {
-            Err(malformed(
-                super::stage_storage::Path::root().key(key),
-                cx,
-            ))
+            Err(malformed(super::stage_storage::Path::root().key(key), cx))
         } else {
             Ok(())
         };
     };
     if typed.is_empty() {
-        return Err(malformed(
-            super::stage_storage::Path::root().key(key),
-            cx,
-        ));
+        return Err(malformed(super::stage_storage::Path::root().key(key), cx));
     }
     compare_row_collection(root, key, typed, &[], cx)
 }
@@ -1452,9 +1434,11 @@ mod schema_policy_tests {
                 assert!(
                     matches!(
                         short,
-                        CheckedPackageV2BudgetedReadResult::Stopped(filament_exact::Stop::Physical(
-                            filament_exact::PhysicalStop::WorkspaceLimit { .. }
-                        ))
+                        CheckedPackageV2BudgetedReadResult::Stopped(
+                            filament_exact::Stop::Physical(
+                                filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                            )
+                        )
                     ),
                     "limit {limit}: {short:?}"
                 );

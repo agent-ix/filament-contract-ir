@@ -9,7 +9,7 @@ use super::source_map::ValidatedSources;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     CheckedNodeKind, CheckedPackageV2, CheckedTerm, PackageReadStage, ProtocolForm,
-    RawCheckedPackageWireV2, TemporalClauseName, TemporalForm, ReadContext,
+    RawCheckedPackageWireV2, ReadContext, TemporalClauseName, TemporalForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -181,9 +181,11 @@ fn compare_ids(
     stage_storage::work(cx, site, 1)?;
     left.cmp_bounded(right, &mut |event| match event {
         NodeComparisonEvent::Reserve(bytes) => stage_storage::reserve(cx, site, bytes),
-        NodeComparisonEvent::Step => {
-            cx.budget_mut().bounds().poll().map_err(ValidationFailure::Stopped)
-        }
+        NodeComparisonEvent::Step => cx
+            .budget_mut()
+            .bounds()
+            .poll()
+            .map_err(ValidationFailure::Stopped),
     })
 }
 
@@ -554,13 +556,7 @@ pub(super) fn admit(
             cx,
         )?;
         if let Err(slot) = target_slot {
-            insert(
-                &mut by_target,
-                slot,
-                (target, position),
-                &position_site,
-                cx,
-            )?;
+            insert(&mut by_target, slot, (target, position), &position_site, cx)?;
         }
         if let Err(slot) = position_slot {
             insert(

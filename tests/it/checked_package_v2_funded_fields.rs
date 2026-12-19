@@ -8,7 +8,9 @@ use filament_contract_model::{
     CheckedNodeComparisonError, CheckedTraversalBudget, NativeJoinBudget, NativeJoinLocus,
     NativeJoinLocusSource,
 };
-use filament_exact::{Bounds, Cancel, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
+use filament_exact::{
+    Bounds, Cancel, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass,
+};
 
 fn at() -> NativeJoinLocus {
     NativeJoinLocus {
@@ -904,7 +906,10 @@ fn funded_native_getters_use_the_native_budget_and_return_original_cancellation(
     assert_eq!(expected.1, package.structural_key(&query));
     assert_eq!(budget.storage().live(), 0);
     assert_eq!(budget.visit_denial(), None);
-    assert_eq!(run(&mut NativeJoinBudget::new(1_000_000, 11)).unwrap(), expected);
+    assert_eq!(
+        run(&mut NativeJoinBudget::new(1_000_000, 11)).unwrap(),
+        expected
+    );
 
     for structural in [false, true] {
         let cause = if structural {

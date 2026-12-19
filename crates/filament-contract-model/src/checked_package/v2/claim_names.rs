@@ -11,7 +11,7 @@ use super::temporal_clause_names::TemporalClauseName;
 use super::{
     identity::is_identifier, structural::typed_admitted_reference, CheckedNodeId, CheckedNodeKind,
     CheckedOccurrence, CheckedOccurrenceRole, CheckedTerm, ClaimForm, CorrespondenceForm,
-    RawSemanticNodeV2, RelationForm, StateForm, TemporalForm, ReadContext,
+    RawSemanticNodeV2, ReadContext, RelationForm, StateForm, TemporalForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -136,11 +136,7 @@ fn invalid(
 }
 
 fn malformed(index: usize, at: Path<'_>, cx: &mut ReadContext) -> ValidationFailure {
-    stage_storage::refuse(
-        cx,
-        &site(index, at),
-        Refusal::new(Code::MalformedWire, at),
-    )
+    stage_storage::refuse(cx, &site(index, at), Refusal::new(Code::MalformedWire, at))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -160,13 +156,17 @@ pub(super) fn validate(
 ) -> Result<stage_storage::ScratchVec<bool>, ValidationFailure> {
     let all = rows.unwrap_or_default();
     let capacity = all.len();
-    let mut seen: stage_storage::ScratchVec<(&CheckedNodeId, &CheckedOccurrence)> = stage_storage::ScratchVec::default();
-    let mut names: stage_storage::ScratchVec<(&[Box<str>], usize)> = stage_storage::ScratchVec::default();
+    let mut seen: stage_storage::ScratchVec<(&CheckedNodeId, &CheckedOccurrence)> =
+        stage_storage::ScratchVec::default();
+    let mut names: stage_storage::ScratchVec<(&[Box<str>], usize)> =
+        stage_storage::ScratchVec::default();
     // A declaration is told by its `declaration_region`; `declarations` holds
     // the first row of each one, and `row_declaration` and `row_name` the first
     // row of the declaration and of the qualified name each visited row carries.
-    let mut declarations: stage_storage::ScratchVec<(DeclarationKey<'_>, usize)> = stage_storage::ScratchVec::default();
-    let mut row_declaration: stage_storage::ScratchVec<usize> = stage_storage::ScratchVec::default();
+    let mut declarations: stage_storage::ScratchVec<(DeclarationKey<'_>, usize)> =
+        stage_storage::ScratchVec::default();
+    let mut row_declaration: stage_storage::ScratchVec<usize> =
+        stage_storage::ScratchVec::default();
     let mut row_name: stage_storage::ScratchVec<usize> = stage_storage::ScratchVec::default();
     let mut row_node: stage_storage::ScratchVec<usize> = stage_storage::ScratchVec::default();
     let mut previous: Option<(super::graph_storage::ResolvedKey<'_>, &CheckedOccurrence)> = None;
@@ -183,11 +183,7 @@ pub(super) fn validate(
             return Err(malformed(row_index, at.key("qualified_name"), cx));
         }
         if !is_named_role(&row.occurrence.role) {
-            return Err(malformed(
-                row_index,
-                at.key("occurrence").key("role"),
-                cx,
-            ));
+            return Err(malformed(row_index, at.key("occurrence").key("role"), cx));
         }
     }
     for (row_index, row) in all.iter().enumerate() {
@@ -399,7 +395,8 @@ pub(super) fn validate(
             Err(slot) => {
                 if declarations.is_empty() {
                     declarations = stage_storage::scratch_vec(cx, &site(row_index, at), capacity)?;
-                    row_declaration = stage_storage::scratch_vec(cx, &site(row_index, at), capacity)?;
+                    row_declaration =
+                        stage_storage::scratch_vec(cx, &site(row_index, at), capacity)?;
                     row_name = stage_storage::scratch_vec(cx, &site(row_index, at), capacity)?;
                     row_node = stage_storage::scratch_vec(cx, &site(row_index, at), capacity)?;
                 }
@@ -482,7 +479,8 @@ pub(super) fn body_wrappers(
     if count == 0 {
         return Ok(stage_storage::ScratchVec::default());
     }
-    let mut wrappers: stage_storage::ScratchVec<usize> = stage_storage::scratch_vec(cx, &site(0, root()), count)?;
+    let mut wrappers: stage_storage::ScratchVec<usize> =
+        stage_storage::scratch_vec(cx, &site(0, root()), count)?;
     for (position, kind) in kinds.iter().enumerate() {
         if *kind != hyper {
             continue;
@@ -526,7 +524,7 @@ fn declaration_key(row: &ClaimNameRow) -> DeclarationKey<'_> {
 /// declaration set (the declaration keys of its rows) is strictly contained in
 /// that of every other node the name's rows name (FR-322 "Rows of one
 /// declaration"). A name without one is ambiguous at its last row, naming its
-/// first and last rows. The rows are paid for once to build the node sets, once
+/// first and last rows. The rows are reserved once to build the node sets, once
 /// to group them by name, and each set element compared is one visit.
 #[implements("FR-038-AC-662")]
 #[implements("FR-371-AC-6")]
@@ -542,7 +540,8 @@ fn own_nodes(
     }
     let count = rows.len();
     // (node, declaration) pairs, sorted: each node's set is a contiguous run.
-    let mut sets: stage_storage::ScratchVec<(usize, usize)> = stage_storage::scratch_vec(cx, &site(0, root()), count)?;
+    let mut sets: stage_storage::ScratchVec<(usize, usize)> =
+        stage_storage::scratch_vec(cx, &site(0, root()), count)?;
     for (row_index, (node, declaration)) in row_node.iter().zip(row_declaration).enumerate() {
         stage_storage::work(cx, &site(row_index, root().index(row_index)), 1)?;
         sets.push((*node, *declaration));
@@ -550,7 +549,8 @@ fn own_nodes(
     sets.sort_unstable();
     sets.dedup();
     // Rows by the first row of their name, in row order within a name.
-    let mut grouped: stage_storage::ScratchVec<(usize, usize)> = stage_storage::scratch_vec(cx, &site(0, root()), count)?;
+    let mut grouped: stage_storage::ScratchVec<(usize, usize)> =
+        stage_storage::scratch_vec(cx, &site(0, root()), count)?;
     for (row_index, name) in row_name.iter().enumerate() {
         stage_storage::work(cx, &site(row_index, root().index(row_index)), 1)?;
         grouped.push((*name, row_index));
@@ -561,7 +561,8 @@ fn own_nodes(
         let end = sets.partition_point(|(held, _)| *held <= node);
         &sets[start..end]
     };
-    let mut nodes: stage_storage::ScratchVec<usize> = stage_storage::scratch_vec(cx, &site(0, root()), count)?;
+    let mut nodes: stage_storage::ScratchVec<usize> =
+        stage_storage::scratch_vec(cx, &site(0, root()), count)?;
     let mut own_rows = stage_storage::scratch_vec(cx, &site(0, root()), count)?;
     stage_storage::work(cx, &site(0, root()), count as u64)?;
     own_rows.resize(count, false);

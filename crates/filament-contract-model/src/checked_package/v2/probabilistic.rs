@@ -11,7 +11,7 @@ use super::read_charge;
 use super::stage_storage::{self, Refusal, Site};
 use super::{
     BodyTerm, LiteralKind, PackageReadStage, ProbabilisticForm,
-    RawSemanticNodeV2 as CheckedSemanticNodeV2, TermNode, TermView, ReadContext,
+    RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext, TermNode, TermView,
 };
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
@@ -42,12 +42,7 @@ impl Path {
     }
     fn holder(&self) -> usize {
         match self.steps[..self.len] {
-            [
-                Step::Key("semantic_graph"),
-                Step::Key("nodes"),
-                Step::Index(index),
-                ..,
-            ] => index,
+            [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(index), ..] => index,
             _ => unreachable!("probabilistic positions are graph-node positions"),
         }
     }
@@ -446,7 +441,7 @@ mod tests {
     use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::{CheckedPackageRefusalCause, CheckedPackageRefusalCode};
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn id(name: &str) -> Value {
         json!({"package": "test/probabilistic", "path": [name], "ordinal": 0})
@@ -1055,8 +1050,7 @@ mod tests {
     #[test]
     fn one_visit_is_charged_per_node_and_per_member() {
         let ample = || NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let limited =
-            |work| NativeJoinBudget::new(work, u64::MAX);
+        let limited = |work| NativeJoinBudget::new(work, u64::MAX);
         let wire_of = |form: &str, body: Value| {
             let wire: RawCheckedPackageWireV2 =
                 serde_json::from_value(wire(vec![node(form, body)])).expect("wire");

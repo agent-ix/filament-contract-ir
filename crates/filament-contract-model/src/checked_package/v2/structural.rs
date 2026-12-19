@@ -68,7 +68,7 @@ use super::stage_storage::{self, Path, Refusal, Site};
 use super::term_view::{TermNode, TermView};
 use super::{
     ApplicationOperator, CheckedTerm, ExecutionPoint, LiteralKind, OperationMemberKind,
-    StateClauseKind, ReadContext,
+    ReadContext, StateClauseKind,
 };
 use super::{
     BoundedDomainForm, CheckedNodeKind, CheckedNodeTag, ClaimForm, CompositeTypeForm,
@@ -1478,10 +1478,9 @@ fn bounded_quantity_shape(
     ) else {
         return Ok(false);
     };
-    let (Some((min_num, min_den)), Some((max_num, max_den))) = (
-        cx.canonical_rational(min)?,
-        cx.canonical_rational(max)?,
-    ) else {
+    let (Some((min_num, min_den)), Some((max_num, max_den))) =
+        (cx.canonical_rational(min)?, cx.canonical_rational(max)?)
+    else {
         return Ok(false);
     };
     let low = cx.exact_mul(&min_num, &max_den)?;
@@ -1503,12 +1502,11 @@ fn bounded_quantity_shape(
     ) else {
         return Ok(false);
     };
-    let (first, second) =
-        if cx.compare_ids(&unit, &rational_type)? != std::cmp::Ordering::Greater {
-            (&unit, &rational_type)
-        } else {
-            (&rational_type, &unit)
-        };
+    let (first, second) = if cx.compare_ids(&unit, &rational_type)? != std::cmp::Ordering::Greater {
+        (&unit, &rational_type)
+    } else {
+        (&rational_type, &unit)
+    };
     let mut dependencies = node.dependencies.iter();
     let mut listed = true;
     for expected in [first, second] {
@@ -2361,9 +2359,11 @@ fn map_value_path_matches(
     }
     let compare = |left: &CheckedNodeId, right: &CheckedNodeId, cx: &mut ReadContext| {
         left.cmp_bounded(right, &mut |event| match event {
-            NodeComparisonEvent::Step => {
-                cx.budget_mut().bounds().poll().map_err(ValidationFailure::Stopped)
-            }
+            NodeComparisonEvent::Step => cx
+                .budget_mut()
+                .bounds()
+                .poll()
+                .map_err(ValidationFailure::Stopped),
             NodeComparisonEvent::Reserve(bytes) => cx.reserve(bytes),
         })
     };
@@ -2373,8 +2373,7 @@ fn map_value_path_matches(
             return Ok(false);
         };
         stage_storage::work(cx, &site, 1)?;
-        let Some(position) =
-            index.find_using(target, |_, left, right| compare(left, right, cx))?
+        let Some(position) = index.find_using(target, |_, left, right| compare(left, right, cx))?
         else {
             return Ok(false);
         };
@@ -2707,9 +2706,7 @@ mod tests {
             let storage = budget.storage().clone();
             drop(budget);
             assert_eq!(storage.live(), 0, "{defect:?}");
-            let needed = smallest_unstopped(|limit| {
-                is_storage_failure(&observe(limit).0)
-            });
+            let needed = smallest_unstopped(|limit| is_storage_failure(&observe(limit).0));
             assert!(needed > 0, "{defect:?}");
             let (exact, _) = observe(needed);
             assert_eq!(exact, ample);
@@ -2789,8 +2786,7 @@ mod tests {
         assert!(run(&mut exact).expect("exact work admits"));
         assert_eq!(exact.visits(), work);
         for limit in [0, 1, 3, work - 1] {
-            let mut short =
-                NativeJoinBudget::new(limit, u64::MAX);
+            let mut short = NativeJoinBudget::new(limit, u64::MAX);
             let Err(ValidationFailure::Incomplete(incomplete)) = run(&mut short) else {
                 panic!("an unadmitted path access or comparison must stop at {limit}");
             };
@@ -3017,8 +3013,7 @@ mod tests {
                 }
             })
             .collect();
-        let mut order_budget =
-            crate::NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut order_budget = crate::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut order_cx = ReadContext::over(&mut order_budget);
         let order = order_cx
             .structural_ranks(&[&keys])
@@ -3086,8 +3081,7 @@ mod tests {
                         terms: &[Option<CheckedTerm>],
                         index: &GraphIndex<'_>,
                         keys: &[std::sync::Arc<CheckedNodeId>]| {
-            let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let mut budget = crate::NativeJoinBudget::new(u64::MAX, u64::MAX);
             let mut cx = ReadContext::over(&mut budget);
             validate_structural_nodes_with_keys(nodes, kinds, terms, index, keys, None, &mut cx)
         };
@@ -3294,10 +3288,7 @@ mod tests {
                     "no diagnostic is constructed"
                 );
                 assert_eq!(short_budget.visits(), 0);
-                assert!(
-                    stopped(&short),
-                    "{expected}: denied diagnostic: {short:?}"
-                );
+                assert!(stopped(&short), "{expected}: denied diagnostic: {short:?}");
                 let locus = short_budget.denial_locus().expect("diagnostic locus");
                 assert_eq!(
                     (locus.source, locus.form),
@@ -3372,13 +3363,16 @@ mod tests {
         drop(members);
         drop(budget);
         assert_eq!(storage.live(), 0);
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert!(run(needed).0.expect("sufficient").is_some());
         let (short, budget) = run(needed - 1);
-        assert!(short.as_ref().is_err_and(is_storage_failure), "{:?}", short.as_ref().err());
+        assert!(
+            short.as_ref().is_err_and(is_storage_failure),
+            "{:?}",
+            short.as_ref().err()
+        );
         assert_eq!(budget.storage().live(), 0);
     }
 
@@ -3640,9 +3634,8 @@ mod tests {
         let (found, live_after) = measure(u64::MAX);
         assert_eq!(found.ok(), Some(Some(expected.clone())));
         assert_eq!(live_after, 0, "the join's scratch is released");
-        let needed = smallest_unstopped(|limit| {
-            measure(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| measure(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert_eq!(
             measure(needed).0.ok(),
@@ -3743,9 +3736,8 @@ mod tests {
         let (found, live_after) = run(u64::MAX);
         assert_eq!(found.ok(), Some(Some(expected.clone())));
         assert_eq!(live_after, 0, "the join's scratch is released");
-        let needed = smallest_unstopped(|limit| {
-            run(limit).0.as_ref().is_err_and(is_storage_failure)
-        });
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert_eq!(
             run(needed).0.ok(),

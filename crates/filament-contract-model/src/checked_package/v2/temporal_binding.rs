@@ -7,8 +7,8 @@ use super::graph_storage::GraphIndex;
 use super::term_view::TermNode;
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole, CheckedPackageLockV2,
-    CheckedSelectionRole, CheckedSemanticNodeV2, LawRole, ProtocolForm, TemporalForm,
-    TemporalProfile, ReadContext,
+    CheckedSelectionRole, CheckedSemanticNodeV2, LawRole, ProtocolForm, ReadContext, TemporalForm,
+    TemporalProfile,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedPackageRefusalCause, CheckedPackageRefusalCode};
@@ -221,12 +221,7 @@ fn validate_number(
             if positive && (zero || numerator.starts_with('-')) {
                 return Err(malformed(cx, at.key("numerator")));
             }
-            if !super::natural::coprime(
-                digits,
-                denominator,
-                cx,
-                super::natural::site(cx, at),
-            )? {
+            if !super::natural::coprime(digits, denominator, cx, super::natural::site(cx, at))? {
                 return Err(malformed(cx, at));
             }
         }
@@ -271,10 +266,7 @@ pub(super) fn validate_clock_configuration(
     Ok(())
 }
 
-fn validate_shape(
-    rows: &[TemporalBinding],
-    cx: &mut ReadContext,
-) -> Result<(), ValidationFailure> {
+fn validate_shape(rows: &[TemporalBinding], cx: &mut ReadContext) -> Result<(), ValidationFailure> {
     for (index, row) in rows.iter().enumerate() {
         cx.at_row("temporal_bindings", index);
         let at = || row_path(index);
@@ -949,13 +941,8 @@ pub(super) fn validate<B>(
         if kinds[position] == CheckedNodeKind::Protocol(ProtocolForm::Compensation)
             || is_await_node(position, kinds, terms)
         {
-            control_profiles[position] = control_profile(
-                position,
-                terms[position].as_ref(),
-                lock,
-                &node.node_id,
-                cx,
-            )?;
+            control_profiles[position] =
+                control_profile(position, terms[position].as_ref(), lock, &node.node_id, cx)?;
             if control_profiles[position].is_none() {
                 binding_work(
                     cx,
@@ -1064,11 +1051,7 @@ pub(super) fn validate<B>(
                 return Err(invalid(cx, at().key("clock_name"), &row.declaration));
             }
             if !clock_matches(profile, &row.clock) {
-                return Err(invalid(
-                    cx,
-                    at().key("clock").key("kind"),
-                    &row.declaration,
-                ));
+                return Err(invalid(cx, at().key("clock").key("kind"), &row.declaration));
             }
             continue;
         }
@@ -1079,11 +1062,7 @@ pub(super) fn validate<B>(
                 return Err(invalid(cx, at().key("clock_name"), &row.declaration));
             }
             if !clock_matches(control_profiles[position], &row.clock) {
-                return Err(invalid(
-                    cx,
-                    at().key("clock").key("kind"),
-                    &row.declaration,
-                ));
+                return Err(invalid(cx, at().key("clock").key("kind"), &row.declaration));
             }
             continue;
         }
@@ -1092,11 +1071,7 @@ pub(super) fn validate<B>(
                 return Err(invalid(cx, at().key("clock_name"), &row.declaration));
             }
             if !clock_matches(control_profiles[position], &row.clock) {
-                return Err(invalid(
-                    cx,
-                    at().key("clock").key("kind"),
-                    &row.declaration,
-                ));
+                return Err(invalid(cx, at().key("clock").key("kind"), &row.declaration));
             }
             continue;
         }
@@ -1142,11 +1117,7 @@ pub(super) fn validate<B>(
             }
         }
         if !selected || !clock_matches(profile, &row.clock) {
-            return Err(invalid(
-                cx,
-                at().key("clock").key("kind"),
-                &row.declaration,
-            ));
+            return Err(invalid(cx, at().key("clock").key("kind"), &row.declaration));
         }
     }
     Ok(())

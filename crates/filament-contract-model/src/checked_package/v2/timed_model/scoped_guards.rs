@@ -10,9 +10,9 @@ use super::{
     references, same_place_path, spelling, stage_storage, text_member, typed_members, typed_target,
     word, work, Budget, CheckedNodeId, CheckedNodeKind, CheckedPackageRefusalCause,
     CheckedPackageRefusalCode, CheckedTerm, ExpressionForm, Graph, GraphIndex, MemberKind,
-    ModelOwners, NativeJoinBudget, OrderAt, Path, PathStepKind, Refusal, Resolved, Site,
-    SourceOrderKey, Step, TermNode, TimedModelForm, Trail, ValidationFailure, ValueForm,
-    WireFailure, ReadContext,
+    ModelOwners, NativeJoinBudget, OrderAt, Path, PathStepKind, ReadContext, Refusal, Resolved,
+    Site, SourceOrderKey, Step, TermNode, TimedModelForm, Trail, ValidationFailure, ValueForm,
+    WireFailure,
 };
 use ix_trace_rs::implements;
 
@@ -486,8 +486,7 @@ fn collection_read_matches<'a>(
     let mut outer_selector = domain.selectors.len().saturating_sub(1);
     loop {
         work(cx, node_path(position), 1)?;
-        if remaining == 0
-            && same_place_path(term, &domain.arguments[1], cx, &node_path(position))?
+        if remaining == 0 && same_place_path(term, &domain.arguments[1], cx, &node_path(position))?
         {
             return Ok(true);
         }
@@ -638,9 +637,7 @@ fn selector_bound(
         work(cx, node_path(scope.position), 1)?;
         let lexical = &scope.lexical[index];
         let bound = match lexical.binder {
-            Some(id) => cx
-                .compare_ids(id, &graph.nodes[parameter].node_id)?
-                .is_eq(),
+            Some(id) => cx.compare_ids(id, &graph.nodes[parameter].node_id)?.is_eq(),
             None => text_member(graph.body(cx, parameter)?, 0) == Some(lexical.name),
         };
         if bound {
@@ -1055,11 +1052,7 @@ pub(super) fn validate(
             .take(count.saturating_sub(1))
             .enumerate()
         {
-            let binder_at = path(
-                cx,
-                &at,
-                &[Step::Index(selector_index), Step::Key("target")],
-            )?;
+            let binder_at = path(cx, &at, &[Step::Index(selector_index), Step::Key("target")])?;
             let mut parent = family.parent;
             while let Some(parent_index) = parent {
                 scoped_work(cx, position, &binder_at, 1)?;

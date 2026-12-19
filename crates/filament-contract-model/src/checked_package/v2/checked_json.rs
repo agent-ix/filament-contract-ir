@@ -102,8 +102,8 @@ pub(super) fn detach_payloads(
     if roots.is_empty() {
         return Ok(());
     }
-    struct Paid<'b>(&'b mut NativeJoinBudget);
-    impl Reservation for Paid<'_> {
+    struct Reserving<'b>(&'b mut NativeJoinBudget);
+    impl Reservation for Reserving<'_> {
         fn reserve(&mut self, bytes: usize) -> Result<(), filament_canonical::ReservationDenied> {
             if self.0.reserve_read(bytes as u128) {
                 Ok(())
@@ -117,7 +117,7 @@ pub(super) fn detach_payloads(
     // The ids are the source's own, so the one failure left is a refused or
     // failed request.
     let (copy, copies) = source
-        .extract_with_reservation(&roots, &mut Paid(budget))
+        .extract_with_reservation(&roots, &mut Reserving(budget))
         .map_err(|error| match error {
             filament_canonical::ExtractError::Allocation { requested } => {
                 read_charge::allocation_failed(requested)
@@ -820,7 +820,11 @@ mod tests {
         assert_eq!(budget.storage().live(), held);
         let storage = budget.storage().clone();
         drop(budget);
-        assert_eq!(storage.live(), 0, "the copy's storage is released with its owner");
+        assert_eq!(
+            storage.live(),
+            0,
+            "the copy's storage is released with its owner"
+        );
 
         let needed = smallest_unstopped(|limit| {
             let (outcome, _, _) = run(limit);

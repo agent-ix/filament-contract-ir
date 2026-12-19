@@ -130,7 +130,10 @@ fn the_wire_checks_open_with_the_owner_schema_then_the_kind_table() {
             form: "flat_wire",
         }
     );
-    assert!(needed > owner_paid, "the stop names the need past the bound");
+    assert!(
+        needed > owner_paid,
+        "the stop names the need past the bound"
+    );
     // Its exact need gets past the table to a later reservation of the stage.
     let after_table = denial_after(needed);
     assert_eq!(stage_of(after_table.0), Some(PackageReadStage::WireChecks));
@@ -159,7 +162,10 @@ fn the_node_index_stage_reserves_before_growth_and_its_need_gets_past_it() {
             form: "node_index",
         }
     );
-    assert_eq!(needed, end, "one byte less than the stage's need stops at it");
+    assert_eq!(
+        needed, end,
+        "one byte less than the stage's need stops at it"
+    );
     let past = read_under(end);
     assert!(
         past.admitted

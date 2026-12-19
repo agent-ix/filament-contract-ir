@@ -18,9 +18,9 @@ use crate::support::checked_package::{
     v2_all_families,
 };
 use filament_contract_model::{
-    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusalCode,
-    CheckedPackageV2, CheckedPackageV2BudgetedReadResult as Budgeted, CheckedPackageV2ReadResult,
-    NativeJoinBudget, NativeJoinLocusSource, PackageReadStage,
+    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
+    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2BudgetedReadResult as Budgeted,
+    CheckedPackageV2ReadResult, NativeJoinBudget, NativeJoinLocusSource, PackageReadStage,
 };
 use filament_exact::{Needed, PhysicalStop, Stop};
 use ix_trace_rs::trace;
@@ -43,11 +43,7 @@ fn limits() -> CheckedPackageReadLimits {
 /// A read of `bytes` over a storage owner bounded at `bound`, with its denial
 /// when it stops. A storage stop is never a refusal or an incomplete, and
 /// leaves nothing live once its result drops.
-fn read_at_bound(
-    bytes: &[u8],
-    evidence: &CheckedPackageEvidence,
-    bound: u64,
-) -> Option<Denial> {
+fn read_at_bound(bytes: &[u8], evidence: &CheckedPackageEvidence, bound: u64) -> Option<Denial> {
     let execution = Execution::with_storage_bound(limits(), bound);
     let (result, budget) = execution.read(bytes, limits(), evidence, limits().work);
     let denial = match &result {
@@ -113,7 +109,10 @@ fn assert_scenario(label: &str, wire: &Value) -> (LeaseReport, Vec<Denial>) {
         ReadViewScope::Core,
     );
     let found = denials(&bytes, &evidence);
-    assert!(!found.is_empty(), "{label}: some storage bound stops the read");
+    assert!(
+        !found.is_empty(),
+        "{label}: some storage bound stops the read"
+    );
     (report, found)
 }
 
@@ -211,7 +210,6 @@ fn two_selected_models_input() -> ReadInput {
     }
 }
 
-
 /// The smallest bound of `0..=high` for which `admits` holds.
 fn smallest(high: u64, admits: impl Fn(u64) -> bool) -> u64 {
     let (mut low, mut high) = (0_u64, high);
@@ -249,13 +247,12 @@ fn second_selected_model_document_is_leased_and_denied_at_its_reservations() {
     assert!(
         found
             .iter()
-            .any(|denial| denial.locus == Some((PackageReadStage::ModelDocument, 1, "model_document"))),
+            .any(|denial| denial.locus
+                == Some((PackageReadStage::ModelDocument, 1, "model_document"))),
         "the second document's reservations are denied at its own locus: {found:?}"
     );
     assert!(
-        found
-            .iter()
-            .any(|denial| denial.needed >= 2 * (512 << 10)),
+        found.iter().any(|denial| denial.needed >= 2 * (512 << 10)),
         "a bound below two documents denies a request: {found:?}"
     );
 }
@@ -266,8 +263,7 @@ fn visit_limit_at_second_document(input: &ReadInput) -> (u64, u128) {
     let mut limit = 0;
     loop {
         let execution = Execution::for_reader(limits());
-        let (result, budget) =
-            execution.read(&input.bytes, limits(), &input.evidence, limit);
+        let (result, budget) = execution.read(&input.bytes, limits(), &input.evidence, limit);
         assert!(
             matches!(
                 &result,
@@ -393,7 +389,6 @@ fn equivalence_tables_are_leased_with_the_package() {
     );
 }
 
-
 fn with_diagnostic() -> Value {
     let mut wire = v2_all_families();
     let node = wire["semantic_graph"]["nodes"][0]["node_id"].clone();
@@ -424,7 +419,6 @@ fn with_effects() -> Value {
     wire["operation_effects"] = json!([effect_row("deposit"), effect_row("withdraw")]);
     wire
 }
-
 
 #[trace("TC-472", "FR-038-AC-506")]
 #[test]
@@ -494,7 +488,10 @@ fn visit_denial_pointer_is_leased_with_the_outcome() {
         panic!("one visit short is an incomplete outcome: {result:?}");
     };
     assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-    let path = incomplete.path.as_ref().expect("the value whose visit failed");
+    let path = incomplete
+        .path
+        .as_ref()
+        .expect("the value whose visit failed");
     let owner_root = wire["semantic_graph"]["nodes"]
         .as_array()
         .expect("nodes")
@@ -515,7 +512,14 @@ fn visit_denial_pointer_is_leased_with_the_outcome() {
     assert!(live > 0, "the pointer is held under a lease");
     drop((result, budget));
     assert_eq!(execution.storage.live(), 0);
-    assert_bounds_below_stop("visit denial pointer", &bytes, limits(), &evidence, work, live);
+    assert_bounds_below_stop(
+        "visit denial pointer",
+        &bytes,
+        limits(),
+        &evidence,
+        work,
+        live,
+    );
 }
 
 /// A refusal a stage builds is an owned diagnostic: leased with the refusal,

@@ -75,7 +75,9 @@ impl CheckedTraversalBudget for Ledger {
     }
 }
 
-fn caller_stop<T: std::fmt::Debug>(result: Result<T, CheckedNodeComparisonError<Original>>) -> Stop {
+fn caller_stop<T: std::fmt::Debug>(
+    result: Result<T, CheckedNodeComparisonError<Original>>,
+) -> Stop {
     match result {
         Err(CheckedNodeComparisonError::Budget(Original(stop))) => stop,
         other => panic!("expected the caller's own stop, got {other:?}"),
@@ -187,7 +189,10 @@ fn funded_order_stops_on_every_storage_bound_below_the_need_and_on_cancellation(
     let mut expected = Vec::new();
     with_checked_node_order(&ids, &mut measured, at(), |index, budget| {
         for position in 0..ids.len() {
-            expected.push(index.rank_at(position, budget, at())?.unwrap() < index.rank_at(0, budget, at())?.unwrap());
+            expected.push(
+                index.rank_at(position, budget, at())?.unwrap()
+                    < index.rank_at(0, budget, at())?.unwrap(),
+            );
         }
         Ok(())
     })
@@ -200,11 +205,18 @@ fn funded_order_stops_on_every_storage_bound_below_the_need_and_on_cancellation(
             published = true;
             let mut seen = Vec::new();
             for position in 0..ids.len() {
-                seen.push(index.rank_at(position, budget, at())?.unwrap() < index.rank_at(0, budget, at())?.unwrap());
+                seen.push(
+                    index.rank_at(position, budget, at())?.unwrap()
+                        < index.rank_at(0, budget, at())?.unwrap(),
+                );
             }
             Ok(seen)
         });
-        assert_eq!(ledger.storage.live(), 0, "nothing stays live after the call");
+        assert_eq!(
+            ledger.storage.live(),
+            0,
+            "nothing stays live after the call"
+        );
         match result {
             Ok(seen) => {
                 assert_eq!(seen, expected);

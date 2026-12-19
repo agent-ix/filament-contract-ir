@@ -41,11 +41,9 @@ use super::read_charge::ReadStorage;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     CheckedDependencySelection, CheckedNodeKind, CheckedNodeTag, CheckedPackageV2, CheckedTerm,
-    RawSemanticNodeV2 as CheckedSemanticNodeV2, ValueForm, ReadContext,
+    RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext, ValueForm,
 };
-use crate::checked_package::common::{
-    count, Step as PointerStep, Trail, ValidationFailure,
-};
+use crate::checked_package::common::{count, Step as PointerStep, Trail, ValidationFailure};
 use crate::checked_package::evidence::CheckedPackageEvidence;
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedNodePathSegment, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
@@ -204,8 +202,7 @@ impl<'e> SuppliedDependencies<'e> {
         // One order over the importer and every selected graph, so equal keys
         // of different documents share a token. The tables below are plain
         // integers, so the order itself ends with this call.
-        let mut lists: Vec<&[std::sync::Arc<CheckedNodeId>]> =
-            cx.vec(self.packages.len() + 1)?;
+        let mut lists: Vec<&[std::sync::Arc<CheckedNodeId>]> = cx.vec(self.packages.len() + 1)?;
         lists.push(importer_keys);
         lists.extend(
             self.packages
@@ -779,7 +776,7 @@ impl Place<'_> {
         (count, bytes)
     }
 
-    /// One exact-capacity scratch block, already paid as part of the pending
+    /// One exact-capacity scratch block, already reserved as part of the pending
     /// diagnostic. Reversing the leaf-first chain needs no second worklist.
     fn flat_steps<'a>(&self, member: Option<&'a str>, count: usize) -> Vec<PointerStep<'a>> {
         let mut steps = Vec::with_capacity(count);
@@ -815,7 +812,7 @@ impl Place<'_> {
         steps
     }
 
-    /// Keep the original native work charge and its first unpaid locus. A
+    /// Keep the original native work charge and its first unreserved locus. A
     /// failed charge pays both actual diagnostic blocks before constructing
     /// its scratch steps and final pointer.
     fn charge(
@@ -842,7 +839,6 @@ impl Place<'_> {
         let path = super::stage_storage::Position::from(Trail::Base(&steps)).build();
         Err(super::read_charge::visit_denial(reader, path))
     }
-
 }
 
 /// Queues `members` for the walk, last first, so they pop in order.
@@ -1064,7 +1060,10 @@ mod tests {
         locus: impl Fn(&NativeJoinLocus) -> bool,
         body: impl Fn(&mut ReadContext) -> Result<(), ValidationFailure>,
     ) {
-        assert!(run(u64::MAX, &body).ok(), "the run succeeds without a limit");
+        assert!(
+            run(u64::MAX, &body).ok(),
+            "the run succeeds without a limit"
+        );
         let needed = smallest_allowance(|allowance| run(allowance, &body).ok());
         assert!(needed > 0, "the run holds live storage");
         let short = run(needed - 1, &body);
@@ -1204,8 +1203,8 @@ mod tests {
                 let mut budget = Budget::node(cx, 3);
                 signature_closure(entry, function, &mut budget, "dependency").map(drop)
             };
-            assert!(run(u64::MAX, &closure).ok(), "node {function}");
-            if smallest_allowance(|allowance| run(allowance, &closure).ok()) == 0 {
+            assert!(run(u64::MAX, closure).ok(), "node {function}");
+            if smallest_allowance(|allowance| run(allowance, closure).ok()) == 0 {
                 continue;
             }
             walked += 1;
@@ -1268,7 +1267,6 @@ mod tests {
 
 #[cfg(test)]
 mod allocation_tests {
-    use crate::checked_package::v2::{smallest_allowance, workspace_limited};
     use super::{
         admit_dependencies, CheckedDependencySelection, CheckedPackageEvidence, ReadContext,
     };
@@ -1279,6 +1277,7 @@ mod allocation_tests {
     use crate::checked_package::v2::native_join_budget::{
         NativeJoinBudget, NativeJoinLocusSource, NativeJoinVisitDenial, PackageReadStage,
     };
+    use crate::checked_package::v2::{smallest_allowance, workspace_limited};
 
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-511", "FR-038-AC-512")]
     #[test]
@@ -1298,7 +1297,10 @@ mod allocation_tests {
             (failure, budget, storage)
         };
         let (ample, budget, storage) = observe(u64::MAX);
-        assert!(budget.read_allocation_mark() > 0, "the refusal is held live");
+        assert!(
+            budget.read_allocation_mark() > 0,
+            "the refusal is held live"
+        );
         drop(budget);
         assert_eq!(storage.live(), 0, "the refusal releases its storage");
         let ValidationFailure::Refused(refusal) = &ample else {
@@ -1373,7 +1375,10 @@ mod allocation_tests {
             (failure, budget, storage)
         };
         let (ample, budget, storage) = observe(u64::MAX);
-        assert!(budget.read_allocation_mark() > 0, "the refusal is held live");
+        assert!(
+            budget.read_allocation_mark() > 0,
+            "the refusal is held live"
+        );
         drop(budget);
         assert_eq!(storage.live(), 0);
         let ValidationFailure::Refused(refusal) = &ample else {

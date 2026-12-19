@@ -179,7 +179,12 @@ fn catalog_refusal(
         budget.bounds().poll()?;
         if catalog.is_selection(definition) {
             if seen.contains(&definition) {
-                return definition_refusal(index, CheckedPackageRefusalCause::WrongSelectionRole, budget).map(Some);
+                return definition_refusal(
+                    index,
+                    CheckedPackageRefusalCause::WrongSelectionRole,
+                    budget,
+                )
+                .map(Some);
             }
             seen.push(definition)?;
         }
@@ -208,21 +213,34 @@ fn catalog_selection_cause(
     Some(CheckedPackageRefusalCause::UnsupportedSelection)
 }
 
-fn definition_refusal(index: usize, cause: CheckedPackageRefusalCause, budget: &NativeJoinBudget) -> Result<CheckedPackageRefusal, Stop> {
+fn definition_refusal(
+    index: usize,
+    cause: CheckedPackageRefusalCause,
+    budget: &NativeJoinBudget,
+) -> Result<CheckedPackageRefusal, Stop> {
     const PREFIX: &str = "/lock/definition_selections/";
-    let digits = if index == 0 { 1 } else { index.ilog10() as usize + 1 };
+    let digits = if index == 0 {
+        1
+    } else {
+        index.ilog10() as usize + 1
+    };
     let bytes = PREFIX.len() + digits;
     let owner = budget.storage();
     let bounds = budget.bounds();
     bounds.poll()?;
     let pointer_storage = owner.reserve(bytes as u64)?;
     let mut pointer = String::new();
-    pointer.try_reserve_exact(bytes).map_err(|_| Stop::Physical(PhysicalStop::Allocation { requested_bytes: bytes }))?;
+    pointer.try_reserve_exact(bytes).map_err(|_| {
+        Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes: bytes,
+        })
+    })?;
     use std::fmt::Write;
     pointer.push_str(PREFIX);
     write!(&mut pointer, "{index}").expect("String formatting cannot fail");
     let pointer = JsonPointer::from_admitted_escaped(pointer, pointer_storage, bounds, owner)?;
-    let storage = owner.reserve(std::mem::size_of::<super::shared::CheckedPackageRefusalLocation>() as u64)?;
+    let storage = owner
+        .reserve(std::mem::size_of::<super::shared::CheckedPackageRefusalLocation>() as u64)?;
     CheckedPackageRefusal::try_new(RefusalFields {
         code: CheckedPackageRefusalCode::UnknownProfile,
         path: Some(pointer),
@@ -230,7 +248,8 @@ fn definition_refusal(index: usize, cause: CheckedPackageRefusalCause, budget: &
         locus: None,
         contract_version: None,
         document_pointer: None,
-    })?.retain_storage(storage, bounds, owner)
+    })?
+    .retain_storage(storage, bounds, owner)
 }
 
 /// Reads a strict package with opaque value-law definitions.

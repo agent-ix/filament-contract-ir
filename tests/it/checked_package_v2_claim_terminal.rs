@@ -13,8 +13,7 @@ use filament_contract_model::{
     CheckedOccurrence, CheckedPackageLimit, CheckedPackageLockV2, CheckedPackageReadLimits,
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code, CheckedPackageV2,
     CheckedPackageV2BudgetedReadResult, CheckedPackageV2ReadResult, CheckedSemanticGraphV2,
-    CheckedSourceMapEntry, CheckedTermDataV2, NativeJoinBudget,
-    TerminalDeclaration, TerminalRow,
+    CheckedSourceMapEntry, CheckedTermDataV2, NativeJoinBudget, TerminalDeclaration, TerminalRow,
 };
 use ix_trace_rs::trace;
 use serde::de::DeserializeOwned;

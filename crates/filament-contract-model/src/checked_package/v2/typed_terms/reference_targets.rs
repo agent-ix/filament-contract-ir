@@ -10,16 +10,15 @@ use super::super::refinement::{
 use super::super::traversal_budget::{self, CheckedTraversalBudget};
 use super::super::{CheckedNodeId, NativeJoinLocus};
 use super::{
-    CheckedFairnessTarget, CheckedOperationMember, CheckedTerm, SelectedTermEdge,
-    SelectedTermVisit,
+    CheckedFairnessTarget, CheckedOperationMember, CheckedTerm, SelectedTermEdge, SelectedTermVisit,
 };
-use ix_trace_rs::implements;
 use filament_exact::{Bounds, Needed, PhysicalStop, Stop, StorageBudget, StorageLease};
+use ix_trace_rs::implements;
 use std::convert::Infallible;
 use std::mem::size_of;
 use std::slice::Iter;
 
-/// Stable funded reference-traversal failure category.
+/// Stable bounded reference-traversal failure category.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckedReferenceTraversalErrorCode {
     /// Original caller or callback admission/cancellation failure.
@@ -96,10 +95,7 @@ trait Cost<'a> {
     fn nominal(&mut self, body: &'a NominalBody) -> Result<(), Self::Error> {
         body.try_visit_reference_targets_charged(&mut |target| {
             if let Some(target) = target {
-                self.event(SelectedTermVisit::Edge(
-                    SelectedTermEdge::Reference,
-                    target,
-                ))?;
+                self.event(SelectedTermVisit::Edge(SelectedTermEdge::Reference, target))?;
             } else {
                 self.poll()?;
             }
@@ -208,15 +204,32 @@ where
                 .capacity()
                 .checked_mul(2)
                 .and_then(|twice| twice.checked_add(1))
-                .ok_or_else(|| CheckedReferenceTraversalError::Budget(Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }).into()))?;
+                .ok_or_else(|| {
+                    CheckedReferenceTraversalError::Budget(
+                        Stop::Physical(PhysicalStop::Capacity {
+                            requested: Needed::Unrepresentable,
+                        })
+                        .into(),
+                    )
+                })?;
             let bytes = target.checked_mul(size_of::<Pending<'a>>()).ok_or(
-                CheckedReferenceTraversalError::Budget(Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }).into()),
+                CheckedReferenceTraversalError::Budget(
+                    Stop::Physical(PhysicalStop::Capacity {
+                        requested: Needed::Unrepresentable,
+                    })
+                    .into(),
+                ),
             )?;
             let incoming = traversal_budget::reserve(self.budget, bytes, self.locus)
                 .map_err(CheckedReferenceTraversalError::Budget)?;
-            stack
-                .try_reserve_exact(target - stack.len())
-                .map_err(|_| CheckedReferenceTraversalError::Budget(Stop::Physical(PhysicalStop::Allocation { requested_bytes: bytes }).into()))?;
+            stack.try_reserve_exact(target - stack.len()).map_err(|_| {
+                CheckedReferenceTraversalError::Budget(
+                    Stop::Physical(PhysicalStop::Allocation {
+                        requested_bytes: bytes,
+                    })
+                    .into(),
+                )
+            })?;
             self.stack_storage = incoming;
         }
         stack.push(next);
@@ -241,7 +254,9 @@ struct SelectedBounded<'b, C> {
     visit: C,
 }
 
-impl<'a, E: From<Stop>, C: FnMut(SelectedTermVisit<'a>) -> Result<(), E>> Cost<'a> for SelectedBounded<'_, C> {
+impl<'a, E: From<Stop>, C: FnMut(SelectedTermVisit<'a>) -> Result<(), E>> Cost<'a>
+    for SelectedBounded<'_, C>
+{
     type Error = E;
 
     fn poll(&mut self) -> Result<(), E> {
@@ -255,10 +270,24 @@ impl<'a, E: From<Stop>, C: FnMut(SelectedTermVisit<'a>) -> Result<(), E>> Cost<'
     fn push(&mut self, stack: &mut Vec<Pending<'a>>, next: Pending<'a>) -> Result<(), E> {
         self.poll()?;
         if stack.len() == stack.capacity() {
-            let target = stack.capacity().checked_mul(2).map(|size| size.max(4)).ok_or(Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }))?;
-            let bytes = target.checked_mul(size_of::<Pending<'a>>()).ok_or(Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }))?;
+            let target = stack
+                .capacity()
+                .checked_mul(2)
+                .map(|size| size.max(4))
+                .ok_or(Stop::Physical(PhysicalStop::Capacity {
+                    requested: Needed::Unrepresentable,
+                }))?;
+            let bytes = target
+                .checked_mul(size_of::<Pending<'a>>())
+                .ok_or(Stop::Physical(PhysicalStop::Capacity {
+                    requested: Needed::Unrepresentable,
+                }))?;
             let incoming = self.owner.reserve(bytes as u64)?;
-            stack.try_reserve_exact(target - stack.len()).map_err(|_| Stop::Physical(PhysicalStop::Allocation { requested_bytes: bytes }))?;
+            stack.try_reserve_exact(target - stack.len()).map_err(|_| {
+                Stop::Physical(PhysicalStop::Allocation {
+                    requested_bytes: bytes,
+                })
+            })?;
             self.stack_storage = incoming;
         }
         stack.push(next);
@@ -274,7 +303,16 @@ pub(super) fn selected_bounded<'a, E: From<Stop>>(
     visit: impl FnMut(SelectedTermVisit<'a>) -> Result<(), E>,
 ) -> Result<(), E> {
     let stack_storage = owner.reserve(0)?;
-    walk(term, Mode::Selected(at), &mut SelectedBounded { bounds, owner, stack_storage, visit })
+    walk(
+        term,
+        Mode::Selected(at),
+        &mut SelectedBounded {
+            bounds,
+            owner,
+            stack_storage,
+            visit,
+        },
+    )
 }
 
 #[implements("FR-038-AC-667")]
@@ -297,7 +335,9 @@ impl CheckedTerm {
         locus: NativeJoinLocus,
         visitor: impl FnMut(&'a CheckedNodeId, &mut B) -> Result<(), B::Error>,
     ) -> Result<(), CheckedReferenceTraversalError<B::Error>> {
-        let stack_storage = budget.storage().reserve(0)
+        let stack_storage = budget
+            .storage()
+            .reserve(0)
             .map_err(|stop| CheckedReferenceTraversalError::Budget(stop.into()))?;
         walk(
             self,
@@ -404,14 +444,12 @@ fn walk<'a, C: Cost<'a>>(
         cost.event(SelectedTermVisit::Term)?;
         match current {
             CheckedTerm::Literal { .. } if mode.is_references() => {}
-            CheckedTerm::Literal { type_id, .. } => cost.event(
-                SelectedTermVisit::Edge(SelectedTermEdge::Type, type_id),
-            )?,
-            CheckedTerm::Reference { target } | CheckedTerm::StepRead { target, .. } => cost
-                .event(SelectedTermVisit::Edge(
-                    SelectedTermEdge::Reference,
-                    target,
-                ))?,
+            CheckedTerm::Literal { type_id, .. } => {
+                cost.event(SelectedTermVisit::Edge(SelectedTermEdge::Type, type_id))?
+            }
+            CheckedTerm::Reference { target } | CheckedTerm::StepRead { target, .. } => {
+                cost.event(SelectedTermVisit::Edge(SelectedTermEdge::Reference, target))?
+            }
             CheckedTerm::StepIdentityType { .. } => {}
             CheckedTerm::Application {
                 operation,
@@ -426,15 +464,9 @@ fn walk<'a, C: Cost<'a>>(
                 let at = mode
                     .at()
                     .expect("selected traversal has its original locus");
-                cost.event(SelectedTermVisit::Edge(
-                    SelectedTermEdge::Type,
-                    result_type,
-                ))?;
+                cost.event(SelectedTermVisit::Edge(SelectedTermEdge::Type, result_type))?;
                 let Ok(read) = operation.read() else {
-                    cost.event(SelectedTermVisit::Edge(
-                        SelectedTermEdge::Unsupported,
-                        at,
-                    ))?;
+                    cost.event(SelectedTermVisit::Edge(SelectedTermEdge::Unsupported, at))?;
                     continue;
                 };
                 if let Some(member) = read.member {
@@ -491,10 +523,7 @@ fn walk<'a, C: Cost<'a>>(
             }
             CheckedTerm::Binding { binder, value, .. } => {
                 if let Some(binder) = binder {
-                    cost.event(SelectedTermVisit::Edge(
-                        SelectedTermEdge::Reference,
-                        binder,
-                    ))?;
+                    cost.event(SelectedTermVisit::Edge(SelectedTermEdge::Reference, binder))?;
                 }
                 cost.push(&mut pending, Pending::Term(value))?;
             }
@@ -508,10 +537,7 @@ fn walk<'a, C: Cost<'a>>(
             CheckedTerm::ModelCorrespondence { .. } if mode.is_references() => {}
             CheckedTerm::ModelCorrespondence { literal_types, .. } => {
                 for type_id in literal_types {
-                    cost.event(SelectedTermVisit::Edge(
-                        SelectedTermEdge::Type,
-                        type_id,
-                    ))?;
+                    cost.event(SelectedTermVisit::Edge(SelectedTermEdge::Type, type_id))?;
                 }
             }
             CheckedTerm::OperationAnchorBody(body) if mode.is_references() => {
@@ -538,10 +564,7 @@ fn walk<'a, C: Cost<'a>>(
             | CheckedTerm::OperationAnchorBody(_)
             | CheckedTerm::Refinement { .. } => {
                 if let Some(at) = mode.at() {
-                    cost.event(SelectedTermVisit::Edge(
-                        SelectedTermEdge::Unsupported,
-                        at,
-                    ))?;
+                    cost.event(SelectedTermVisit::Edge(SelectedTermEdge::Unsupported, at))?;
                 }
             }
             CheckedTerm::NominalBody(body) => {
@@ -549,10 +572,7 @@ fn walk<'a, C: Cost<'a>>(
                     cost.nominal(body)?;
                 } else {
                     body.try_visit_reference_targets(&mut |id| {
-                        cost.event(SelectedTermVisit::Edge(
-                            SelectedTermEdge::Reference,
-                            id,
-                        ))
+                        cost.event(SelectedTermVisit::Edge(SelectedTermEdge::Reference, id))
                     })?;
                 }
             }
@@ -624,7 +644,10 @@ mod tests {
             );
             assert_eq!(budget.denial_locus().unwrap().form, "refinement");
             assert!(budget.read_allocation_mark() <= bound);
-            assert!(calls < 2, "unreserved growth cannot expose the final reference");
+            assert!(
+                calls < 2,
+                "unreserved growth cannot expose the final reference"
+            );
             saw_callback |= calls == 1;
             let storage = budget.storage().clone();
             drop(budget);

@@ -14,11 +14,11 @@ use super::super::operation_effects::own_operation;
 use super::super::stage_storage::{self, Path, Refusal, Site};
 use super::super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedTerm, ClaimForm, LiteralKind,
-    ModelForm, ProbabilisticForm, ScalarTypeForm, TemporalForm, TimedModelForm, ValueForm,
-    ReadContext,
+    ModelForm, ProbabilisticForm, ReadContext, ScalarTypeForm, TemporalForm, TimedModelForm,
+    ValueForm,
 };
 use super::{
-    FORM, Join, binding_at, binding_name, bound, invalid, members, node_at, target, text, visit,
+    binding_at, binding_name, bound, invalid, members, node_at, target, text, visit, Join, FORM,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -650,11 +650,7 @@ impl<'j, 'a> Check<'j, 'a> {
         let kind = found.map(|found| join.kinds[found]);
         let mut refused = |code: Code, cause: Cause| {
             let site = Site::new(super::PackageReadStage::Graph, self.position, FORM, at);
-            stage_storage::refuse(
-                cx,
-                &site,
-                Refusal::new(code, at).because(cause).at_node(id),
-            )
+            stage_storage::refuse(cx, &site, Refusal::new(code, at).because(cause).at_node(id))
         };
         let admitted = match slot {
             Slot::Predicate => {

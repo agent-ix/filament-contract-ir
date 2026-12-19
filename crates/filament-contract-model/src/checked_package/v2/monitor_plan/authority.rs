@@ -5,15 +5,17 @@
 //! closure (FR-361).
 
 use super::selected_type_closure::SelectedMonitorTypeClosureErrorCode;
-use super::selected_type_closure::{SelectedMonitorTypeClosureError, native_error, semantic_at, stopped};
+use super::selected_type_closure::{
+    native_error, semantic_at, stopped, SelectedMonitorTypeClosureError,
+};
 use super::{CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorPlanRef};
-use crate::checked_package::v2::native_join_budget::{read_visit, read_node_work};
+use crate::checked_package::v2::native_join_budget::{read_node_work, read_visit};
 use crate::checked_package::v2::native_join_storage as storage;
-use crate::checked_package::v2::timed_model::{AdmittedTimeSource, admitted_time_source};
+use crate::checked_package::v2::timed_model::{admitted_time_source, AdmittedTimeSource};
 use crate::checked_package::v2::{
     AdmissionBinding, CheckedNodeId, CheckedNodePathSegment, CheckedOccurrence,
-    CheckedOccurrenceRole, CheckedRational, NativeJoinBudget,
-    NativeJoinLocus, NativeJoinLocusSource,
+    CheckedOccurrenceRole, CheckedRational, NativeJoinBudget, NativeJoinLocus,
+    NativeJoinLocusSource,
 };
 use filament_exact::{Integer, Rational, Stop};
 
@@ -211,7 +213,10 @@ fn same_period(
         Err(Stop::Semantic(_)) | Ok(None) => return Ok(false),
         Err(stop) => return Err(stopped(budget, stop)),
     };
-    budget.bounds().poll().map_err(|stop| stopped(budget, stop))?;
+    budget
+        .bounds()
+        .poll()
+        .map_err(|stop| stopped(budget, stop))?;
     Ok(left == right)
 }
 
@@ -221,14 +226,17 @@ fn identity_work(
     node: &CheckedNodeId,
     budget: &mut NativeJoinBudget,
 ) -> Result<(), SelectedMonitorTypeClosureError> {
-    let mut pending = storage::LeasedVec::with_capacity(budget.storage(), 0).map_err(|stop| stopped(budget, stop))?;
+    let mut pending = storage::LeasedVec::with_capacity(budget.storage(), 0)
+        .map_err(|stop| stopped(budget, stop))?;
     let mut current = Some(node);
     while let Some(node) = current {
         read_node_work(budget, node).map_err(|_| native_error(budget))?;
         for segment in &node.path {
             match segment {
                 CheckedNodePathSegment::Node(child) => {
-                    pending.push(child.as_ref()).map_err(|stop| stopped(budget, stop))?;
+                    pending
+                        .push(child.as_ref())
+                        .map_err(|stop| stopped(budget, stop))?;
                 }
                 CheckedNodePathSegment::Dependency { package, .. } => {
                     read_visit(budget, 1).map_err(|_| native_error(budget))?;
@@ -253,13 +261,22 @@ fn same_clause(
     identity_work(left, budget)?;
     identity_work(right, budget)?;
     use crate::checked_package::shared::{NodeComparisonEvent, NodeComparisonFailure};
-    let mut current = budget.storage().reserve(0).map_err(|stop| stopped(budget, stop))?;
+    let mut current = budget
+        .storage()
+        .reserve(0)
+        .map_err(|stop| stopped(budget, stop))?;
     let mut old = None;
     left.cmp_charged(right, &mut |event| {
-        budget.bounds().poll().map_err(|stop| stopped(budget, stop))?;
+        budget
+            .bounds()
+            .poll()
+            .map_err(|stop| stopped(budget, stop))?;
         if let NodeComparisonEvent::Reserve(bytes) = event {
             drop(old.take());
-            let next = budget.storage().reserve(bytes as u64).map_err(|stop| stopped(budget, stop))?;
+            let next = budget
+                .storage()
+                .reserve(bytes as u64)
+                .map_err(|stop| stopped(budget, stop))?;
             old = Some(std::mem::replace(&mut current, next));
         }
         Ok(())
@@ -267,7 +284,12 @@ fn same_clause(
     .map(|order| order.is_eq())
     .map_err(|error| match error {
         NodeComparisonFailure::Caller(error) => error,
-        NodeComparisonFailure::Allocation { requested, .. } => stopped(budget, Stop::Physical(filament_exact::PhysicalStop::Allocation { requested_bytes: requested })),
+        NodeComparisonFailure::Allocation { requested, .. } => stopped(
+            budget,
+            Stop::Physical(filament_exact::PhysicalStop::Allocation {
+                requested_bytes: requested,
+            }),
+        ),
     })
 }
 
@@ -395,13 +417,19 @@ mod tests {
         let read = |budget: &mut NativeJoinBudget| same_period("2", &row, budget);
         let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
         assert!(read(&mut ample).unwrap());
-        assert_eq!(ample.storage().live(), 0, "scratch is released with the comparison");
+        assert_eq!(
+            ample.storage().live(),
+            0,
+            "scratch is released with the comparison"
+        );
         let mut starved = NativeJoinBudget::new(u64::MAX, 0);
         let error = read(&mut starved).expect_err("no storage admits no arithmetic");
         assert_eq!(error.code, SelectedMonitorTypeClosureErrorCode::Stopped);
         assert!(matches!(
             error.stop,
-            Some(Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. }))
+            Some(Stop::Physical(
+                filament_exact::PhysicalStop::WorkspaceLimit { .. }
+            ))
         ));
         assert_eq!(starved.storage().live(), 0);
     }
@@ -425,7 +453,11 @@ mod tests {
         assert!(!same_clause(&left, &right, &mut measured).unwrap());
         let needed = measured.visits();
         assert!(needed > 0);
-        assert_eq!(measured.storage().live(), 0, "flat borrowed comparisons keep no scratch");
+        assert_eq!(
+            measured.storage().live(),
+            0,
+            "flat borrowed comparisons keep no scratch"
+        );
         let mut exact = NativeJoinBudget::new(needed, 0);
         assert!(!same_clause(&left, &right, &mut exact).unwrap());
         assert_eq!(exact.visits(), needed);
@@ -454,15 +486,17 @@ mod tests {
         let full_allocation =
             allocation_counter::measure(|| equal = Some(same_clause(&left, &right, &mut measured)));
         assert!(equal.unwrap().unwrap());
-        assert_eq!(measured.storage().live(), 0, "comparator scratch is released");
-        assert!(
-            same_clause(
-                &left,
-                &right,
-                &mut NativeJoinBudget::new(measured.visits(), u64::MAX)
-            )
-            .unwrap()
+        assert_eq!(
+            measured.storage().live(),
+            0,
+            "comparator scratch is released"
         );
+        assert!(same_clause(
+            &left,
+            &right,
+            &mut NativeJoinBudget::new(measured.visits(), u64::MAX)
+        )
+        .unwrap());
         let mut starved = NativeJoinBudget::new(u64::MAX, 0);
         let mut result = None;
         let allocated =
@@ -475,7 +509,9 @@ mod tests {
         assert_eq!(error.code, SelectedMonitorTypeClosureErrorCode::Stopped);
         assert!(matches!(
             error.stop,
-            Some(Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. }))
+            Some(Stop::Physical(
+                filament_exact::PhysicalStop::WorkspaceLimit { .. }
+            ))
         ));
         assert_eq!(starved.storage().live(), 0);
         let dependent = |package: &str, node| CheckedNodeId {
@@ -533,12 +569,19 @@ mod tests {
         );
         assert_eq!(full.at.as_deref(), Some(&at));
         assert_eq!(full.occurrence, Some(occurrence.clone()));
-        assert!(measured.storage().live() > 0, "the held diagnostic owns a lease");
+        assert!(
+            measured.storage().live() > 0,
+            "the held diagnostic owns a lease"
+        );
         let mut exact = NativeJoinBudget::new(measured.visits(), u64::MAX);
         assert_eq!(refusal(code, &at, Some(&occurrence), &mut exact), full);
         drop(exact);
         drop(full);
-        assert_eq!(measured.storage().live(), 0, "the lease is released with the diagnostic");
+        assert_eq!(
+            measured.storage().live(),
+            0,
+            "the lease is released with the diagnostic"
+        );
 
         let mut budget = NativeJoinBudget::new(u64::MAX, 0);
         locus(NativeJoinLocusSource::MonitorAuthority, &mut budget);
@@ -554,7 +597,9 @@ mod tests {
         assert_eq!(stopped.code, SelectedMonitorTypeClosureErrorCode::Stopped);
         assert!(matches!(
             stopped.stop,
-            Some(Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. }))
+            Some(Stop::Physical(
+                filament_exact::PhysicalStop::WorkspaceLimit { .. }
+            ))
         ));
         assert_eq!(stopped.at, None);
         assert_eq!(stopped.occurrence, None);

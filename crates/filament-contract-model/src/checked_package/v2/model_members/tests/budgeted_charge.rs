@@ -483,9 +483,11 @@ fn budget_denial_places_name_owned_paths_for_visit_denials() {
                 );
                 assert_eq!(
                     native.visit_denial(),
-                    Some(crate::checked_package::v2::native_join_budget::NativeJoinVisitDenial {
-                        visits: 3
-                    })
+                    Some(
+                        crate::checked_package::v2::native_join_budget::NativeJoinVisitDenial {
+                            visits: 3
+                        }
+                    )
                 );
             } else {
                 assert!(

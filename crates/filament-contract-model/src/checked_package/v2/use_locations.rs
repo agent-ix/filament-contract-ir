@@ -13,7 +13,7 @@ use super::use_location_walk::{
 };
 use super::{
     CheckedNodeKind, CheckedOccurrenceRole, CheckedPackageRefusalCode as Code,
-    CheckedPackageWireV2, CheckedTerm, ClaimForm, StateForm, TemporalForm, ReadContext,
+    CheckedPackageWireV2, CheckedTerm, ClaimForm, ReadContext, StateForm, TemporalForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedSourceMapEntry, CheckedSourceRegion};
@@ -106,9 +106,7 @@ impl Charge for Admission<'_, '_> {
         stage_storage::reserve(self.cx, &admission_site(at), bytes)
     }
     fn release(&mut self, bytes: usize) {
-        self.cx
-            .budget_mut()
-            .release_read_allocation(bytes as u64);
+        self.cx.budget_mut().release_read_allocation(bytes as u64);
     }
     fn unavailable(&mut self, bytes: usize) -> Self::Error {
         stage_storage::unavailable(bytes)
@@ -226,11 +224,7 @@ pub(super) fn shape(
         };
         if let Some((value, field)) = coordinate {
             if value > MAX_SAFE {
-                return Err(malformed(
-                    cx,
-                    index,
-                    at.key("root").key("slot").key(field),
-                ));
+                return Err(malformed(cx, index, at.key("root").key("slot").key(field)));
             }
         }
         if row.occurrence.role != CheckedOccurrenceRole::Expression {
@@ -241,9 +235,7 @@ pub(super) fn shape(
             stage_storage::work(cx, &data_site(index, at), 1)?;
             let valid = match ordinal {
                 CheckedKeyOrdinal::Safe(value) => *value <= MAX_SAFE,
-                CheckedKeyOrdinal::BeyondSafe(text) => {
-                    intake_beyond_safe_ordinal(text)
-                }
+                CheckedKeyOrdinal::BeyondSafe(text) => intake_beyond_safe_ordinal(text),
             };
             if !valid {
                 return Err(malformed(cx, index, at));
@@ -481,7 +473,7 @@ fn source_region<C: Charge>(
     Ok((true, false))
 }
 
-/// The original graph and source-occurrence indexes paid by this read.
+/// The original graph and source-occurrence indexes reserved by this read.
 #[derive(Clone, Copy)]
 pub(super) struct AdmissionIndexes<'read, 'wire> {
     pub(super) graph: &'read super::graph_storage::GraphIndex<'wire>,
@@ -992,9 +984,7 @@ pub(super) fn validate<Body>(
                         .index(source)
                         .key("temporal_intervals");
                     let Some(pair) = pair else {
-                        return Err(super::temporal_intervals::invalid(
-                            cost.cx, source, pair_at,
-                        ));
+                        return Err(super::temporal_intervals::invalid(cost.cx, source, pair_at));
                     };
                     let captured = &wire.source_map[source]
                         .temporal_intervals
@@ -1262,7 +1252,7 @@ mod count_tests {
 
     /// Records the visits, reservations and live storage of a walk and refuses
     /// the step that would pass its visit limit or its live-storage bound.
-    struct Paid {
+    struct Counted {
         visits: u128,
         reserved: u128,
         live: u128,
@@ -1271,7 +1261,7 @@ mod count_tests {
         storage_limit: u128,
         denied: bool,
     }
-    impl Paid {
+    impl Counted {
         fn unlimited() -> Self {
             Self {
                 visits: 0,
@@ -1284,7 +1274,7 @@ mod count_tests {
             }
         }
     }
-    impl Charge for Paid {
+    impl Charge for Counted {
         type Error = &'static Original;
         fn visit(&mut self, _: Locus, visits: u64) -> Result<(), Self::Error> {
             if self.denied || u128::from(visits) > self.visit_limit - self.visits {
@@ -1352,7 +1342,7 @@ mod count_tests {
             .iter()
             .map(|&(owner, _, _, application, _)| ResolvedRow { owner, application })
             .collect();
-        let mut cost = Paid::unlimited();
+        let mut cost = Counted::unlimited();
         assert_eq!(
             expected_ordinals(&rows, &resolved, &mut cost).unwrap(),
             [0, 0, 1, 0, 2, 0, 0, 0, 1]
@@ -1367,24 +1357,24 @@ mod count_tests {
             owner: None,
             application: None,
         }; 2];
-        let mut measured = Paid::unlimited();
+        let mut measured = Counted::unlimited();
         let expected = expected_ordinals(&rows, &resolved, &mut measured).unwrap();
         assert_eq!(
             expected,
             [0, 1],
             "unknown IDs stay metadata until the original validation point"
         );
-        let mut exact = Paid {
+        let mut exact = Counted {
             visit_limit: measured.visits,
             storage_limit: measured.peak,
-            ..Paid::unlimited()
+            ..Counted::unlimited()
         };
         assert_eq!(
             expected_ordinals(&rows, &resolved, &mut exact).unwrap(),
             expected
         );
         for storage in [false, true] {
-            let mut short = Paid {
+            let mut short = Counted {
                 visit_limit: if storage {
                     measured.visits
                 } else {
@@ -1395,11 +1385,11 @@ mod count_tests {
                 } else {
                     measured.peak
                 },
-                ..Paid::unlimited()
+                ..Counted::unlimited()
             };
             let error = expected_ordinals(&rows, &resolved, &mut short).unwrap_err();
             assert!(std::ptr::eq(error, &ORIGINAL));
-            let paid = (short.visits, short.reserved);
+            let counted = (short.visits, short.reserved);
             assert!(short.visits <= short.visit_limit && short.live <= short.storage_limit);
             assert!(std::ptr::eq(
                 expected_ordinals(&rows, &resolved, &mut short).unwrap_err(),
@@ -1407,7 +1397,7 @@ mod count_tests {
             ));
             assert_eq!(
                 (short.visits, short.reserved),
-                paid,
+                counted,
                 "a failed setup admits nothing further"
             );
         }
@@ -1426,7 +1416,7 @@ mod count_tests {
             };
             rows.len()
         ];
-        let mut cost = Paid::unlimited();
+        let mut cost = Counted::unlimited();
         let mut result = None;
         let allocated = allocation_counter::measure(|| {
             result = Some(expected_ordinals(&rows, &resolved, &mut cost).unwrap());
@@ -1448,22 +1438,22 @@ mod count_tests {
             owner: Some(0),
             application: Some(1),
         }; 2];
-        let mut measured = Paid::unlimited();
+        let mut measured = Counted::unlimited();
         expected_ordinals(&rows, &resolved, &mut measured).unwrap();
         for allowance in 0..=measured.visits {
-            let mut paid = Paid {
+            let mut counted = Counted {
                 visit_limit: allowance + 11,
                 visits: 11,
                 reserved: 7,
                 live: 7,
-                ..Paid::unlimited()
+                ..Counted::unlimited()
             };
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
-                result = Some(expected_ordinals(&rows, &resolved, &mut paid));
+                result = Some(expected_ordinals(&rows, &resolved, &mut counted));
             });
             assert_eq!(
-                paid.reserved - 7,
+                counted.reserved - 7,
                 allocated.bytes_total as u128,
                 "visit allowance {allowance}"
             );
@@ -1482,7 +1472,7 @@ mod count_tests {
                 CheckedKeyOrdinal::BeyondSafe("184467440737095516160".into()),
             ],
         };
-        let mut measured = Paid::unlimited();
+        let mut measured = Counted::unlimited();
         delta(&mut Vec::new(), &location, 0, &mut measured).unwrap();
         for storage in [false, true] {
             let maximum = if storage {
@@ -1491,21 +1481,21 @@ mod count_tests {
                 measured.visits
             };
             for allowance in 0..=maximum {
-                let mut paid = Paid {
+                let mut counted = Counted {
                     visits: 11,
                     reserved: 7,
                     live: 7,
                     visit_limit: if storage { u128::MAX } else { allowance + 11 },
                     storage_limit: if storage { allowance + 7 } else { u128::MAX },
-                    ..Paid::unlimited()
+                    ..Counted::unlimited()
                 };
                 let mut path = Vec::new();
                 let mut result = None;
                 let allocated = allocation_counter::measure(|| {
-                    result = Some(delta(&mut path, &location, 0, &mut paid));
+                    result = Some(delta(&mut path, &location, 0, &mut counted));
                 });
                 assert_eq!(
-                    paid.reserved - 7,
+                    counted.reserved - 7,
                     allocated.bytes_total as u128,
                     "storage={storage} allowance={allowance}"
                 );
@@ -1526,30 +1516,30 @@ mod count_tests {
             down: (5..=9).map(CheckedKeyOrdinal::Safe).collect(),
         };
         let mut path = Vec::new();
-        let mut paid = Paid::unlimited();
+        let mut counted = Counted::unlimited();
         let allocated = allocation_counter::measure(|| {
-            assert!(delta(&mut path, &first, 0, &mut paid).unwrap());
-            assert!(delta(&mut path, &second, 1, &mut paid).unwrap());
+            assert!(delta(&mut path, &first, 0, &mut counted).unwrap());
+            assert!(delta(&mut path, &second, 1, &mut counted).unwrap());
         });
         assert_eq!(
             path,
             (1..=9).map(CheckedKeyOrdinal::Safe).collect::<Vec<_>>()
         );
         let full_blocks = ((4 + 9) * std::mem::size_of::<CheckedKeyOrdinal>()) as u128;
-        assert_eq!(paid.reserved, full_blocks);
-        assert_eq!(paid.reserved, allocated.bytes_total as u128);
+        assert_eq!(counted.reserved, full_blocks);
+        assert_eq!(counted.reserved, allocated.bytes_total as u128);
         assert_eq!(
-            paid.live,
+            counted.live,
             (9 * std::mem::size_of::<CheckedKeyOrdinal>()) as u128,
             "the former block's reservation is returned after the move"
         );
         assert_eq!(
-            paid.peak, full_blocks,
+            counted.peak, full_blocks,
             "both blocks are live during the move"
         );
-        let mut short = Paid {
+        let mut short = Counted {
             storage_limit: full_blocks - 1,
-            ..Paid::unlimited()
+            ..Counted::unlimited()
         };
         let mut prefix = Vec::new();
         assert!(delta(&mut prefix, &first, 0, &mut short).unwrap());

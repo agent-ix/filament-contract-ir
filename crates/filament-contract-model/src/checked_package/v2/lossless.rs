@@ -4,7 +4,7 @@
 
 use super::native_join_budget::PackageReadStage;
 use super::stage_storage::{self, Path as BasePath, Refusal, Site};
-use super::{TermNode, ValidationFailure, ReadContext};
+use super::{ReadContext, TermNode, ValidationFailure};
 use crate::checked_package::common::{Step, Trail};
 use crate::checked_package::shared::CheckedPackageRefusalCode;
 use serde::ser::{
@@ -1343,7 +1343,9 @@ mod tests {
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-511")]
     #[test]
     fn lossless_dynamic_keys_borrow_or_reserve_before_escaping() {
-        use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
+        use crate::checked_package::common::storage_probe::{
+            is_storage_failure, smallest_unstopped,
+        };
         use std::collections::BTreeMap;
         let document =
             filament_canonical::read(r#"{"é/~":7,"12":9}"#.as_bytes(), u64::MAX).unwrap();
@@ -1375,8 +1377,12 @@ mod tests {
         assert_eq!(refusal.primary_path().unwrap().as_str(), "/row/12");
         drop(refusal);
         drop(budget);
-        let needed =
-            smallest_unstopped(|limit| run(&missing, limit).0.as_ref().is_err_and(is_storage_failure));
+        let needed = smallest_unstopped(|limit| {
+            run(&missing, limit)
+                .0
+                .as_ref()
+                .is_err_and(is_storage_failure)
+        });
         assert!(needed > 0);
         let (admitted, _, _) = run(&missing, needed);
         assert!(matches!(admitted, Err(ValidationFailure::Refused(_))));

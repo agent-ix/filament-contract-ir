@@ -126,7 +126,7 @@ pub enum CheckedCallableReadErrorCode {
 
 /// Typed refusal with the first failing node and charged work.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
-#[error("callable projection {code:?} at {locus:?} after {work} work units")]
+#[error("callable projection {code:?} at {locus:?} after {work} visits")]
 pub struct CheckedCallableReadError {
     /// Stable refusal code.
     pub code: CheckedCallableReadErrorCode,

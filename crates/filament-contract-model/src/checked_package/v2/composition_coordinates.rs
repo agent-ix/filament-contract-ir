@@ -217,7 +217,7 @@ mod tests {
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::CheckedSourceMapEntry;
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     const MEMBERS: usize = 64;
 
@@ -258,8 +258,7 @@ mod tests {
             &mut ReadContext::over(&mut index),
         )
         .expect("index");
-        let mut budget =
-            NativeJoinBudget::new(work_limit, storage_limit);
+        let mut budget = NativeJoinBudget::new(work_limit, storage_limit);
         let result = validate(
             &node_id('a'),
             members,

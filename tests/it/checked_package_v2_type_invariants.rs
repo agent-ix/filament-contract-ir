@@ -185,7 +185,10 @@ fn original_inherited_invariant_is_lent_without_source_or_a_second_graph() {
     assert_eq!(first[0].row.applies_to.len(), 2);
     assert_eq!(first[0].row.owner, first[0].row.applies_to[0]);
     let held = ledger.storage().live();
-    assert!(held > before, "the borrowed rows hold live storage while held");
+    assert!(
+        held > before,
+        "the borrowed rows hold live storage while held"
+    );
     let second = package
         .type_invariant_forms_with_budget(&mut budget)
         .unwrap()
@@ -209,7 +212,11 @@ fn original_inherited_invariant_is_lent_without_source_or_a_second_graph() {
     ));
     drop(first);
     drop(second);
-    assert_eq!(ledger.storage().live(), before, "dropping the rows releases them");
+    assert_eq!(
+        ledger.storage().live(),
+        before,
+        "dropping the rows releases them"
+    );
 }
 
 #[trace("FR-379-AC-1", "FR-379-AC-6")]

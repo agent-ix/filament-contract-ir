@@ -16,8 +16,7 @@ mod fspec_option_inputs;
 #[path = "support/fspec_protocol_location_inputs.rs"]
 mod fspec_protocol_location_inputs;
 use crate::fspec_read_proof::{
-    assert_bounds_below_stop, assert_lease_properties, is_workspace_stop, Execution,
-    ReadViewScope,
+    assert_bounds_below_stop, assert_lease_properties, is_workspace_stop, Execution, ReadViewScope,
 };
 use crate::support::fspec_text_inputs;
 #[path = "support/fspec_tuple_inputs.rs"]
@@ -277,7 +276,11 @@ fn original_protocol_term_tree_walk_growth_stops_at_the_storage_bound() {
                 stops = middle;
             }
         }
-        assert_eq!(probe.storage.live(), 0, "nothing stays live after the probe");
+        assert_eq!(
+            probe.storage.live(),
+            0,
+            "nothing stays live after the probe"
+        );
     }
     assert!(
         admits >= live,
@@ -293,7 +296,14 @@ fn original_protocol_term_tree_walk_growth_stops_at_the_storage_bound() {
     assert!(is_workspace_stop(&result), "{result:?}");
     drop(result);
     assert_eq!(below.storage.live(), 0);
-    assert_bounds_below_stop("protocol term tree", &bytes, limits, &evidence, limits.work, live);
+    assert_bounds_below_stop(
+        "protocol term tree",
+        &bytes,
+        limits,
+        &evidence,
+        limits.work,
+        live,
+    );
 }
 
 /// The heap an admitted read still holds is covered by its lease whatever the
@@ -1536,7 +1546,14 @@ fn named_fspec_refusal_diagnostics_hold_their_lease_until_dropped() {
         assert!(live > 0, "{label}: the refusal holds its diagnostic");
         drop(result);
         assert_eq!(execution.storage.live(), 0, "{label}");
-        assert_bounds_below_stop(label, &input.bytes, limits, &input.evidence, limits.work, live);
+        assert_bounds_below_stop(
+            label,
+            &input.bytes,
+            limits,
+            &input.evidence,
+            limits.work,
+            live,
+        );
     }
 }
 

@@ -5,17 +5,22 @@
 
 use super::exact_projection::project_record_field_type;
 use super::model_members::{DeclarationForm, MemberType};
-use super::native_join_storage::{self, DiagnosticNode, DiagnosticText, Leased, LeasedMap, LeasedVec};
+use super::native_join_storage::{
+    self, DiagnosticNode, DiagnosticText, Leased, LeasedMap, LeasedVec,
+};
 use super::nominal_reads::{NominalDeclarationRow, NominalIdentity, NominalReadCode};
 use super::{
     CheckedFrameModification, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner,
     CheckedNodePathSegment, CheckedOperationEffect, CheckedOperationEffectProvenance,
     CheckedPackageV2, CheckedRational, CheckedScopedDeletion, DimensionTerm,
     ExactTypeProjectionError, ExactTypeProjectionErrorCode, NativeJoinBudget, NativeJoinLocus,
-    NativeJoinLocusSource, ScalarTypeForm, SelectedExactIdentities, SelectedExactIdentity, SelectedRecordView,
-    SelectedSourceUnitRow, SelectedTupleDeclarationRow,
+    NativeJoinLocusSource, ScalarTypeForm, SelectedExactIdentities, SelectedExactIdentity,
+    SelectedRecordView, SelectedSourceUnitRow, SelectedTupleDeclarationRow,
 };
-use filament_exact::{EffectiveId, Integer, NodeKey, PathSegmentView, Presence, Stop, StorageBox, StorageLease, UnitId, ValueType};
+use filament_exact::{
+    EffectiveId, Integer, NodeKey, PathSegmentView, Presence, Stop, StorageBox, StorageLease,
+    UnitId, ValueType,
+};
 use ix_trace_rs::implements;
 
 /// One admitted effective object field in selected declaration order.
@@ -469,18 +474,26 @@ impl ProjectionBudget<'_> {
     }
 
     fn retain(&mut self, lease: StorageLease) {
-        self.output.merge(lease).expect("projection output uses one storage owner");
+        self.output
+            .merge(lease)
+            .expect("projection output uses one storage owner");
     }
 
     fn copy_text(&mut self, text: &str) -> Result<Box<str>, SelectedTypeDeclarationsError> {
-        native_join_storage::check_text_bytes(self.budget.bounds(), text.len()).map_err(|stop| self.stop(stop))?;
-        let (text, lease) = native_join_storage::copy_text(text, self.budget.storage()).map_err(|stop| self.stop(stop))?;
+        native_join_storage::check_text_bytes(self.budget.bounds(), text.len())
+            .map_err(|stop| self.stop(stop))?;
+        let (text, lease) = native_join_storage::copy_text(text, self.budget.storage())
+            .map_err(|stop| self.stop(stop))?;
         self.retain(lease);
         Ok(text)
     }
 
-    fn copy_node(&mut self, node: &CheckedNodeId) -> Result<CheckedNodeId, SelectedTypeDeclarationsError> {
-        let (node, lease) = native_join_storage::copy_node(node, self.budget.storage()).map_err(|stop| self.stop(stop))?;
+    fn copy_node(
+        &mut self,
+        node: &CheckedNodeId,
+    ) -> Result<CheckedNodeId, SelectedTypeDeclarationsError> {
+        let (node, lease) = native_join_storage::copy_node(node, self.budget.storage())
+            .map_err(|stop| self.stop(stop))?;
         self.retain(lease);
         Ok(node)
     }
@@ -491,62 +504,101 @@ impl ProjectionBudget<'_> {
         vector
     }
 
-    fn share_type(&self, value_type: ValueType) -> Result<StorageBox<ValueType>, SelectedTypeDeclarationsError> {
-        StorageBox::admitted(value_type, self.budget.bounds(), self.budget.storage()).map_err(|stop| self.stop(stop))
+    fn share_type(
+        &self,
+        value_type: ValueType,
+    ) -> Result<StorageBox<ValueType>, SelectedTypeDeclarationsError> {
+        StorageBox::admitted(value_type, self.budget.bounds(), self.budget.storage())
+            .map_err(|stop| self.stop(stop))
     }
 
-    fn copy_texts(&mut self, texts: &[Box<str>]) -> Result<Vec<Box<str>>, SelectedTypeDeclarationsError> {
+    fn copy_texts(
+        &mut self,
+        texts: &[Box<str>],
+    ) -> Result<Vec<Box<str>>, SelectedTypeDeclarationsError> {
         let mut copied = self.vector()?;
         for text in texts {
-            copied.push(self.copy_text(text)?).map_err(|stop| self.stop(stop))?;
+            copied
+                .push(self.copy_text(text)?)
+                .map_err(|stop| self.stop(stop))?;
         }
         Ok(self.retain_vector(copied))
     }
 
-    fn copy_nodes(&mut self, nodes: &[CheckedNodeId]) -> Result<Vec<CheckedNodeId>, SelectedTypeDeclarationsError> {
+    fn copy_nodes(
+        &mut self,
+        nodes: &[CheckedNodeId],
+    ) -> Result<Vec<CheckedNodeId>, SelectedTypeDeclarationsError> {
         let mut copied = self.vector()?;
         for node in nodes {
-            copied.push(self.copy_node(node)?).map_err(|stop| self.stop(stop))?;
+            copied
+                .push(self.copy_node(node)?)
+                .map_err(|stop| self.stop(stop))?;
         }
         Ok(self.retain_vector(copied))
     }
 
-    fn copy_terms(&mut self, terms: &[DimensionTerm]) -> Result<Vec<DimensionTerm>, SelectedTypeDeclarationsError> {
+    fn copy_terms(
+        &mut self,
+        terms: &[DimensionTerm],
+    ) -> Result<Vec<DimensionTerm>, SelectedTypeDeclarationsError> {
         let mut copied = self.vector()?;
         for term in terms {
-            copied.push(DimensionTerm {
-                dimension_node_id: self.copy_node(&term.dimension_node_id)?,
-                exponent: self.copy_text(&term.exponent)?,
-            }).map_err(|stop| self.stop(stop))?;
+            copied
+                .push(DimensionTerm {
+                    dimension_node_id: self.copy_node(&term.dimension_node_id)?,
+                    exponent: self.copy_text(&term.exponent)?,
+                })
+                .map_err(|stop| self.stop(stop))?;
         }
         Ok(self.retain_vector(copied))
     }
 
-    fn copy_rational(&mut self, row: &CheckedRational) -> Result<CheckedRational, SelectedTypeDeclarationsError> {
+    fn copy_rational(
+        &mut self,
+        row: &CheckedRational,
+    ) -> Result<CheckedRational, SelectedTypeDeclarationsError> {
         Ok(CheckedRational {
             numerator: self.copy_text(&row.numerator)?,
             denominator: self.copy_text(&row.denominator)?,
         })
     }
 
-    fn copy_effect(&mut self, row: &CheckedOperationEffect) -> Result<CheckedOperationEffect, SelectedTypeDeclarationsError> {
+    fn copy_effect(
+        &mut self,
+        row: &CheckedOperationEffect,
+    ) -> Result<CheckedOperationEffect, SelectedTypeDeclarationsError> {
         let mut modifies = self.vector()?;
         for grant in &row.modifies {
-            modifies.push(match grant {
-                CheckedFrameModification::Relationship { declaration } => CheckedFrameModification::Relationship { declaration: self.copy_node(declaration)? },
-                CheckedFrameModification::Field { declaration, name, scope } => CheckedFrameModification::Field {
-                    declaration: self.copy_node(declaration)?,
-                    name: self.copy_text(name)?,
-                    scope: *scope,
-                },
-            }).map_err(|stop| self.stop(stop))?;
+            modifies
+                .push(match grant {
+                    CheckedFrameModification::Relationship { declaration } => {
+                        CheckedFrameModification::Relationship {
+                            declaration: self.copy_node(declaration)?,
+                        }
+                    }
+                    CheckedFrameModification::Field {
+                        declaration,
+                        name,
+                        scope,
+                    } => CheckedFrameModification::Field {
+                        declaration: self.copy_node(declaration)?,
+                        name: self.copy_text(name)?,
+                        scope: *scope,
+                    },
+                })
+                .map_err(|stop| self.stop(stop))?;
         }
         let mut deletes_scoped = self.vector()?;
         for grant in &row.deletes_scoped {
-            deletes_scoped.push(match grant {
-                CheckedScopedDeletion::Receiver => CheckedScopedDeletion::Receiver,
-                CheckedScopedDeletion::Parameter { name } => CheckedScopedDeletion::Parameter { name: self.copy_text(name)? },
-            }).map_err(|stop| self.stop(stop))?;
+            deletes_scoped
+                .push(match grant {
+                    CheckedScopedDeletion::Receiver => CheckedScopedDeletion::Receiver,
+                    CheckedScopedDeletion::Parameter { name } => CheckedScopedDeletion::Parameter {
+                        name: self.copy_text(name)?,
+                    },
+                })
+                .map_err(|stop| self.stop(stop))?;
         }
         Ok(CheckedOperationEffect {
             modifies: self.retain_vector(modifies),
@@ -651,7 +703,8 @@ impl ProjectionBudget<'_> {
         }
         let admitted = (|| {
             let at = DiagnosticNode::copy(at, self.budget.bounds(), self.budget.storage())?;
-            let form = DiagnosticText::pair(tag, semantic, self.budget.bounds(), self.budget.storage())?;
+            let form =
+                DiagnosticText::pair(tag, semantic, self.budget.bounds(), self.budget.storage())?;
             Ok((at, form))
         })();
         match admitted {
@@ -676,15 +729,21 @@ impl ProjectionBudget<'_> {
         pending.push(at).map_err(|stop| self.stop(stop))?;
         while let Some(id) = pending.pop() {
             self.charge(at, form)?;
-            native_join_storage::check_text_bytes(self.budget.bounds(), id.package.len()).map_err(|stop| self.stop(stop))?;
+            native_join_storage::check_text_bytes(self.budget.bounds(), id.package.len())
+                .map_err(|stop| self.stop(stop))?;
             for segment in &id.path {
                 self.charge(at, form)?;
                 match segment {
-                    CheckedNodePathSegment::Name(name) => native_join_storage::check_text_bytes(self.budget.bounds(), name.len()).map_err(|stop| self.stop(stop))?,
+                    CheckedNodePathSegment::Name(name) => {
+                        native_join_storage::check_text_bytes(self.budget.bounds(), name.len())
+                            .map_err(|stop| self.stop(stop))?
+                    }
                     CheckedNodePathSegment::Index(_)
                     | CheckedNodePathSegment::Operand(_)
                     | CheckedNodePathSegment::Dependency { .. } => {}
-                    CheckedNodePathSegment::Node(child) => pending.push(child).map_err(|stop| self.stop(stop))?,
+                    CheckedNodePathSegment::Node(child) => {
+                        pending.push(child).map_err(|stop| self.stop(stop))?
+                    }
                 }
             }
         }
@@ -702,12 +761,18 @@ impl ProjectionBudget<'_> {
         pending.push(key.view()).map_err(|stop| self.stop(stop))?;
         while let Some(view) = pending.pop() {
             self.charge(at, form)?;
-            native_join_storage::check_text_bytes(self.budget.bounds(), view.package().len()).map_err(|stop| self.stop(stop))?;
+            native_join_storage::check_text_bytes(self.budget.bounds(), view.package().len())
+                .map_err(|stop| self.stop(stop))?;
             for segment in view.path() {
                 self.charge(at, form)?;
                 match segment {
-                    PathSegmentView::Text(text) => native_join_storage::check_text_bytes(self.budget.bounds(), text.len()).map_err(|stop| self.stop(stop))?,
-                    PathSegmentView::Node(child) => pending.push(child).map_err(|stop| self.stop(stop))?,
+                    PathSegmentView::Text(text) => {
+                        native_join_storage::check_text_bytes(self.budget.bounds(), text.len())
+                            .map_err(|stop| self.stop(stop))?
+                    }
+                    PathSegmentView::Node(child) => {
+                        pending.push(child).map_err(|stop| self.stop(stop))?
+                    }
                 }
             }
         }
@@ -834,13 +899,17 @@ impl CheckedPackageV2 {
             form: "runtime_projection",
         }));
         let result = (|| {
-            let output = budget.storage().reserve(0).map_err(|stop| SelectedTypeDeclarationsError {
-                code: ExactTypeProjectionErrorCode::Stopped,
-                at: None,
-                form: None,
-                denied_locus: budget.active_locus(),
-                stop: Some(stop),
-            })?;
+            let output =
+                budget
+                    .storage()
+                    .reserve(0)
+                    .map_err(|stop| SelectedTypeDeclarationsError {
+                        code: ExactTypeProjectionErrorCode::Stopped,
+                        at: None,
+                        form: None,
+                        denied_locus: budget.active_locus(),
+                        stop: Some(stop),
+                    })?;
             let mut ctx = ProjectionBudget { budget, output };
 
             let mut selected_source_units = ctx.vector()?;
@@ -850,7 +919,6 @@ impl CheckedPackageV2 {
             let mut selected_declarations = ctx.vector()?;
             let mut reached_nodes = ctx.vector()?;
             if let Some(reached) = reached {
-
                 for (request_index, id) in reached.iter().enumerate() {
                     ctx.activate(
                         NativeJoinLocusSource::ReachedRow(request_index),
@@ -869,7 +937,9 @@ impl CheckedPackageV2 {
                         "reached_graph_node",
                     );
 
-                    reached_nodes.push((position, (node, &self.node_kinds()[position]))).map_err(|stop| ctx.stop(stop))?;
+                    reached_nodes
+                        .push((position, (node, &self.node_kinds()[position])))
+                        .map_err(|stop| ctx.stop(stop))?;
                 }
             }
             for (index, (node, kind)) in self
@@ -891,12 +961,13 @@ impl CheckedPackageV2 {
                     ctx.charge_structural_id(&node.node_id, "reached_declaration_lookup")?;
                     if let Some(declaration) = self.models.selected_declaration_entry(&node.node_id)
                     {
-
-                        selected_declarations.push((
-                            &node.node_id,
-                            declaration,
-                            NativeJoinLocusSource::GraphNode(index),
-                        )).map_err(|stop| ctx.stop(stop))?;
+                        selected_declarations
+                            .push((
+                                &node.node_id,
+                                declaration,
+                                NativeJoinLocusSource::GraphNode(index),
+                            ))
+                            .map_err(|stop| ctx.stop(stop))?;
                     }
                 }
                 if *kind == CheckedNodeKind::ScalarType(ScalarTypeForm::Unit)
@@ -904,16 +975,18 @@ impl CheckedPackageV2 {
                 {
                     ctx.charge_structural_id(&node.node_id, "selected_source_unit")?;
 
-
-                    selected_source_units.push((index, &node.node_id)).map_err(|stop| ctx.stop(stop))?;
+                    selected_source_units
+                        .push((index, &node.node_id))
+                        .map_err(|stop| ctx.stop(stop))?;
                 } else if reached.is_some()
                     && *kind == CheckedNodeKind::ScalarType(ScalarTypeForm::Unit)
                     && matches!(node.owner, Some(CheckedNodeOwner::Model { .. }))
                 {
                     ctx.charge_structural_id(&node.node_id, "selected_model_unit")?;
 
-
-                    selected_model_units.push((index, &node.node_id)).map_err(|stop| ctx.stop(stop))?;
+                    selected_model_units
+                        .push((index, &node.node_id))
+                        .map_err(|stop| ctx.stop(stop))?;
                 } else if *kind == CheckedNodeKind::ScalarType(ScalarTypeForm::Enum)
                     && matches!(node.owner, Some(CheckedNodeOwner::Source { .. }))
                 {
@@ -950,7 +1023,9 @@ impl CheckedPackageV2 {
                     ctx.activate(source, "selected_declaration_index");
                     ctx.charge(id, "selected_declaration_index")?;
 
-                    selected_declarations.push((id, declaration, source)).map_err(|stop| ctx.stop(stop))?;
+                    selected_declarations
+                        .push((id, declaration, source))
+                        .map_err(|stop| ctx.stop(stop))?;
                 }
             }
             ctx.package_locus("selected_declaration_index");
@@ -964,7 +1039,8 @@ impl CheckedPackageV2 {
                     .insert(
                         (declaration.selection, declaration.node.as_ref()),
                         (id, declaration.form),
-                    ).map_err(|stop| ctx.stop(stop))?
+                    )
+                    .map_err(|stop| ctx.stop(stop))?
                     .is_some()
                 {
                     return Err(ctx.error(
@@ -1108,12 +1184,14 @@ impl CheckedPackageV2 {
                 if let Some(key) = key {
                     ctx.charge_node_key(&row.structural_node, "selected_exact_key", key)?;
 
-                    exact_keys.insert_unique(key).map_err(|stop| ctx.stop(stop))?;
+                    exact_keys
+                        .insert_unique(key)
+                        .map_err(|stop| ctx.stop(stop))?;
                 }
                 if row.form == super::SelectedExactDeclarationForm::DeclaredUnit {
-
-
-                    model_unit_by_node.insert(&row.structural_node, row).map_err(|stop| ctx.stop(stop))?;
+                    model_unit_by_node
+                        .insert(&row.structural_node, row)
+                        .map_err(|stop| ctx.stop(stop))?;
                 }
             }
             for (index, row) in tuple_rows.iter().enumerate() {
@@ -1153,11 +1231,13 @@ impl CheckedPackageV2 {
                     "selected_tuple_index",
                 );
 
-
                 if tuple_by_node
-                    .insert(&row.structural_node, row).map_err(|stop| ctx.stop(stop))?
+                    .insert(&row.structural_node, row)
+                    .map_err(|stop| ctx.stop(stop))?
                     .is_some()
-                    || !exact_keys.insert_unique(&row.node_key).map_err(|stop| ctx.stop(stop))?
+                    || !exact_keys
+                        .insert_unique(&row.node_key)
+                        .map_err(|stop| ctx.stop(stop))?
                 {
                     return Err(ctx.error(
                         ExactTypeProjectionErrorCode::ConflictingIdentityWitness,
@@ -1175,11 +1255,13 @@ impl CheckedPackageV2 {
                     unreachable!("checked declared domain")
                 };
 
-
                 if source_unit_by_node
-                    .insert(&row.structural_node, row).map_err(|stop| ctx.stop(stop))?
+                    .insert(&row.structural_node, row)
+                    .map_err(|stop| ctx.stop(stop))?
                     .is_some()
-                    || !exact_keys.insert_unique(key).map_err(|stop| ctx.stop(stop))?
+                    || !exact_keys
+                        .insert_unique(key)
+                        .map_err(|stop| ctx.stop(stop))?
                 {
                     return Err(ctx.error(
                         ExactTypeProjectionErrorCode::ConflictingIdentityWitness,
@@ -1233,7 +1315,9 @@ impl CheckedPackageV2 {
                     ctx.check_text(case.variant.case())?;
                 }
 
-                let (row, lease) = native_join_storage::RowCopy::new(ctx.budget.storage()).and_then(|copy| copy.model_enum(row)).map_err(|stop| ctx.stop(stop))?;
+                let (row, lease) = native_join_storage::RowCopy::new(ctx.budget.storage())
+                    .and_then(|copy| copy.model_enum(row))
+                    .map_err(|stop| ctx.stop(stop))?;
                 enums.push(row).map_err(|stop| ctx.stop(stop))?;
                 ctx.retain(lease);
             }
@@ -1242,7 +1326,9 @@ impl CheckedPackageV2 {
                 ctx.charge_structural_id(&row.structural_node, "selected_union_output")?;
                 ctx.check_text(&row.selected_document)?;
 
-                let (row, lease) = native_join_storage::RowCopy::new(ctx.budget.storage()).and_then(|copy| copy.model_union(row)).map_err(|stop| ctx.stop(stop))?;
+                let (row, lease) = native_join_storage::RowCopy::new(ctx.budget.storage())
+                    .and_then(|copy| copy.model_union(row))
+                    .map_err(|stop| ctx.stop(stop))?;
                 unions.push(row).map_err(|stop| ctx.stop(stop))?;
                 ctx.retain(lease);
             }
@@ -1314,12 +1400,14 @@ impl CheckedPackageV2 {
                         .map_err(|code| ctx.error(code, parent_id, "selected_supertype"))?;
                     match (declaration.form, identity) {
                         (DeclarationForm::RecordValueType, SelectedExactIdentity::Record(key)) => {
-
-                            record_parents.push(key.clone()).map_err(|stop| ctx.stop(stop))?;
+                            record_parents
+                                .push(key.clone())
+                                .map_err(|stop| ctx.stop(stop))?;
                         }
                         (DeclarationForm::ObjectType, SelectedExactIdentity::Object(key)) => {
-
-                            object_parents.push(key.clone()).map_err(|stop| ctx.stop(stop))?;
+                            object_parents
+                                .push(key.clone())
+                                .map_err(|stop| ctx.stop(stop))?;
                         }
                         _ => {
                             return Err(ctx.error(
@@ -1352,9 +1440,7 @@ impl CheckedPackageV2 {
                             ctx.charge(id, "tuple_position")?;
                             let member_type = model
                                 .element_type_runtime(position, ctx.budget)
-                                .map_err(|_| {
-                                    SelectedTypeDeclarationsError::exhausted(ctx.budget)
-                                })?
+                                .map_err(|_| SelectedTypeDeclarationsError::exhausted(ctx.budget))?
                                 .ok_or_else(|| {
                                     ctx.error(
                                         ExactTypeProjectionErrorCode::UnsupportedExactType,
@@ -1375,11 +1461,18 @@ impl CheckedPackageV2 {
                             projected.push(value_type).map_err(|stop| ctx.stop(stop))?;
                         }
 
-                        tuples.push(SelectedTypeTuple {
-                            original_identity: ctx.copy_text(&declaration.node)?,
-                            node_key: row.node_key.clone(),
-                            positions: StorageBox::admitted(projected, ctx.budget.bounds(), ctx.budget.storage()).map_err(|stop| ctx.stop(stop))?,
-                        }).map_err(|stop| ctx.stop(stop))?;
+                        tuples
+                            .push(SelectedTypeTuple {
+                                original_identity: ctx.copy_text(&declaration.node)?,
+                                node_key: row.node_key.clone(),
+                                positions: StorageBox::admitted(
+                                    projected,
+                                    ctx.budget.bounds(),
+                                    ctx.budget.storage(),
+                                )
+                                .map_err(|stop| ctx.stop(stop))?,
+                            })
+                            .map_err(|stop| ctx.stop(stop))?;
                     }
                     DeclarationForm::RecordValueType => {
                         let projection = self
@@ -1393,13 +1486,13 @@ impl CheckedPackageV2 {
                             )
                         })?;
 
-
-
-                        records.push(SelectedTypeRecord {
-                            original_identity: ctx.copy_text(&declaration.node)?,
-                            view: view.clone(),
-                            supertypes: ctx.retain_vector(record_parents),
-                        }).map_err(|stop| ctx.stop(stop))?;
+                        records
+                            .push(SelectedTypeRecord {
+                                original_identity: ctx.copy_text(&declaration.node)?,
+                                view: view.clone(),
+                                supertypes: ctx.retain_vector(record_parents),
+                            })
+                            .map_err(|stop| ctx.stop(stop))?;
                     }
                     DeclarationForm::ObjectType => {
                         ctx.charge(id, "object_type")?;
@@ -1436,11 +1529,10 @@ impl CheckedPackageV2 {
                                         "object_operation_parameter_name",
                                     )
                                 })?;
-                                let member_type = model
-                                    .slot_type_runtime(parameter, ctx.budget)
-                                    .map_err(|_| {
-                                        SelectedTypeDeclarationsError::exhausted(ctx.budget)
-                                    })?;
+                                let member_type =
+                                    model.slot_type_runtime(parameter, ctx.budget).map_err(
+                                        |_| SelectedTypeDeclarationsError::exhausted(ctx.budget),
+                                    )?;
                                 let value_type = projected_field_type(
                                     self,
                                     identities,
@@ -1451,10 +1543,12 @@ impl CheckedPackageV2 {
                                     &mut ctx,
                                 )?;
 
-                                parameters.push(SelectedTypeOperationParameter {
-                                    name: ctx.copy_text(name)?,
-                                    value_type: ctx.share_type(value_type)?,
-                                }).map_err(|stop| ctx.stop(stop))?;
+                                parameters
+                                    .push(SelectedTypeOperationParameter {
+                                        name: ctx.copy_text(name)?,
+                                        value_type: ctx.share_type(value_type)?,
+                                    })
+                                    .map_err(|stop| ctx.stop(stop))?;
                             }
                             let result = operation
                                 .result
@@ -1477,7 +1571,8 @@ impl CheckedPackageV2 {
                                     )
                                 })
                                 .transpose()?
-                                .map(|value| ctx.share_type(value)).transpose()?;
+                                .map(|value| ctx.share_type(value))
+                                .transpose()?;
                             let effect = &row.effect;
                             for _ in &effect.modifies {
                                 ctx.charge(id, "object_operation_effect")?;
@@ -1492,17 +1587,19 @@ impl CheckedPackageV2 {
                                 ctx.charge(id, "object_operation_effect")?;
                             }
 
-
-
-
-                            projected_operations.push(SelectedTypeObjectOperation {
-                                identity: ctx.copy_text(&operation.identity)?,
-                                name: ctx.copy_text(name)?,
-                                parameters: ctx.retain_vector(parameters),
-                                result,
-                                effect: ctx.copy_effect(effect)?,
-                                provenance: CheckedOperationEffectProvenance { origin: row.provenance.origin, member: ctx.copy_text(&row.provenance.member)? },
-                            }).map_err(|stop| ctx.stop(stop))?;
+                            projected_operations
+                                .push(SelectedTypeObjectOperation {
+                                    identity: ctx.copy_text(&operation.identity)?,
+                                    name: ctx.copy_text(name)?,
+                                    parameters: ctx.retain_vector(parameters),
+                                    result,
+                                    effect: ctx.copy_effect(effect)?,
+                                    provenance: CheckedOperationEffectProvenance {
+                                        origin: row.provenance.origin,
+                                        member: ctx.copy_text(&row.provenance.member)?,
+                                    },
+                                })
+                                .map_err(|stop| ctx.stop(stop))?;
                         }
                         for field in &declared.fields {
                             ctx.charge(id, "declared_object_field")?;
@@ -1518,10 +1615,7 @@ impl CheckedPackageV2 {
                             .declaration_identity(self, id)
                             .map_err(|code| ctx.error(code, id, "object_type"))?
                         {
-                            SelectedExactIdentity::Object(key) => {
-
-                                key.clone()
-                            }
+                            SelectedExactIdentity::Object(key) => key.clone(),
                             _ => {
                                 return Err(ctx.error(
                                     ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
@@ -1551,8 +1645,9 @@ impl CheckedPackageV2 {
                         for field in fields {
                             ctx.charge(id, "object_field")?;
                             if field.clock_only {
-
-                                effective_clocks.push(field.identity).map_err(|stop| ctx.stop(stop))?;
+                                effective_clocks
+                                    .push(field.identity)
+                                    .map_err(|stop| ctx.stop(stop))?;
                                 continue;
                             }
                             let value_type = projected_field_type(
@@ -1565,17 +1660,18 @@ impl CheckedPackageV2 {
                                 &mut ctx,
                             )?;
 
-
-                            projected_fields.push(SelectedTypeObjectField {
-                                original_identity: ctx.copy_text(field.identity)?,
-                                name: ctx.copy_text(field.name)?,
-                                value_type: ctx.share_type(value_type)?,
-                                presence: if field.optional {
-                                    Presence::Optional
-                                } else {
-                                    Presence::Required
-                                },
-                            }).map_err(|stop| ctx.stop(stop))?;
+                            projected_fields
+                                .push(SelectedTypeObjectField {
+                                    original_identity: ctx.copy_text(field.identity)?,
+                                    name: ctx.copy_text(field.name)?,
+                                    value_type: ctx.share_type(value_type)?,
+                                    presence: if field.optional {
+                                        Presence::Optional
+                                    } else {
+                                        Presence::Required
+                                    },
+                                })
+                                .map_err(|stop| ctx.stop(stop))?;
                         }
 
                         let mut by_identity = ctx.map()?;
@@ -1583,12 +1679,17 @@ impl CheckedPackageV2 {
                             .iter()
                             .map(|field| (field.original_identity(), Some(field)));
                         let clock_fields = effective_clocks
-                            .iter().copied()
+                            .iter()
+                            .copied()
                             .map(|identity| (identity, None));
                         for (identity, data) in data_fields.chain(clock_fields) {
                             ctx.charge(id, "object_field_join")?;
 
-                            if by_identity.insert(identity, data).map_err(|stop| ctx.stop(stop))?.is_some() {
+                            if by_identity
+                                .insert(identity, data)
+                                .map_err(|stop| ctx.stop(stop))?
+                                .is_some()
+                            {
                                 return Err(ctx.error(
                                     ExactTypeProjectionErrorCode::ConflictingIdentityWitness,
                                     id,
@@ -1613,42 +1714,45 @@ impl CheckedPackageV2 {
                                 ctx.charge(id, "declared_clock_field")?;
                                 let name = super::model_members::member_name(&field.identity);
 
-
-
-                                declared_clock_fields.push(SelectedTypeObjectClockField {
-                                    original_identity: ctx.copy_text(&field.identity)?,
-                                    name: ctx.copy_text(name)?,
-                                    presence: if field.optional {
-                                        Presence::Optional
-                                    } else {
-                                        Presence::Required
-                                    },
-                                    declaring_object: ctx.copy_node(id)?,
-                                    authored_position,
-                                }).map_err(|stop| ctx.stop(stop))?;
+                                declared_clock_fields
+                                    .push(SelectedTypeObjectClockField {
+                                        original_identity: ctx.copy_text(&field.identity)?,
+                                        name: ctx.copy_text(name)?,
+                                        presence: if field.optional {
+                                            Presence::Optional
+                                        } else {
+                                            Presence::Required
+                                        },
+                                        declaring_object: ctx.copy_node(id)?,
+                                        authored_position,
+                                    })
+                                    .map_err(|stop| ctx.stop(stop))?;
                                 continue;
                             };
 
-
-
-                            declared_fields.push(SelectedTypeObjectField {
-                                original_identity: ctx.copy_text(projected.original_identity())?,
-                                name: ctx.copy_text(projected.name())?,
-                                value_type: projected.value_type.clone(),
-                                presence: projected.presence,
-                            }).map_err(|stop| ctx.stop(stop))?;
+                            declared_fields
+                                .push(SelectedTypeObjectField {
+                                    original_identity: ctx
+                                        .copy_text(projected.original_identity())?,
+                                    name: ctx.copy_text(projected.name())?,
+                                    value_type: projected.value_type.clone(),
+                                    presence: projected.presence,
+                                })
+                                .map_err(|stop| ctx.stop(stop))?;
                         }
 
                         drop(by_identity);
-                        objects.push(SelectedTypeObject {
-                            original_identity: ctx.copy_text(&declaration.node)?,
-                            effective_id,
-                            supertypes: ctx.retain_vector(object_parents),
-                            declared_fields: ctx.retain_vector(declared_fields),
-                            declared_clock_fields: ctx.retain_vector(declared_clock_fields),
-                            fields: ctx.retain_vector(projected_fields),
-                            operations: ctx.retain_vector(projected_operations),
-                        }).map_err(|stop| ctx.stop(stop))?;
+                        objects
+                            .push(SelectedTypeObject {
+                                original_identity: ctx.copy_text(&declaration.node)?,
+                                effective_id,
+                                supertypes: ctx.retain_vector(object_parents),
+                                declared_fields: ctx.retain_vector(declared_fields),
+                                declared_clock_fields: ctx.retain_vector(declared_clock_fields),
+                                fields: ctx.retain_vector(projected_fields),
+                                operations: ctx.retain_vector(projected_operations),
+                            })
+                            .map_err(|stop| ctx.stop(stop))?;
                     }
                     _ => unreachable!("selected runtime declaration form was checked"),
                 }
@@ -1666,10 +1770,13 @@ impl CheckedPackageV2 {
                     "selected_source_unit",
                 );
 
-                let (node, lease) = native_join_storage::copy_node(id, ctx.budget.storage()).map_err(|stop| ctx.stop(stop))?;
+                let (node, lease) = native_join_storage::copy_node(id, ctx.budget.storage())
+                    .map_err(|stop| ctx.stop(stop))?;
                 requested_units.push(node).map_err(|stop| ctx.stop(stop))?;
                 requested_units.retain_payload(lease);
-                requested_positions.push(position).map_err(|stop| ctx.stop(stop))?;
+                requested_positions
+                    .push(position)
+                    .map_err(|stop| ctx.stop(stop))?;
             }
             for (index, id) in requested_units.iter().enumerate() {
                 let position = requested_positions[index];
@@ -1683,15 +1790,17 @@ impl CheckedPackageV2 {
                     .expect("checked complete source-unit rows");
                 let node = &self.resolved_graph().nodes[position];
 
-                nominal_rows.push(NominalDeclarationRow {
-                    node: id,
-                    owner: node.owner.as_ref().expect("admitted source owner"),
-                    declaration: node
-                        .declaration
-                        .as_ref()
-                        .expect("admitted source declaration"),
-                    identity: NominalIdentity::Unit(&row.unit_id),
-                }).map_err(|stop| ctx.stop(stop))?;
+                nominal_rows
+                    .push(NominalDeclarationRow {
+                        node: id,
+                        owner: node.owner.as_ref().expect("admitted source owner"),
+                        declaration: node
+                            .declaration
+                            .as_ref()
+                            .expect("admitted source declaration"),
+                        identity: NominalIdentity::Unit(&row.unit_id),
+                    })
+                    .map_err(|stop| ctx.stop(stop))?;
             }
             let unit_read = self
                 .read_unit_definition_runtime(
@@ -1752,21 +1861,23 @@ impl CheckedPackageV2 {
                     continue;
                 };
 
-
-
-
-                units.push(SelectedTypeUnit {
-                    structural_node: ctx.copy_node(&unit.node.node_id)?,
-                    source_authority: ctx.copy_text(&row.source_authority)?,
-                    source_identity: ctx.copy_text(&row.source_identity)?,
-                    qualified_declaration: ctx.copy_texts(&row.qualified_declaration)?,
-                    unit_id: unit.identity.clone(),
-                    dimension_node: ctx.copy_node(&unit.dimension.node_id)?,
-                    dimension_terms: ctx.copy_terms(unit.dimension_terms)?,
-                    target_node: unit.target.map(|node| ctx.copy_node(&node.node_id)).transpose()?,
-                    scale: ctx.copy_rational(unit.scale)?,
-                    offset: ctx.copy_rational(unit.offset)?,
-                }).map_err(|stop| ctx.stop(stop))?;
+                units
+                    .push(SelectedTypeUnit {
+                        structural_node: ctx.copy_node(&unit.node.node_id)?,
+                        source_authority: ctx.copy_text(&row.source_authority)?,
+                        source_identity: ctx.copy_text(&row.source_identity)?,
+                        qualified_declaration: ctx.copy_texts(&row.qualified_declaration)?,
+                        unit_id: unit.identity.clone(),
+                        dimension_node: ctx.copy_node(&unit.dimension.node_id)?,
+                        dimension_terms: ctx.copy_terms(unit.dimension_terms)?,
+                        target_node: unit
+                            .target
+                            .map(|node| ctx.copy_node(&node.node_id))
+                            .transpose()?,
+                        scale: ctx.copy_rational(unit.scale)?,
+                        offset: ctx.copy_rational(unit.offset)?,
+                    })
+                    .map_err(|stop| ctx.stop(stop))?;
             }
             let mut dimensions = ctx.vector()?;
             for (index, dimension) in unit_read.dimensions.iter().enumerate() {
@@ -1775,11 +1886,12 @@ impl CheckedPackageV2 {
                     "selected_dimension",
                 );
 
-
-                dimensions.push(SelectedTypeDimension {
-                    structural_node: ctx.copy_node(&dimension.node.node_id)?,
-                    terms: ctx.copy_terms(dimension.terms)?,
-                }).map_err(|stop| ctx.stop(stop))?;
+                dimensions
+                    .push(SelectedTypeDimension {
+                        structural_node: ctx.copy_node(&dimension.node.node_id)?,
+                        terms: ctx.copy_terms(dimension.terms)?,
+                    })
+                    .map_err(|stop| ctx.stop(stop))?;
             }
             ctx.package_locus("runtime_model_units");
 
@@ -1801,7 +1913,6 @@ impl CheckedPackageV2 {
                                 && matches!(&node.owner, Some(CheckedNodeOwner::Model { identity, node })
                                 if identity.as_ref() == model_identity && node.as_ref() == original)
                             {
-
                                 return Ok(candidate);
                             }
                         }
@@ -1814,7 +1925,9 @@ impl CheckedPackageV2 {
                 for (position, id) in &selected_model_units {
                     ctx.activate(NativeJoinLocusSource::GraphNode(*position), "model_unit");
                     ctx.charge(id, "model_unit")?;
-                    let row = model_unit_by_node.get(*id).expect("checked complete model unit rows");
+                    let row = model_unit_by_node
+                        .get(*id)
+                        .expect("checked complete model unit rows");
                     let Some(CheckedNodeOwner::Model {
                         identity,
                         node: original,
@@ -1850,14 +1963,19 @@ impl CheckedPackageV2 {
                     )?;
 
                     let mut pending = ctx.vector()?;
-                    pending.push(unit.dimension.as_ref()).map_err(|stop| ctx.stop(stop))?;
+                    pending
+                        .push(unit.dimension.as_ref())
+                        .map_err(|stop| ctx.stop(stop))?;
                     let mut seen_dimensions = ctx.vector()?;
                     let mut unit_terms = Vec::new();
                     while let Some(current) = pending.pop() {
                         ctx.charge(id, "model_dimension")?;
                         ctx.check_text(current)?;
 
-                        if !seen_dimensions.insert_unique(current).map_err(|stop| ctx.stop(stop))? {
+                        if !seen_dimensions
+                            .insert_unique(current)
+                            .map_err(|stop| ctx.stop(stop))?
+                        {
                             continue;
                         }
                         let current_node = find_model_node(
@@ -1879,17 +1997,29 @@ impl CheckedPackageV2 {
                         for (original, exponent) in &current_dimension.terms {
                             ctx.charge(id, "model_dimension_term")?;
 
-                            let node = find_model_node(identity, original, ScalarTypeForm::Dimension, &mut ctx, id)?;
-                            terms.push((node, exponent.as_ref())).map_err(|stop| ctx.stop(stop))?;
-                            pending.push(original.as_ref()).map_err(|stop| ctx.stop(stop))?;
+                            let node = find_model_node(
+                                identity,
+                                original,
+                                ScalarTypeForm::Dimension,
+                                &mut ctx,
+                                id,
+                            )?;
+                            terms
+                                .push((node, exponent.as_ref()))
+                                .map_err(|stop| ctx.stop(stop))?;
+                            pending
+                                .push(original.as_ref())
+                                .map_err(|stop| ctx.stop(stop))?;
                         }
                         if current == unit.dimension.as_ref() {
                             let mut copied = ctx.vector()?;
                             for (node, exponent) in &terms {
-                                copied.push(DimensionTerm {
-                                    dimension_node_id: ctx.copy_node(node)?,
-                                    exponent: ctx.copy_text(exponent)?,
-                                }).map_err(|stop| ctx.stop(stop))?;
+                                copied
+                                    .push(DimensionTerm {
+                                        dimension_node_id: ctx.copy_node(node)?,
+                                        exponent: ctx.copy_text(exponent)?,
+                                    })
+                                    .map_err(|stop| ctx.stop(stop))?;
                             }
                             unit_terms = ctx.retain_vector(copied);
                         }
@@ -1898,15 +2028,21 @@ impl CheckedPackageV2 {
                             .iter()
                             .any(|entry| &entry.structural_node == current_node)
                         {
-
                             let mut copied = ctx.vector()?;
                             for (node, exponent) in &terms {
-                                copied.push(DimensionTerm { dimension_node_id: ctx.copy_node(node)?, exponent: ctx.copy_text(exponent)? }).map_err(|stop| ctx.stop(stop))?;
+                                copied
+                                    .push(DimensionTerm {
+                                        dimension_node_id: ctx.copy_node(node)?,
+                                        exponent: ctx.copy_text(exponent)?,
+                                    })
+                                    .map_err(|stop| ctx.stop(stop))?;
                             }
-                            dimensions.push(SelectedTypeDimension {
-                                structural_node: ctx.copy_node(current_node)?,
-                                terms: ctx.retain_vector(copied),
-                            }).map_err(|stop| ctx.stop(stop))?;
+                            dimensions
+                                .push(SelectedTypeDimension {
+                                    structural_node: ctx.copy_node(current_node)?,
+                                    terms: ctx.retain_vector(copied),
+                                })
+                                .map_err(|stop| ctx.stop(stop))?;
                         }
                     }
                     let target_node = unit
@@ -1951,20 +2087,19 @@ impl CheckedPackageV2 {
                         unreachable!("joined model unit")
                     };
 
-
-
-
-                    model_units.push(SelectedTypeModelUnit {
-                        structural_node: ctx.copy_node(id)?,
-                        selected_document: ctx.copy_text(&row.selected_document)?,
-                        original_identity: ctx.copy_text(&row.original_identity)?,
-                        unit_id: unit_id.clone(),
-                        dimension_node: ctx.copy_node(dimension_node)?,
-                        dimension_terms: unit_terms,
-                        target_node: target_node.map(|node| ctx.copy_node(node)).transpose()?,
-                        scale: ratio(&unit.scale, &mut ctx)?,
-                        offset: ratio(&unit.offset, &mut ctx)?,
-                    }).map_err(|stop| ctx.stop(stop))?;
+                    model_units
+                        .push(SelectedTypeModelUnit {
+                            structural_node: ctx.copy_node(id)?,
+                            selected_document: ctx.copy_text(&row.selected_document)?,
+                            original_identity: ctx.copy_text(&row.original_identity)?,
+                            unit_id: unit_id.clone(),
+                            dimension_node: ctx.copy_node(dimension_node)?,
+                            dimension_terms: unit_terms,
+                            target_node: target_node.map(|node| ctx.copy_node(node)).transpose()?,
+                            scale: ratio(&unit.scale, &mut ctx)?,
+                            offset: ratio(&unit.offset, &mut ctx)?,
+                        })
+                        .map_err(|stop| ctx.stop(stop))?;
                 }
             }
 
@@ -1978,14 +2113,18 @@ impl CheckedPackageV2 {
                 model_units: ctx.retain_vector(model_units),
                 dimensions: ctx.retain_vector(dimensions),
             };
-            let data = StorageBox::admitted(Leased::new((data, ctx.output)), ctx.budget.bounds(), ctx.budget.storage())
-                .map_err(|stop| SelectedTypeDeclarationsError {
-                    code: ExactTypeProjectionErrorCode::Stopped,
-                    at: None,
-                    form: None,
-                    denied_locus: ctx.budget.active_locus(),
-                    stop: Some(stop),
-                })?;
+            let data = StorageBox::admitted(
+                Leased::new((data, ctx.output)),
+                ctx.budget.bounds(),
+                ctx.budget.storage(),
+            )
+            .map_err(|stop| SelectedTypeDeclarationsError {
+                code: ExactTypeProjectionErrorCode::Stopped,
+                at: None,
+                form: None,
+                denied_locus: ctx.budget.active_locus(),
+                stop: Some(stop),
+            })?;
             Ok(SelectedTypeDeclarations { data })
         })();
         budget.set_active_locus(previous_locus);

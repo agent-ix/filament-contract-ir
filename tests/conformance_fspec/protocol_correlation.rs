@@ -525,10 +525,7 @@ struct Denial {
     index: usize,
 }
 
-fn denial(
-    result: CheckedPackageV2BudgetedReadResult,
-    budget: &NativeJoinBudget,
-) -> Option<Denial> {
+fn denial(result: CheckedPackageV2BudgetedReadResult, budget: &NativeJoinBudget) -> Option<Denial> {
     let CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) = result else {
         return None;
     };

@@ -230,7 +230,7 @@ fn unpaid_vector_members() -> BTreeSet<String> {
 /// The members that decode as a plain vector: caller evidence, contract-package
 /// records, the operation catalog (read without a limit), the node-ID, term and
 /// refinement types the budgeted read decodes by hand, and the ordinary serde
-/// fallback enums in extent_decode. The funded document decoder streams those
+/// fallback enums in extent_decode. The bounded document decoder streams those
 /// extents through exact_vec instead. A vector member the budgeted decoder reads through serde belongs on
 /// an `exact_` entry, not in this list.
 const PLAIN_VECTOR_MEMBERS: &[&str] = &[

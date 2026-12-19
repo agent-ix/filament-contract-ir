@@ -613,7 +613,7 @@ fn own_root_factory_uses_the_paid_index_instead_of_initializing_the_padded_graph
         };
     assert!(package.graph().nodes().len() > 512);
     // Initializing another graph-sized node/stamp table would alone exceed
-    // this allowance. Paid borrowed lookup and one exact row fit it.
+    // this allowance. Reserved borrowed lookup and one exact row fit it.
     let mut measured = limited(4096);
     {
         let mut cursor = package

@@ -1,9 +1,9 @@
 //! Lossless, occurrence-bound views of admitted scalar claim rows.
 
 use super::{
-    CheckedOperationRead, CheckedPackageV2, CheckedTerm, CheckedTraversalBudget,
-    NativeJoinLocus, NativeJoinLocusSource, PathConditionView,
-    RequirementItemRow, RequirementRecord, ValueValidityRecord,
+    CheckedOperationRead, CheckedPackageV2, CheckedTerm, CheckedTraversalBudget, NativeJoinLocus,
+    NativeJoinLocusSource, PathConditionView, RequirementItemRow, RequirementRecord,
+    ValueValidityRecord,
 };
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence};
 use ix_trace_rs::implements;
@@ -118,16 +118,31 @@ impl CheckedPackageV2 {
             source: NativeJoinLocusSource::ReachedRow(selection.request_index),
             form: "scalar_claim_selection",
         };
-        budget.bounds().poll().map_err(|stop| CheckedScalarClaimError::Budget(stop.into()))?;
+        budget
+            .bounds()
+            .poll()
+            .map_err(|stop| CheckedScalarClaimError::Budget(stop.into()))?;
         let item = self
             .requirement_items()
             .get(selection.request_index)
             .ok_or_else(|| fail(CheckedScalarClaimErrorCode::MissingRequest))?;
         let comparison_error = |error| match error {
-            super::traversal_budget::CheckedNodeComparisonError::Budget(error) => CheckedScalarClaimError::Budget(error),
-            super::traversal_budget::CheckedNodeComparisonError::Allocation { requested, .. } => CheckedScalarClaimError::Budget(filament_exact::Stop::Physical(filament_exact::PhysicalStop::Allocation { requested_bytes: requested }).into()),
+            super::traversal_budget::CheckedNodeComparisonError::Budget(error) => {
+                CheckedScalarClaimError::Budget(error)
+            }
+            super::traversal_budget::CheckedNodeComparisonError::Allocation {
+                requested, ..
+            } => CheckedScalarClaimError::Budget(
+                filament_exact::Stop::Physical(filament_exact::PhysicalStop::Allocation {
+                    requested_bytes: requested,
+                })
+                .into(),
+            ),
         };
-        if super::traversal_budget::compare_ids(&item.claim, selection.claim, budget, locus).map_err(comparison_error)?.is_ne() {
+        if super::traversal_budget::compare_ids(&item.claim, selection.claim, budget, locus)
+            .map_err(comparison_error)?
+            .is_ne()
+        {
             return Err(fail(CheckedScalarClaimErrorCode::ClaimMismatch));
         }
         if &item.occurrence != selection.occurrence {
@@ -143,13 +158,17 @@ impl CheckedPackageV2 {
             }
             None => return Err(fail(CheckedScalarClaimErrorCode::MissingRecord)),
         };
-        if super::traversal_budget::compare_ids(&record.application, &item.claim, budget, locus).map_err(comparison_error)?.is_ne() {
+        if super::traversal_budget::compare_ids(&record.application, &item.claim, budget, locus)
+            .map_err(comparison_error)?
+            .is_ne()
+        {
             return Err(fail(CheckedScalarClaimErrorCode::RecordMismatch));
         }
-        let application = super::traversal_budget::node_position(self, &record.application, budget, locus)
-            .map_err(comparison_error)?
-            .and_then(|position| self.term_at(position))
-            .ok_or_else(|| fail(CheckedScalarClaimErrorCode::InvalidApplication))?;
+        let application =
+            super::traversal_budget::node_position(self, &record.application, budget, locus)
+                .map_err(comparison_error)?
+                .and_then(|position| self.term_at(position))
+                .ok_or_else(|| fail(CheckedScalarClaimErrorCode::InvalidApplication))?;
         let (operation, result_type) = match application {
             CheckedTerm::Application {
                 operation,
@@ -161,11 +180,15 @@ impl CheckedPackageV2 {
         let operation = operation
             .read()
             .map_err(|_| fail(CheckedScalarClaimErrorCode::InvalidOperation))?;
-        let result_bound_term = super::traversal_budget::node_position(self, &record.result_bound, budget, locus)
-            .map_err(comparison_error)?
-            .and_then(|position| self.term_at(position))
-            .ok_or_else(|| fail(CheckedScalarClaimErrorCode::MissingResultBound))?;
-        budget.bounds().poll().map_err(|stop| CheckedScalarClaimError::Budget(stop.into()))?;
+        let result_bound_term =
+            super::traversal_budget::node_position(self, &record.result_bound, budget, locus)
+                .map_err(comparison_error)?
+                .and_then(|position| self.term_at(position))
+                .ok_or_else(|| fail(CheckedScalarClaimErrorCode::MissingResultBound))?;
+        budget
+            .bounds()
+            .poll()
+            .map_err(|stop| CheckedScalarClaimError::Budget(stop.into()))?;
         Ok(CheckedScalarClaimView {
             request_index: selection.request_index,
             item,

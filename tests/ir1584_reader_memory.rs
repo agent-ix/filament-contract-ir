@@ -15,7 +15,7 @@
 //! package holds, and the owner to return to zero when the package drops.
 
 // Only the package fixtures: the shared `support` module also declares the
-// funding replay helpers, which link `allocation_counter` and its global
+// bounding replay helpers, which link `allocation_counter` and its global
 // allocator, and this binary installs its own counting allocator.
 #[path = "it/support/checked_package.rs"]
 mod checked_package;

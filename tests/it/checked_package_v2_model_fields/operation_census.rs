@@ -610,7 +610,10 @@ fn the_census_completes_at_its_visit_count_and_refuses_one_below() {
         }
     }
     let needed = low;
-    assert!(needed > 1, "the census visits the context and its operations");
+    assert!(
+        needed > 1,
+        "the census visits the context and its operations"
+    );
     assert!(admitted.model_operations(&id, needed).is_ok());
     let short = admitted
         .model_operations(&id, needed - 1)

@@ -163,8 +163,9 @@ mod storage_tests {
         drop(result);
         let (result, budget, allocated) = run(&malformed, held - 1);
         assert!(
-            result.as_ref().is_err_and(|failure| is_storage_failure(failure)),
-            "{:?}", result.as_ref().err()
+            result.as_ref().is_err_and(is_storage_failure),
+            "{:?}",
+            result.as_ref().err()
         );
         assert_eq!(allocated, 0);
         assert_eq!(budget.storage().live(), 0);
