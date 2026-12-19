@@ -822,6 +822,7 @@ pub(super) fn refuse_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::evidence::CheckedPackageEvidence;
     use crate::checked_package::v2::{
         CheckedNodeKind, ExtensionForm, RawCheckedPackageWireV2, ValueForm, test_support::node_id,
@@ -944,46 +945,43 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-505")]
     #[test]
-    fn capability_table_request_equals_the_bytes_allocated() {
+    fn capability_table_is_scratch_released_when_the_stage_ends() {
         let wire = wire(&["b", "a", "c"], &[]);
         let mut budget = budget(u64::MAX);
-        let mut result = None;
-        let measured = allocation_counter::measure(|| {
+        let result = {
             let mut meter = WorkMeter::over(&mut budget);
-            result = Some(super::super::validate_capabilities(
-                &wire,
-                &CheckedPackageEvidence::new(),
-                &mut meter,
-            ));
-        });
-        assert!(result.expect("ran").is_ok());
-        let table = 3 * size_of::<(&str, usize, super::super::CheckedCapabilityDisposition)>();
-        assert_eq!(budget.read_storage_consumed(), table as u64);
-        assert_eq!(measured.bytes_total, table as u64);
+            super::super::validate_capabilities(&wire, &CheckedPackageEvidence::new(), &mut meter)
+        };
+        assert!(result.is_ok());
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
     }
 
     #[trace("TC-472", "FR-038-AC-505")]
     #[test]
-    fn capability_table_one_byte_short_is_denied_at_its_locus_and_the_exact_allowance_admits() {
+    fn capability_table_one_byte_short_is_denied_at_its_locus_and_the_smallest_sufficient_bound_admits(
+    ) {
         let wire = wire(&["b", "a", "c"], &[]);
-        let table =
-            (3 * size_of::<(&str, usize, super::super::CheckedCapabilityDisposition)>()) as u64;
-        let mut exact = budget(table);
-        let mut meter = WorkMeter::over(&mut exact);
-        assert!(
-            super::super::validate_capabilities(&wire, &CheckedPackageEvidence::new(), &mut meter)
-                .is_ok()
-        );
-        let mut short = budget(table - 1);
-        let mut meter = WorkMeter::over(&mut short);
-        let stop =
-            super::super::validate_capabilities(&wire, &CheckedPackageEvidence::new(), &mut meter)
-                .expect_err("one byte short is denied");
-        let ValidationFailure::Budget(stop) = stop else {
-            panic!("a budget denial: {stop:?}");
+        let run = |limit: u64| {
+            let mut budget = budget(limit);
+            let result = {
+                let mut meter = WorkMeter::over(&mut budget);
+                super::super::validate_capabilities(
+                    &wire,
+                    &CheckedPackageEvidence::new(),
+                    &mut meter,
+                )
+            };
+            (result, budget)
         };
-        assert_eq!(stop.resource, PackageReadResource::ReadStorage);
-        assert_eq!(stop.amount, u128::from(table));
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        assert!(run(needed).0.is_ok());
+        let (stop, short) = run(needed - 1);
+        assert!(stop.as_ref().is_err_and(is_storage_failure), "{stop:?}");
         let locus = short.denial_locus().expect("locus");
         assert_eq!(
             (locus.source, locus.form),
@@ -992,56 +990,50 @@ mod tests {
                 "capability_report"
             )
         );
-        // The denied table consumes nothing; the pointer the outcome owns is
-        // paid for before it is built.
-        assert_eq!(
-            stop.path.as_ref().map(JsonPointer::as_str),
-            Some("/capability_report")
-        );
-        assert_eq!(
-            short.read_storage_consumed(),
-            "/capability_report".len() as u64
-        );
+        // The denial is the typed stop: no pointer is built, nothing is live.
+        assert_eq!(short.storage().live(), 0);
     }
 
     #[trace("TC-472", "FR-038-AC-505")]
     #[test]
-    fn repeated_capability_refusal_charges_its_diagnostic_before_building_it() {
+    fn repeated_capability_refusal_reserves_its_diagnostic_before_building_it() {
         let wire = wire(&["a", "b", "a"], &[]);
-        let table =
-            (3 * size_of::<(&str, usize, super::super::CheckedCapabilityDisposition)>()) as u64;
         let pointer = "/capability_report/2/feature";
-        let diagnostic = (size_of::<CheckedPackageRefusal>()
-            + size_of::<CheckedPackageRefusalLocation>()
-            + pointer.len()) as u64;
-        // The exact allowance builds the refusal; the diagnostic's own request
-        // is the one a byte short denies.
-        let mut exact = budget(table + diagnostic);
-        let mut meter = WorkMeter::over(&mut exact);
-        let measured = allocation_counter::measure(|| {
-            let ValidationFailure::Refused(refusal) = super::super::validate_capabilities(
-                &wire,
-                &CheckedPackageEvidence::new(),
-                &mut meter,
-            )
-            .expect_err("a repeated feature refuses") else {
-                panic!("a refusal");
+        let run = |limit: u64| {
+            let mut budget = budget(limit);
+            let result = {
+                let mut meter = WorkMeter::over(&mut budget);
+                super::super::validate_capabilities(
+                    &wire,
+                    &CheckedPackageEvidence::new(),
+                    &mut meter,
+                )
             };
-            assert_eq!(
-                refusal.loci[0].path.as_ref().map(JsonPointer::as_str),
-                Some(pointer)
-            );
-            std::mem::forget(refusal);
-        });
-        assert_eq!(measured.bytes_total, table + diagnostic);
-        assert_eq!(exact.read_storage_consumed(), table + diagnostic);
+            (result, budget)
+        };
+        let (result, roomy) = run(u64::MAX);
+        let ValidationFailure::Refused(refusal) =
+            result.expect_err("a repeated feature refuses")
+        else {
+            panic!("a refusal");
+        };
+        assert_eq!(
+            refusal.loci[0].path.as_ref().map(JsonPointer::as_str),
+            Some(pointer)
+        );
+        // The refusal holds its diagnostic's live storage until it is dropped.
+        assert!(roomy.storage().live() > 0);
+        let storage = roomy.storage().clone();
+        drop(refusal);
+        drop(roomy);
+        assert_eq!(storage.live(), 0);
 
-        let mut short = budget(table + diagnostic - 1);
-        let mut meter = WorkMeter::over(&mut short);
-        let stop =
-            super::super::validate_capabilities(&wire, &CheckedPackageEvidence::new(), &mut meter)
-                .expect_err("the diagnostic is denied");
-        assert!(matches!(stop, ValidationFailure::Budget(_)), "{stop:?}");
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(matches!(run(needed).0, Err(ValidationFailure::Refused(_))));
+        let (stop, short) = run(needed - 1);
+        assert!(stop.as_ref().is_err_and(is_storage_failure), "{stop:?}");
         let locus = short.denial_locus().expect("locus");
         assert_eq!(
             (locus.source, locus.form),
@@ -1050,17 +1042,12 @@ mod tests {
                 "diagnostic"
             )
         );
-        assert_eq!(
-            short.take_pending(),
-            Some(CheckedPackagePendingOutcome::Refused(
-                CheckedPackageRefusalCode::UnknownRequiredCapability
-            ))
-        );
+        assert_eq!(short.storage().live(), 0);
     }
 
     #[trace("TC-472", "FR-038-AC-510")]
     #[test]
-    fn work_denial_builds_its_pointer_only_after_the_pointer_is_paid_for() {
+    fn work_denial_is_the_visit_limits_incomplete_at_the_site_pointer() {
         let at = Path::root().key("operation_effects").index(0);
         let site = Site::new(
             PackageReadStage::OperationEffects,
@@ -1068,36 +1055,23 @@ mod tests {
             "operation_effects",
             at,
         );
-        let pointer = "/operation_effects/0".len() as u64;
-        let deny = |storage: u64| {
+        // The denial names the site's pointer whatever the storage bound.
+        for storage in [0, u64::MAX] {
             let mut budget = NativeJoinBudget::new(0, storage);
-            let mut stop = None;
-            let measured = allocation_counter::measure(|| {
+            let stop = {
                 let mut meter = WorkMeter::over(&mut budget);
-                stop = Some(work(&mut meter, &site, 1).expect_err("no work is allowed"));
-            });
-            (stop.expect("ran"), measured.bytes_total, budget)
-        };
-        // One byte short of the pointer: nothing is allocated, and the denial
-        // is reported without a pointer.
-        let (stop, allocated, mut budget) = deny(pointer - 1);
-        let ValidationFailure::Budget(stop) = stop else {
-            panic!("a budget denial");
-        };
-        assert_eq!((allocated, stop.path), (0, None));
-        assert_eq!(budget.take_prepaid_diagnostic(), Some(false));
-        // The exact allowance pays, then builds, exactly the pointer.
-        let (stop, allocated, mut budget) = deny(pointer);
-        let ValidationFailure::Budget(stop) = stop else {
-            panic!("a budget denial");
-        };
-        assert_eq!(allocated, pointer);
-        assert_eq!(
-            stop.path.as_ref().map(JsonPointer::as_str),
-            Some("/operation_effects/0")
-        );
-        assert_eq!(budget.read_storage_consumed(), pointer);
-        assert_eq!(budget.take_prepaid_diagnostic(), Some(true));
+                work(&mut meter, &site, 1).expect_err("no work is allowed")
+            };
+            let ValidationFailure::Incomplete(incomplete) = stop else {
+                panic!("a visit denial: {stop:?}");
+            };
+            assert_eq!(
+                incomplete.path.as_ref().map(JsonPointer::as_str),
+                Some("/operation_effects/0")
+            );
+            assert_eq!(budget.visits(), 0);
+            assert_eq!(budget.storage().live(), 0);
+        }
     }
 
     /// A graph of three nodes, the third an extension, with a source-map entry
@@ -1130,57 +1104,71 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-505")]
     #[test]
-    fn extension_region_table_is_denied_one_byte_short_and_a_refusal_follows_the_exact_one() {
+    fn extension_region_table_is_denied_one_byte_short_and_a_refusal_follows_the_sufficient_bound() {
         let (wire, kinds) = extension_with_two_regions();
-        let table = size_of::<(&CheckedNodeId, usize)>() as u64;
-        let mut short = budget(table - 1);
-        let mut meter = WorkMeter::over(&mut short);
-        let stop = super::super::extension::validate_source_regions(&wire, &kinds, &mut meter)
-            .expect_err("one byte short is denied");
-        assert!(matches!(stop, ValidationFailure::Budget(_)), "{stop:?}");
-        let locus = short.denial_locus().expect("locus");
-        assert_eq!(
-            (locus.source, locus.form),
-            (
-                NativeJoinLocusSource::PackageRead(PackageReadStage::Extension, 0),
-                "extension"
-            )
-        );
-        let mut unlimited = budget(u64::MAX);
-        let mut meter = WorkMeter::over(&mut unlimited);
+        let run = |limit: u64| {
+            let mut budget = budget(limit);
+            let result = {
+                let mut meter = WorkMeter::over(&mut budget);
+                super::super::extension::validate_source_regions(&wire, &kinds, &mut meter)
+            };
+            (result, budget)
+        };
+        let (result, unlimited) = run(u64::MAX);
         let ValidationFailure::Refused(refusal) =
-            super::super::extension::validate_source_regions(&wire, &kinds, &mut meter)
-                .expect_err("two regions on an extension refuse")
+            result.expect_err("two regions on an extension refuse")
         else {
             panic!("a refusal");
         };
         assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidSourceMap);
         assert_eq!(refusal.locus.as_ref(), Some(&node_id('1')));
-        let pointer = "/source_map/0/regions";
-        let located = node_id_clone_bytes(&node_id('1'));
         assert_eq!(
-            unlimited.read_storage_consumed(),
-            table
-                + (size_of::<CheckedPackageRefusal>()
-                    + size_of::<CheckedPackageRefusalLocation>()
-                    + pointer.len()
-                    + located) as u64
+            refusal.loci[0].path.as_ref().map(JsonPointer::as_str),
+            Some("/source_map/0/regions")
         );
+        assert!(unlimited.storage().live() > 0, "the refusal holds its diagnostic");
+        let storage = unlimited.storage().clone();
+        drop(refusal);
+        drop(unlimited);
+        assert_eq!(storage.live(), 0);
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        assert!(matches!(run(needed).0, Err(ValidationFailure::Refused(_))));
+        let (stop, short) = run(needed - 1);
+        assert!(stop.as_ref().is_err_and(is_storage_failure), "{stop:?}");
+        let locus = short.denial_locus().expect("locus");
+        assert_eq!(locus.source, NativeJoinLocusSource::PackageRead(PackageReadStage::Extension, 0));
+        assert!(matches!(locus.form, "extension" | "diagnostic"));
+        assert_eq!(short.storage().live(), 0);
     }
 
-    /// The oracle for the stages that order node ids: the bytes allocated equal
-    /// the bytes requested once identity comparison allocates nothing.
+    /// The stages that order node ids reserve a table sized to the entries and
+    /// release it when the stage ends, since identity comparison allocates
+    /// nothing.
     #[trace("TC-472", "FR-038-AC-505")]
     #[test]
-    fn extension_stage_allocates_exactly_the_bytes_it_requests() {
+    fn extension_stage_reserves_its_table_and_releases_it() {
         let (mut wire, kinds) = extension_with_two_regions();
         wire.source_map[0].regions.truncate(1);
-        let mut budget = budget(u64::MAX);
-        let mut meter = WorkMeter::over(&mut budget);
-        let measured = allocation_counter::measure(|| {
-            super::super::extension::validate_source_regions(&wire, &kinds, &mut meter)
-                .expect("one region admits");
+        let run = |limit: u64| {
+            let mut budget = budget(limit);
+            let result = {
+                let mut meter = WorkMeter::over(&mut budget);
+                super::super::extension::validate_source_regions(&wire, &kinds, &mut meter)
+            };
+            (result, budget)
+        };
+        let (result, budget) = run(u64::MAX);
+        result.expect("one region admits");
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
         });
-        assert_eq!(measured.bytes_total, budget.read_storage_consumed());
+        assert!(needed > 0);
+        run(needed).0.expect("the smallest sufficient bound admits");
     }
 }

@@ -911,6 +911,7 @@ impl<'de> Deserialize<'de> for CheckedNodeOwner {
 #[cfg(test)]
 mod anonymous_lookup_tests {
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::JsonPointer;
     use serde_json::{Value, json};
 
@@ -1093,24 +1094,24 @@ mod anonymous_lookup_tests {
             .collect::<Vec<_>>();
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let allocated = allocation_counter::measure(|| {
-                result = Some(validate_owner_schema(&input, &bodies, &mut budget))
-            })
-            .bytes_total;
-            (result.unwrap(), allocated, budget)
+            let result = validate_owner_schema(&input, &bodies, &mut budget);
+            (result, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, budget) = run(u64::MAX);
         result.unwrap();
-        let required = budget.read_storage_consumed();
-        assert!(required > 0);
-        assert_eq!(allocated, required);
-        let (result, allocated, budget) = run(required);
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0, "the lookup tables are scratch");
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        let (result, _) = run(needed);
         result.unwrap();
-        assert_eq!(allocated, budget.read_storage_consumed());
-        let (result, allocated, budget) = run(required - 1);
-        assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-        assert_eq!(allocated, budget.read_storage_consumed());
-        assert!(budget.first_unpaid_read_storage().is_some());
+        let (result, budget) = run(needed - 1);
+        assert!(result.as_ref().is_err_and(is_storage_failure), "{result:?}");
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
     }
 }

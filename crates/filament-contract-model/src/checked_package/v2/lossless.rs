@@ -1342,7 +1342,8 @@ mod tests {
 
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn lossless_dynamic_keys_borrow_or_pay_exactly_before_escaping() {
+    fn lossless_dynamic_keys_borrow_or_reserve_before_escaping() {
+        use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
         use std::collections::BTreeMap;
         let document =
             filament_canonical::read(r#"{"é/~":7,"12":9}"#.as_bytes(), u64::MAX).unwrap();
@@ -1359,30 +1360,33 @@ mod tests {
                     &mut WorkMeter::over(&mut budget),
                 ));
             });
-            (
-                result.unwrap(),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-            )
+            (result.unwrap(), measured.bytes_total, budget)
         };
-        let (healthy, allocated, charged) = run(&document, 0);
+        // A matching document borrows every key: it needs no storage.
+        let (healthy, allocated, budget) = run(&document, 0);
         healthy.unwrap();
-        assert_eq!((allocated, charged), (0, 0));
+        assert_eq!(allocated, 0);
+        assert_eq!(budget.storage().live(), 0);
         let missing = filament_canonical::read(br#"{"12":9}"#, u64::MAX).unwrap();
-        let (failure, allocated, required) = run(&missing, u64::MAX);
+        let (failure, _, budget) = run(&missing, u64::MAX);
         let ValidationFailure::Refused(refusal) = failure.unwrap_err() else {
             panic!("shape refusal")
         };
         assert_eq!(refusal.primary_path().unwrap().as_str(), "/row/12");
-        assert_eq!(allocated, required);
-        let (exact, allocated, charged) = run(&missing, required);
-        assert!(matches!(exact, Err(ValidationFailure::Refused(_))));
-        assert_eq!((allocated, charged), (required, required));
-        for limit in [0, required - 1] {
-            let (short, allocated, charged) = run(&missing, limit);
-            assert!(matches!(short, Err(ValidationFailure::Budget(_))));
-            assert_eq!(allocated, charged);
-            assert!(charged <= limit);
+        drop(refusal);
+        drop(budget);
+        let needed =
+            smallest_unstopped(|limit| run(&missing, limit).0.as_ref().is_err_and(is_storage_failure));
+        assert!(needed > 0);
+        let (admitted, _, _) = run(&missing, needed);
+        assert!(matches!(admitted, Err(ValidationFailure::Refused(_))));
+        for limit in [0, needed - 1] {
+            let (short, _, budget) = run(&missing, limit);
+            assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+            let storage = budget.storage().clone();
+            drop(short);
+            drop(budget);
+            assert_eq!(storage.live(), 0);
         }
     }
 

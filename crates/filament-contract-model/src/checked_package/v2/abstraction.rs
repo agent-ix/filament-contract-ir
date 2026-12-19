@@ -2037,6 +2037,7 @@ fn check_keys(
 mod document_storage_tests {
     use super::super::{test_support::node_id, CheckedJson, CheckedNodeOwner, NativeJoinBudget};
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -2511,7 +2512,7 @@ mod document_storage_tests {
 
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn abstraction_document_projects_original_rows_with_exact_storage_and_target_fault() {
+    fn abstraction_document_projects_original_rows_with_live_storage_and_target_fault() {
         for target in [false, true] {
             let body = if target {
                 json!({"term":"abstraction_relation","objects":[{"type":{"package":"pkg","path":[{"operand":0}],"ordinal":0},"rust_type":["Thing"],"fields":[]}],"populations":[],"frames":[]})
@@ -2558,7 +2559,7 @@ mod document_storage_tests {
                 });
                 (result.unwrap(), measured.bytes_total, budget)
             };
-            let (result, allocated, budget) = run(u64::MAX);
+            let (result, _, budget) = run(u64::MAX);
             if target {
                 let Err(ValidationFailure::Refused(refusal)) = result else {
                     panic!("missing resolved target");
@@ -2571,14 +2572,18 @@ mod document_storage_tests {
             } else {
                 result.unwrap();
             }
-            let required = budget.read_storage_consumed();
-            assert_eq!(allocated, required);
-            assert_eq!(run(required).0.is_ok(), !target);
-            assert!(matches!(
-                run(required - 1).0,
-                Err(ValidationFailure::Budget(_))
-            ));
-            assert_eq!(run(0).1, 0);
+            drop(budget);
+            let needed = smallest_unstopped(|limit| {
+                run(limit).0.as_ref().is_err_and(is_storage_failure)
+            });
+            assert!(needed > 0);
+            assert_eq!(run(needed).0.is_ok(), !target);
+            let (short, _, budget) = run(needed - 1);
+            assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+            let storage = budget.storage().clone();
+            drop(short);
+            drop(budget);
+            assert_eq!(storage.live(), 0);
         }
     }
 
@@ -2659,7 +2664,7 @@ mod document_storage_tests {
             });
             (result.unwrap(), measured.bytes_total, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, _, budget) = run(u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = result else {
             panic!("unexposed field");
         };
@@ -2668,17 +2673,23 @@ mod document_storage_tests {
             refusal.loci[0].path.as_ref().unwrap().as_str(),
             "/semantic_graph/nodes/7/body/objects/0/fields/0"
         );
-        let required = budget.read_storage_consumed();
-        assert_eq!(allocated, required);
+        drop(budget);
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+        assert!(needed > 0);
         assert!(matches!(
-            run(required).0,
+            run(needed).0,
             Err(ValidationFailure::Refused(_))
         ));
-        let (short, _, short_budget) = run(required - 1);
-        assert!(matches!(short, Err(ValidationFailure::Budget(_))));
+        let (short, _, short_budget) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         assert_eq!(
             short_budget.denial_locus().unwrap().source,
             NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 7)
         );
+        let storage = short_budget.storage().clone();
+        drop(short);
+        drop(short_budget);
+        assert_eq!(storage.live(), 0);
     }
 }

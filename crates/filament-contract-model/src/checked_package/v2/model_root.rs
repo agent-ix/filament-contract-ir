@@ -106,6 +106,7 @@ mod tests {
     use super::super::native_join_budget::{NativeJoinBudget, NativeJoinLocusSource};
     use super::super::{CheckedJson, test_support::node_id};
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -142,14 +143,14 @@ mod tests {
         });
         assert!(result.expect("validation ran").is_ok());
         assert_eq!(observed.bytes_total, 0);
-        assert_eq!(budget.read_storage_consumed(), 0);
+        assert_eq!(budget.storage().live(), 0);
     }
 
     /// The first shape fault retains its original code and path; its exact
-    /// diagnostic is payable before construction through the caller meter.
+    /// diagnostic is reserved before construction through the caller meter.
     #[trace("TC-472", "FR-038-AC-510")]
     #[test]
-    fn document_model_root_fault_keeps_precedence_and_prepays_its_diagnostic() {
+    fn document_model_root_fault_keeps_precedence_and_reserves_its_diagnostic() {
         let mut node = root();
         node.semantic_type = node_id('b');
         node.recursion_group = Some("later-fault".into());
@@ -189,14 +190,16 @@ mod tests {
                 "/semantic_graph/nodes/0/semantic_type"
             );
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, _, budget) = run(u64::MAX);
         check(result);
-        let required = budget.read_storage_consumed();
-        assert!(required > 0);
-        assert_eq!(allocated, required);
-        check(run(required).0);
-        let (short, _, budget) = run(required - 1);
-        assert!(matches!(short, Err(ValidationFailure::Budget(_))));
+        drop(budget);
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        check(run(needed).0);
+        let (short, _, budget) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         let locus = budget.denial_locus().expect("denial locus");
         assert_eq!(
             locus.source,
@@ -204,7 +207,7 @@ mod tests {
         );
         assert_eq!(locus.form, "diagnostic");
         let (zero, allocated, _) = run(0);
-        assert!(matches!(zero, Err(ValidationFailure::Budget(_))));
+        assert!(zero.as_ref().is_err_and(is_storage_failure), "{zero:?}");
         assert_eq!(allocated, 0, "denied diagnostic allocates nothing");
     }
 }

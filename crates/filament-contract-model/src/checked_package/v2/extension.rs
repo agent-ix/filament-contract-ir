@@ -575,7 +575,7 @@ fn actual_type<'a, Body>(
 mod tests {
     use super::*;
     use crate::checked_package::evidence::CheckedExtensionDefinition;
-    use crate::checked_package::v2::budgeted_read::CheckedPackagePendingOutcome;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::v2::native_join_budget::{NativeJoinBudget, NativeJoinLocusSource};
     use crate::checked_package::v2::{
         BoundedDomainForm, ExtensionForm, ModelForm, ValueForm, test_support::node_id,
@@ -774,16 +774,17 @@ mod tests {
         }
     }
 
-    /// The join charges its order table and the owned diagnostic of its
-    /// refusal, detail included, at the extension node: the measured
-    /// requirement refuses, and one byte short exhausts the budget with the
-    /// refusal pending (FR-038-AC-506, AC-510).
+    /// The join reserves its order table and the owned diagnostic of its
+    /// refusal, detail included, at the extension node: the refusal holds live
+    /// storage until dropped, the smallest sufficient bound still refuses,
+    /// and one byte short stops with the storage bound and no refusal
+    /// (FR-038-AC-506, AC-510).
     #[trace("TC-472", "FR-038-AC-506")]
     #[test]
-    fn extension_join_charges_its_tables_and_refusal_diagnostic() {
+    fn extension_join_reserves_its_tables_and_refusal_diagnostic() {
         let mut join = Join::new("Boolean", CheckedNodeKind::ScalarType(ScalarTypeForm::Text));
         join.wire.semantic_graph.nodes[0].semantic_form = "integer".into();
-        let (result, measured) = join.run_budgeted(u64::MAX);
+        let (result, budget) = join.run_budgeted(u64::MAX);
         assert!(matches!(
             result,
             Err(ValidationFailure::Refused(ref refusal))
@@ -791,19 +792,19 @@ mod tests {
                     && refusal.extension_detail.as_ref().is_some_and(|detail|
                         detail.actual_type.as_deref() == Some("Text"))
         ));
-        let required = measured.read_storage_consumed();
-        assert!(required > 0);
-        let (exact, _) = join.run_budgeted(required);
+        assert!(budget.storage().live() > 0, "the diagnostic holds live storage");
+        let storage = budget.storage().clone();
+        drop(result);
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let needed = smallest_unstopped(|limit| {
+            join.run_budgeted(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        let (exact, _) = join.run_budgeted(needed);
         assert!(matches!(exact, Err(ValidationFailure::Refused(_))));
-        let (short, mut budget) = join.run_budgeted(required - 1);
-        assert!(
-            matches!(short, Err(ValidationFailure::Budget(_))),
-            "{short:?}"
-        );
-        assert_eq!(
-            budget.take_pending(),
-            Some(CheckedPackagePendingOutcome::Refused(Code::IllTyped))
-        );
+        let (short, budget) = join.run_budgeted(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         let locus = budget.denial_locus().expect("a denial has a locus");
         assert_eq!(
             (locus.source, locus.form),
@@ -812,13 +813,17 @@ mod tests {
                 "diagnostic"
             )
         );
+        let storage = budget.storage().clone();
+        drop(short);
+        drop(budget);
+        assert_eq!(storage.live(), 0);
     }
 
     /// Native typed metadata enters the same extension join without a raw
-    /// body copy. Observe its real temporary tables, including their drop.
+    /// body copy. Its temporary tables reserve live storage and release it.
     #[trace("TC-472", "FR-038-AC-506")]
     #[test]
-    fn typed_metadata_extension_join_reserves_its_actual_allocations() {
+    fn typed_metadata_extension_join_reserves_its_temporary_tables() {
         let join = Join::new(
             "Boolean",
             CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean),
@@ -835,28 +840,29 @@ mod tests {
             .collect();
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let observed = allocation_counter::measure(|| {
-                result = Some(validate(
-                    &join.wire,
-                    &join.kinds,
-                    &join.terms,
-                    &index,
-                    &join.evidence,
-                    &owners,
-                    &mut WorkMeter::over(&mut budget),
-                ));
-            });
-            (result.expect("the join ran"), observed.bytes_total, budget)
+            let result = validate(
+                &join.wire,
+                &join.kinds,
+                &join.terms,
+                &index,
+                &join.evidence,
+                &owners,
+                &mut WorkMeter::over(&mut budget),
+            );
+            (result, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, budget) = run(u64::MAX);
         assert!(result.is_ok(), "the Boolean target conforms: {result:?}");
-        let required = budget.read_storage_consumed();
-        assert!(required > 0, "the join owns its index and binding tables");
-        assert_eq!(allocated, required, "every actual allocation is prepaid");
-        assert!(run(required).0.is_ok(), "the exact allowance admits");
-        let (short, _, budget) = run(required - 1);
-        assert!(matches!(short, Err(ValidationFailure::Budget(_))));
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0, "the temporary tables are released");
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0, "the join owns its index and binding tables");
+        assert!(run(needed).0.is_ok(), "the smallest sufficient bound admits");
+        let (short, budget) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         assert!(matches!(
             budget.denial_locus().map(|locus| locus.source),
             Some(NativeJoinLocusSource::PackageRead(

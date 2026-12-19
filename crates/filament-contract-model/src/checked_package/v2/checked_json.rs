@@ -769,12 +769,14 @@ fn number_value(number: filament_canonical::Number<'_>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::json;
 
     /// Admission keeps only the payloads: the copy holds none of the rest of
-    /// the package document, which is released, every request of the copy is
-    /// charged, and reading a retained payload afterwards allocates nothing.
+    /// the package document, which is released, the copy holds live storage
+    /// that a smaller bound refuses, and reading a retained payload afterwards
+    /// allocates nothing.
     #[trace("TC-472", "FR-358-AC-12", "FR-038-AC-511", "FR-038-AC-649")]
     #[test]
     fn retained_payloads_are_copied_once_and_the_package_document_is_released() {
@@ -791,7 +793,7 @@ mod tests {
         let Node::Array(items) = payloads.node() else {
             panic!("payloads is an array");
         };
-        let mut handles: Vec<_> = items
+        let handles: Vec<_> = items
             .map(|item| CheckedJson::new(Arc::clone(&source), item.id()))
             .collect();
         let site = read_charge::Site::new(crate::PackageReadStage::Retained, 0, "json_payload");
@@ -803,40 +805,34 @@ mod tests {
             })
         };
 
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut detached = handles.clone();
-        let mut outcome = None;
-        let allocated =
-            allocation_counter::measure(|| outcome = Some(detach(&mut detached, &mut budget)));
-        outcome.expect("ran").expect("detaches");
-        let required = budget.read_storage_consumed();
-        let undercount = allocated
-            .bytes_total
-            .checked_sub(required)
-            .expect("detachment charge does not exceed allocator requests");
-        assert!(
-            undercount <= 4_096,
-            "detachment undercounts allocator requests by {undercount} bytes"
-        );
+        let run = |limit: u64| {
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut copies = handles.clone();
+            let outcome = detach(&mut copies, &mut budget);
+            (outcome, copies, budget)
+        };
+        let (outcome, detached, budget) = run(u64::MAX);
+        outcome.expect("detaches");
+        // The copy is held live; the root list and the copy's index are
+        // scratch and are released.
+        let held = budget.read_allocation_mark();
+        assert!(held >= filament_exact::length_amount(detached[0].document.retained_bytes()));
+        assert_eq!(budget.storage().live(), held);
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0, "the copy's storage is released with its owner");
 
-        let mut short = NativeJoinBudget::new(u64::MAX, required - 1);
-        let mut short_outcome = None;
-        let short_allocated = allocation_counter::measure(|| {
-            short_outcome = Some(detach(&mut handles, &mut short));
+        let needed = smallest_unstopped(|limit| {
+            let (outcome, _, _) = run(limit);
+            outcome.as_ref().is_err_and(is_storage_failure)
         });
-        assert!(matches!(
-            short_outcome.expect("ran short detachment"),
-            Err(ValidationFailure::Budget(_))
-        ));
-        assert!(short.first_unpaid_read_storage().is_some());
-        let short_undercount = short_allocated
-            .bytes_total
-            .checked_sub(short.read_storage_consumed())
-            .expect("short detachment charge does not exceed allocator requests");
-        assert!(
-            short_undercount <= 4_096,
-            "one-short refusal allocated {short_undercount} bytes beyond admitted requests"
-        );
+        assert!(needed >= held);
+        let (short, short_handles, short_budget) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        drop(short_handles);
+        let storage = short_budget.storage().clone();
+        drop(short_budget);
+        assert_eq!(storage.live(), 0);
         drop(handles);
 
         assert!(Arc::ptr_eq(&detached[0].document, &detached[1].document));

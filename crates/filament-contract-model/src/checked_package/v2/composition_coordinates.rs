@@ -214,6 +214,7 @@ mod tests {
     use super::super::native_join_budget::NativeJoinBudget;
     use super::super::test_support::{id, node_id};
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::CheckedSourceMapEntry;
     use ix_trace_rs::trace;
     use serde_json::{Value, json};
@@ -268,33 +269,44 @@ mod tests {
         (result, budget)
     }
 
-    /// The tables the check holds, from their element sizes: the entry
-    /// positions, the member candidates and the Fenwick tree of ranks.
-    fn expected_storage(entries: usize, candidates: usize) -> u64 {
-        (entries * size_of::<usize>()
-            + entries * size_of::<(&CheckedSourceRef, u64, u64, usize)>()
-            + (candidates + 1) * size_of::<u32>()) as u64
-    }
-
     #[trace("TC-474", "FR-038-AC-611")]
     #[test]
-    fn descending_member_entries_are_charged_exactly_and_refuse_when_one_short() {
+    fn descending_member_entries_reserve_live_storage_and_stop_when_short() {
         let entries = descending(None);
         // 1 declaration + 64 members; every member is a candidate.
-        let storage = expected_storage(entries.len(), MEMBERS);
         // One unit per entry, plus per member one search, two prefix sums, two
         // selections and one insertion of at most `log2(n) + 2` cells each.
         let steps = u64::from(MEMBERS.ilog2()) + 2;
         let work = entries.len() as u64 + MEMBERS as u64 * 6 * steps;
-        let (result, budget) = run(&entries, MEMBERS, u64::MAX, storage);
+        let (result, budget) = run(&entries, MEMBERS, u64::MAX, u64::MAX);
         result.expect("a package whose members descend is valid");
-        assert_eq!(budget.read_storage_consumed(), storage);
         assert_eq!(budget.visits(), work);
-        // One byte of storage short is refused; so is one unit of work.
-        let (short_storage, _) = run(&entries, MEMBERS, u64::MAX, storage - 1);
-        assert!(matches!(short_storage, Err(ValidationFailure::Budget(_))));
-        let (short_work, _) = run(&entries, MEMBERS, work - 1, storage);
-        assert!(matches!(short_work, Err(ValidationFailure::Budget(_))));
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0, "the check's tables are scratch");
+        let needed = smallest_unstopped(|limit| {
+            run(&entries, MEMBERS, u64::MAX, limit)
+                .0
+                .as_ref()
+                .is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        run(&entries, MEMBERS, u64::MAX, needed)
+            .0
+            .expect("the smallest sufficient bound admits");
+        // One byte of storage short stops the check; so does one visit.
+        let (short_storage, budget) = run(&entries, MEMBERS, u64::MAX, needed - 1);
+        assert!(
+            short_storage.as_ref().is_err_and(is_storage_failure),
+            "{short_storage:?}"
+        );
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let (short_work, budget) = run(&entries, MEMBERS, work - 1, u64::MAX);
+        assert!(matches!(short_work, Err(ValidationFailure::Incomplete(_))));
+        assert!(budget.visit_denial().is_some());
+        assert!(budget.visits() < work);
     }
 
     #[trace("TC-474", "FR-038-AC-611")]

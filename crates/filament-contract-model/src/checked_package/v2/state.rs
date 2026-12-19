@@ -1440,12 +1440,13 @@ fn check_transition(
 mod placement_budget_tests {
     use super::super::{CheckedJson, NativeJoinBudget};
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::json;
 
     #[trace("TC-472", "FR-038-AC-511", "FR-038-AC-504")]
     #[test]
-    fn placement_cursor_growth_is_paid_before_allocation() {
+    fn placement_cursor_growth_is_reserved_before_allocation() {
         let wire = json!({"term":"aggregate","members":[
             {"term":"aggregate","members":[{"term":"literal","value":null}]}
         ]});
@@ -1467,13 +1468,12 @@ mod placement_budget_tests {
         };
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut outcome = None;
-            let allocated = allocation_counter::measure(|| {
+            let outcome = {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.at_node(3, "value");
                 let meter = std::cell::RefCell::new(&mut meter);
                 let charge = |bytes| meter.borrow_mut().reserve_as(bytes as u128, None);
-                outcome = Some((|| {
+                (|| {
                     let steps = [
                         Step::Key("semantic_graph"),
                         Step::Key("nodes"),
@@ -1498,24 +1498,25 @@ mod placement_budget_tests {
                     match filament_walk::walk_reserved(&mut placement, root, &mut reservation) {
                         Ok(ControlFlow::Continue(())) => Ok(()),
                         Ok(ControlFlow::Break(failure)) => Err(failure),
-                        Err(_) => Err(reservation.failure.expect("budget denial")),
+                        Err(_) => Err(reservation.failure.expect("storage denial")),
                     }
-                })());
-            });
-            (
-                outcome.expect("ran"),
-                allocated.bytes_total,
-                budget.read_storage_consumed(),
-            )
+                })()
+            };
+            let storage = budget.storage().clone();
+            drop(budget);
+            (outcome, storage.live())
         };
-        let (outcome, allocated, charged) = run(u64::MAX);
+        let (outcome, live_after) = run(u64::MAX);
         outcome.expect("placement admitted");
-        assert_eq!(allocated, charged);
-        assert!(run(charged).0.is_ok());
-        assert!(matches!(
-            run(charged - 1).0,
-            Err(ValidationFailure::Budget(_))
-        ));
+        assert_eq!(live_after, 0, "the cursor's storage is released");
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        assert!(run(needed).0.is_ok());
+        let (short, live_after) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        assert_eq!(live_after, 0);
     }
 }
 
@@ -1544,51 +1545,38 @@ mod frame_work_storage_tests {
             };
             let run = |budget: &mut NativeJoinBudget| {
                 budget.set_active_locus(Some(locus));
-                let mut result = None;
-                let allocated = allocation_counter::measure(|| {
-                    let mut meter = WorkMeter::over(budget);
-                    meter.at_node(position, "state");
-                    result = Some(frame_work(&mut meter, position, amount));
-                })
-                .bytes_total;
-                (result.unwrap(), allocated)
+                let mut meter = WorkMeter::over(budget);
+                meter.at_node(position, "state");
+                frame_work(&mut meter, position, amount)
             };
             let mut admitted = NativeJoinBudget::new(amount, 0);
-            assert_eq!(run(&mut admitted), (Ok(()), 0));
+            assert_eq!(run(&mut admitted), Ok(()));
             assert_eq!(admitted.visits(), amount);
-            let mut ample = NativeJoinBudget::new(amount - 1, u64::MAX);
-            let (expected, allocated) = run(&mut ample);
-            let Err(ValidationFailure::Budget(stop)) = &expected else {
-                panic!("Work denial")
+            assert_eq!(admitted.storage().live(), 0);
+            let mut denied = NativeJoinBudget::new(amount - 1, u64::MAX);
+            let expected = run(&mut denied);
+            let Err(ValidationFailure::Incomplete(incomplete)) = &expected else {
+                panic!("visit denial")
             };
-            assert_eq!(stop.resource, super::super::PackageReadResource::Work);
-            assert_eq!(stop.amount, u128::from(amount));
-            assert_eq!(stop.path.as_ref(), Some(&expected_path));
-            let required = ample.read_storage_consumed();
-            assert_eq!(required, expected_path.as_str().len() as u64);
-            assert_eq!(allocated, required);
-            assert_eq!(ample.denial_locus(), Some(locus));
-            let mut exact = NativeJoinBudget::new(amount - 1, required);
-            assert_eq!(run(&mut exact), (expected.clone(), required));
-            for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(amount - 1, limit);
-                let (result, allocated) = run(&mut short);
-                let Err(ValidationFailure::Budget(stop)) = result else {
-                    panic!("Work denial")
-                };
-                assert_eq!(stop.path, None);
-                assert_eq!(allocated, 0);
-                assert_eq!(short.read_storage_consumed(), 0);
-                assert_eq!(short.denial_locus(), Some(locus));
-                assert_eq!(short.consumed(), ample.consumed());
-            }
-            let mut repeated =
-                NativeJoinBudget::new(amount - 1, 2 * required);
-            assert_eq!(run(&mut repeated), (expected.clone(), required));
-            assert_eq!(run(&mut repeated), (expected, required));
-            assert_eq!(repeated.read_storage_consumed(), 2 * required);
-            assert_eq!(repeated.denial_locus(), Some(locus));
-            assert_eq!(repeated.consumed(), ample.consumed());
+            assert_eq!(
+                incomplete.limit_kind,
+                crate::checked_package::shared::CheckedPackageLimit::Work
+            );
+            assert_eq!(incomplete.limit, amount - 1);
+            assert_eq!(incomplete.consumed, amount);
+            assert_eq!(incomplete.path.as_ref(), Some(&expected_path));
+            assert_eq!(denied.visits(), 0, "a denied visit is not counted");
+            assert_eq!(
+                denied.visit_denial(),
+                Some(super::super::NativeJoinVisitDenial {
+                    visits: u128::from(amount)
+                })
+            );
+            assert_eq!(denied.denial_locus(), Some(locus));
+            // The first denial is kept: a repeated request is denied alike.
+            assert_eq!(run(&mut denied), expected);
+            assert_eq!(denied.visits(), 0);
+            assert_eq!(denied.denial_locus(), Some(locus));
         }
     }
 }

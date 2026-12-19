@@ -1385,6 +1385,7 @@ impl<'de> VariantAccess<'de> for ValueDe<'_, 'de> {
 pub(super) mod tests {
     use super::super::intake::decode_borrowed_wire;
     use super::super::{NativeJoinBudget, ValidationFailure};
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::{CheckedArtifactRef, CheckedSelection};
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -1434,37 +1435,35 @@ pub(super) mod tests {
         decode_borrowed_wire(document, budget).map(drop)
     }
 
-    /// The bytes the decode allocates equal the bytes it charged, including a
-    /// vector and a row past serde's 1 MiB pre-size cap; the exact limit
-    /// admits and one byte short refuses.
+    /// The decode reserves live storage for a vector and a row past serde's
+    /// 1 MiB pre-size cap, releases it with its owner, and a bound one byte
+    /// below its need stops with the typed storage stop.
     #[trace("TC-472", "FR-038-AC-499", "FR-358-AC-12")]
     #[test]
-    fn the_decode_allocates_exactly_what_it_charges() {
+    fn the_decode_reserves_live_storage_for_wide_vectors_and_rows() {
         let bytes = wide_package();
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).expect("reads"));
-        let mut measured = NativeJoinBudget::unlimited();
-        let mut outcome = None;
-        let info = allocation_counter::measure(|| {
-            outcome = Some(decode(&document, &mut measured));
-        });
-        assert!(outcome.expect("decoded").is_ok());
-        let charged = measured.read_storage_consumed();
-        assert!(charged > 140_000 * 8 + 70_001 * 24, "{charged}");
-        assert_eq!(info.bytes_total, charged);
+        let mut roomy = NativeJoinBudget::unlimited();
+        assert!(decode(&document, &mut roomy).is_ok());
+        let storage = roomy.storage().clone();
+        drop(roomy);
+        assert_eq!(storage.live(), 0);
 
-        let mut exact = NativeJoinBudget::new(u64::MAX, charged);
-        assert!(decode(&document, &mut exact).is_ok());
-        let mut short = NativeJoinBudget::new(u64::MAX, charged - 1);
-        assert!(matches!(
-            decode(&document, &mut short),
-            Err(ValidationFailure::Budget(_))
-        ));
+        let run = |limit: u64| {
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            decode(&document, &mut budget)
+        };
+        let needed = smallest_unstopped(|limit| run(limit).as_ref().is_err_and(is_storage_failure));
+        assert!(needed > 140_000 * 8 + 70_001 * 24, "{needed}");
+        assert!(run(needed).is_ok());
+        let short = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
     }
 
-    /// Decodes a minimal package carrying the sidecar `member` at every
-    /// read-storage allowance up to its requirement. The bytes allocated are
-    /// always the bytes admitted, so no request is made before its charge or
-    /// without one.
+    /// Decodes a minimal package carrying the sidecar `member` at every live
+    /// storage bound up to its need: every bound below the need stops with the
+    /// typed storage stop and leaves nothing live, so no request is made
+    /// before its reservation or without one; the need itself admits.
     pub(in crate::checked_package::v2) fn assert_every_request_is_paid_first(
         member: &str,
         rows: serde_json::Value,
@@ -1496,28 +1495,28 @@ pub(super) mod tests {
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).expect("reads"));
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut outcome = None;
-            let allocated = allocation_counter::measure(|| {
-                outcome = Some(decode(&document, &mut budget));
-            })
-            .bytes_total;
-            (outcome.expect("decoded"), allocated, budget)
+            let outcome = decode(&document, &mut budget);
+            let storage = budget.storage().clone();
+            drop(budget);
+            (outcome, storage.live())
         };
-        let (outcome, allocated, budget) = run(u64::MAX);
+        let (outcome, live_after) = run(u64::MAX);
         assert!(outcome.is_ok(), "{member}: {outcome:?}");
-        let required = budget.read_storage_consumed();
-        assert_eq!(allocated, required, "{member}: every request is charged");
-        for limit in 0..=required {
-            let (outcome, allocated, budget) = run(limit);
-            assert_eq!(
-                allocated,
-                budget.read_storage_consumed(),
-                "{member}: unpaid allocation at allowance {limit}"
-            );
-            if limit < required {
-                assert!(matches!(&outcome, Err(ValidationFailure::Budget(_))), "{member}: denial at allowance {limit} retains its typed budget outcome: {outcome:?}");
+        assert_eq!(live_after, 0, "{member}: storage is released with its owner");
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0, "{member}: the decode reserves storage");
+        for limit in 0..=needed {
+            let (outcome, live_after) = run(limit);
+            if limit < needed {
+                assert!(
+                    outcome.as_ref().is_err_and(is_storage_failure),
+                    "{member}: allowance {limit} stops with the typed storage stop: {outcome:?}"
+                );
             }
-            assert_eq!(outcome.is_ok(), limit == required, "{member}: {limit}");
+            assert_eq!(outcome.is_ok(), limit == needed, "{member}: {limit}");
+            assert_eq!(live_after, 0, "{member}: allowance {limit}");
         }
     }
 
@@ -1527,7 +1526,7 @@ pub(super) mod tests {
 
     #[trace("TC-472", "FR-038-AC-499", "FR-038-AC-511")]
     #[test]
-    fn a_claim_name_row_pays_for_each_list_before_requesting_it() {
+    fn a_claim_name_row_reserves_each_list_before_requesting_it() {
         assert_every_request_is_paid_first(
             "claim_names",
             json!([{
@@ -1544,7 +1543,7 @@ pub(super) mod tests {
 
     #[trace("TC-472", "FR-038-AC-499", "FR-038-AC-511")]
     #[test]
-    fn a_schedulability_claim_row_pays_for_each_list_before_requesting_it() {
+    fn a_schedulability_claim_row_reserves_each_list_before_requesting_it() {
         assert_every_request_is_paid_first(
             "schedulability_claims",
             json!([{
@@ -1568,7 +1567,7 @@ pub(super) mod tests {
 
     #[trace("TC-472", "FR-038-AC-499", "FR-038-AC-511")]
     #[test]
-    fn operation_effect_rows_are_paid_for_before_they_are_requested() {
+    fn operation_effect_rows_are_reserved_before_they_are_requested() {
         assert_every_request_is_paid_first(
             "operation_effects",
             json!([{
@@ -1585,7 +1584,7 @@ pub(super) mod tests {
 
     #[trace("TC-472", "FR-038-AC-499", "FR-038-AC-511")]
     #[test]
-    fn operation_body_rows_are_paid_for_before_they_are_requested() {
+    fn operation_body_rows_are_reserved_before_they_are_requested() {
         assert_every_request_is_paid_first(
             "operation_bodies",
             json!([{
@@ -1597,11 +1596,12 @@ pub(super) mod tests {
         );
     }
 
-    /// A denial retains the deepest supported borrowed path without allocation;
-    /// only an affordable diagnostic builds its exact escaped pointer.
+    /// A decode that runs out of live storage under a deep escaped path ends
+    /// with the typed storage stop, builds no diagnostic and leaves nothing
+    /// live.
     #[trace("TC-472", "FR-038-AC-510", "FR-358-AC-14")]
     #[test]
-    fn denied_decode_prepays_the_deep_escaped_diagnostic_before_building_it() {
+    fn denied_decode_of_a_deep_escaped_path_is_a_typed_stop_with_nothing_live() {
         use serde::Deserialize;
         #[derive(Deserialize)]
         #[allow(dead_code)]
@@ -1641,35 +1641,32 @@ pub(super) mod tests {
         let document = Arc::new(
             filament_canonical::read(source.as_bytes(), u64::MAX).expect("nested document"),
         );
-        let expected = format!("/a~1~0é{}/value", "/child".repeat(10));
-        for affordable in [false, true] {
-            let allowance = expected.len() as u64 - u64::from(!affordable);
-            let mut budget = NativeJoinBudget::new(u64::MAX, allowance);
-            let mut pointer = None;
-            let observed = allocation_counter::measure(|| {
-                let context = super::DecodeContext::new(&document, &mut budget);
-                assert!(matches!(
-                    Root::deserialize(context.root()),
-                    Err(super::Error::Denied)
-                ));
-                pointer = context.denied_at();
-                budget = context.finish();
-            });
-            assert_eq!(
-                observed.bytes_total,
-                if affordable { expected.len() as u64 } else { 0 }
+        let run = |limit: u64| {
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let outcome = crate::checked_package::common::decode_closed_document::<Root>(
+                &document,
+                &mut budget,
             );
-            assert_eq!(observed.bytes_total, budget.read_storage_consumed());
-            assert_eq!(
-                pointer.as_ref().map(|pointer| pointer.as_str()),
-                affordable.then_some(expected.as_str())
-            );
-            assert_eq!(budget.take_prepaid_diagnostic(), Some(affordable));
-        }
+            (outcome.map(drop), budget)
+        };
+        let (outcome, budget) = run(u64::MAX);
+        assert!(outcome.is_ok(), "{outcome:?}");
+        drop(budget);
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 128, "the leaf's text block is reserved: {needed}");
+        assert!(run(needed).0.is_ok());
+        let (short, budget) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
     }
+
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn schema_faults_keep_the_first_path_without_unpaid_replay_or_messages() {
+    fn schema_faults_keep_the_first_path_without_unreserved_replay_or_messages() {
         #[derive(Debug, serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Row {
@@ -1704,33 +1701,30 @@ pub(super) mod tests {
             let document = Arc::new(filament_canonical::read(bytes, u64::MAX).unwrap());
             let run = |limit| {
                 let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-                let mut result = None;
-                let allocated = allocation_counter::measure(|| {
-                    result = Some(decode_closed_document::<Root>(&document, &mut budget))
-                })
-                .bytes_total;
-                (result.unwrap(), allocated, budget)
+                let result = decode_closed_document::<Root>(&document, &mut budget);
+                (result, budget)
             };
-            let (result, allocated, budget) = run(u64::MAX);
+            let (result, budget) = run(u64::MAX);
             let Err(ValidationFailure::Refused(refusal)) = result else {
                 panic!("closed schema refuses");
             };
             assert_eq!(refusal.code, code);
             assert_eq!(refusal.primary_path().map(|p| p.as_str()), Some(path));
-            let required = budget.read_storage_consumed();
-            assert!(required > 0);
-            assert_eq!(allocated, required);
-            let (result, allocated, budget) = run(required);
+            // The refusal holds its reserved diagnostic until it is dropped.
+            assert!(budget.storage().live() > 0);
+            let storage = budget.storage().clone();
+            drop(refusal);
+            drop(budget);
+            assert_eq!(storage.live(), 0);
+            let needed = smallest_unstopped(|limit| {
+                run(limit).0.as_ref().is_err_and(is_storage_failure)
+            });
+            assert!(needed > 0);
+            let (result, _) = run(needed);
             assert!(matches!(result, Err(ValidationFailure::Refused(_))));
-            assert_eq!(allocated, budget.read_storage_consumed());
-            let (result, allocated, budget) = run(required - 1);
-            assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-            assert_eq!(allocated, 0);
-            assert_eq!(budget.read_storage_consumed(), 0);
-            assert_eq!(
-                budget.first_unpaid_read_storage(),
-                Some(u128::from(required))
-            );
+            let (result, budget) = run(needed - 1);
+            assert!(result.as_ref().is_err_and(is_storage_failure), "{result:?}");
+            assert_eq!(budget.storage().live(), 0, "no diagnostic is reserved");
         }
     }
 }
@@ -1738,6 +1732,7 @@ pub(super) mod tests {
 #[cfg(test)]
 mod nested_box_storage_tests {
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_workspace_stop, smallest_unstopped};
     use ix_trace_rs::trace;
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -1760,7 +1755,7 @@ mod nested_box_storage_tests {
     }
     #[test]
     #[trace("TC-472", "FR-038-AC-511")]
-    fn nested_boxes_capture_outer_size_and_charge_only_after_successful_children() {
+    fn nested_boxes_capture_outer_size_and_reserve_only_after_successful_children() {
         let wire = serde_json::json!({"owner":{"child":{"label":"abc"},"tag":7,"spare":11}});
         let healthy = CheckedJson::from_value(&wire).expect("document");
         let malformed = CheckedJson::from_value(
@@ -1769,40 +1764,48 @@ mod nested_box_storage_tests {
         .expect("document");
         let run = |body: &CheckedJson, limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let allocated = allocation_counter::measure(|| {
+            let result = {
                 let context = DecodeContext::new(body.document(), &mut budget);
-                result = Some(Envelope::deserialize(context.value_at(body.node())));
+                let result = Envelope::deserialize(context.value_at(body.node()));
                 budget = context.finish();
-            });
-            (result.expect("decode"), budget, allocated.bytes_total)
+                result
+            };
+            (result, budget)
         };
-        let exact = (std::mem::size_of::<Payload>() + std::mem::size_of::<Leaf>() + 3) as u64;
+        let stopped = |limit| {
+            let (result, budget) = run(&healthy, limit);
+            result.is_err() && budget.read_stop().is_some_and(is_workspace_stop)
+        };
+        let outer = (std::mem::size_of::<Payload>() + std::mem::size_of::<Leaf>() + 3) as u64;
         assert_ne!(std::mem::size_of::<Payload>(), std::mem::size_of::<Leaf>());
-        let (result, budget, allocated) = run(&healthy, exact);
+        let (result, budget) = run(&healthy, u64::MAX);
         let owner = result.expect("typed").owner.expect("owner");
         assert_eq!(owner.child.as_ref().expect("child").label.as_ref(), "abc");
         assert_eq!((owner.tag, owner.spare), (7, 11));
-        assert_eq!(allocated, exact);
-        assert_eq!(budget.read_storage_consumed(), exact);
-        let (result, budget, allocated) = run(&healthy, exact - 1);
+        assert!(budget.storage().live() >= outer, "both boxes and the text are live");
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let needed = smallest_unstopped(stopped);
+        assert!(needed >= outer);
+        let (result, budget) = run(&healthy, needed);
+        assert!(result.is_ok());
+        drop(budget);
+        let (result, budget) = run(&healthy, needed - 1);
         assert!(result.is_err());
-        assert_eq!(
-            budget.first_unpaid_read_storage(),
-            Some(std::mem::size_of::<Payload>() as u128)
-        );
-        assert_eq!(allocated, 3 + std::mem::size_of::<Leaf>() as u64);
-        assert_eq!(allocated, budget.read_storage_consumed());
-        let (result, budget, allocated) = run(&healthy, 0);
+        assert!(budget.read_stop().is_some_and(is_workspace_stop));
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let (result, budget) = run(&healthy, 0);
         assert!(result.is_err());
-        assert_eq!(allocated, 0);
-        assert_eq!(budget.read_storage_consumed(), 0);
-        assert_eq!(budget.first_unpaid_read_storage(), Some(3));
-        let (result, budget, allocated) = run(&malformed, u64::MAX);
+        assert!(budget.read_stop().is_some_and(is_workspace_stop));
+        assert_eq!(budget.storage().live(), 0);
+        // A malformed child fails before any box is reserved.
+        let (result, budget) = run(&malformed, u64::MAX);
         assert!(result.is_err());
-        assert_eq!(allocated, 0);
-        assert_eq!(budget.read_storage_consumed(), 0);
-        assert!(budget.first_unpaid_read_storage().is_none());
+        assert_eq!(budget.storage().live(), 0);
+        assert!(budget.read_stop().is_none());
         let ordinary: Envelope = serde_json::from_value(wire).expect("ordinary serde");
         assert_eq!(
             ordinary

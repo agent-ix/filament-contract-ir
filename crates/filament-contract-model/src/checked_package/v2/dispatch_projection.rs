@@ -662,6 +662,7 @@ mod metadata_tests {
     use super::super::native_join_budget::{NativeJoinBudget, NativeJoinLocusSource};
     use super::super::{CheckedJson, CheckedProbabilisticClaim};
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -669,7 +670,7 @@ mod metadata_tests {
     /// already checked terms; this fixture enters that actual stage directly.
     #[trace("TC-472", "FR-038-AC-506")]
     #[test]
-    fn document_metadata_sidecar_join_prepays_tables_and_checks_occurrence_values() {
+    fn document_metadata_sidecar_join_reserves_tables_and_checks_occurrence_values() {
         let id = json!({"package":"test/sidecar", "path":["claim"], "ordinal":0});
         let definition = json!({"authority":"test", "identity":"sidecar-definition"});
         let source = json!({"authority":"test", "identity":"sidecar-source"});
@@ -748,17 +749,20 @@ mod metadata_tests {
                 budget,
             )
         };
-        let (result, allocated, budget) = run(&data, u64::MAX);
+        let (result, _, budget) = run(&data, u64::MAX);
         assert!(
             result.is_ok(),
             "the original claim occurrence joins: {result:?}"
         );
-        let required = budget.read_storage_consumed();
-        assert!(required > 0);
-        assert_eq!(allocated, required);
-        assert!(run(&data, required).0.is_ok());
-        let (short, _, budget) = run(&data, required - 1);
-        assert!(matches!(short, Err(ValidationFailure::Budget(_))));
+        drop(budget);
+        let needed = smallest_unstopped(|limit| {
+            run(&data, limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        assert!(run(&data, needed).0.is_ok());
+        let (short, _, budget) = run(&data, needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        drop(short);
         let locus = budget
             .denial_locus()
             .expect("the request that did not fit");
@@ -767,6 +771,9 @@ mod metadata_tests {
             NativeJoinLocusSource::PackageRead(PackageReadStage::CheckedTermData, 0)
         );
         assert_eq!(locus.form, "checked_term_data");
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
         let mut changed = data;
         changed.probabilistic_claims[0].occurrence.ordinal = 8;
         let Err(ValidationFailure::Refused(refusal)) = run(&changed, u64::MAX).0 else {

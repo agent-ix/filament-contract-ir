@@ -1150,7 +1150,7 @@ mod tests {
         let mut budget = limited(1);
         let failure = run(&mut budget, "workload", workload_rows(2)).expect_err("short");
         assert!(
-            matches!(failure, ValidationFailure::Budget(_)),
+            matches!(failure, ValidationFailure::Incomplete(_)),
             "{failure:?}"
         );
         assert_eq!(budget.visits(), 1);
@@ -1168,7 +1168,7 @@ mod tests {
             let mut short = limited(total - 1);
             let failure = run(&mut short, form, body).expect_err("one unit short");
             assert!(
-                matches!(failure, ValidationFailure::Budget(_)),
+                matches!(failure, ValidationFailure::Incomplete(_)),
                 "{form}: {failure:?}"
             );
             assert!(short.visits() < total, "{form}");

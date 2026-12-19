@@ -1415,13 +1415,12 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn flat_faults_prepay_the_complete_final_diagnostic() {
+    fn flat_faults_reserve_the_complete_final_diagnostic() {
         use crate::checked_package::common::{Step, ValidationFailure};
         use crate::checked_package::shared::CheckedPackageRefusalCause as Cause;
         use crate::checked_package::v2::read_charge::{Meter, SinkCell, Site};
-        use crate::checked_package::v2::{
-            CheckedPackagePendingOutcome, PackageReadStage, TermNode,
-        };
+        use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
+        use crate::checked_package::v2::{PackageReadStage, TermNode};
 
         let id = serde_json::from_value(json!({
             "package": "test/flat", "path": ["value", "x/~é"], "ordinal": 0
@@ -1443,47 +1442,46 @@ mod tests {
             let document = filament_canonical::read(bytes, u64::MAX).unwrap();
             let expected_path = format!("/semantic_graph/nodes/7/body{suffix}");
             for shared_sink in [false, true] {
-                let run = |budget: &mut NativeJoinBudget| {
-                    let mut result = None;
-                    let allocated = allocation_counter::measure(|| {
-                        if shared_sink {
-                            let cell = SinkCell::new(budget);
-                            result = Some(super::check_term(TermNode::from_ref(document.root()), &at, place, details, located.then_some(&id), &mut cell.reservation(Site::new(PackageReadStage::WireChecks, 7, "flat_wire"))));
-                        } else {
-                            let meter = Meter::new(budget);
-                            result = Some(super::check_term(TermNode::from_ref(document.root()), &at, place, details, located.then_some(&id), &mut meter.reservation(Site::new(PackageReadStage::WireChecks, 7, "flat_wire"))));
-                        }
-                    }).bytes_total;
-                    (result.unwrap(), allocated)
+                let run = |limit: u64| {
+                    let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                    let result = if shared_sink {
+                        let cell = SinkCell::new(&mut budget);
+                        let checked = super::check_term(TermNode::from_ref(document.root()), &at, place, details, located.then_some(&id), &mut cell.reservation(Site::new(PackageReadStage::WireChecks, 7, "flat_wire")));
+                        checked
+                    } else {
+                        let meter = Meter::new(&mut budget);
+                        let checked = super::check_term(TermNode::from_ref(document.root()), &at, place, details, located.then_some(&id), &mut meter.reservation(Site::new(PackageReadStage::WireChecks, 7, "flat_wire")));
+                        checked
+                    };
+                    (result, budget)
                 };
-                let budget = |limit| NativeJoinBudget::new(u64::MAX, limit);
-                let mut ample = budget(u64::MAX);
-                let (expected, allocated) = run(&mut ample);
+                let (expected, ample) = run(u64::MAX);
                 let Err(ValidationFailure::Refused(refusal)) = &expected else { panic!("a grammar refusal") };
                 assert_eq!(refusal.code, code);
                 assert_eq!(refusal.cause, cause);
                 assert_eq!(refusal.primary_path().unwrap().as_str(), expected_path);
                 assert_eq!(refusal.locus.as_ref(), located.then_some(&id));
-                assert_eq!(ample.take_paid(), Some(CheckedPackagePendingOutcome::Refused(code)));
-                let required = ample.read_storage_consumed();
-                assert_eq!(allocated, required);
-                let mut exact = budget(required);
-                assert_eq!(run(&mut exact), (expected.clone(), required));
-                for limit in [0, required - 1] {
-                    let mut short = budget(limit);
-                    let (result, allocated) = run(&mut short);
-                    assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-                    assert_eq!(allocated, short.read_storage_consumed());
-                    assert!(short.first_unpaid_read_storage().is_some());
+                // The refusal holds its diagnostic's live storage until dropped.
+                assert!(ample.storage().live() > 0);
+                let storage = ample.storage().clone();
+                drop(ample);
+                assert_eq!(storage.live(), 0);
+                let needed = smallest_unstopped(|limit| {
+                    run(limit).0.as_ref().is_err_and(is_storage_failure)
+                });
+                assert!(needed > 0);
+                assert_eq!(run(needed).0, expected, "the smallest sufficient bound refuses alike");
+                for limit in [0, needed - 1] {
+                    let (result, short) = run(limit);
+                    assert!(result.as_ref().is_err_and(is_storage_failure), "{result:?}");
                     if limit != 0 {
                         assert_eq!(short.denial_locus().unwrap().form, "diagnostic");
-                        assert_eq!(short.take_pending(), Some(CheckedPackagePendingOutcome::Refused(code)));
                     }
+                    let storage = short.storage().clone();
+                    drop(result);
+                    drop(short);
+                    assert_eq!(storage.live(), 0);
                 }
-                let mut repeated = budget(2 * required);
-                assert_eq!(run(&mut repeated), (expected.clone(), required));
-                assert_eq!(run(&mut repeated), (expected, required));
-                assert_eq!(repeated.read_storage_consumed(), 2 * required);
             }
         }
     }
@@ -1505,8 +1503,7 @@ mod tests {
                         .path
                         .clone()
                         .map_or_else(|| "<none>".to_owned(), |path| path.as_str().to_owned()),
-                    crate::checked_package::common::ValidationFailure::Incomplete(_)
-                    | crate::checked_package::common::ValidationFailure::Budget(_) => {
+                    crate::checked_package::common::ValidationFailure::Incomplete(_) => {
                         "incomplete".to_owned()
                     }
                     other => panic!("unexpected term validation failure: {other:?}"),

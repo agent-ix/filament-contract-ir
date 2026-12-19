@@ -3565,6 +3565,7 @@ mod tests {
     use super::super::RawSemanticNodeV2 as CheckedSemanticNodeV2;
     use super::*;
     use crate::NativeJoinBudget;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -3578,7 +3579,7 @@ mod tests {
 
     /// The in-place slash join and the dependency multiset comparison agree
     /// with the strings and sorted collections they replace, and the
-    /// comparison's blocks are charged first (FR-038-AC-504).
+    /// comparison's blocks are reserved first (FR-038-AC-504).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn slash_joins_and_id_multisets_agree_with_their_allocating_forms() {
@@ -3598,8 +3599,7 @@ mod tests {
         let run = |limit: u64, expected: &[&CheckedNodeId], actual: &[CheckedNodeId]| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut meter = WorkMeter::over(&mut budget);
-            let same = same_ids(expected.iter().copied(), expected.len(), actual, &mut meter).ok();
-            (same, budget.read_storage_consumed())
+            same_ids(expected.iter().copied(), expected.len(), actual, &mut meter)
         };
         let cases: [(&[&CheckedNodeId], Vec<CheckedNodeId>); 5] = [
             (&[&a, &b], vec![b.clone(), a.clone()]),
@@ -3608,33 +3608,53 @@ mod tests {
             (&[&a], vec![a.clone(), a.clone()]),
             (&[], vec![]),
         ];
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut meter = WorkMeter::over(&mut budget);
-        assert_eq!(meter.clone_id(&a).ok(), Some(a.clone()));
-        let spent = budget.read_storage_consumed();
-        assert!(spent > 0, "a cloned id is charged");
-        let mut short = NativeJoinBudget::new(u64::MAX, spent - 1);
-        assert!(WorkMeter::over(&mut short).clone_id(&a).is_err());
+        let clone_stopped = |limit: u64| {
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let cloned = WorkMeter::over(&mut budget).clone_id(&a);
+            if let Ok(copy) = &cloned {
+                assert_eq!(copy, &a);
+            }
+            cloned.as_ref().is_err_and(is_storage_failure)
+        };
+        let needed = smallest_unstopped(clone_stopped);
+        assert!(needed > 0, "a cloned id reserves live storage");
+        assert!(!clone_stopped(needed));
+        assert!(clone_stopped(needed - 1));
         for (expected, actual) in &cases {
             let mut left: Vec<_> = expected.to_vec();
             let mut right: Vec<_> = actual.iter().collect();
             left.sort();
             right.sort();
-            let (same, spent) = run(u64::MAX, expected, actual);
-            assert_eq!(same, Some(left == right));
-            if spent > 0 {
-                assert_eq!(run(spent - 1, expected, actual).0, None, "one byte short");
+            assert_eq!(
+                run(u64::MAX, expected, actual).ok(),
+                Some(left == right)
+            );
+            let needed = smallest_unstopped(|limit| {
+                run(limit, expected, actual)
+                    .as_ref()
+                    .is_err_and(is_storage_failure)
+            });
+            if needed > 0 {
+                assert_eq!(
+                    run(needed, expected, actual).ok(),
+                    Some(left == right),
+                    "the smallest sufficient bound admits"
+                );
+                assert!(
+                    run(needed - 1, expected, actual).is_err_and(|f| is_storage_failure(&f)),
+                    "one byte short stops"
+                );
             }
         }
     }
 
-    /// Resolving the one-second Time unit asks for every block before it
-    /// makes it: the measured requirement admits and one byte below is
-    /// denied, for a chain of units, for a unit that stops resolving, and for
-    /// the resolved ID's own copy (FR-038-AC-504).
+    /// Resolving the one-second Time unit reserves every block before it
+    /// makes it: the smallest sufficient bound admits and one byte below
+    /// stops with the storage bound, for a chain of units, for a unit that
+    /// stops resolving, and for the resolved ID's own copy (FR-038-AC-504).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn duration_unit_resolution_allocates_exactly_what_it_requests() {
+    fn duration_unit_resolution_reserves_live_storage_before_it_allocates() {
         let source = json!({"kind":"source","authority":"agent-ix","identity":"example"});
         let dimension: CheckedSemanticNodeV2 = serde_json::from_value(json!({
             "node_id":{"package":"example","path":["Time"],"ordinal":0},
@@ -3665,32 +3685,33 @@ mod tests {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let bodies =
                 super::super::graph_storage::OwnedBodies::of(nodes).expect("canonical bodies");
-            let mut found = None;
-            let measured = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                bodies.attach(&mut meter);
-                found = Some(duration_terms(nodes, &mut meter).and_then(|terms| {
-                    duration_unit_key(nodes, &terms, "ix://filament/unit/s", &mut meter)
-                }));
-            });
-            let found = found.expect("ran");
-            if limit == u64::MAX {
-                assert_eq!(measured.bytes_total, budget.read_storage_consumed());
-            }
-            (found.ok(), budget.read_storage_consumed())
+            let mut meter = WorkMeter::over(&mut budget);
+            bodies.attach(&mut meter);
+            duration_terms(nodes, &mut meter).and_then(|terms| {
+                duration_unit_key(nodes, &terms, "ix://filament/unit/s", &mut meter)
+            })
         };
         for (nodes, resolves) in [
             (vec![dimension.clone(), root.clone(), second.clone()], true),
             (vec![dimension.clone(), root.clone(), wrong], false),
         ] {
-            let (found, spent) = measure(&nodes, u64::MAX);
-            assert_eq!(found, Some(resolves.then(|| second.node_id.clone())));
-            assert!(spent > 0, "resolution is charged");
-            assert_eq!(measure(&nodes, spent).0, found, "the measured limit admits");
+            let found = measure(&nodes, u64::MAX);
             assert_eq!(
-                measure(&nodes, spent - 1).0,
-                None,
-                "one byte short is denied"
+                found.as_ref().ok(),
+                Some(&resolves.then(|| second.node_id.clone()))
+            );
+            let needed = smallest_unstopped(|limit| {
+                measure(&nodes, limit).as_ref().is_err_and(is_storage_failure)
+            });
+            assert!(needed > 0, "resolution reserves live storage");
+            assert_eq!(
+                measure(&nodes, needed).ok(),
+                found.ok(),
+                "the smallest sufficient bound admits"
+            );
+            assert!(
+                measure(&nodes, needed - 1).is_err_and(|f| is_storage_failure(&f)),
+                "one byte short stops with the storage bound"
             );
         }
     }
@@ -4156,13 +4177,14 @@ mod tests {
         assert!(closed >= 5, "the corpus holds closed bodies of every form");
     }
 
-    /// Every list, name, number text and ID a nominal body keeps is charged
-    /// before it is allocated: the bytes the allocator is asked for equal the
-    /// bytes charged, the measured requirement admits and one byte below is
-    /// denied at the graph locus (FR-038-AC-504).
+    /// Every list, name, number text and ID a nominal body keeps is reserved
+    /// from the live storage bound before it is allocated: the bodies hold
+    /// live storage until dropped, the smallest sufficient bound admits and
+    /// one byte below stops with the storage bound at the graph locus
+    /// (FR-038-AC-504).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn nominal_body_allocates_exactly_what_it_charges() {
+    fn nominal_body_reserves_live_storage_before_it_allocates() {
         use super::super::native_join_budget::{NativeJoinLocusSource, PackageReadStage};
         let id = |name: &str| json!({"package":"example","path":[name,{"operand":0}],"ordinal":0});
         let rational = |n: &str, d: &str| json!({"numerator":n,"denominator":d});
@@ -4188,7 +4210,8 @@ mod tests {
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut read = Vec::with_capacity(handles.len());
-            let measured = allocation_counter::measure(|| {
+            let mut stopped = false;
+            {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.at_node(2, "scalar_type");
                 for handle in &handles {
@@ -4200,25 +4223,38 @@ mod tests {
                         &mut meter,
                     ) {
                         Ok(body) => read.push(body),
-                        Err(_) => break,
+                        Err(failure) => {
+                            stopped = is_storage_failure(&failure);
+                            break;
+                        }
                     }
                 }
-            });
+            }
             let complete = read.len() == handles.len();
+            let held = budget.storage().live();
+            let locus = budget.denial_locus();
+            let storage = budget.storage().clone();
+            drop(read);
+            drop(budget);
             (
-                complete.then_some(read.len()),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-                budget.denial_locus(),
+                complete.then_some(handles.len()),
+                stopped,
+                held,
+                locus,
+                storage.live(),
             )
         };
-        let (read, allocated, charged, _) = run(u64::MAX);
+        let (read, _, held, _, live_after) = run(u64::MAX);
         assert_eq!(read, Some(4));
-        assert!(charged > 0);
-        assert_eq!(allocated, charged, "allocated == requested");
-        assert_eq!(run(charged).0, read, "the measured limit admits");
-        let (short, _, _, locus) = run(charged - 1);
-        assert_eq!(short, None, "one byte short is denied");
+        assert!(held > 0, "the read bodies hold live storage");
+        assert_eq!(live_after, 0);
+        let needed = smallest_unstopped(|limit| run(limit).1);
+        assert!(needed > 0);
+        assert_eq!(run(needed).0, read, "the smallest sufficient bound admits");
+        let (short, stopped, _, locus, live_after) = run(needed - 1);
+        assert_eq!(short, None, "one byte short stops");
+        assert!(stopped, "with the typed storage stop");
+        assert_eq!(live_after, 0);
         let locus = locus.expect("a denied request has a locus");
         assert_eq!(
             locus.source,

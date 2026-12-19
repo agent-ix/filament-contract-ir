@@ -567,12 +567,11 @@ mod tests {
     use ix_trace_rs::trace;
     use serde_json::json;
 
-    /// What one run did under `allowance` bytes of read storage.
+    /// What one run did under `allowance` bytes of live read storage.
     struct Run {
-        ok: bool,
-        consumed: u64,
-        allocated: u64,
+        failure: Option<ValidationFailure>,
         locus: Option<crate::NativeJoinLocus>,
+        live_after: u64,
     }
 
     fn run_under<T>(
@@ -580,18 +579,18 @@ mod tests {
         input: T,
         body: impl FnOnce(T, &mut WorkMeter) -> Result<(), ValidationFailure>,
     ) -> Run {
-        let mut budget =
-            NativeJoinBudget::new(u64::MAX, allowance);
-        let mut ok = false;
-        let measured = allocation_counter::measure(|| {
+        let mut budget = NativeJoinBudget::new(u64::MAX, allowance);
+        let failure = {
             let mut meter = WorkMeter::over(&mut budget);
-            ok = body(input, &mut meter).is_ok();
-        });
+            body(input, &mut meter).err()
+        };
+        let locus = budget.denial_locus();
+        let storage = budget.storage().clone();
+        drop(budget);
         Run {
-            ok,
-            consumed: budget.read_storage_consumed(),
-            allocated: measured.bytes_total,
-            locus: budget.denial_locus(),
+            failure,
+            locus,
+            live_after: storage.live(),
         }
     }
 
@@ -671,23 +670,34 @@ mod tests {
         .expect("equal named clock configurations agree");
     }
 
-    /// Every byte `body` allocates is a byte it requested, the exact allowance
-    /// admits it, one byte short refuses in the Lock stage, and no shorter
-    /// allowance allocates past what it was granted.
-    fn assert_lock_exact<T>(
+    /// The tables `body` builds are scratch: a roomy bound admits the run and
+    /// leaves nothing live, the smallest admitting bound still admits it, one
+    /// byte short stops with the typed storage stop in the Lock stage, and no
+    /// shorter bound admits it.
+    fn assert_lock_bounded<T>(
         prepare: impl Fn() -> T,
         body: impl Fn(T, &mut WorkMeter) -> Result<(), ValidationFailure>,
     ) {
-        let unlimited = run_under(u64::MAX, prepare(), &body);
-        assert!(unlimited.ok, "the run succeeds without a limit");
-        assert!(unlimited.consumed > 0, "the run requests storage");
-        assert_eq!(
-            unlimited.allocated, unlimited.consumed,
-            "every byte allocated is a byte requested"
+        use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
+        let roomy = run_under(u64::MAX, prepare(), &body);
+        assert!(roomy.failure.is_none(), "the run succeeds without a limit");
+        assert_eq!(roomy.live_after, 0, "scratch is released");
+        let stopped = |bound| {
+            run_under(bound, prepare(), &body)
+                .failure
+                .as_ref()
+                .is_some_and(is_storage_failure)
+        };
+        let needed = smallest_unstopped(stopped);
+        assert!(needed > 0, "the run requests storage");
+        assert!(run_under(needed, prepare(), &body).failure.is_none());
+        let short = run_under(needed - 1, prepare(), &body);
+        assert!(
+            short.failure.as_ref().is_some_and(is_storage_failure),
+            "one byte short stops with the storage bound: {:?}",
+            short.failure
         );
-        assert!(run_under(unlimited.consumed, prepare(), &body).ok);
-        let short = run_under(unlimited.consumed - 1, prepare(), &body);
-        assert!(!short.ok, "one byte short refuses");
+        assert_eq!(short.live_after, 0);
         assert!(matches!(
             short.locus.map(|locus| locus.source),
             Some(NativeJoinLocusSource::PackageRead(
@@ -695,39 +705,28 @@ mod tests {
                 _
             ))
         ));
-        let denial = allocation_counter::measure(|| {
-            drop(node_pointer(99_999).key("owner"));
-            drop(member_pointer(&["lock", "refinement_internals"]).index(99_999));
-        })
-        .bytes_total;
-        for allowance in 0..unlimited.consumed {
-            let refused = run_under(allowance, prepare(), &body);
-            assert!(!refused.ok, "allowance {allowance} is short");
-            assert!(
-                refused.allocated <= allowance + denial,
-                "allowance {allowance}: allocated {}",
-                refused.allocated
-            );
+        for allowance in 0..needed {
+            assert!(stopped(allowance), "allowance {allowance} is short");
         }
     }
 
-    /// The tables that find a repeated lock value are requested before they
-    /// are made, at their exact size, in the Lock stage.
+    /// The tables that find a repeated lock value are reserved from the live
+    /// storage bound before they are made, in the Lock stage.
     #[trace("TC-472", "FR-038-AC-502")]
     #[test]
-    fn tc_472_the_lock_value_tables_allocate_exactly_what_they_request() {
+    fn tc_472_the_lock_value_tables_reserve_live_storage_before_they_are_made() {
         let selections: Vec<CheckedDependencySelection> = ["a", "b", "c", "d", "e"]
             .iter()
             .map(|identity| CheckedDependencySelection {
                 identity: (*identity).into(),
             })
             .collect();
-        assert_lock_exact(
+        assert_lock_bounded(
             || (),
             |(), meter| validate_dependency_selections(&selections, meter),
         );
         let features: Vec<Box<str>> = ["x", "y", "z"].iter().map(|name| (*name).into()).collect();
-        assert_lock_exact(
+        assert_lock_bounded(
             || (),
             |(), meter| validate_required_features(&features, meter),
         );
@@ -738,7 +737,7 @@ mod tests {
                 internal: internal.iter().map(|name| (*name).into()).collect(),
             })
             .collect();
-        assert_lock_exact(
+        assert_lock_bounded(
             || (),
             |(), meter| validate_refinement_internals(Some(&rows), meter),
         );
@@ -815,11 +814,11 @@ mod tests {
             model_root(4, "acme/billing"),
             source_unit(5, &["filament", "kg"]),
         ];
-        assert_lock_exact(
+        assert_lock_bounded(
             || (),
             |(), meter| selected_model_roots(&nodes, meter).map(drop),
         );
-        assert_lock_exact(
+        assert_lock_bounded(
             || (),
             |(), meter| checked_unit_refs(&nodes, &[], meter).map(drop),
         );
@@ -882,7 +881,7 @@ mod tests {
         let refs = checked_unit_refs(&nodes, &[], &mut WorkMeter::new(u64::MAX)).expect("refs");
         let model =
             model_tests::read_with_unit_refs(&model_tests::document(vec![]), &refs).expect("model");
-        assert_lock_exact(
+        assert_lock_bounded(
             || {
                 let extras: Vec<(Box<str>, CheckedNodeId)> = vec![
                     (
@@ -913,7 +912,7 @@ mod tests {
             .unit_refs
             .contains_key("ix://filament/resolved-duration/ix://filament/unit/filament/s"));
         // No unit named `s`: the scratch and the empty extras are all it asks.
-        assert_lock_exact(
+        assert_lock_bounded(
             || vec![model.clone()],
             |mut models, meter| resolve_model_durations(&refs, &mut models, &nodes, meter),
         );

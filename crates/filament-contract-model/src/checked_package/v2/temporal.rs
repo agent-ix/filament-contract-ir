@@ -3459,6 +3459,7 @@ fn formula_intervals(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::CheckedSelection;
     use crate::checked_package::v2::CheckedJson;
     use crate::checked_package::v2::CheckedNodeTag;
@@ -3555,7 +3556,7 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn profile_fault_contexts_are_paid_at_exact_and_short_storage() {
+    fn profile_fault_contexts_are_reserved_or_stopped_by_the_storage_bound() {
         use super::super::stage_storage::Path;
         let node: CheckedNodeId = serde_json::from_value(id('a')).unwrap();
         let body = Path::root()
@@ -3581,33 +3582,27 @@ mod tests {
             ),
         ] {
             let run = |limit| {
-                let mut budget =
-                    super::super::NativeJoinBudget::new(u64::MAX, limit);
-                let mut result = None;
-                let allocated = allocation_counter::measure(|| {
-                    result = Some(temporal_fault(
-                        &mut WorkMeter::over(&mut budget),
-                        7,
-                        code,
-                        cause,
-                        at,
-                        &node,
-                    ));
-                });
-                (result.unwrap(), allocated.bytes_total, budget)
+                let mut budget = super::super::NativeJoinBudget::new(u64::MAX, limit);
+                let result = temporal_fault(&mut WorkMeter::over(&mut budget), 7, code, cause, at, &node);
+                (result, budget)
             };
-            let (result, allocated, budget) = run(u64::MAX);
+            let (result, budget) = run(u64::MAX);
             let ValidationFailure::Refused(refusal) = &result else {
                 panic!("profile fault")
             };
             assert_eq!(refusal.code, code);
             assert_eq!(refusal.cause, Some(cause));
             assert_eq!(refusal.loci[0].path.as_ref().unwrap(), &at.build());
-            assert_eq!(allocated, budget.read_storage_consumed());
-            assert_eq!(run(allocated).0, result);
-            let (short, allocated, budget) = run(allocated - 1);
-            assert!(matches!(short, ValidationFailure::Budget(_)));
-            assert_eq!(allocated, budget.read_storage_consumed());
+            // The refusal holds its diagnostic's live storage until dropped.
+            assert!(budget.storage().live() > 0);
+            drop(budget);
+            let needed = smallest_unstopped(|limit| {
+                is_storage_failure(&run(limit).0)
+            });
+            assert!(needed > 0);
+            assert_eq!(run(needed).0, result);
+            let (short, budget) = run(needed - 1);
+            assert!(is_storage_failure(&short), "{short:?}");
             let locus = budget.denial_locus().unwrap();
             assert_eq!(locus.form, "diagnostic");
             assert_eq!(
@@ -3617,6 +3612,7 @@ mod tests {
                     7
                 )
             );
+            assert_eq!(budget.storage().live(), 0);
         }
     }
 
@@ -3653,13 +3649,13 @@ mod tests {
         );
     }
 
-    /// The diagnostic reference walk requests its stack and each target ID
-    /// before making them: the bytes the allocator is asked for equal the
-    /// bytes charged, the measured requirement admits and one byte below is
-    /// denied (FR-038-AC-504).
+    /// The diagnostic reference walk reserves its stack and each target ID
+    /// before making them: the smallest sufficient bound admits and one byte
+    /// below stops with the storage bound, leaving nothing live
+    /// (FR-038-AC-504).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn diagnostic_reference_walk_allocates_exactly_what_it_charges() {
+    fn diagnostic_reference_walk_reserves_live_storage_before_allocating() {
         let reference = json!({"term": "reference", "target": id('a')});
         let value = json!({"term": "aggregate", "members": [
             {"term": "binding", "name": "n", "value": reference.clone()},
@@ -3668,29 +3664,26 @@ mod tests {
         ]});
         let json = CheckedJson::from_serializable(&value).expect("document");
         let run = |limit: u64| {
-            let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, limit);
-            let mut walked = None;
-            let measured = allocation_counter::measure(|| {
+            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let walked = {
                 let mut meter = WorkMeter::over(&mut budget);
-                walked = Some(references_refused_node(
-                    TermNode::of(&json),
-                    |_| false,
-                    &mut meter,
-                ));
-            });
-            (
-                walked.expect("ran").ok(),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-            )
+                references_refused_node(TermNode::of(&json), |_| false, &mut meter)
+            };
+            let storage = budget.storage().clone();
+            drop(budget);
+            (walked, storage.live())
         };
-        let (walked, allocated, charged) = run(u64::MAX);
-        assert_eq!(walked, Some(false));
-        assert!(charged > 0);
-        assert_eq!(allocated, charged, "allocated == requested");
-        assert_eq!(run(charged).0, walked, "the measured limit admits");
-        assert_eq!(run(charged - 1).0, None, "one byte short is denied");
+        let (walked, live_after) = run(u64::MAX);
+        assert_eq!(walked.ok(), Some(false));
+        assert_eq!(live_after, 0, "the walk's stack and IDs are scratch");
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        assert_eq!(run(needed).0.ok(), Some(false), "the smallest sufficient bound admits");
+        let (short, live_after) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        assert_eq!(live_after, 0);
     }
 
     /// FR-038-AC-97: an interval bound is an integer string of unbounded size,
@@ -3844,10 +3837,10 @@ mod tests {
         )
     }
 
-    /// Placement borrows terms and asks for the walker's storage before growth.
+    /// Placement borrows terms and reserves the walker's storage before growth.
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn temporal_placement_allocates_only_charged_walker_storage() {
+    fn temporal_placement_reserves_only_walker_storage() {
         let nodes = clause_graph(&['1', '2']);
         let kinds: Vec<_> = nodes
             .iter()
@@ -3879,42 +3872,34 @@ mod tests {
             structural_keys: &[],
         };
         let run = |limit| {
-            let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let allocations = allocation_counter::measure(|| {
-                result = Some(placement_defect(
-                    0,
-                    &graph,
-                    &terms,
-                    &mut WorkMeter::over(&mut budget),
-                ));
-            });
-            (
-                result.expect("placement ran"),
-                allocations.bytes_total,
-                budget.read_storage_consumed(),
-            )
+            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let result = placement_defect(0, &graph, &terms, &mut WorkMeter::over(&mut budget));
+            let storage = budget.storage().clone();
+            drop(budget);
+            (result, storage.live())
         };
-        let (result, allocated, charged) = run(u64::MAX);
+        let (result, live_after) = run(u64::MAX);
         assert!(
             matches!(result, Ok(None)),
             "valid clause has no placement defect"
         );
-        assert!(charged > 0);
-        assert_eq!(allocated, charged, "only walker storage is requested");
-        assert!(matches!(run(charged).0, Ok(None)));
+        assert_eq!(live_after, 0, "the walker's storage is released");
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0, "placement reserves walker storage");
+        assert!(matches!(run(needed).0, Ok(None)));
         assert!(
-            run(charged - 1).0.is_err(),
+            run(needed - 1).0.as_ref().is_err_and(is_storage_failure),
             "denied walker storage stops placement"
         );
     }
 
-    /// Placement faults pay their complete owned diagnostic after the walk
+    /// Placement faults reserve their complete owned diagnostic after the walk
     /// releases the caller meter, before building either pointer or node clone.
     #[trace("TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn placement_faults_prepay_diagnostics_at_exact_short_zero_and_repeated_limits() {
+    fn placement_faults_reserve_diagnostics_at_sufficient_short_zero_and_repeated_limits() {
         for route in 0..5 {
             let mut nodes = clause_graph(&['1', '2']);
             match route {
@@ -3976,24 +3961,18 @@ mod tests {
                 structural_keys: &[],
             };
             let run = |limit| {
-                let mut budget =
-                    super::super::NativeJoinBudget::new(u64::MAX, limit);
-                let mut result = None;
-                let allocations = allocation_counter::measure(|| {
-                    result = Some(placement_defect(
-                        0,
-                        &graph,
-                        &terms,
-                        &mut WorkMeter::over(&mut budget),
-                    ));
-                });
-                (
-                    result.expect("placement ran"),
-                    allocations.bytes_total,
-                    budget,
-                )
+                let mut budget = super::super::NativeJoinBudget::new(u64::MAX, limit);
+                let result =
+                    placement_defect(0, &graph, &terms, &mut WorkMeter::over(&mut budget));
+                (result, budget)
             };
-            let (result, allocated, mut budget) = run(u64::MAX);
+            let stopped = |result: &Result<Option<ValidationFailure>, ValidationFailure>| {
+                match result {
+                    Err(failure) | Ok(Some(failure)) => is_storage_failure(failure),
+                    Ok(None) => false,
+                }
+            };
+            let (result, budget) = run(u64::MAX);
             let Ok(Some(ValidationFailure::Refused(refusal))) = &result else {
                 panic!("route {route} must refuse operator placement")
             };
@@ -4008,43 +3987,27 @@ mod tests {
                 refusal.loci[0].path.as_ref().unwrap().as_str(),
                 "/semantic_graph/nodes/0"
             );
-            assert_eq!(
-                allocated,
-                budget.read_storage_consumed(),
-                "route {route} pays every request"
+            assert!(
+                budget.storage().live() > 0,
+                "route {route} holds its diagnostic's live storage"
             );
             assert_eq!(budget.visits(), 0, "placement adds no logical work");
+            let storage = budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(), 0);
+            let needed = smallest_unstopped(|limit| stopped(&run(limit).0));
+            assert!(needed > 0);
             assert_eq!(
-                budget.take_paid(),
-                Some(super::super::CheckedPackagePendingOutcome::Refused(
-                    CheckedPackageRefusalCode::IllTyped
-                ))
-            );
-            assert_eq!(
-                run(allocated).0,
+                run(needed).0,
                 result,
-                "exact allowance retains the complete fault"
+                "the smallest sufficient bound retains the complete fault"
             );
-            for limit in [allocated - 1, 0] {
-                let (stopped, requested, mut budget) = run(limit);
-                assert!(matches!(
-                    stopped,
-                    Err(ValidationFailure::Budget(_)) | Ok(Some(ValidationFailure::Budget(_)))
-                ));
-                assert_eq!(
-                    requested,
-                    budget.read_storage_consumed(),
-                    "denial allocates only paid storage"
-                );
+            for limit in [needed - 1, 0] {
+                let (stopped_result, budget) = run(limit);
+                assert!(stopped(&stopped_result), "{stopped_result:?}");
                 assert_eq!(budget.visits(), 0);
-                let pending = budget.take_pending();
+                assert_eq!(budget.storage().live(), 0);
                 if limit > 0 || route < 3 {
-                    assert_eq!(
-                        pending,
-                        Some(super::super::CheckedPackagePendingOutcome::Refused(
-                            CheckedPackageRefusalCode::IllTyped
-                        ))
-                    );
                     let locus = budget
                         .denial_locus()
                         .expect("diagnostic denial locus");
@@ -4057,17 +4020,13 @@ mod tests {
                         )
                     );
                 }
-                let (repeated, repeated_requests, mut repeated_budget) = run(limit);
+                let (repeated, repeated_budget) = run(limit);
                 assert_eq!(
-                    repeated, stopped,
+                    repeated, stopped_result,
                     "the same allowance retains its first stop"
                 );
-                assert_eq!(repeated_requests, requested);
-                assert_eq!(repeated_budget.take_pending(), pending);
-                assert_eq!(
-                    repeated_budget, budget,
-                    "the complete caller budget repeats"
-                );
+                assert_eq!(repeated_budget.visits(), budget.visits());
+                assert_eq!(repeated_budget.denial_locus(), budget.denial_locus());
             }
         }
     }

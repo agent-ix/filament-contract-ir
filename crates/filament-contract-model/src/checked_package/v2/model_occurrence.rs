@@ -135,6 +135,7 @@ mod tests {
     use super::super::native_join_budget::NativeJoinBudget;
     use super::super::{ModelForm, test_support::node_id};
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::{Value, json};
 
@@ -233,13 +234,10 @@ mod tests {
         ];
         let (result, budget) = run(&nodes, &kinds, &entries, u64::MAX);
         assert!(result.is_ok(), "{result:?}");
-        // The repeat is neither charged nor tabled: 2 root entries, 2
+        // The repeat is neither visited nor tabled: 2 root entries, 2
         // declaration entries, 2 declaration nodes; one row per model root.
         assert_eq!(budget.visits(), 6);
-        assert_eq!(
-            budget.read_storage_consumed(),
-            (2 * std::mem::size_of::<Root<'_>>() + nodes.len()) as u64
-        );
+        assert_eq!(budget.storage().live(), 0, "the tables are scratch");
     }
 
     /// Each root's own first entry selects: a declaration of the second model
@@ -295,26 +293,41 @@ mod tests {
         }
     }
 
-    /// The pass charges one work unit per root entry, per declaration entry
-    /// and per declaration node, and exactly its two tables: a root table of
-    /// one row per model root and one flag per graph node. One unit less work
-    /// is denied inside the stage.
+    /// The pass visits once per root entry, per declaration entry and per
+    /// declaration node, and holds its two tables (a root table of one row per
+    /// model root and one flag per graph node) as scratch under the live
+    /// storage bound. One visit less is denied inside the stage.
     #[trace("TC-048", "FR-038-AC-582")]
     #[test]
-    fn the_stage_charges_exactly_its_work_and_its_two_tables() {
+    fn the_stage_visits_exactly_its_work_and_its_tables_are_bounded_scratch() {
         let (nodes, kinds) = two_models();
         let entries = [entry('a', 0), entry('b', 5), entry('c', 0), entry('d', 5)];
         let (result, budget) = run(&nodes, &kinds, &entries, u64::MAX);
         assert!(result.is_ok(), "{result:?}");
         // 2 root entries, 2 declaration entries, 2 declaration nodes.
         assert_eq!(budget.visits(), 6);
-        assert_eq!(
-            budget.read_storage_consumed(),
-            (2 * std::mem::size_of::<Root<'_>>() + nodes.len()) as u64
-        );
+        assert_eq!(budget.storage().live(), 0, "the tables are scratch");
+        let needed = smallest_unstopped(|limit| {
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let index: GraphIndex<'_> = nodes
+                .iter()
+                .enumerate()
+                .map(|(position, node)| (&node.node_id, position))
+                .collect();
+            validate(
+                &nodes,
+                &kinds,
+                &entries,
+                &index,
+                &mut WorkMeter::over(&mut budget),
+            )
+            .as_ref()
+            .is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
         let (short, _) = run(&nodes, &kinds, &entries, 5);
         assert!(
-            matches!(short, Err(ValidationFailure::Budget(_))),
+            matches!(short, Err(ValidationFailure::Incomplete(_))),
             "{short:?}"
         );
         // A package with no declaration node is not charged at all.
@@ -322,6 +335,6 @@ mod tests {
         let (result, budget) = run(none, none_kinds, &entries[..2], u64::MAX);
         assert!(result.is_ok());
         assert_eq!(budget.visits(), 0);
-        assert_eq!(budget.read_storage_consumed(), 0);
+        assert_eq!(budget.storage().live(), 0);
     }
 }

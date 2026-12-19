@@ -1452,12 +1452,13 @@ fn check_composition_members<Body: super::model_members::EmptyAggregateBody>(
 mod document_storage_tests {
     use super::super::{CheckedJson, NativeJoinBudget, test_support::node_id};
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::json;
 
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn flat_correspondence_shapes_keep_nested_first_fault_and_pay_exact_storage() {
+    fn flat_correspondence_shapes_keep_nested_first_fault_and_reserve_live_storage() {
         for guarantee in [false, true] {
             let body = if guarantee {
                 json!({"term":"implementation_guarantee","clause":node_id('b'),"relation":node_id('c'),"initial":["initial"],"progress":[{"context":node_id('d'),"operation":"act","measure":{"bound":"wrong"}}],"environment":[]})
@@ -1519,7 +1520,7 @@ mod document_storage_tests {
                 });
                 (result.unwrap(), measured.bytes_total, budget)
             };
-            let (result, allocated, budget) = run(u64::MAX);
+            let (result, _, budget) = run(u64::MAX);
             if guarantee {
                 let Err(ValidationFailure::Refused(refusal)) = result else {
                     panic!("malformed nested measure");
@@ -1535,14 +1536,18 @@ mod document_storage_tests {
             } else {
                 result.unwrap();
             }
-            let required = budget.read_storage_consumed();
-            assert_eq!(allocated, required);
-            assert_eq!(run(required).0.is_ok(), !guarantee);
-            assert!(matches!(
-                run(required - 1).0,
-                Err(ValidationFailure::Budget(_))
-            ));
-            assert_eq!(run(0).1, 0);
+            drop(budget);
+            let needed = smallest_unstopped(|limit| {
+                run(limit).0.as_ref().is_err_and(is_storage_failure)
+            });
+            assert!(needed > 0);
+            assert_eq!(run(needed).0.is_ok(), !guarantee);
+            let (short, _, budget) = run(needed - 1);
+            assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+            let storage = budget.storage().clone();
+            drop(short);
+            drop(budget);
+            assert_eq!(storage.live(), 0);
         }
     }
 

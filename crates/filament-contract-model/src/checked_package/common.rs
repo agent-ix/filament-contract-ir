@@ -2321,6 +2321,41 @@ mod depth_tests {
     }
 }
 
+/// Probes for tests that find how much live storage an operation needs.
+#[cfg(test)]
+pub(in crate::checked_package) mod storage_probe {
+    use super::ValidationFailure;
+    use filament_exact::{PhysicalStop, Stop};
+
+    /// Whether `stop` is the typed denial of the live storage bound.
+    pub(in crate::checked_package) fn is_workspace_stop(stop: &Stop) -> bool {
+        matches!(stop, Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    }
+
+    /// Whether `failure` is the typed denial of the live storage bound.
+    pub(in crate::checked_package) fn is_storage_failure(failure: &ValidationFailure) -> bool {
+        matches!(failure, ValidationFailure::Stopped(stop) if is_workspace_stop(stop))
+    }
+
+    /// The smallest storage bound, in bytes, under which `stopped(bound)` is
+    /// false: the live need of a deterministic run. A bound one byte lower
+    /// stops the run.
+    pub(in crate::checked_package) fn smallest_unstopped(mut stopped: impl FnMut(u64) -> bool) -> u64 {
+        let mut high = 1_u64 << 32;
+        assert!(!stopped(high), "a roomy bound admits the run");
+        let mut low = 0;
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if stopped(middle) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+}
+
 #[cfg(test)]
 mod term_fault_storage_tests {
     use super::super::v2::{NativeJoinBudget, PackageReadStage, TermNode};
@@ -2329,7 +2364,7 @@ mod term_fault_storage_tests {
 
     #[trace("TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn term_shape_faults_prepay_the_complete_final_diagnostic() {
+    fn term_shape_faults_hold_their_diagnostic_lease_or_stop() {
         for (bytes, suffix, code) in [
             (
                 br#"{"term":"bogus","n":2}"#.as_slice(),
@@ -2362,27 +2397,24 @@ mod term_fault_storage_tests {
             ];
             let at = Trail::Base(&steps);
             let expected_path = format!("/semantic_graph/nodes/2/body{suffix}");
-            let run = |budget: &mut NativeJoinBudget| {
-                let mut outcome = None;
-                let allocated = allocation_counter::measure(|| {
-                    outcome = Some(validate_term(
-                        TermNode::from_ref(document.root()),
-                        TermGrammar::V2,
-                        true,
-                        &at,
-                        &mut |_, _, _, _, _| Ok(()),
-                        Ids {
-                            sink: budget,
-                            site: Site::new(PackageReadStage::Graph, 2, "value"),
-                            row: &[],
-                        },
-                    ));
-                })
-                .bytes_total;
-                (outcome.unwrap(), allocated)
+            let run = |bound: u64| {
+                let mut budget = NativeJoinBudget::new(u64::MAX, bound);
+                let outcome = validate_term(
+                    TermNode::from_ref(document.root()),
+                    TermGrammar::V2,
+                    true,
+                    &at,
+                    &mut |_, _, _, _, _| Ok(()),
+                    Ids {
+                        sink: &mut budget,
+                        site: Site::new(PackageReadStage::Graph, 2, "value"),
+                        row: &[],
+                    },
+                );
+                let held = budget.storage().live();
+                (outcome, held, budget)
             };
-            let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
-            let (expected, allocated) = run(&mut ample);
+            let (expected, required, ample) = run(u64::MAX);
             let Err(ValidationFailure::Refused(refusal)) = &expected else {
                 panic!("term shape fault")
             };
@@ -2404,23 +2436,27 @@ mod term_fault_storage_tests {
                 )
             });
             assert_eq!(value_outcome, expected);
-            let required = ample.read_storage_consumed();
-            assert_eq!(allocated, required);
-            let mut exact = NativeJoinBudget::new(u64::MAX, required);
-            assert_eq!(run(&mut exact), (expected.clone(), required));
+            // The diagnostic holds live storage until it is dropped.
+            assert!(required > 0);
+            assert_eq!(ample.storage().live(), required);
+            let storage = ample.storage().clone();
+            drop(ample);
+            drop(expected);
+            assert_eq!(storage.live(), 0);
+            // A bound below the diagnostic stops the read and leaves nothing live.
             for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(u64::MAX, limit);
-                let (outcome, allocated) = run(&mut short);
-                assert!(matches!(outcome, Err(ValidationFailure::Budget(_))));
-                assert_eq!(allocated, short.read_storage_consumed());
-                assert!(short.first_unpaid_read_storage().is_some());
+                let (outcome, _, short) = run(limit);
+                assert!(matches!(
+                    outcome,
+                    Err(ValidationFailure::Stopped(filament_exact::Stop::Physical(
+                        filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                    )))
+                ));
+                let storage = short.storage().clone();
+                drop(outcome);
+                drop(short);
+                assert_eq!(storage.live(), 0);
             }
-            let mut repeated =
-                NativeJoinBudget::new(u64::MAX, 2 * required);
-            assert_eq!(run(&mut repeated), (expected.clone(), required));
-            assert_eq!(run(&mut repeated), (expected, required));
-            assert_eq!(repeated.read_storage_consumed(), 2 * required);
-            assert_eq!(repeated.first_unpaid_read_storage(), None);
         }
     }
 }

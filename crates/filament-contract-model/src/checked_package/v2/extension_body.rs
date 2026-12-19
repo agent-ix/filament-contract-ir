@@ -103,12 +103,13 @@ pub(super) fn body_work(body: &ExtensionBody) -> u64 {
 #[cfg(test)]
 mod storage_tests {
     use super::*;
+    use crate::checked_package::common::storage_probe::is_storage_failure;
     use crate::checked_package::shared::JsonPointer;
     use crate::checked_package::v2::{CheckedJson, NativeJoinBudget, PackageReadStage, TermNode};
     use ix_trace_rs::trace;
     #[test]
     #[trace("TC-472", "FR-038-AC-511")]
-    fn extension_shape_diagnostic_is_prepaid_and_healthy_body_borrows_its_path() {
+    fn extension_shape_diagnostic_is_reserved_and_healthy_body_borrows_its_path() {
         let healthy = CheckedJson::from_value(&serde_json::json!({"term":"extension_form","definition":{"authority":"test","identity":"quota"},"node_kind":"Quota","clauses":[]})).expect("document");
         let malformed = CheckedJson::from_value(&serde_json::json!({"term":"extension_form","definition":{"authority":"test","identity":"quota"},"clauses":[]})).expect("document");
         let at = super::super::stage_storage::Path::root()
@@ -139,8 +140,8 @@ mod storage_tests {
         let (result, budget, allocated) = run(&healthy, 0);
         assert!(result.is_ok());
         assert_eq!(allocated, 0);
-        assert_eq!(budget.read_storage_consumed(), 0);
-        let (result, mut budget, allocated) = run(&malformed, u64::MAX);
+        assert_eq!(budget.storage().live(), 0);
+        let (result, budget, _) = run(&malformed, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = result else {
             panic!("closed shape refuses");
         };
@@ -149,28 +150,23 @@ mod storage_tests {
             refusal.primary_path().map(JsonPointer::as_str),
             Some("/semantic_graph/nodes/4/body")
         );
-        assert_eq!(allocated, budget.read_storage_consumed());
-        assert_eq!(
-            budget.take_paid(),
-            Some(super::super::CheckedPackagePendingOutcome::Refused(
-                Code::MalformedWire
-            ))
-        );
-        let exact = budget.read_storage_consumed();
-        let (result, budget, allocated) = run(&malformed, exact);
+        // The refusal holds its reserved diagnostic until it is dropped.
+        let held = budget.storage().live();
+        assert!(held > 0);
+        let storage = budget.storage().clone();
+        drop(refusal);
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let (result, budget, _) = run(&malformed, held);
         assert!(matches!(result, Err(ValidationFailure::Refused(_))));
-        assert_eq!(allocated, exact);
-        assert_eq!(budget.read_storage_consumed(), exact);
-        let (result, mut budget, allocated) = run(&malformed, exact - 1);
-        assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-        assert_eq!(allocated, 0);
-        assert_eq!(budget.read_storage_consumed(), 0);
-        assert_eq!(budget.first_unpaid_read_storage(), Some(u128::from(exact)));
-        assert_eq!(
-            budget.take_pending(),
-            Some(super::super::CheckedPackagePendingOutcome::Refused(
-                Code::MalformedWire
-            ))
+        assert_eq!(budget.storage().live(), held);
+        drop(result);
+        let (result, budget, allocated) = run(&malformed, held - 1);
+        assert!(
+            result.as_ref().is_err_and(|failure| is_storage_failure(failure)),
+            "{:?}", result.as_ref().err()
         );
+        assert_eq!(allocated, 0);
+        assert_eq!(budget.storage().live(), 0);
     }
 }

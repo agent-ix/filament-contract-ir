@@ -881,6 +881,7 @@ mod tests {
 mod document_storage_tests {
     use super::super::{CheckedJson, NativeJoinBudget};
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -891,31 +892,28 @@ mod document_storage_tests {
 
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-511")]
     #[test]
-    fn frame_document_and_retained_term_pay_exact_blocks_before_allocation() {
+    fn frame_document_and_retained_term_reserve_live_blocks_before_allocation() {
         let body = document();
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let measured = allocation_counter::measure(|| {
+            let result = {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.at_node(7, "state");
-                result = Some(
-                    read_frame_body(
-                        TermNode::of(&body),
-                        &[crate::CheckedOperandEntry::Node(42)],
-                        &mut meter,
-                        &Trail::Base(&[]),
-                    )
-                    .and_then(|(frame, work)| {
-                        frame
-                            .checked_term(&mut meter)
-                            .map(|term| (frame, term, work))
-                    }),
-                );
-            });
-            (result.unwrap(), measured.bytes_total, budget)
+                read_frame_body(
+                    TermNode::of(&body),
+                    &[crate::CheckedOperandEntry::Node(42)],
+                    &mut meter,
+                    &Trail::Base(&[]),
+                )
+                .and_then(|(frame, work)| {
+                    frame
+                        .checked_term(&mut meter)
+                        .map(|term| (frame, term, work))
+                })
+            };
+            (result, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, budget) = run(u64::MAX);
         let (frame, term, work) = result.unwrap();
         assert_eq!(work, 4);
         assert_eq!(
@@ -928,19 +926,27 @@ mod document_storage_tests {
                 .into_checked_term(&mut WorkMeter::new(u64::MAX))
                 .unwrap()
         );
-        let required = budget.read_storage_consumed();
-        assert_eq!(allocated, required);
-        assert!(run(required).0.is_ok());
-        assert!(matches!(
-            run(required - 1).0,
-            Err(ValidationFailure::Budget(_))
-        ));
-        assert_eq!(run(0).1, 0);
+        assert!(budget.storage().live() > 0, "the retained frame holds live storage");
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        assert!(run(needed).0.is_ok());
+        let (short, budget) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        let storage = budget.storage().clone();
+        drop(short);
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        assert!(run(0).0.as_ref().is_err_and(is_storage_failure));
     }
 
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-511")]
     #[test]
-    fn borrowed_frame_copy_keeps_its_source_and_stops_before_unpaid_storage() {
+    fn borrowed_frame_copy_keeps_its_source_and_stops_before_unreserved_storage() {
         let body = document();
         let (frame, _) = read_frame_body(
             TermNode::of(&body),
@@ -951,27 +957,24 @@ mod document_storage_tests {
         .unwrap();
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let measured = allocation_counter::measure(|| {
+            let result = {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.at_node(7, "state");
-                result = Some(frame.checked_term(&mut meter));
-            });
-            (result.unwrap(), measured.bytes_total, budget)
+                frame.checked_term(&mut meter)
+            };
+            (result, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, budget) = run(u64::MAX);
         let expected = result.unwrap();
-        let required = budget.read_storage_consumed();
-        assert!(required > 0);
-        assert_eq!(allocated, required);
-        assert_eq!(run(required).0.unwrap(), expected);
-        let (result, allocated, budget) = run(required - 1);
-        assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-        assert_eq!(allocated, budget.read_storage_consumed());
-        assert_eq!(
-            budget.first_unpaid_read_storage(),
-            Some("argument".len() as u128)
-        );
+        assert!(budget.storage().live() > 0, "the copy holds live storage");
+        drop(budget);
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        assert_eq!(run(needed).0.unwrap(), expected);
+        let (result, budget) = run(needed - 1);
+        assert!(result.as_ref().is_err_and(is_storage_failure), "{result:?}");
         let locus = budget.denial_locus().unwrap();
         assert_eq!(
             locus.source,
@@ -981,6 +984,10 @@ mod document_storage_tests {
             )
         );
         assert_eq!(locus.form, "state");
+        let storage = budget.storage().clone();
+        drop(result);
+        drop(budget);
+        assert_eq!(storage.live(), 0);
         assert_eq!(run(u64::MAX).0.unwrap(), expected);
     }
 
@@ -1061,12 +1068,12 @@ mod document_storage_tests {
         (nodes, kinds, bodies)
     }
 
-    fn measured_semantics(
+    fn bounded_semantics(
         nodes: &[CheckedSemanticNodeV2],
         kinds: &[CheckedNodeKind],
         bodies: &[(usize, FrameBody)],
         limit: u64,
-    ) -> (Result<(), ValidationFailure>, u64, NativeJoinBudget) {
+    ) -> (Result<(), ValidationFailure>, NativeJoinBudget) {
         let mut setup = WorkMeter::new(u64::MAX);
         let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut setup).unwrap();
         let owners = ModelOwners::build(
@@ -1081,51 +1088,51 @@ mod document_storage_tests {
             .map(|(position, body)| (&nodes[*position].node_id, *position, body.clone()))
             .collect();
         let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-        let mut result = None;
-        let measured = allocation_counter::measure(|| {
+        let result = {
             let mut meter = WorkMeter::over(&mut budget);
             meter.at_node(7, "relation");
-            result = Some(validate_frame_semantics(
-                frames, nodes, kinds, &index, &owners, &mut meter,
-            ));
-        });
-        (result.unwrap(), measured.bytes_total, budget)
+            validate_frame_semantics(frames, nodes, kinds, &index, &owners, &mut meter)
+        };
+        (result, budget)
     }
 
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-511", "FR-038-AC-513")]
     #[test]
-    fn nonempty_frame_semantics_pay_each_scope_table_at_its_own_node() {
+    fn nonempty_frame_semantics_reserve_each_scope_table_at_its_own_node() {
         let (nodes, kinds, bodies) = semantic_fixture();
-        let (result, allocated, budget) = measured_semantics(&nodes, &kinds, &bodies, u64::MAX);
+        let (result, budget) = bounded_semantics(&nodes, &kinds, &bodies, u64::MAX);
         assert!(result.is_ok(), "{result:?}");
-        let required = budget.read_storage_consumed();
-        assert_eq!(allocated, required);
-        assert_eq!(
-            required as usize,
-            3 * std::mem::size_of::<(&CheckedNodeId, &str, FieldScope, usize)>()
-        );
-        assert!(measured_semantics(&nodes, &kinds, &bodies, required)
-            .0
-            .is_ok());
-        let (result, allocated, budget) = measured_semantics(&nodes, &kinds, &bodies, required - 1);
-        assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-        assert_eq!(allocated, budget.read_storage_consumed());
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0, "the scope tables are released");
+        let needed = smallest_unstopped(|limit| {
+            bounded_semantics(&nodes, &kinds, &bodies, limit)
+                .0
+                .as_ref()
+                .is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        assert!(bounded_semantics(&nodes, &kinds, &bodies, needed).0.is_ok());
+        let (result, budget) = bounded_semantics(&nodes, &kinds, &bodies, needed - 1);
+        assert!(result.as_ref().is_err_and(is_storage_failure), "{result:?}");
         let locus = budget.denial_locus().unwrap();
         assert_eq!(
             locus.source,
             super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 71)
         );
         assert_eq!(locus.form, "state");
-        assert_eq!(
-            budget.first_unpaid_read_storage(),
-            Some(std::mem::size_of::<(&CheckedNodeId, &str, FieldScope, usize)>() as u128)
-        );
-        assert_eq!(measured_semantics(&nodes, &kinds, &bodies, 0).1, 0);
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        assert!(bounded_semantics(&nodes, &kinds, &bodies, 0)
+            .0
+            .as_ref()
+            .is_err_and(is_storage_failure));
     }
 
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-511", "TC-053", "TC-056")]
     #[test]
-    fn frame_meaning_precedes_scope_conflicts_and_pays_only_the_selected_diagnostic() {
+    fn frame_meaning_precedes_scope_conflicts_and_reserves_only_the_selected_diagnostic() {
         let (nodes, kinds, mut bodies) = semantic_fixture();
         bodies[0].1.modifies.push(ModifiesEntry::Field {
             declaration: semantic_id(0),
@@ -1133,7 +1140,7 @@ mod document_storage_tests {
             scope: FieldScope::Receiver,
         });
         bodies[0].1.creates = vec![semantic_id(999)];
-        let (result, allocated, budget) = measured_semantics(&nodes, &kinds, &bodies, u64::MAX);
+        let (result, budget) = bounded_semantics(&nodes, &kinds, &bodies, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = result else {
             panic!("expected meaning refusal: {result:?}")
         };
@@ -1144,16 +1151,24 @@ mod document_storage_tests {
             "/semantic_graph/nodes/15/body/creates/0"
         );
         assert_eq!(refusal.locus.as_ref(), Some(&semantic_id(999)));
-        assert_eq!(allocated, budget.read_storage_consumed());
-        let required = budget.read_storage_consumed();
+        drop(budget);
+        let needed = smallest_unstopped(|limit| {
+            bounded_semantics(&nodes, &kinds, &bodies, limit)
+                .0
+                .as_ref()
+                .is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
         assert!(matches!(
-            measured_semantics(&nodes, &kinds, &bodies, required).0,
+            bounded_semantics(&nodes, &kinds, &bodies, needed).0,
             Err(ValidationFailure::Refused(_))
         ));
-        let (short, allocated, short_budget) =
-            measured_semantics(&nodes, &kinds, &bodies, required - 1);
-        assert!(matches!(short, Err(ValidationFailure::Budget(_))));
-        assert_eq!(allocated, short_budget.read_storage_consumed());
+        let (short, short_budget) = bounded_semantics(&nodes, &kinds, &bodies, needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        let storage = short_budget.storage().clone();
+        drop(short);
+        drop(short_budget);
+        assert_eq!(storage.live(), 0);
     }
 
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-511", "TC-056")]
@@ -1173,7 +1188,7 @@ mod document_storage_tests {
             scope,
         })
         .collect();
-        let (result, allocated, budget) = measured_semantics(&nodes, &kinds, &bodies, u64::MAX);
+        let (result, budget) = bounded_semantics(&nodes, &kinds, &bodies, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = result else {
             panic!("expected conflict refusal: {result:?}")
         };
@@ -1187,6 +1202,8 @@ mod document_storage_tests {
             "/semantic_graph/nodes/15/body/modifies/3"
         );
         assert_eq!(refusal.locus.as_ref(), Some(&semantic_id(0)));
-        assert_eq!(allocated, budget.read_storage_consumed());
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
     }
 }

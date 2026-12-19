@@ -39,6 +39,7 @@ pub struct CheckedRefinementStepRowRegion {
 mod unit_record_binder_tests {
     use super::super::{CheckedNodeKind, CompositeTypeForm, WorkMeter};
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -151,7 +152,7 @@ mod unit_record_binder_tests {
 
     #[trace("FR-038-AC-325", "FR-038-AC-504", "FR-038-AC-511")]
     #[test]
-    fn unit_record_signature_prepays_copies_and_every_lookup_and_field_visit() {
+    fn unit_record_signature_reserves_copies_and_visits_every_lookup_and_field() {
         let key = id("record");
         let other = id("unrelated");
         let field = id("Boolean");
@@ -159,56 +160,62 @@ mod unit_record_binder_tests {
         let nodes = [record(&other, &fields), record(&key, &fields)];
         let run = |work, storage| {
             let mut budget = crate::NativeJoinBudget::new(work, storage);
-            let mut result = None;
-            let measured = allocation_counter::measure(|| {
+            let result = {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.at_node(7, "refinement");
-                result = Some(graph_record_binder_types(
+                graph_record_binder_types(
                     &key,
                     &nodes,
                     node_at(7).key("body").key("class_catalog"),
                     &mut meter,
-                ));
-            });
-            (result.unwrap(), measured.bytes_total, budget)
+                )
+            };
+            (result, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX, u64::MAX);
+        let (result, budget) = run(u64::MAX, u64::MAX);
         assert_eq!(known(result.unwrap().unwrap()), [field.clone(), field]);
-        let storage = budget.read_storage_consumed();
         let work = budget.visits();
-        assert_eq!(allocated, storage, "all allocations are charged");
         assert_eq!(
             work, 5,
             "two identity lookups, two fields and optional binding"
         );
-        assert!(run(work, storage).0.is_ok(), "exact allowance succeeds");
-        for (work, storage) in [(work - 1, u64::MAX), (u64::MAX, storage - 1)] {
-            let (result, _, budget) = run(work, storage);
-            assert!(
-                matches!(result, Err(ValidationFailure::Budget(_))),
-                "denial publishes no signature"
-            );
-            assert_eq!(
-                budget.denial_locus(),
-                Some(super::super::NativeJoinLocus {
-                    source: super::super::NativeJoinLocusSource::PackageRead(
-                        super::super::PackageReadStage::Graph,
-                        7
-                    ),
-                    form: "refinement",
-                }),
-                "denial keeps the original caller locus"
-            );
-            if work != u64::MAX {
-                let Err(ValidationFailure::Budget(stop)) = result else {
-                    unreachable!()
-                };
-                assert_eq!(
-                    stop.path.as_ref().unwrap().as_str(),
-                    "/semantic_graph/nodes/7/body/class_catalog"
-                );
-            }
-        }
+        let held = budget.storage().clone();
+        drop(budget);
+        assert_eq!(held.live(), 0, "the signature's copies are released with its owner");
+        let storage = smallest_unstopped(|limit| {
+            run(u64::MAX, limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(storage > 0, "the signature copies reserve live storage");
+        assert!(run(work, storage).0.is_ok(), "the sufficient bounds succeed");
+        let (result, budget) = run(u64::MAX, storage - 1);
+        assert!(
+            result.as_ref().is_err_and(is_storage_failure),
+            "a short storage bound publishes no signature: {:?}", result.as_ref().err()
+        );
+        let held = budget.storage().clone();
+        drop(result);
+        drop(budget);
+        assert_eq!(held.live(), 0);
+        let (result, budget) = run(work - 1, u64::MAX);
+        let Err(ValidationFailure::Incomplete(incomplete)) = result else {
+            panic!("a short visit limit is incomplete: {:?}", result.as_ref().err());
+        };
+        assert_eq!(
+            incomplete.path.as_ref().unwrap().as_str(),
+            "/semantic_graph/nodes/7/body/class_catalog"
+        );
+        assert!(budget.visits() < work);
+        assert_eq!(
+            budget.denial_locus(),
+            Some(super::super::NativeJoinLocus {
+                source: super::super::NativeJoinLocusSource::PackageRead(
+                    super::super::PackageReadStage::Graph,
+                    7
+                ),
+                form: "refinement",
+            }),
+            "denial keeps the original caller locus"
+        );
     }
 
     #[trace("FR-038-AC-325", "FSpec-FR-375-AC-23", "FSpec-FR-432-AC-14")]
@@ -5149,12 +5156,13 @@ pub(super) fn validate_dependencies(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::json;
 
     #[trace("TC-472", "FR-038-AC-500", "FR-038-AC-511")]
     #[test]
-    fn refinement_row_walks_charge_the_callers_budget() {
+    fn refinement_row_walks_reserve_the_callers_live_storage() {
         let id = |name| json!({"package":"refinement-test","path":[name],"ordinal":0});
         let wire = json!({
             "term":"refinement", "name":"Refine", "abstract":id("a"),
@@ -5173,39 +5181,41 @@ mod tests {
         let run = |limit| {
             let mut budget =
                 super::super::NativeJoinBudget::new(u64::MAX, limit);
-            let mut outcome = None;
-            let measured = allocation_counter::measure(|| {
+            let outcome = {
                 let meter = super::super::read_charge::Meter::new(&mut budget);
                 let site = super::super::read_charge::Site::new(
                     super::super::PackageReadStage::WireChecks,
                     7,
                     "refinement",
                 );
-                outcome = Some(check_wire(
+                let checked = check_wire(
                     super::super::TermNode::of(&document),
                     Some(&typed),
                     &Trail::Base(&[]),
                     &mut meter.reservation(site),
-                ));
-            });
-            (
-                outcome.expect("ran"),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-                budget.denial_locus(),
-            )
+                );
+                checked
+            };
+            let locus = budget.denial_locus();
+            let storage = budget.storage().clone();
+            drop(budget);
+            (outcome, locus, storage.live())
         };
-        let (outcome, allocated, charged, _) = run(u64::MAX);
+        let (outcome, _, live_after) = run(u64::MAX);
         outcome.expect("refinement rows admitted");
-        assert!(allocated > 0);
-        assert_eq!(allocated, charged);
-        let (outcome, allocated, paid, _) = run(charged);
-        outcome.expect("exact budget admits");
-        assert_eq!(allocated, paid);
-        let (outcome, allocated, paid, locus) = run(charged - 1);
-        assert!(matches!(outcome, Err(ValidationFailure::Budget(_))));
-        assert_eq!(allocated, paid, "denied request allocates nothing");
-        let locus = locus.expect("unpaid row walk locus");
+        assert_eq!(live_after, 0, "the row walk's storage is released");
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0, "the row walk reserves live storage");
+        run(needed).0.expect("the smallest sufficient bound admits");
+        let (outcome, locus, live_after) = run(needed - 1);
+        assert!(
+            outcome.as_ref().is_err_and(is_storage_failure),
+            "one byte short stops with the storage bound: {outcome:?}"
+        );
+        assert_eq!(live_after, 0);
+        let locus = locus.expect("denied row walk locus");
         assert_eq!(
             locus.source,
             super::super::NativeJoinLocusSource::PackageRead(
@@ -5263,15 +5273,15 @@ mod tests {
         assert_eq!(channel_classes("[2,1]"), None);
     }
 
-    /// The refinement's local-dependency vector is built from charged blocks
-    /// only: the bytes the allocator is asked for equal the bytes charged, the
-    /// measured requirement admits and one byte below is denied
-    /// (FR-038-AC-504). Reference targets and member IDs are flat wire IDs.
-    /// An application's member IDs are read out of Value members and charged
-    /// only after they are parsed until the body migration lands.
+    /// The refinement's local-dependency vector is built from reserved blocks
+    /// only: the smallest sufficient bound admits and one byte below stops
+    /// with the storage bound (FR-038-AC-504). Reference targets and member
+    /// IDs are flat wire IDs. An application's member IDs are read out of
+    /// Value members and reserved only after they are parsed until the body
+    /// migration lands.
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-511", "FR-358-AC-13")]
     #[test]
-    fn local_dependencies_allocate_exactly_what_they_charge() {
+    fn local_dependencies_reserve_live_storage_for_their_blocks() {
         let id = |fill: char| json!({"package": "refinement-test", "path": [fill.to_string()], "ordinal": 0});
         let profile =
             json!({"authority": "test", "identity": "filament.temporal.infinite-trace/v1"});
@@ -5291,20 +5301,13 @@ mod tests {
         }))
         .expect("closed refinement");
         let run = |limit: u64| {
-            let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, limit);
-            let mut found = None;
-            let measured = allocation_counter::measure(|| {
-                let mut meter = super::super::WorkMeter::over(&mut budget);
-                found = Some(local_dependencies(&body, &mut meter));
-            });
-            (
-                found.expect("ran").ok(),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-            )
+            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let found = local_dependencies(&body, &mut super::super::WorkMeter::over(&mut budget));
+            let storage = budget.storage().clone();
+            drop(budget);
+            (found, storage.live())
         };
-        let (found, allocated, charged) = run(u64::MAX);
+        let (found, live_after) = run(u64::MAX);
         let expected: Vec<CheckedNodeId> = "abcdefgh"
             .chars()
             .map(|fill| CheckedNodeId::from_value(&id(fill)).expect("node id"))
@@ -5314,20 +5317,26 @@ mod tests {
             found, expected,
             "abstract, rows, types, history and operations"
         );
-        assert!(charged > 0);
-        assert_eq!(allocated, charged, "allocated == requested");
+        assert_eq!(live_after, 0, "the vector's blocks are released with the owner");
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
         assert_eq!(
-            run(charged).0,
+            run(needed).0.ok(),
             Some(Some(found)),
-            "the measured limit admits"
+            "the smallest sufficient bound admits"
         );
-        assert_eq!(run(charged - 1).0, None, "one byte short is denied");
+        let (short, live_after) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        assert_eq!(live_after, 0);
     }
-    /// The live graph-to-class traversal pays its temporary indexes, rendered
-    /// class names, output rows and dependency-qualified node copies.
+
+    /// The live graph-to-class traversal reserves its temporary indexes,
+    /// rendered class names, output rows and dependency-qualified node copies.
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn protocol_classes_allocate_exactly_what_they_charge() {
+    fn protocol_classes_reserve_live_storage_for_their_blocks() {
         let id = |name: &str| {
             CheckedNodeId::from_value(&json!({
                 "package":"test/protocol", "path":[name], "ordinal":0
@@ -5401,27 +5410,21 @@ mod tests {
         let at = Path::root();
         for package in [None, Some("dependency/package")] {
             let run = |limit| {
-                let mut budget =
-                    crate::NativeJoinBudget::new(u64::MAX, limit);
-                let mut result = None;
-                let measured = allocation_counter::measure(|| {
-                    result = Some(protocol_classes(
-                        &nodes,
-                        &root,
-                        None,
-                        package,
-                        CatalogSignatures::External(&retained),
-                        at,
-                        &mut super::super::WorkMeter::over(&mut budget),
-                    ));
-                });
-                (
-                    result.expect("ran"),
-                    measured.bytes_total,
-                    budget.read_storage_consumed(),
-                )
+                let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+                let result = protocol_classes(
+                    &nodes,
+                    &root,
+                    None,
+                    package,
+                    CatalogSignatures::External(&retained),
+                    at,
+                    &mut super::super::WorkMeter::over(&mut budget),
+                );
+                let storage = budget.storage().clone();
+                drop(budget);
+                (result, storage.live())
             };
-            let (result, allocated, charged) = run(u64::MAX);
+            let (result, live_after) = run(u64::MAX);
             let classes = result.expect("classes");
             assert_eq!(
                 classes
@@ -5430,10 +5433,16 @@ mod tests {
                     .collect::<Vec<_>>(),
                 ["fork Example::Flow::Fork", "join Example::Flow::Fork"]
             );
-            assert!(charged > 0);
-            assert_eq!(allocated, charged);
-            assert!(run(charged).0.is_ok(), "exact allowance admits");
-            assert!(run(charged - 1).0.is_err(), "one byte short refuses");
+            drop(classes);
+            assert_eq!(live_after, 0, "the traversal's storage is released");
+            let needed = smallest_unstopped(|limit| {
+                run(limit).0.as_ref().is_err_and(is_storage_failure)
+            });
+            assert!(needed > 0);
+            assert!(run(needed).0.is_ok(), "the smallest sufficient bound admits");
+            let (short, live_after) = run(needed - 1);
+            assert!(short.as_ref().is_err_and(is_storage_failure), "{:?}", short.as_ref().err());
+            assert_eq!(live_after, 0);
         }
     }
 }

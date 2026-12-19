@@ -1559,18 +1559,18 @@ fn validate_literal_values(
 mod tests {
     use super::*;
     use crate::NativeJoinBudget;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::json;
 
-    /// The claim carrier join requests every table before it makes it: the
-    /// bytes the allocator is asked for equal the bytes charged, the measured
-    /// requirement admits and one byte below is denied (FR-038-AC-504). The
-    /// carrier holds only flat wire IDs, so the join's comparisons never
-    /// allocate.
+    /// The claim carrier join reserves every table before it makes it: the
+    /// smallest sufficient bound admits and one byte below stops with the
+    /// storage bound (FR-038-AC-504). The carrier holds only flat wire IDs, so
+    /// the join's comparisons never allocate.
     #[trace("TC-472", "FR-038-AC-504")]
     #[trace("TC-3009", "FR-246-AC-5")]
     #[test]
-    fn claim_carrier_join_allocates_exactly_what_it_charges() {
+    fn claim_carrier_join_reserves_live_storage_for_its_tables() {
         let claim = |name: &str, occurrences: u64| -> super::super::RawSemanticNodeV2 {
             serde_json::from_value(json!({
                 "node_id":{"package":"example","path":[name],"ordinal":0},
@@ -1609,10 +1609,9 @@ mod tests {
                 .collect();
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut joined = None;
-            let measured = allocation_counter::measure(|| {
+            let joined = {
                 let mut meter = WorkMeter::over(&mut budget);
-                joined = Some(validate_carrier(
+                validate_carrier(
                     "example",
                     Some(&rows),
                     &nodes,
@@ -1620,17 +1619,15 @@ mod tests {
                     &index,
                     &keys,
                     &mut meter,
-                ));
-            });
-            (
-                joined.expect("ran").ok(),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-            )
+                )
+            };
+            let storage = budget.storage().clone();
+            drop(budget);
+            (joined, storage.live())
         };
-        let (joined, allocated, charged) = run(u64::MAX);
+        let (joined, live_after) = run(u64::MAX);
         assert_eq!(
-            joined,
+            joined.ok(),
             Some(vec![
                 (0, 0, 0),
                 (0, 1, 1),
@@ -1640,10 +1637,15 @@ mod tests {
                 (2, 2, 5),
             ])
         );
-        assert!(charged > 0);
-        assert_eq!(allocated, charged, "allocated == requested");
-        assert_eq!(run(charged).0, joined, "the measured limit admits");
-        assert_eq!(run(charged - 1).0, None, "one byte short is denied");
+        assert_eq!(live_after, 0, "the join's tables are released");
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        assert!(run(needed).0.is_ok(), "the smallest sufficient bound admits");
+        let (short, live_after) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        assert_eq!(live_after, 0);
     }
 
     /// The exact occurrence relation row is required and has a strict closed shape.
@@ -1774,7 +1776,7 @@ mod tests {
         assert_eq!(measured.denial_locus(), None);
 
         let (one_short, denied) = run(5);
-        assert!(matches!(one_short, Err(ValidationFailure::Budget(_))));
+        assert!(matches!(one_short, Err(ValidationFailure::Incomplete(_))));
         assert_eq!(denied.visits(), 5);
         let locus = denied
             .denial_locus()
@@ -1786,14 +1788,14 @@ mod tests {
         assert_eq!(locus.form, "schedulability_claims");
     }
 
-    /// The model table is one charged exact block the table keeps without
-    /// copying: for several models, two sharing an identity, the bytes the
-    /// allocator is asked for equal the bytes charged, the measured
-    /// requirement admits and one byte below is denied (FR-038-AC-504). The
-    /// claim order and the priority set have their own oracles below.
+    /// The model table is one reserved block the table keeps without
+    /// copying: for several models, two sharing an identity, the smallest
+    /// sufficient bound admits and one byte below stops with the storage
+    /// bound (FR-038-AC-504). The claim order and the priority set have their
+    /// own oracles below.
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn model_table_allocates_exactly_what_it_charges() {
+    fn model_table_reserves_one_live_block() {
         let document = |identity: &str| {
             json!({
                 "contractVersion":"2.0.0",
@@ -1819,10 +1821,9 @@ mod tests {
         let index = std::iter::empty::<(&CheckedNodeId, usize)>().collect::<GraphIndex<'_>>();
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut outcome = None;
-            let measured = allocation_counter::measure(|| {
+            let outcome = {
                 let mut meter = WorkMeter::over(&mut budget);
-                outcome = Some(validate_bodies::<CheckedTerm>(
+                validate_bodies::<CheckedTerm>(
                     &[],
                     &[],
                     &[],
@@ -1834,30 +1835,32 @@ mod tests {
                     &super::super::model_members::ModelOwners::default(),
                     None,
                     &mut meter,
-                ));
-            });
-            (
-                outcome.expect("ran").ok(),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-            )
+                )
+            };
+            let storage = budget.storage().clone();
+            drop(budget);
+            (outcome, storage.live())
         };
-        let (outcome, allocated, charged) = run(u64::MAX);
-        assert_eq!(outcome, Some(()));
-        assert!(charged > 0);
-        assert_eq!(allocated, charged, "allocated == requested");
-        assert_eq!(run(charged).0, outcome, "the measured limit admits");
-        assert_eq!(run(charged - 1).0, None, "one byte short is denied");
+        let (outcome, live_after) = run(u64::MAX);
+        assert_eq!(outcome.ok(), Some(()));
+        assert_eq!(live_after, 0, "the table is released with the context");
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        assert!(run(needed).0.is_ok(), "the smallest sufficient bound admits");
+        let (short, live_after) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        assert_eq!(live_after, 0);
     }
 
-    /// The claim order is one exact block charged before it is made, at the
-    /// graph locus: the bytes the allocator is asked for equal the bytes
-    /// charged, the measured requirement admits and one byte below is denied
-    /// at `PackageRead(Graph, 0)` (FR-038-AC-504). Claims are listed against
-    /// the key order and mixed with other nodes.
+    /// The claim order is one block reserved before it is made, at the graph
+    /// locus: the smallest sufficient bound admits and one byte below stops
+    /// with the storage bound at `PackageRead(Graph, 0)` (FR-038-AC-504).
+    /// Claims are listed against the key order and mixed with other nodes.
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn claim_order_allocates_exactly_what_it_charges() {
+    fn claim_order_reserves_one_live_block() {
         use super::super::native_join_budget::{
             NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
         };
@@ -1887,32 +1890,33 @@ mod tests {
             ids.iter().cloned().map(std::sync::Arc::new).collect();
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut order = None;
-            let measured = allocation_counter::measure(|| {
+            let order = {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.at_node(0, "claim_order");
-                order = Some(claim_order(&kinds, &index, &keys, &mut meter));
-            });
-            (
-                order.expect("ran").ok(),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-                budget.denial_locus(),
-            )
+                claim_order(&kinds, &index, &keys, &mut meter)
+            };
+            let locus = budget.denial_locus();
+            let storage = budget.storage().clone();
+            drop(budget);
+            (order, locus, storage.live())
         };
-        let (order, allocated, charged, _) = run(u64::MAX);
-        let names_in_order: Vec<&str> = order
-            .as_ref()
-            .expect("the order")
-            .iter()
-            .map(|&p| names[p])
-            .collect();
+        let (order, _, live_after) = run(u64::MAX);
+        let order = order.expect("the order");
+        let names_in_order: Vec<&str> = order.iter().map(|&p| names[p]).collect();
         assert_eq!(names_in_order, ["a", "b", "c", "m", "z"]);
-        assert!(charged > 0);
-        assert_eq!(allocated, charged, "allocated == requested");
-        assert_eq!(run(charged).0, order, "the measured limit admits");
-        let (short, _, _, locus) = run(charged - 1);
-        assert_eq!(short, None, "one byte short is denied");
+        assert_eq!(live_after, 0, "the order's block is released with the context");
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        assert_eq!(
+            run(needed).0.ok(),
+            Some(order),
+            "the smallest sufficient bound admits"
+        );
+        let (short, locus, live_after) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        assert_eq!(live_after, 0);
         assert_eq!(
             locus,
             Some(NativeJoinLocus {
@@ -1923,14 +1927,13 @@ mod tests {
     }
 
     /// The priority set grows under the meter and its values are read by a
-    /// parse that charges its limbs: for priorities that repeat, are
+    /// parse that reserves its limbs: for priorities that repeat, are
     /// written as JSON numbers, exceed 128 bits or are not integers, the
-    /// bytes the allocator is asked for equal the bytes charged, the
-    /// measured requirement admits and one byte below is denied at the
-    /// claim's graph locus (FR-038-AC-504).
+    /// smallest sufficient bound admits and one byte below stops with the
+    /// storage bound at the claim's graph locus (FR-038-AC-504).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn priority_set_allocates_exactly_what_it_charges() {
+    fn priority_set_reserves_live_storage_for_its_growth() {
         use super::super::native_join_budget::{NativeJoinLocusSource, PackageReadStage};
         let integer = |value: serde_json::Value| CheckedTerm::Literal {
             type_id: CheckedNodeId {
@@ -1955,45 +1958,45 @@ mod tests {
         });
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            // The record of outcomes is made before the measure starts.
             let mut outcome = Some(Vec::with_capacity(terms.len()));
+            let mut stopped = false;
             let mut priorities = Vec::new();
-            let measured = allocation_counter::measure(|| {
+            {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.at_node(3, "claim");
                 for term in &terms {
                     match record_priority(term, &mut priorities, &mut meter) {
                         Ok(recorded) => outcome.as_mut().expect("running").push(recorded),
-                        Err(_) => {
+                        Err(failure) => {
+                            stopped = is_storage_failure(&failure);
                             outcome = None;
                             break;
                         }
                     }
                 }
-            });
+            }
             let held = priorities.len();
             drop(priorities);
-            (
-                outcome,
-                held,
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-                budget.denial_locus(),
-            )
+            let locus = budget.denial_locus();
+            let storage = budget.storage().clone();
+            drop(budget);
+            (outcome, held, stopped, locus, storage.live())
         };
-        let (outcome, held, allocated, charged, _) = run(u64::MAX);
+        let (outcome, held, _, _, live_after) = run(u64::MAX);
         let outcome = outcome.expect("every priority is read");
         // 40 distinct small values, the huge one and its repeat, a JSON
         // number, a null and an aggregate.
         assert_eq!(held, 42);
         assert!(outcome[..40].iter().all(|&recorded| recorded));
         assert_eq!(outcome[40..], [true, false, true, false, false]);
-        assert!(charged > 0);
-        assert_eq!(allocated, charged, "allocated == requested");
-        assert!(run(charged).0.is_some(), "the measured limit admits");
-        let (short, _, _, _, locus) = run(charged - 1);
-        assert!(short.is_none(), "one byte short is denied");
-        // The set's growth is charged as the claim; a limb block is charged
+        assert_eq!(live_after, 0, "the set's storage is released with the context");
+        let needed = smallest_unstopped(|limit| run(limit).2);
+        assert!(needed > 0);
+        assert!(run(needed).0.is_some(), "the smallest sufficient bound admits");
+        let (short, _, stopped, locus, live_after) = run(needed - 1);
+        assert!(short.is_none() && stopped, "one byte short stops with the storage bound");
+        assert_eq!(live_after, 0);
+        // The set's growth is reserved as the claim; a limb block is reserved
         // as the exact-number library that parses it.
         let locus = locus.expect("a denied request has a locus");
         assert_eq!(
@@ -2004,7 +2007,7 @@ mod tests {
     }
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn deep_claim_numeric_walk_preserves_exact_values_and_prepays_frames() {
+    fn deep_claim_numeric_walk_preserves_exact_values_and_reserves_frames() {
         let id = super::super::test_support::node_id('a');
         let integer = |value: &str| CheckedTerm::Literal {
             type_id: id.clone(),
@@ -2020,38 +2023,30 @@ mod tests {
         }
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let measured = allocation_counter::measure(|| {
+            let result = {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.at_node(7, "claim");
-                result = Some(validate_literal_values(
-                    &term,
-                    &[Step::Key("body")],
-                    &id,
-                    &mut meter,
-                ));
-            });
-            (
-                result.expect("the numeric walk ran"),
-                measured.bytes_total,
-                budget,
-            )
+                validate_literal_values(&term, &[Step::Key("body")], &id, &mut meter)
+            };
+            (result, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, budget) = run(u64::MAX);
         assert!(result.is_ok());
-        let required = budget.read_storage_consumed();
-        assert!(required > 0);
-        assert_eq!(allocated, required);
-        assert!(run(required).0.is_ok());
-        let (short, allocated, budget) = run(required - 1);
-        assert!(matches!(short, Err(ValidationFailure::Budget(_))));
-        assert!(
-            allocated <= budget.read_storage_consumed(),
-            "denial cannot allocate unpaid material"
-        );
-        let (zero, allocated, _) = run(0);
-        assert!(matches!(zero, Err(ValidationFailure::Budget(_))));
-        assert_eq!(allocated, 0);
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0, "the walk's frames are released");
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        assert!(run(needed).0.is_ok());
+        let (short, budget) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let (zero, _) = run(0);
+        assert!(zero.as_ref().is_err_and(is_storage_failure), "{zero:?}");
         let mut meter = WorkMeter::new(u64::MAX);
         let at = Site::new(PackageReadStage::Graph, 0, "claim", Path::root());
         assert!(!rational_parts_are_canonical(
@@ -2078,7 +2073,7 @@ mod tests {
     }
     #[trace("TC-472", "FR-038-AC-510")]
     #[test]
-    fn deep_numeric_fault_keeps_the_first_leaf_and_charges_its_full_path() {
+    fn deep_numeric_fault_keeps_the_first_leaf_and_reserves_its_full_path() {
         let id = super::super::test_support::node_id('a');
         let literal = |spelling: &str| CheckedTerm::Literal {
             type_id: id.clone(),
@@ -2098,22 +2093,12 @@ mod tests {
         let expected = format!("/body{}/members/0/value", "/members/0".repeat(40));
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let observed = allocation_counter::measure(|| {
+            let result = {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.at_node(7, "claim");
-                result = Some(validate_literal_values(
-                    &body,
-                    &[Step::Key("body")],
-                    &id,
-                    &mut meter,
-                ));
-            });
-            (
-                result.expect("numeric validation ran"),
-                observed.bytes_total,
-                budget,
-            )
+                validate_literal_values(&body, &[Step::Key("body")], &id, &mut meter)
+            };
+            (result, budget)
         };
         let check = |result| {
             let Err(ValidationFailure::Refused(refusal)) = result else {
@@ -2127,13 +2112,21 @@ mod tests {
                 expected
             );
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, budget) = run(u64::MAX);
         check(result);
-        let required = budget.read_storage_consumed();
-        assert_eq!(allocated, required);
-        check(run(required).0);
-        let (short, allocated, budget) = run(required - 1);
-        assert!(matches!(short, Err(ValidationFailure::Budget(_))));
-        assert!(allocated <= budget.read_storage_consumed());
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        check(run(needed).0);
+        let (short, budget) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        let storage = budget.storage().clone();
+        drop(short);
+        drop(budget);
+        assert_eq!(storage.live(), 0);
     }
 }

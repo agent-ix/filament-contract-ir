@@ -8965,6 +8965,7 @@ mod tests {
         Graph, LawRole, MemberKind, ModelOwners, OperationWire, StructuralTypes,
         SuppliedDependencies, TemporalForm, ValidationFailure, WorkMeter,
     };
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::{
         CheckedArtifactRef, CheckedPackageLimit, CheckedSelection, JsonPointer,
     };
@@ -9005,10 +9006,9 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-508", "FR-038-AC-511")]
     #[test]
-    fn correspondence_member_work_denial_builds_only_a_paid_pointer() {
+    fn correspondence_member_work_denial_is_the_visit_limits_incomplete_at_the_member() {
         use super::super::{
-            NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadResource,
-            PackageReadStage,
+            NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
         };
 
         let body = json!({
@@ -9037,23 +9037,23 @@ mod tests {
         };
         let owners = ModelOwners::default();
         let path = "/semantic_graph/nodes/0/body/members/1";
-        let bytes = path.len() as u64;
-        for (storage, expected, requested) in [(bytes - 1, None, 0), (bytes, Some(path), bytes)] {
+        // The denial names the member's pointer whatever the storage bound.
+        for storage in [0, u64::MAX] {
             let mut budget = NativeJoinBudget::new(1, storage);
-            let mut result = None;
-            let allocation = allocation_counter::measure(|| {
+            let result = {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.at_node(0, "correspondence");
-                result = Some(super::literal_defect(
-                    &nodes[0], 0, &graph, &owners, &mut meter,
-                ));
-            });
-            let Some(Err(ValidationFailure::Budget(stop))) = result else {
-                panic!("the second member must exhaust work: {result:?}");
+                super::literal_defect(&nodes[0], 0, &graph, &owners, &mut meter)
             };
-            assert_eq!(stop.resource, PackageReadResource::Work);
-            assert_eq!(stop.amount, 1);
-            assert_eq!(stop.path.as_ref().map(JsonPointer::as_str), expected);
+            let Err(ValidationFailure::Incomplete(incomplete)) = result else {
+                panic!("the second member must exhaust the visit limit: {result:?}");
+            };
+            assert_eq!(
+                incomplete.limit_kind,
+                crate::checked_package::shared::CheckedPackageLimit::Work
+            );
+            assert_eq!((incomplete.limit, incomplete.consumed), (1, 2));
+            assert_eq!(incomplete.path.as_ref().map(JsonPointer::as_str), Some(path));
             assert_eq!(budget.visits(), 1);
             assert_eq!(
                 budget.denial_locus(),
@@ -9062,14 +9062,13 @@ mod tests {
                     form: "correspondence",
                 })
             );
-            assert_eq!(allocation.bytes_total, requested);
-            assert_eq!(budget.read_storage_consumed(), requested);
+            assert_eq!(budget.storage().live(), 0);
         }
     }
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn presence_refusal_prepays_the_pointer_and_owned_node_locus() {
+    fn presence_refusal_reserves_the_pointer_and_owned_node_locus() {
         let id = super::super::test_support::id('a');
         let node: CheckedSemanticNodeV2 = serde_json::from_value(json!({
             "node_id":id,"schema_version":"filament.checked-semantic-graph/v2",
@@ -9083,50 +9082,45 @@ mod tests {
             position: 13,
         };
         let run = |limit| {
-            let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, limit);
-            let mut outcome = None;
-            let measured = allocation_counter::measure(|| {
+            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let outcome = {
                 let mut meter = WorkMeter::over(&mut budget);
-                outcome = Some(
-                    application.refuse_read(
-                        CheckedPackageRefusalCode::IllTyped,
-                        application
-                            .read_node()
-                            .key("body")
-                            .key("arguments")
-                            .index(3),
-                        CheckedPackageRefusalCause::TypeMismatch,
-                        &mut meter,
-                    ),
-                );
-            });
-            (outcome.expect("ran"), measured.bytes_total, budget)
+                application.refuse_read(
+                    CheckedPackageRefusalCode::IllTyped,
+                    application
+                        .read_node()
+                        .key("body")
+                        .key("arguments")
+                        .index(3),
+                    CheckedPackageRefusalCause::TypeMismatch,
+                    &mut meter,
+                )
+            };
+            (outcome, budget)
         };
-        let (refused, allocated, budget) = run(u64::MAX);
-        let charged = budget.read_storage_consumed();
-        assert_eq!(allocated, charged);
+        let (refused, budget) = run(u64::MAX);
         assert!(matches!(&refused, ValidationFailure::Refused(failure)
             if failure.code == CheckedPackageRefusalCode::IllTyped
                 && failure.cause == Some(CheckedPackageRefusalCause::TypeMismatch)
                 && failure.primary_path().is_some_and(|path| path.as_str() == "/semantic_graph/nodes/13/body/arguments/3")
                 && failure.locus.as_ref() == Some(&node.node_id)));
-        let (exact, allocated, budget) = run(charged);
-        assert_eq!(exact, refused);
-        assert_eq!(allocated, budget.read_storage_consumed());
-        let (short, allocated, budget) = run(charged - 1);
-        assert!(matches!(short, ValidationFailure::Budget(_)));
-        assert_eq!((allocated, budget.read_storage_consumed()), (0, 0));
-        assert_eq!(
-            budget.first_unpaid_read_storage(),
-            Some(u128::from(charged))
-        );
+        // The refusal holds its pointer and node copy as live storage.
+        assert!(budget.storage().live() > 0);
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let needed = smallest_unstopped(|limit| is_storage_failure(&run(limit).0));
+        assert!(needed > 0);
+        assert_eq!(run(needed).0, refused);
+        let (short, budget) = run(needed - 1);
+        assert!(is_storage_failure(&short), "{short:?}");
+        assert_eq!(budget.storage().live(), 0);
     }
 
     #[trace("TC-048", "FR-038-AC-100", "TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn case_placement_faults_prepay_paths_and_node_copies_before_allocation() {
-        use crate::checked_package::v2::{CheckedPackagePendingOutcome, NativeJoinBudget};
+    fn case_placement_faults_reserve_paths_and_node_copies_before_allocation() {
+        use crate::checked_package::v2::NativeJoinBudget;
         use CheckedPackageRefusalCause::OperatorIneligible;
         use CheckedPackageRefusalCode::{IllTyped, InvalidSemanticGraph};
         for (tag, form, operator, expected_fault) in [
@@ -9171,29 +9165,23 @@ mod tests {
                 index: &index,
                 structural_keys: &[],
             };
-            let run = |budget: &mut NativeJoinBudget| {
-                let mut outcome = None;
-                let allocated = allocation_counter::measure(|| {
-                    outcome = Some(super::case_placement_defect(
-                        0,
-                        &graph,
-                        &mut WorkMeter::over(budget),
-                    ));
-                })
-                .bytes_total;
-                (outcome.unwrap(), allocated)
+            let run = |limit: u64| {
+                let mut budget = NativeJoinBudget::new(0, limit);
+                let outcome =
+                    super::case_placement_defect(0, &graph, &mut WorkMeter::over(&mut budget));
+                (outcome, budget)
+            };
+            let stopped = |outcome: &Option<ValidationFailure>| {
+                outcome.as_ref().is_some_and(is_storage_failure)
             };
             let Some((code, cause, suffix)) = expected_fault else {
-                let mut budget = NativeJoinBudget::new(0, 0);
-                assert_eq!(run(&mut budget), (None, 0));
-                assert_eq!(budget.read_storage_consumed(), 0);
+                let (outcome, budget) = run(0);
+                assert_eq!(outcome, None);
+                assert_eq!(budget.storage().live(), 0);
                 assert_eq!(budget.visits(), 0);
-                assert_eq!(budget.take_paid(), None);
-                assert_eq!(budget.take_pending(), None);
                 continue;
             };
-            let mut ample = NativeJoinBudget::new(0, u64::MAX);
-            let (expected, allocated) = run(&mut ample);
+            let (expected, ample) = run(u64::MAX);
             let Some(ValidationFailure::Refused(refusal)) = &expected else {
                 panic!("placement fault")
             };
@@ -9204,28 +9192,20 @@ mod tests {
                 format!("/semantic_graph/nodes/0{suffix}")
             );
             assert_eq!(refusal.locus.as_ref(), Some(&nodes[0].node_id));
-            let required = ample.read_storage_consumed();
-            assert_eq!(allocated, required);
-            assert_eq!(
-                ample.take_paid(),
-                Some(CheckedPackagePendingOutcome::Refused(code))
-            );
+            assert!(ample.storage().live() > 0);
             assert_eq!(ample.visits(), 0);
-            let mut exact = NativeJoinBudget::new(0, required);
-            assert_eq!(run(&mut exact), (expected.clone(), required));
-            for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(0, limit);
-                assert!(matches!(
-                    run(&mut short),
-                    (Some(ValidationFailure::Budget(_)), 0)
-                ));
-                assert_eq!(short.read_storage_consumed(), 0);
+            let storage = ample.storage().clone();
+            drop(ample);
+            assert_eq!(storage.live(), 0);
+            let needed = smallest_unstopped(|limit| stopped(&run(limit).0));
+            assert!(needed > 0);
+            assert_eq!(run(needed).0, expected);
+            for limit in [0, needed - 1] {
+                let (short, budget) = run(limit);
+                assert!(stopped(&short), "{short:?}");
+                assert_eq!(budget.storage().live(), 0);
                 assert_eq!(
-                    short.first_unpaid_read_storage(),
-                    Some(u128::from(required))
-                );
-                assert_eq!(
-                    short.denial_locus(),
+                    budget.denial_locus(),
                     Some(super::super::NativeJoinLocus {
                         source: super::super::NativeJoinLocusSource::PackageRead(
                             super::super::PackageReadStage::Graph,
@@ -9234,18 +9214,8 @@ mod tests {
                         form: "diagnostic",
                     })
                 );
-                assert_eq!(
-                    short.take_pending(),
-                    Some(CheckedPackagePendingOutcome::Refused(code))
-                );
-                assert_eq!(short.visits(), 0);
+                assert_eq!(budget.visits(), 0);
             }
-            let mut repeated = NativeJoinBudget::new(0, 2 * required);
-            assert_eq!(run(&mut repeated), (expected.clone(), required));
-            assert_eq!(run(&mut repeated), (expected, required));
-            assert_eq!(repeated.read_storage_consumed(), 2 * required);
-            assert_eq!(repeated.visits(), 0);
-            assert_eq!(repeated.first_unpaid_read_storage(), None);
         }
     }
 
@@ -9969,40 +9939,36 @@ mod tests {
         assert_eq!(flat.get(&nested, &flat_index), None);
     }
 
-    /// A flat operand lookup charges its exact sorted table before creating it.
+    /// A flat operand lookup reserves its sorted table before creating it.
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn flat_operand_lookup_allocates_only_charged_storage() {
+    fn flat_operand_lookup_reserves_live_storage_for_its_table() {
         use super::FlatWireIndex;
         let ids: Vec<_> = ('a'..='f').map(node_id).collect();
         let index: GraphIndex<'_> = ids.iter().enumerate().map(|(at, id)| (id, at)).collect();
         let run = |limit| {
-            let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let allocations = allocation_counter::measure(|| {
-                result = Some(FlatWireIndex::new(
-                    &index,
-                    &mut WorkMeter::over(&mut budget),
-                ));
-            });
-            (
-                result.expect("lookup ran"),
-                allocations.bytes_total,
-                budget.read_storage_consumed(),
-            )
+            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let result = FlatWireIndex::new(&index, &mut WorkMeter::over(&mut budget));
+            (result, budget)
         };
-        let (lookup, allocated, charged) = run(u64::MAX);
+        let (lookup, budget) = run(u64::MAX);
         let lookup = lookup.expect("sufficient budget");
         for (at, id) in ids.iter().enumerate() {
             assert_eq!(lookup.get(id, &index), Some(at));
         }
-        assert!(charged > 0);
-        assert_eq!(allocated, charged, "the table is the only heap request");
-        assert!(run(charged).0.is_ok());
-        let (denied, allocated, _) = run(charged - 1);
-        assert!(denied.is_err());
-        assert_eq!(allocated, 0, "denied table is never allocated");
+        assert!(budget.storage().live() > 0, "the table holds live storage");
+        let storage = budget.storage().clone();
+        drop(lookup);
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        assert!(run(needed).0.is_ok());
+        let (denied, budget) = run(needed - 1);
+        assert!(denied.as_ref().is_err_and(is_storage_failure));
+        assert_eq!(budget.storage().live(), 0, "a denied table is never reserved");
     }
 
     #[trace("TC-048", "FR-038-AC-117")]
@@ -12558,11 +12524,11 @@ mod tests {
         (nodes, leaves)
     }
 
-    /// Actual leaf derivation pays for graph caches, paths, keys, expansions
+    /// Actual leaf derivation reserves graph caches, paths, keys, expansions
     /// and both walks before each allocation, including the pin memo copies.
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn structural_leaf_walk_allocates_only_charged_storage() {
+    fn structural_leaf_walk_reserves_live_storage_before_allocating() {
         let (nodes, leaves) = structural_shared_chain();
         let kinds = kinds_of(&nodes);
         let index: GraphIndex<'_> = nodes
@@ -12588,46 +12554,44 @@ mod tests {
             .expect("text profile");
         let root = node_id('r');
         let run = |limit| {
-            let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, limit);
+            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
             let at = pointer("/semantic_graph/nodes/0/body/operation/leaves");
             let operation_at = pointer("/semantic_graph/nodes/0/body/operation");
-            let mut result = None;
-            let allocated = allocation_counter::measure(|| {
+            let result = {
                 let mut meter = WorkMeter::over(&mut budget);
                 let mut structural = StructuralTypes::default();
                 let mut walk =
                     super::LeafWalk::new(graph, &mut meter, &mut structural, at, operation_at);
-                result = Some((|| {
+                (|| {
                     let count = walk.count(&root).map_err(|_| ())?;
                     let pins = walk
                         .first_leaf_fault(&root, &supplied, definitions)
                         .map_err(|_| ())?
                         .map_err(|_| ())?;
                     Ok::<_, ()>((count, pins))
-                })());
-            })
-            .bytes_total;
-            (
-                result.expect("walk ran"),
-                allocated,
-                budget.read_storage_consumed(),
-            )
+                })()
+            };
+            let storage = budget.storage().clone();
+            drop(budget);
+            (result, storage.live())
         };
-        let (result, allocated, charged) = run(u64::MAX);
+        let (result, live_after) = run(u64::MAX);
         let (count, pins) = result.expect("sufficient budget");
         assert_eq!(count, 300);
         assert_eq!(pins.len(), 300);
         assert!(pins.iter().all(|pin| pin.as_deref() == Some("nfc")));
-        assert!(charged > 0);
-        assert_eq!(allocated, charged, "every derivation request was charged");
-        assert!(run(charged).0.is_ok());
-        assert!(run(charged - 1).0.is_err());
+        assert_eq!(live_after, 0, "the walk's caches are released");
+        let needed = smallest_unstopped(|limit| run(limit).0.is_err());
+        assert!(needed > 0);
+        assert!(run(needed).0.is_ok());
+        let (short, live_after) = run(needed - 1);
+        assert!(short.is_err());
+        assert_eq!(live_after, 0);
     }
 
     #[trace("TC-048", "FR-038-AC-224")]
     #[test]
-    fn structural_forwarding_is_paid_once_across_both_leaf_passes() {
+    fn structural_forwarding_is_visited_once_across_both_leaf_passes() {
         let (nodes, leaves) = structural_shared_chain();
         let kinds = kinds_of(&nodes);
         let index: GraphIndex<'_> = nodes

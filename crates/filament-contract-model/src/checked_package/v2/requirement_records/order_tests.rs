@@ -417,15 +417,15 @@ fn ranked_record_order_equals_the_structural_id_order_on_random_graphs() {
 }
 
 /// IR-1588: on an unranked graph the record sort compares through the
-/// meter. A read budget that runs out at any point of the sort, the scratch
-/// block or any comparison's frame list, returns the typed read-storage
-/// stop, which the budgeted entry reports as `incomplete`; the sort never
-/// panics and never answers a comparison after a refusal.
+/// meter. A storage bound that runs out at any point of the sort, the scratch
+/// block or any comparison's frame list, returns the typed storage stop,
+/// which the budgeted entry reports as stopped; the sort never panics and
+/// never answers a comparison after a refusal, and leaves nothing live.
 #[trace("TC-488", "FR-376-AC-3")]
 #[test]
 fn record_sort_on_an_unranked_graph_stops_typed_wherever_the_budget_runs_out() {
-    use super::super::{BudgetStop, NativeJoinBudget, PackageReadResource};
-    use crate::checked_package::common::ValidationFailure;
+    use super::super::NativeJoinBudget;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
 
     // Records nest copies of their applications, which are not themselves
     // listed keys, so the graph is unranked and comparisons walk chains.
@@ -469,34 +469,31 @@ fn record_sort_on_an_unranked_graph_stops_typed_wherever_the_budget_runs_out() {
             let mut meter = WorkMeter::over(&mut budget);
             sort_by_structural_key(&mut records, &index, &keys, &mut meter)
         };
-        (result, records, budget.read_storage_consumed())
+        let storage = budget.storage().clone();
+        drop(budget);
+        (result, records, storage.live())
     };
-    let (admitted, sorted, required) = sort(u64::MAX);
+    let (admitted, sorted, live_after) = sort(u64::MAX);
     assert!(admitted.is_ok());
+    assert_eq!(live_after, 0, "the sort's blocks are scratch");
     let mut retired = input.clone();
     retired.sort_unstable_by(|left, right| keys[*left].cmp(&keys[*right]));
     assert_eq!(sorted, retired);
+    let needed = smallest_unstopped(|limit| {
+        sort(limit).0.as_ref().is_err_and(|failure| is_storage_failure(failure))
+    });
     let scratch = (keys.len() * std::mem::size_of::<usize>()) as u64;
     assert!(
-        required > 2 * scratch,
-        "comparisons charge frame lists beyond the scratch block: {required}"
+        needed > scratch,
+        "comparisons reserve frame lists beyond the scratch block: {needed}"
     );
-    let cuts = [
-        0,
-        scratch - 1,
-        scratch,
-        scratch + 1,
-        required / 2,
-        required - 1,
-    ];
+    let cuts = [0, scratch - 1, scratch, scratch + 1, needed / 2, needed - 1];
     for limit in cuts {
-        let (result, _, _) = sort(limit);
-        match result {
-            Err(ValidationFailure::Budget(BudgetStop {
-                resource: PackageReadResource::ReadStorage,
-                ..
-            })) => {}
-            other => panic!("budget {limit} of {required}: {other:?}"),
-        }
+        let (result, _, live_after) = sort(limit);
+        assert!(
+            result.as_ref().is_err_and(|failure| is_storage_failure(failure)),
+            "bound {limit} of {needed}: {result:?}"
+        );
+        assert_eq!(live_after, 0, "bound {limit}");
     }
 }

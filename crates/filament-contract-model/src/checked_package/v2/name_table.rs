@@ -110,6 +110,7 @@ fn each_text<'d>(
 mod tests {
     use super::*;
     use crate::PackageReadStage;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
 
     fn site() -> Site {
@@ -141,12 +142,12 @@ mod tests {
         assert_eq!(budget.known_name("value"), None);
     }
 
-    /// The table holds each identity text once, finds only those, charges
-    /// every byte it requests, stops one byte short, and walks a deep
-    /// document without recursion.
+    /// The table holds each identity text once and finds only those, holds
+    /// its storage live until the read ends, stops under a storage bound below
+    /// that need, and walks a deep document without recursion.
     #[trace("TC-472", "FR-038-AC-651")]
     #[test]
-    fn the_table_holds_each_identity_text_once_and_charges_what_it_requests() {
+    fn the_table_holds_each_identity_text_once_and_keeps_its_storage_live() {
         let depth = 20_000;
         let id = r#"{"ordinal":0,"package":"p","path":["a","a",{"package":"q"}]}"#;
         let bytes = format!(
@@ -160,28 +161,40 @@ mod tests {
                 .stack_size(256 * 1024)
                 .spawn_scoped(scope, || {
                     let run = |limit| {
-                        let mut budget =
-                            NativeJoinBudget::new(u64::MAX, limit);
-                        let mut table = None;
-                        let allocated = allocation_counter::measure(|| {
-                            table = Some(NameTable::build(&document, &mut budget, site()));
-                        });
-                        (table.expect("ran"), budget, allocated.bytes_total)
+                        let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                        budget.begin_read_storage();
+                        let table = NameTable::build(&document, &mut budget, site());
+                        (table, budget)
                     };
-                    let (table, budget, allocated) = run(u64::MAX);
+                    let (table, budget) = run(u64::MAX);
                     let table = table.expect("table");
-                    let required = budget.read_storage_consumed();
-                    assert_eq!(allocated, required);
+                    let held = budget.read_allocation_mark();
+                    assert!(held > 0);
+                    assert_eq!(budget.storage().live(), held);
                     assert_eq!(budget.visits(), 0);
                     let texts: Vec<&str> = table.0.iter().map(|name| &**name).collect();
                     assert_eq!(texts, ["a", "p", "q", "value"]);
                     let first = table.find("a").expect("held");
                     assert!(Arc::ptr_eq(&first, &table.find("a").expect("held")));
                     assert_eq!(table.find("ignored"), None);
+                    let storage = budget.storage().clone();
+                    drop(budget);
+                    assert_eq!(storage.live(), 0);
 
-                    let (table, budget, _) = run(required - 1);
-                    assert!(matches!(table, Err(ValidationFailure::Budget(_))));
+                    let needed = smallest_unstopped(|limit| {
+                        run(limit).0.as_ref().is_err_and(is_storage_failure)
+                    });
+                    assert!(needed >= held);
+                    let (table, budget) = run(needed);
+                    table.expect("the smallest admitting bound builds the table");
+                    drop(budget);
+                    let (table, budget) = run(needed - 1);
+                    assert!(table.as_ref().is_err_and(is_storage_failure));
                     assert_eq!(budget.denial_locus(), Some(site().locus()));
+                    let storage = budget.storage().clone();
+                    drop(table);
+                    drop(budget);
+                    assert_eq!(storage.live(), 0);
                 })
                 .expect("small-stack thread")
                 .join()

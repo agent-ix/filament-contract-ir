@@ -2640,6 +2640,7 @@ fn is_positive_integer(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::checked_node_comparisons;
     use ix_trace_rs::trace;
     use serde_json::{json, Value};
@@ -2647,10 +2648,7 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-511", "FR-038-AC-512")]
     #[test]
-    fn structural_defects_prepay_their_exact_payload_and_preserve_loci() {
-        use crate::checked_package::v2::budgeted_read::{
-            CheckedPackagePendingOutcome, PackageReadResource,
-        };
+    fn structural_defects_reserve_their_payload_and_preserve_loci() {
         use crate::{NativeJoinBudget, NativeJoinLocusSource, PackageReadStage};
         let id: CheckedNodeId = serde_json::from_value(super::super::test_support::id('a'))
             .expect("the original fixture node identity");
@@ -2677,31 +2675,20 @@ mod tests {
         ] {
             let observe = |limit| {
                 let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-                let mut result = None;
-                let requested = allocation_counter::measure(|| {
+                let result = {
                     let mut meter = WorkMeter::over(&mut budget);
-                    result = Some(structural_refusal(
+                    structural_refusal(
                         &mut meter,
                         3,
                         "expression",
                         CheckedPackageRefusalCode::InvalidSemanticGraph,
                         defect,
                         Some(&id),
-                    ));
-                })
-                .bytes_total;
-                (
-                    result.expect("structural diagnostic ran"),
-                    budget,
-                    requested,
-                )
+                    )
+                };
+                (result, budget)
             };
-            let (ample, budget, requested) = observe(u64::MAX);
-            assert_eq!(
-                requested,
-                budget.read_storage_consumed(),
-                "{defect:?}: entire diagnostic prepaid"
-            );
+            let (ample, budget) = observe(u64::MAX);
             let ValidationFailure::Refused(refusal) = &ample else {
                 panic!("{defect:?}: semantic refusal: {ample:?}");
             };
@@ -2715,23 +2702,24 @@ mod tests {
                 Some(expected)
             );
             assert_eq!(refusal.locus.as_ref(), Some(&id));
-            let (exact, exact_budget, exact_requested) = observe(requested);
+            // The refusal holds its entire diagnostic as live storage.
+            assert!(budget.storage().live() > 0, "{defect:?}");
+            let storage = budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(), 0, "{defect:?}");
+            let needed = smallest_unstopped(|limit| {
+                is_storage_failure(&observe(limit).0)
+            });
+            assert!(needed > 0, "{defect:?}");
+            let (exact, _) = observe(needed);
             assert_eq!(exact, ample);
-            assert_eq!(exact_requested, requested);
-            assert_eq!(exact_budget.read_storage_consumed(), requested);
-            let (short, mut short_budget, short_requested) = observe(requested - 1);
-            let (repeat, repeat_budget, repeat_requested) = observe(requested - 1);
+            let (short, short_budget) = observe(needed - 1);
+            let (repeat, repeat_budget) = observe(needed - 1);
             assert_eq!(short, repeat);
-            assert_eq!(short_budget, repeat_budget);
-            assert_eq!(short_requested, repeat_requested);
-            assert_eq!(short_requested, short_budget.read_storage_consumed());
-            let ValidationFailure::Budget(stop) = short else {
-                panic!("{defect:?}: denied diagnostic: {short:?}");
-            };
-            assert_eq!(stop.resource, PackageReadResource::ReadStorage);
+            assert_eq!(short_budget.denial_locus(), repeat_budget.denial_locus());
             assert!(
-                stop.path.is_none(),
-                "the unpaid diagnostic builds no pointer"
+                is_storage_failure(&short),
+                "{defect:?}: denied diagnostic: {short:?}"
             );
             let locus = short_budget.denial_locus().expect("diagnostic locus");
             assert_eq!(
@@ -2741,18 +2729,13 @@ mod tests {
                     "diagnostic"
                 )
             );
-            assert_eq!(
-                short_budget.take_pending(),
-                Some(CheckedPackagePendingOutcome::Refused(
-                    CheckedPackageRefusalCode::InvalidSemanticGraph
-                ))
-            );
+            assert_eq!(short_budget.storage().live(), 0);
         }
     }
 
     #[trace("FR-038-AC-675")]
     #[test]
-    fn map_value_path_matching_prepays_keys_comparisons_and_first_unpaid_locus() {
+    fn map_value_path_matching_visits_keys_comparisons_and_keeps_the_first_denied_locus() {
         use crate::{NativeJoinBudget, NativeJoinLocusSource, PackageReadStage};
         use std::sync::Arc;
 
@@ -2808,26 +2791,26 @@ mod tests {
         for limit in [0, 1, 3, work - 1] {
             let mut short =
                 NativeJoinBudget::new(limit, u64::MAX);
-            let Err(ValidationFailure::Budget(stop)) = run(&mut short) else {
-                panic!("unpaid path access or comparison must stop at {limit}");
+            let Err(ValidationFailure::Incomplete(incomplete)) = run(&mut short) else {
+                panic!("an unadmitted path access or comparison must stop at {limit}");
             };
             assert_eq!(
-                stop.resource,
-                super::super::budgeted_read::PackageReadResource::Work
+                incomplete.limit_kind,
+                crate::checked_package::shared::CheckedPackageLimit::Work
             );
             assert_eq!(
-                stop.path.as_ref().map(ToString::to_string).as_deref(),
+                incomplete.path.as_ref().map(ToString::to_string).as_deref(),
                 Some("/semantic_graph/nodes/2/body")
             );
-            let locus = short.denial_locus().expect("original unpaid locus");
+            let locus = short.denial_locus().expect("original denied locus");
             assert_eq!(
                 locus.source,
                 NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 2)
             );
             assert_eq!(locus.form, "value");
             assert_eq!(
-                short.visit_denial().expect("original unpaid charge").amount,
-                stop.amount
+                short.visit_denial().expect("original denied visit").visits,
+                u128::from(incomplete.consumed - short.visits())
             );
             assert!(short.visits() <= limit);
         }
@@ -3184,10 +3167,7 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn derived_shape_faults_prepay_the_complete_diagnostic() {
-        use crate::checked_package::v2::budgeted_read::{
-            CheckedPackagePendingOutcome, PackageReadResource,
-        };
+    fn derived_shape_faults_reserve_the_complete_diagnostic() {
         use crate::{NativeJoinBudget, NativeJoinLocusSource, PackageReadStage};
 
         let catalog = super::super::operation_catalog::operation_catalog();
@@ -3259,10 +3239,9 @@ mod tests {
             let keys = [std::sync::Arc::new(id.clone())];
             let observe = |limit| {
                 let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-                let mut result = None;
-                let requested = allocation_counter::measure(|| {
+                let result = {
                     let mut meter = WorkMeter::over(&mut budget);
-                    result = Some(validate_derived_type_shapes(
+                    validate_derived_type_shapes(
                         catalog,
                         &nodes,
                         &kinds,
@@ -3271,14 +3250,18 @@ mod tests {
                         &keys,
                         &[],
                         &mut meter,
-                    ));
-                })
-                .bytes_total;
-                (result.expect("derived validation ran"), budget, requested)
+                    )
+                };
+                (result, budget)
             };
-            let (ample, mut budget, requested) = observe(u64::MAX);
-            assert_eq!(requested, budget.read_storage_consumed(), "{expected}");
-            assert!(requested > 0, "the complete diagnostic owns storage");
+            let stopped = |result: &Result<(), ValidationFailure>| {
+                result.as_ref().is_err_and(is_storage_failure)
+            };
+            let (ample, budget) = observe(u64::MAX);
+            assert!(
+                budget.storage().live() > 0,
+                "{expected}: the complete diagnostic owns live storage"
+            );
             assert_eq!(budget.visits(), 0, "the refusal adds no work");
             let Err(ValidationFailure::Refused(refusal)) = &ample else {
                 panic!("{expected}: semantic refusal: {ample:?}");
@@ -3293,30 +3276,28 @@ mod tests {
                 Some(expected)
             );
             assert_eq!(refusal.locus.as_ref(), Some(&id));
-            assert_eq!(
-                budget.take_paid(),
-                Some(CheckedPackagePendingOutcome::Refused(
-                    CheckedPackageRefusalCode::InvalidPackage
-                ))
-            );
-            let (exact, exact_budget, exact_requested) = observe(requested);
+            let storage = budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(), 0, "{expected}");
+            let needed = smallest_unstopped(|limit| stopped(&observe(limit).0));
+            assert!(needed > 0);
+            let (exact, _) = observe(needed);
             assert_eq!(exact, ample);
-            assert_eq!(exact_requested, requested);
-            assert_eq!(exact_budget.read_storage_consumed(), requested);
-            for limit in [requested - 1, 0] {
-                let (short, mut short_budget, short_requested) = observe(limit);
-                let (repeat, repeat_budget, repeat_requested) = observe(limit);
+            for limit in [needed - 1, 0] {
+                let (short, short_budget) = observe(limit);
+                let (repeat, repeat_budget) = observe(limit);
                 assert_eq!(short, repeat);
-                assert_eq!(short_budget, repeat_budget);
-                assert_eq!(short_requested, repeat_requested);
-                assert_eq!(short_requested, 0, "no unpaid diagnostic is constructed");
-                assert_eq!(short_budget.read_storage_consumed(), 0);
+                assert_eq!(short_budget.denial_locus(), repeat_budget.denial_locus());
+                assert_eq!(
+                    short_budget.storage().live(),
+                    0,
+                    "no diagnostic is constructed"
+                );
                 assert_eq!(short_budget.visits(), 0);
-                let Err(ValidationFailure::Budget(stop)) = short else {
-                    panic!("{expected}: denied diagnostic: {short:?}");
-                };
-                assert_eq!(stop.resource, PackageReadResource::ReadStorage);
-                assert!(stop.path.is_none());
+                assert!(
+                    stopped(&short),
+                    "{expected}: denied diagnostic: {short:?}"
+                );
                 let locus = short_budget.denial_locus().expect("diagnostic locus");
                 assert_eq!(
                     (locus.source, locus.form),
@@ -3325,19 +3306,13 @@ mod tests {
                         "diagnostic"
                     )
                 );
-                assert_eq!(
-                    short_budget.take_pending(),
-                    Some(CheckedPackagePendingOutcome::Refused(
-                        CheckedPackageRefusalCode::InvalidPackage
-                    ))
-                );
             }
         }
     }
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn union_member_projection_prepays_exact_tables_and_ids() {
+    fn union_member_projection_reserves_its_tables_and_ids() {
         let id = super::super::test_support::id('a');
         let body = super::super::CheckedTerm::decode_admitted(&json!({
             "term":"aggregate", "members":[
@@ -3373,22 +3348,15 @@ mod tests {
         };
         members[0] = super::super::CheckedTerm::Reference { target };
         let run = |limit| {
-            let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let measured = allocation_counter::measure(|| {
+            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let result = {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.at_node(3, "union");
-                result = Some(typed_union_type_body(&body, &mut meter));
-            });
-            (
-                result.expect("ran"),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-            )
+                typed_union_type_body(&body, &mut meter)
+            };
+            (result, budget)
         };
-        let (result, allocated, charged) = run(u64::MAX);
-        assert_eq!(allocated, charged);
+        let (result, budget) = run(u64::MAX);
         let members = result.expect("ample").expect("closed union");
         assert_eq!(
             members.iter().map(|member| member.name).collect::<Vec<_>>(),
@@ -3396,12 +3364,22 @@ mod tests {
         );
         assert_eq!(members[0].payload.len(), 1);
         assert!(members[1].payload.is_empty());
-        let (exact, allocated, consumed) = run(charged);
-        assert_eq!(allocated, consumed);
-        assert!(exact.expect("exact").is_some());
-        let (short, allocated, consumed) = run(charged - 1);
-        assert_eq!(allocated, consumed);
-        assert!(short.is_err());
+        assert!(
+            budget.storage().live() > 0,
+            "the projected tables and IDs hold live storage"
+        );
+        let storage = budget.storage().clone();
+        drop(members);
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        assert!(run(needed).0.expect("sufficient").is_some());
+        let (short, budget) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{:?}", short.as_ref().err());
+        assert_eq!(budget.storage().live(), 0);
     }
 
     /// An expected dependency outside the graph matches the listed one equal
@@ -3646,20 +3624,34 @@ mod tests {
             .into_iter()
             .collect();
         assert_eq!(join, expected);
-        // The join's blocks are requested before they are made: the measured
-        // requirement admits and one byte below is denied.
+        // The join's blocks are reserved before they are made: the smallest
+        // sufficient bound admits and one byte below stops with the storage
+        // bound.
         let measure = |limit: u64| {
-            let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, limit);
-            let mut meter = WorkMeter::over(&mut budget);
-            let joined = application_dependencies(&term, &mut meter);
-            (joined.ok(), budget.read_storage_consumed())
+            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let joined = {
+                let mut meter = WorkMeter::over(&mut budget);
+                application_dependencies(&term, &mut meter)
+            };
+            let storage = budget.storage().clone();
+            drop(budget);
+            (joined, storage.live())
         };
-        let (found, spent) = measure(u64::MAX);
-        assert_eq!(found, Some(Some(expected.clone())));
-        assert!(spent > 0);
-        assert_eq!(measure(spent).0, found, "the measured limit admits");
-        assert_eq!(measure(spent - 1).0, None, "one byte short is denied");
+        let (found, live_after) = measure(u64::MAX);
+        assert_eq!(found.ok(), Some(Some(expected.clone())));
+        assert_eq!(live_after, 0, "the join's scratch is released");
+        let needed = smallest_unstopped(|limit| {
+            measure(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        assert_eq!(
+            measure(needed).0.ok(),
+            Some(Some(expected.clone())),
+            "the smallest sufficient bound admits"
+        );
+        let (short, live_after) = measure(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        assert_eq!(live_after, 0);
         assert_eq!(
             application_dependencies(
                 &super::super::CheckedTerm::decode_admitted(
@@ -3690,12 +3682,11 @@ mod tests {
 
     /// The join of a node body, read from the retained document, is the join
     /// the typed term gives on the same body with its operand slots resolved,
-    /// and is charged to the byte: the allocator is asked for what the
-    /// budget is charged, the measured limit admits and one byte below is
-    /// denied (FR-038-AC-504).
+    /// and reserves its blocks first: the smallest sufficient bound admits and
+    /// one byte below stops with the storage bound (FR-038-AC-504).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn application_join_reads_the_document_and_allocates_what_it_charges() {
+    fn application_join_reads_the_document_and_reserves_live_storage() {
         let slot = |k: u64, fill: char| json!({"package": "structural-test", "path": [fill.to_string(), {"operand": k}], "ordinal": 0});
         let node = |index: u64, fill: char| json!({"package": "structural-test", "path": [fill.to_string(), {"node": index}], "ordinal": 0});
         let body = |slotted: bool| {
@@ -3738,27 +3729,32 @@ mod tests {
             .flatten()
             .expect("the body holds an application");
         let run = |limit: u64| {
-            let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, limit);
-            let mut joined = None;
-            let measured = allocation_counter::measure(|| {
+            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let joined = {
                 let mut meter = WorkMeter::over(&mut budget);
                 table.attach(&mut meter);
                 meter.at_node(0, "scalar_type");
-                joined = Some(application_dependencies_at(0, &mut meter));
-            });
-            (
-                joined.expect("ran").ok(),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-            )
+                application_dependencies_at(0, &mut meter)
+            };
+            let storage = budget.storage().clone();
+            drop(budget);
+            (joined, storage.live())
         };
-        let (found, allocated, charged) = run(u64::MAX);
-        assert_eq!(found, Some(Some(expected)));
-        assert!(charged > 0);
-        assert_eq!(allocated, charged, "allocated == requested");
-        assert_eq!(run(charged).0, found, "the measured limit admits");
-        assert_eq!(run(charged - 1).0, None, "one byte short is denied");
+        let (found, live_after) = run(u64::MAX);
+        assert_eq!(found.ok(), Some(Some(expected.clone())));
+        assert_eq!(live_after, 0, "the join's scratch is released");
+        let needed = smallest_unstopped(|limit| {
+            run(limit).0.as_ref().is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        assert_eq!(
+            run(needed).0.ok(),
+            Some(Some(expected)),
+            "the smallest sufficient bound admits"
+        );
+        let (short, live_after) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        assert_eq!(live_after, 0);
     }
 
     /// A state clause's execution point is closed for the node view exactly

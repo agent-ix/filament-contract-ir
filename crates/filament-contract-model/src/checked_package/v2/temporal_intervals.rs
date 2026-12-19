@@ -193,17 +193,14 @@ pub(super) fn validate_maps<Body>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
-        PackageReadStage,
-    };
+    use super::super::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
 
     #[test]
     #[trace("FR-038-AC-678", "FSpec-FR-322-AC-666")]
-    fn interval_shape_native_denials_keep_the_nonzero_source_site_and_paid_prefix() {
+    fn interval_shape_native_denials_keep_the_nonzero_source_site_and_admitted_prefix() {
         let source = json!({"authority":"test","identity":"original"});
         let region = json!({"source":source,"start":10,"end":30});
         let entry = json!({"node_id":{"package":"test","path":["formula"],"ordinal":0},"role":"expression","ordinal":0,"regions":[region]});
@@ -218,16 +215,7 @@ mod tests {
         for allowance in 0..=8 {
             let mut budget =
                 NativeJoinBudget::new(11 + allowance, u64::MAX);
-            budget
-                .accounted_charge(
-                    NativeJoinChargeKind::Work,
-                    11,
-                    NativeJoinLocus {
-                        source: NativeJoinLocusSource::Package,
-                        form: "caller prefix",
-                    },
-                )
-                .unwrap();
+            assert!(budget.visit(11));
             assert!(budget.reserve_read(7));
             let result = check_shape(&wire, &mut WorkMeter::over(&mut budget));
             assert_eq!(result.is_ok(), allowance == 8);
@@ -240,7 +228,7 @@ mod tests {
                     })
                 );
                 assert!(budget.visits() >= 11);
-                assert!(budget.read_storage_consumed() >= 7);
+                assert!(budget.read_allocation_mark() >= 7);
             } else {
                 assert_eq!(budget.visits(), 19);
             }

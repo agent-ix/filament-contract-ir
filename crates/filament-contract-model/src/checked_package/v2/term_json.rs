@@ -592,6 +592,7 @@ impl ReadStorage for Storage<'_, '_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::common::{validate_term, with_unmetered_ids, TermGrammar};
     use crate::checked_package::v2::checked_json::CheckedJson;
     use crate::checked_package::v2::native_join_budget::NativeJoinBudget;
@@ -738,13 +739,14 @@ mod tests {
         }
     }
 
-    /// A term of 20000 nested aggregates is validated on a 256 KiB stack, and
-    /// the heap it requests is the heap it charged.
+    /// A term of 20000 nested aggregates is validated on a 256 KiB stack, its
+    /// walk stack reserves live storage, and a bound below that need stops the
+    /// walk with the typed storage stop.
     #[trace("TC-472", "FR-038-AC-506")]
     #[test]
-    fn a_deep_term_is_validated_on_a_small_stack_and_charged_exactly() {
+    fn a_deep_term_is_validated_on_a_small_stack_within_live_storage() {
         const LEVELS: usize = 20_000;
-        let (required, work) = std::thread::Builder::new()
+        let (needed, work) = std::thread::Builder::new()
             .stack_size(256 * 1024)
             .spawn(|| {
                 let mut text = String::new();
@@ -758,17 +760,16 @@ mod tests {
                 let document = filament_canonical::read(text.as_bytes(), u64::MAX).expect("read");
                 let node = document.root().id();
                 let json = CheckedJson::new(std::sync::Arc::new(document), node);
-                let mut budget = NativeJoinBudget::unlimited();
-                let mut work = None;
-                let measured = allocation_counter::measure(|| {
-                    let mut meter = WorkMeter::over(&mut budget);
-                    let site = Site::new(
-                        PackageReadStage::Diagnostics,
-                        0,
-                        "diagnostics.entries",
-                        stage_storage::Path::root(),
-                    );
-                    work = Some(
+                let run = |limit: u64| {
+                    let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                    let outcome = {
+                        let mut meter = WorkMeter::over(&mut budget);
+                        let site = Site::new(
+                            PackageReadStage::Diagnostics,
+                            0,
+                            "diagnostics.entries",
+                            stage_storage::Path::root(),
+                        );
                         validate_term_json(
                             json.node(),
                             true,
@@ -777,28 +778,33 @@ mod tests {
                             &site,
                             &mut |_, _| false,
                         )
-                        .map(|checked| checked.work),
-                    );
+                        .map(|checked| checked.work)
+                    };
+                    let storage = budget.storage().clone();
+                    drop(budget);
+                    assert_eq!(storage.live(), 0, "the walk's storage is released");
+                    outcome
+                };
+                let work = run(u64::MAX);
+                let needed = smallest_unstopped(|limit| {
+                    run(limit).as_ref().is_err_and(is_storage_failure)
                 });
-                assert_eq!(
-                    measured.bytes_total,
-                    budget.read_storage_consumed(),
-                    "bytes allocated equal bytes charged"
-                );
-                (budget.read_storage_consumed(), work.expect("ran"))
+                assert_eq!(run(needed), work);
+                assert!(run(needed - 1).is_err_and(|failure| is_storage_failure(&failure)));
+                (needed, work)
             })
             .expect("spawns")
             .join()
             .expect("the walk ran to completion");
-        assert!(required > 0);
+        assert!(needed > 0);
         assert_eq!(work, Ok(LEVELS as u64 + 1));
     }
 
-    /// Every limit below the measured requirement denies, allocating no more
-    /// than the limit admits; the requirement itself admits.
+    /// Every limit below the smallest sufficient one stops with the typed
+    /// storage stop and leaves nothing live; that limit admits.
     #[trace("TC-472", "FR-038-AC-506")]
     #[test]
-    fn every_limit_below_the_requirement_denies_within_the_limit() {
+    fn every_limit_below_the_requirement_stops_with_nothing_live() {
         let term = application(vec![
             json!({"term": "reference", "target": id("a")}),
             json!({"term": "reference", "target": id("b")}),
@@ -807,8 +813,7 @@ mod tests {
         let json = CheckedJson::from_serializable(&term).expect("canonical term");
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut outcome = None;
-            let measured = allocation_counter::measure(|| {
+            let outcome = {
                 let mut meter = WorkMeter::over(&mut budget);
                 let site = Site::new(
                     PackageReadStage::Diagnostics,
@@ -816,37 +821,34 @@ mod tests {
                     "diagnostics.entries",
                     stage_storage::Path::root(),
                 );
-                outcome = Some(
-                    validate_term_json(
-                        json.node(),
-                        true,
-                        &Trail::Base(&[Step::Key("body")]),
-                        &mut meter,
-                        &site,
-                        &mut |_, _| true,
-                    )
-                    .map(|checked| checked.work),
-                );
-            });
-            (
-                outcome.expect("ran"),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-            )
+                validate_term_json(
+                    json.node(),
+                    true,
+                    &Trail::Base(&[Step::Key("body")]),
+                    &mut meter,
+                    &site,
+                    &mut |_, _| true,
+                )
+                .map(|checked| checked.work)
+            };
+            let storage = budget.storage().clone();
+            drop(budget);
+            (outcome, storage.live())
         };
-        let (outcome, allocated, required) = run(u64::MAX);
+        let (outcome, live_after) = run(u64::MAX);
         assert!(outcome.is_ok());
-        assert_eq!(allocated, required, "bytes allocated equal bytes charged");
-        let (outcome, _, consumed) = run(required);
-        assert!(outcome.is_ok());
-        assert_eq!(consumed, required);
-        for limit in 0..required {
-            let (outcome, allocated, _) = run(limit);
+        assert_eq!(live_after, 0);
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+        assert!(needed > 0);
+        assert!(run(needed).0.is_ok());
+        for limit in 0..needed {
+            let (outcome, live_after) = run(limit);
             assert!(
-                matches!(outcome, Err(ValidationFailure::Budget(_))),
+                outcome.as_ref().is_err_and(is_storage_failure),
                 "limit {limit}: {outcome:?}"
             );
-            assert!(allocated <= limit, "limit {limit}: allocated {allocated}");
+            assert_eq!(live_after, 0, "limit {limit}");
         }
     }
 }

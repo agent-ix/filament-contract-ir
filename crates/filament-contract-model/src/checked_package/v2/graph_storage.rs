@@ -1289,42 +1289,49 @@ mod chain_walk_tests {
     }
 
     /// A sorted set that grows under the meter refuses a block it cannot
-    /// pay for before allocating it, and reports a repeated item (the
+    /// reserve before allocating it, and reports a repeated item (the
     /// replacement for the ordered sets the validators held).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn sorted_inserts_are_charged_before_the_block_grows() {
+    fn sorted_inserts_are_reserved_before_the_block_grows() {
         use super::super::WorkMeter;
+        use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
         use crate::NativeJoinBudget;
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut meter = WorkMeter::over(&mut budget);
             let mut items: Vec<u64> = Vec::new();
             let mut outcome = Vec::new();
+            let mut stopped = false;
             for item in [5_u64, 1, 9, 5, 3, 1, 7] {
                 match meter.insert_sorted(&mut items, item) {
                     Ok(first) => outcome.push(first),
-                    Err(_) => return (None, items, budget.read_storage_consumed()),
+                    Err(failure) => {
+                        stopped = is_storage_failure(&failure);
+                        return (None, items, stopped);
+                    }
                 }
             }
-            (Some(outcome), items, budget.read_storage_consumed())
+            (Some(outcome), items, stopped)
         };
-        let (outcome, items, spent) = run(u64::MAX);
+        let (outcome, items, _) = run(u64::MAX);
         assert_eq!(
             outcome.unwrap(),
             [true, true, true, false, true, false, true]
         );
         assert_eq!(items, [1, 3, 5, 7, 9]);
-        assert!(spent > 0);
-        assert!(run(spent).0.is_some());
-        let (refused, partial, _) = run(spent - 1);
-        assert!(refused.is_none());
+        let needed = smallest_unstopped(|limit| run(limit).2);
+        assert!(needed > 0);
+        assert!(run(needed).0.is_some());
+        let (refused, partial, stopped) = run(needed - 1);
+        assert!(refused.is_none() && stopped, "the short run stops with the storage bound");
         assert!(partial.len() < 5, "the short run did not complete");
     }
 }
 
 #[cfg(test)]
 mod rank_tests {
+    use crate::checked_package::common::storage_probe::smallest_unstopped;
     use crate::checked_package::shared::node_order_tests::corpus;
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment as Segment};
     use crate::checked_package::v2::native_join_budget::NativeJoinBudget;
@@ -1423,12 +1430,13 @@ mod rank_tests {
         assert_ranks_match_order(&keys);
     }
 
-    /// The graph's rank table is charged through the caller's budget before
-    /// it is made: the exact charge admits the index with its ranks, and one
-    /// byte fewer is refused.
+    /// The graph's rank table is reserved through the caller's budget before
+    /// it is made: the smallest sufficient bound admits the index with its
+    /// ranks, one byte fewer is refused, and nothing stays live once the index
+    /// and its context drop.
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn graph_ranks_charge_every_block_first() {
+    fn graph_ranks_reserve_every_block_first() {
         let keys = keys_of(&corpus());
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
@@ -1439,21 +1447,28 @@ mod rank_tests {
             let ranked = index.as_ref().is_ok_and(|index| index.rank_at(0).is_some());
             let failed = index.is_err();
             drop(index);
-            (ranked, failed, budget.read_storage_consumed())
+            let storage = budget.storage().clone();
+            drop(budget);
+            (ranked, failed, storage.live())
         };
-        let (ranked, failed, spent) = run(u64::MAX);
-        assert!(ranked && !failed && spent > 0);
-        assert!(run(spent).0, "the exact charge admits the ranks");
-        assert!(run(spent - 1).1, "one byte fewer is refused");
+        let (ranked, failed, live_after) = run(u64::MAX);
+        assert!(ranked && !failed);
+        assert_eq!(live_after, 0);
+        let needed = smallest_unstopped(|limit| run(limit).1);
+        assert!(needed > 0);
+        assert!(run(needed).0, "the smallest sufficient bound admits the ranks");
+        let (_, failed, live_after) = run(needed - 1);
+        assert!(failed, "one byte fewer is refused");
+        assert_eq!(live_after, 0);
     }
 
-    /// A probe of the graph ranks is charged at the Graph site before each
-    /// request: its measured requirement admits, one byte less is refused at
-    /// that site with no rank, and an ID whose operand is built apart from
+    /// A probe of the graph ranks reserves at the Graph site before each
+    /// request: a roomy bound admits, a zero bound is refused with the typed
+    /// storage stop and no rank, and an ID whose operand is built apart from
     /// the table's still gets the rank of the key equal to it.
     #[trace("TC-472", "FR-038-AC-673")]
     #[test]
-    fn a_charged_probe_admits_exactly_and_is_refused_one_byte_short_at_the_graph_site() {
+    fn a_reserved_probe_admits_and_is_refused_by_a_zero_bound_at_the_graph_site() {
         use filament_exact::{PhysicalStop, Stop, StorageBudget, StorageClass};
         let leaf = Arc::new(CheckedNodeId {
             package: "p".into(),
@@ -1545,54 +1560,54 @@ mod rank_tests {
 mod denial_pointer_tests {
     use super::super::native_join_budget::NativeJoinBudget;
     use super::*;
+    use filament_exact::{PhysicalStop, Stop};
     use ix_trace_rs::trace;
 
     #[trace("TC-472", "FR-038-AC-510")]
     #[test]
-    fn graph_denial_pointer_is_prepaid_once_and_never_replaces_the_first_request() {
-        for (value, expected) in [
-            (SiteValue::Package, None),
-            (SiteValue::Node(12345), Some("/semantic_graph/nodes/12345")),
-            (SiteValue::Row("rows/~é", 41), Some("/rows~1~0é/41")),
+    fn graph_denial_is_the_typed_stop_and_never_replaces_the_first_request() {
+        for value in [
+            SiteValue::Package,
+            SiteValue::Node(12345),
+            SiteValue::Row("rows/~é", 41),
         ] {
-            for limit in [0, expected.map_or(0, str::len) as u64] {
+            for limit in [0, 27] {
                 let request = u128::from(limit) + 1;
                 let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-                let mut result = None;
-                let observed = allocation_counter::measure(|| {
+                let result = {
                     let mut meter = WorkMeter::over(&mut budget);
                     meter.restore_site(Some(ReadSite {
                         index: 7,
                         form: "claim",
                         value,
                     }));
-                    result = Some(meter.reserve_as(request, None));
-                });
-                let Err(ValidationFailure::Budget(stop)) = result.expect("ran") else {
-                    panic!("oversized request must refuse");
+                    let first = meter.reserve_as(request, None);
+                    // A later request at another site keeps the first denial.
+                    meter.at_node(99, "later");
+                    assert!(meter.reserve_as(request, None).is_err());
+                    first
                 };
-                assert_eq!(stop.amount, request);
-                assert_eq!(budget.first_unpaid_read_storage(), Some(request));
+                let Err(ValidationFailure::Stopped(Stop::Physical(
+                    PhysicalStop::WorkspaceLimit { bound, .. },
+                ))) = result
+                else {
+                    panic!("oversized request must stop: {result:?}");
+                };
+                assert_eq!(bound, limit);
                 let locus = budget.denial_locus().expect("first locus");
                 assert_eq!(
                     locus.source,
                     NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 7)
                 );
                 assert_eq!(locus.form, "claim");
-                let expected = expected.filter(|text| text.len() as u64 <= limit);
-                assert_eq!(stop.path.as_ref().map(|path| path.as_str()), expected);
-                let bytes = expected.map_or(0, str::len) as u64;
-                assert_eq!(observed.bytes_total, bytes);
-                assert_eq!(budget.read_storage_consumed(), bytes);
+                assert_eq!(budget.storage().live(), 0);
             }
         }
         let mut budget = NativeJoinBudget::new(u64::MAX, 0);
         let mut meter = WorkMeter::over(&mut budget);
         meter.at_node(8, "claim");
-        let Err(ValidationFailure::Budget(stop)) = meter.reserve_as(1, Some("exact_number")) else {
-            panic!("library request refuses");
-        };
-        assert_eq!(stop.path, None);
+        let failure = meter.reserve_as(1, Some("exact_number")).unwrap_err();
+        assert!(matches!(failure, ValidationFailure::Stopped(_)), "{failure:?}");
         assert_eq!(
             budget.denial_locus().expect("library locus").form,
             "exact_number"
@@ -1602,6 +1617,8 @@ mod denial_pointer_tests {
 
 #[cfg(test)]
 mod comparison_funding_tests {
+    use super::super::stage_storage::Path;
+    use super::super::NativeJoinBudget;
     use super::*;
     use ix_trace_rs::trace;
 
@@ -1637,7 +1654,7 @@ mod comparison_funding_tests {
                 index.entries.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
                 ids.iter().collect::<Vec<_>>()
             );
-            Ok((budget.visits(), budget.read_storage_consumed()))
+            Ok((budget.visits(), budget.storage().live()))
         }
         for reversed in [false, true] {
             let (small, small_storage) = build(100, reversed, 100_000).unwrap();
@@ -1662,8 +1679,7 @@ mod comparison_funding_tests {
         meter.at_node(7, "expression");
         assert!(meter.compare_ids(&left, &right).unwrap().is_lt());
         assert_eq!(budget.visits(), 0);
-        assert_eq!(budget.consumed().storage, 0);
-        assert_eq!(budget.read_storage_consumed(), 0);
+        assert_eq!(budget.storage().live(), 0);
         assert_eq!(budget.visit_denial(), None);
 
         let mut own = WorkMeter::new(0);
@@ -1692,7 +1708,8 @@ mod comparison_funding_tests {
             })
             .unwrap_err();
             assert!(
-                matches!(failure, ValidationFailure::Budget(BudgetStop { path: Some(ref path), .. })
+                matches!(failure, ValidationFailure::Incomplete(
+                    crate::checked_package::shared::CheckedPackageIncomplete { path: Some(ref path), .. })
                 if path.as_str() == "/actual/3")
             );
             assert_eq!(budget.visits(), 1);
@@ -1702,7 +1719,7 @@ mod comparison_funding_tests {
                 Some(if earlier { previous } else { site.locus() })
             );
             assert_eq!(
-                budget.visit_denial().unwrap().amount,
+                budget.visit_denial().unwrap().visits,
                 if earlier { 2 } else { 1 }
             );
         }
