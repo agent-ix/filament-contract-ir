@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Admission and ordered reads of clause population bounds (FSpec FR-322).
 
+use super::stage_storage::ScratchVec;
 use std::sync::Arc;
 
 use ix_trace_rs::implements;
@@ -15,8 +16,8 @@ use super::structural::{
     reference_type_target_ref, typed_binding, typed_clause_body, typed_reference,
 };
 use super::{
-    CheckedNodeKind, CheckedPackageV2, CheckedPackageWireV2, CheckedTerm, ClaimForm,
-    StateClauseKind, StateForm, TemporalForm, WorkMeter,
+    CheckedNodeKind, CheckedPackageV2, CheckedPackageWireV2, CheckedTerm, ClaimForm, ReadContext,
+    StateClauseKind, StateForm, TemporalForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::selected_population::{
@@ -37,8 +38,8 @@ fn root() -> Path<'static> {
     Path::root().key("checked_term_data")
 }
 
-fn charge(meter: &mut WorkMeter, at: Path<'static>) -> Result<(), ValidationFailure> {
-    stage_storage::work(meter, &data_site(0, at), 1)
+fn charge(cx: &mut ReadContext, at: Path<'static>) -> Result<(), ValidationFailure> {
+    stage_storage::work(cx, &data_site(0, at), 1)
 }
 
 fn search_work(len: usize) -> u64 {
@@ -46,12 +47,12 @@ fn search_work(len: usize) -> u64 {
 }
 
 fn order_domains(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: Path<'static>,
     size: usize,
 ) -> Result<(), ValidationFailure> {
     stage_storage::work(
-        meter,
+        cx,
         &data_site(0, at),
         super::count(size).saturating_mul(search_work(size)),
     )
@@ -60,26 +61,26 @@ fn order_domains(
 /// One maximum per original population, including an explicit unbounded observation.
 struct PopulationMaxima {
     model_offsets: Vec<(usize, usize)>,
-    maxima: Vec<Option<Option<u64>>>,
+    maxima: ScratchVec<Option<Option<u64>>>,
 }
 
 impl PopulationMaxima {
-    fn new(models: &RetainedModels, meter: &mut WorkMeter) -> Result<Self, ValidationFailure> {
+    fn new(models: &RetainedModels, cx: &mut ReadContext) -> Result<Self, ValidationFailure> {
         let models = models.selected_models();
         let at = root().key(DOMAINS);
-        let mut model_offsets = meter.vec(models.len())?;
+        let mut model_offsets = cx.vec(models.len())?;
         let mut population_count = 0_usize;
         for model in models {
-            charge(meter, at)?;
+            charge(cx, at)?;
             model_offsets.push((model.root, population_count));
             population_count = population_count.saturating_add(model.populations.len());
         }
-        order_domains(meter, at, model_offsets.len())?;
+        order_domains(cx, at, model_offsets.len())?;
         model_offsets.sort_unstable_by_key(|&(root, _)| root);
-        stage_storage::work(meter, &data_site(0, at), super::count(population_count))?;
+        stage_storage::work(cx, &data_site(0, at), super::count(population_count))?;
         Ok(Self {
-            model_offsets,
-            maxima: meter.filled(population_count, None)?,
+            model_offsets: cx.retained(model_offsets),
+            maxima: cx.filled(population_count, None)?,
         })
     }
 
@@ -90,10 +91,10 @@ impl PopulationMaxima {
         maximum: Option<u64>,
         row: usize,
         at: Path<'static>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<(), ValidationFailure> {
         stage_storage::work(
-            meter,
+            cx,
             &data_site(row, at),
             search_work(self.model_offsets.len()),
         )?;
@@ -103,10 +104,10 @@ impl PopulationMaxima {
             .ok()
             .and_then(|position| self.model_offsets[position].1.checked_add(population));
         let Some(held) = offset.and_then(|offset| self.maxima.get_mut(offset)) else {
-            return Err(invalid(meter, row, at));
+            return Err(invalid(cx, row, at));
         };
         match held {
-            Some(first) if *first != maximum => Err(invalid(meter, row, at)),
+            Some(first) if *first != maximum => Err(invalid(cx, row, at)),
             Some(_) => Ok(()),
             None => {
                 *held = Some(maximum);
@@ -116,9 +117,9 @@ impl PopulationMaxima {
     }
 }
 
-fn malformed(meter: &mut WorkMeter, at: Path<'static>) -> ValidationFailure {
+fn malformed(cx: &mut ReadContext, at: Path<'static>) -> ValidationFailure {
     fail(
-        meter,
+        cx,
         0,
         CheckedPackageRefusalCode::MalformedWire,
         Some(CheckedPackageRefusalCause::InvalidValue),
@@ -129,31 +130,31 @@ fn malformed(meter: &mut WorkMeter, at: Path<'static>) -> ValidationFailure {
 #[implements("FSpec-FR-322-AC-676", "FSpec-FR-322-AC-677")]
 pub(super) fn shape(
     data: &super::CheckedTermDataV2,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     for (i, group) in data.clause_population_bounds.iter().enumerate() {
         let at = root().key(BOUNDS).index(i);
-        charge(meter, at)?;
+        charge(cx, at)?;
         if group.occurrence.role != CheckedOccurrenceRole::Claim {
-            return Err(malformed(meter, at.key("occurrence").key("role")));
+            return Err(malformed(cx, at.key("occurrence").key("role")));
         }
         for (j, row) in group.bounds.iter().enumerate() {
             let at = at.key("bounds").index(j);
-            check_identity(&row.model, &row.population, at, meter)?;
+            check_identity(&row.model, &row.population, at, cx)?;
         }
     }
     for (i, group) in data.clause_population_domains.iter().enumerate() {
         let at = root().key(DOMAINS).index(i);
-        charge(meter, at)?;
+        charge(cx, at)?;
         if group.occurrence.role != CheckedOccurrenceRole::Claim {
-            return Err(malformed(meter, at.key("occurrence").key("role")));
+            return Err(malformed(cx, at.key("occurrence").key("role")));
         }
         for (j, row) in group.domains.iter().enumerate() {
             let at = at.key("domains").index(j);
-            check_identity(&row.model, &row.population, at, meter)?;
+            check_identity(&row.model, &row.population, at, cx)?;
             if let Some(maximum) = row.maximum.as_deref() {
                 stage_storage::work(
-                    meter,
+                    cx,
                     &data_site(j, at.key("maximum")),
                     super::count(maximum.len()),
                 )?;
@@ -161,7 +162,7 @@ pub(super) fn shape(
                     || (maximum.starts_with('0') && maximum.len() > 1)
                     || maximum.is_empty()
                 {
-                    return Err(malformed(meter, at.key("maximum")));
+                    return Err(malformed(cx, at.key("maximum")));
                 }
             }
         }
@@ -173,33 +174,33 @@ fn check_identity(
     model: &str,
     population: &str,
     at: Path<'static>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    charge(meter, at)?;
+    charge(cx, at)?;
     if model.is_empty() {
-        return Err(malformed(meter, at.key("model")));
+        return Err(malformed(cx, at.key("model")));
     }
     if population.is_empty() {
-        return Err(malformed(meter, at.key("population")));
+        return Err(malformed(cx, at.key("population")));
     }
     Ok(())
 }
 
 fn occurrence_refusal(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: Path<'static>,
     clause: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
 ) -> ValidationFailure {
     let mut failure = stage_storage::refuse(
-        meter,
+        cx,
         &data_site(0, at),
         Refusal::new(CheckedPackageRefusalCode::InvalidPackage, at)
             .because(CheckedPackageRefusalCause::InvalidValue)
             .at_node(clause),
     );
     if let ValidationFailure::Refused(ref mut refusal) = failure {
-        refusal.clause_occurrence = Some(occurrence.clone());
+        refusal.building_mut().clause_occurrence = Some(occurrence.clone());
     }
     failure
 }
@@ -293,7 +294,7 @@ impl<Body> Graph<'_, '_, Body> {
         position: usize,
         occurrence: &CheckedOccurrence,
         own_claim_rows: &[bool],
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<bool, ValidationFailure> {
         use std::cmp::Ordering;
 
@@ -304,21 +305,21 @@ impl<Body> Graph<'_, '_, Body> {
         while lower < upper {
             let middle = lower + (upper - lower) / 2;
             let at = Path::root().key("claim_names").index(middle);
-            charge(meter, at)?;
+            charge(cx, at)?;
             let row = &rows[middle];
-            let previous = meter.site();
-            meter.at_row("claim_names", middle);
+            let previous = cx.site();
+            cx.at_row("claim_names", middle);
             let order = self
                 .index
-                .get_charged(&row.declaration, meter)
+                .get_charged(&row.declaration, cx)
                 .and_then(|position| {
                     let position =
-                        position.ok_or_else(|| invalid(meter, middle, at.key("declaration")))?;
+                        position.ok_or_else(|| invalid(cx, middle, at.key("declaration")))?;
                     self.index
                         .resolved_at(position, self.structural)
-                        .order(&key, meter)
+                        .order(&key, cx)
                 });
-            meter.restore_site(previous);
+            cx.restore_site(previous);
             match order?.then(row.occurrence.cmp(occurrence)) {
                 Ordering::Less => lower = middle + 1,
                 Ordering::Greater => upper = middle,
@@ -363,10 +364,10 @@ impl<Body> Graph<'_, '_, Body> {
         original: &str,
         overlap: bool,
         at: Path<'static>,
-        meter: &mut WorkMeter,
-        census: &mut Vec<Population<'a>>,
+        cx: &mut ReadContext,
+        census: &mut ScratchVec<Population<'a>>,
     ) -> Result<(), ValidationFailure> {
-        let mut budget = Budget::new(meter, model.root, model.bytes);
+        let mut budget = Budget::new(cx, model.root, model.bytes);
         let mut covering = None;
         for population in model.populations.iter() {
             budget.charge(1)?;
@@ -387,14 +388,14 @@ impl<Body> Graph<'_, '_, Body> {
                     if overlap {
                         budget.push(census, key, "clause_population_domains")?;
                     } else if covering.replace(key).is_some() {
-                        return Err(invalid(meter, 0, at));
+                        return Err(invalid(cx, 0, at));
                     }
                     break;
                 }
             }
         }
         if let Some(key) = covering {
-            meter.push(census, key)?;
+            cx.push(census, key)?;
         }
         Ok(())
     }
@@ -403,13 +404,13 @@ impl<Body> Graph<'_, '_, Body> {
     fn overlapping_context_populations<'a>(
         model: &'a DomainModel,
         anchor: &str,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         census: &mut Vec<Population<'a>>,
     ) -> Result<(), ValidationFailure> {
         if model.populations.as_slice().is_empty() {
             return Ok(());
         }
-        let mut budget = Budget::new(meter, model.root, model.bytes);
+        let mut budget = Budget::new(cx, model.root, model.bytes);
         // A population member covers an anchor object if the member is the object's
         // most-specific type or any of its supertypes.
         let types = model.object_types.as_slice();
@@ -437,7 +438,7 @@ impl<Body> Graph<'_, '_, Body> {
             if declaration.is_abstract {
                 continue;
             }
-            // Each walk queues a type at most once, so the paid capacity suffices.
+            // Each walk queues a type at most once, so the reserved capacity suffices.
             visited[position] = true;
             reached.push(position);
             let mut next = 0;
@@ -488,8 +489,8 @@ impl<Body> Graph<'_, '_, Body> {
         &'a self,
         position: usize,
         at: Path<'static>,
-        meter: &mut WorkMeter,
-        census: &mut Vec<Population<'a>>,
+        cx: &mut ReadContext,
+        census: &mut ScratchVec<Population<'a>>,
     ) -> Result<(), ValidationFailure> {
         let CheckedTerm::Application { arguments, .. } = &self.terms[position] else {
             return Ok(());
@@ -497,8 +498,8 @@ impl<Body> Graph<'_, '_, Body> {
         let Some(condition) = arguments.get(2) else {
             return Ok(());
         };
-        let mut seen = meter.filled(self.terms.len(), false)?;
-        let mut pending = meter.vec(1)?;
+        let mut seen = cx.filled(self.terms.len(), false)?;
+        let mut pending = cx.vec(1)?;
         pending.push(condition);
         while let Some(term) = pending.pop() {
             if let CheckedTerm::Application { operation, .. } = term {
@@ -518,12 +519,12 @@ impl<Body> Graph<'_, '_, Body> {
                                     .member_node()
                                     .and_then(|member| member.get("name")?.as_str()),
                             ) {
-                                let mut budget = Budget::new(meter, model.root, model.bytes);
+                                let mut budget = Budget::new(cx, model.root, model.bytes);
                                 budget.charge(super::count(table.entries()))?;
                                 if let Selected::One(field) = table.select(name) {
                                     if let Some((owner, _)) = field.identity.rsplit_once('/') {
                                         self.covered_populations(
-                                            model, owner, false, at, meter, census,
+                                            model, owner, false, at, cx, census,
                                         )?;
                                     }
                                 }
@@ -547,7 +548,7 @@ impl<Body> Graph<'_, '_, Body> {
                                     &near.receiver.type_ref,
                                     false,
                                     at,
-                                    meter,
+                                    cx,
                                     census,
                                 )?;
                             }
@@ -556,17 +557,17 @@ impl<Body> Graph<'_, '_, Body> {
                     }
                 }
             }
-            term.visit_reference_targets_in(meter, |target, meter| {
-                charge(meter, at)?;
+            term.visit_reference_targets_in(cx, |target, cx| {
+                charge(cx, at)?;
                 if let Some((model, original, DeclarationForm::Population)) =
                     self.declaration(target)
                 {
-                    meter.push(census, (model, original))?;
-                } else if let Some(position) = self.index.get_charged(target, meter)? {
+                    cx.push(census, (model, original))?;
+                } else if let Some(position) = self.index.get_charged(target, cx)? {
                     if self.kinds[position].is_body_walk_node()
                         && !std::mem::replace(&mut seen[position], true)
                     {
-                        meter.push(&mut pending, &self.terms[position])?;
+                        cx.push(&mut pending, &self.terms[position])?;
                     }
                 }
                 Ok(())
@@ -590,16 +591,16 @@ fn groups<'a, R, Body>(
     graph: &Graph<'_, '_, Body>,
     at: Path<'static>,
     key: impl Fn(&'a R) -> (&'a CheckedNodeId, &'a CheckedOccurrence),
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let mut seen = meter.filled(expected.len(), false)?;
+    let mut seen = cx.filled(expected.len(), false)?;
     let mut prior = None;
     for (row, value) in rows.iter().enumerate() {
         let here = at.index(row);
-        charge(meter, here)?;
+        charge(cx, here)?;
         let (clause, occurrence) = key(value);
-        let Some(position) = graph.index.get_charged(clause, meter)? else {
-            return Err(invalid(meter, row, here.key("clause")));
+        let Some(position) = graph.index.get_charged(clause, cx)? else {
+            return Err(invalid(cx, row, here.key("clause")));
         };
         let structural = graph.index.resolved_at(position, graph.structural);
         let first = expected.partition_point(|held| {
@@ -609,7 +610,7 @@ fn groups<'a, R, Body>(
             .get(first)
             .is_none_or(|held| held.position != position)
         {
-            return Err(invalid(meter, row, here.key("clause")));
+            return Err(invalid(cx, row, here.key("clause")));
         }
         let rank = first
             + expected[first..].partition_point(|held| {
@@ -619,19 +620,19 @@ fn groups<'a, R, Body>(
             .get(rank)
             .filter(|held| held.position == position && held.occurrence == occurrence)
         else {
-            return Err(invalid(meter, row, here.key("occurrence")));
+            return Err(invalid(cx, row, here.key("occurrence")));
         };
         if std::mem::replace(&mut seen[rank], true) {
-            return Err(invalid(meter, row, here.key("occurrence")));
+            return Err(invalid(cx, row, here.key("occurrence")));
         }
         if prior.is_some_and(|prior| prior > rank) {
-            return Err(occurrence_refusal(meter, at, held.clause, held.occurrence));
+            return Err(occurrence_refusal(cx, at, held.clause, held.occurrence));
         }
         prior = Some(rank);
     }
     if let Some(missing) = seen.iter().position(|present| !present) {
         let held = &expected[missing];
-        return Err(occurrence_refusal(meter, at, held.clause, held.occurrence));
+        return Err(occurrence_refusal(cx, at, held.clause, held.occurrence));
     }
     Ok(())
 }
@@ -643,9 +644,9 @@ fn census<'a, Body>(
     row: &super::CheckedClausePopulationDomains,
     at: Path<'static>,
     maxima: &mut PopulationMaxima,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Authority<'a>, ValidationFailure> {
-    let mut expected = meter.vec(0)?;
+    let mut expected = cx.vec(0)?;
     let context = match clause.kind {
         Clause::Temporal => graph.temporal_context(clause.position),
         Clause::Constraint => graph.state_context(clause.position),
@@ -656,47 +657,47 @@ fn census<'a, Body>(
         .and_then(|(model, original, _)| Some((graph.models.selected_model(model)?, original)))
     {
         if clause.kind == Clause::Constraint {
-            Graph::<Body>::overlapping_context_populations(model, original, meter, &mut expected)?;
+            Graph::<Body>::overlapping_context_populations(model, original, cx, &mut expected)?;
         } else {
-            graph.covered_populations(model, original, true, at, meter, &mut expected)?;
+            graph.covered_populations(model, original, true, at, cx, &mut expected)?;
         }
     }
-    let mut walked = meter.vec(0)?;
+    let mut walked = cx.vec(0)?;
     if clause.kind == Clause::Constraint {
-        graph.constraint_domains(clause.position, at, meter, &mut walked)?;
-        order_domains(meter, at, walked.len())?;
+        graph.constraint_domains(clause.position, at, cx, &mut walked)?;
+        order_domains(cx, at, walked.len())?;
         walked.sort_unstable();
         walked.dedup();
         for key in &walked {
-            charge(meter, at)?;
-            meter.push(&mut expected, *key)?;
+            charge(cx, at)?;
+            cx.push(&mut expected, *key)?;
         }
     }
-    order_domains(meter, at, expected.len())?;
+    order_domains(cx, at, expected.len())?;
     expected.sort_unstable();
     expected.dedup();
-    let mut held = meter.vec(row.domains.len())?;
+    let mut held = cx.vec(row.domains.len())?;
     let mut prior = None;
     for (index, domain) in row.domains.iter().enumerate() {
         let here = at.index(index);
-        charge(meter, here)?;
+        charge(cx, here)?;
         let Some(model) = graph.models.selected_model(&domain.model) else {
-            return Err(invalid(meter, index, here.key("model")));
+            return Err(invalid(cx, index, here.key("model")));
         };
         let Ok(population) = model
             .populations
             .as_slice()
             .binary_search_by(|id| id.as_ref().cmp(&domain.population))
         else {
-            return Err(invalid(meter, index, here.key("population")));
+            return Err(invalid(cx, index, here.key("population")));
         };
         let key = (
             model.identity.as_ref(),
             model.populations.as_slice()[population].as_ref(),
         );
-        stage_storage::work(meter, &data_site(index, here), search_work(expected.len()))?;
+        stage_storage::work(cx, &data_site(index, here), search_work(expected.len()))?;
         if expected.binary_search(&key).is_err() || prior.is_some_and(|prior| prior >= key) {
-            return Err(invalid(meter, index, here.key("population")));
+            return Err(invalid(cx, index, here.key("population")));
         }
         prior = Some(key);
         let maximum = match domain.maximum.as_deref() {
@@ -704,21 +705,14 @@ fn census<'a, Body>(
             Some(value) => Some(
                 value
                     .parse::<u64>()
-                    .map_err(|_| invalid(meter, index, here.key("maximum")))?,
+                    .map_err(|_| invalid(cx, index, here.key("maximum")))?,
             ),
         };
-        maxima.observe(
-            model,
-            population,
-            maximum,
-            index,
-            here.key("maximum"),
-            meter,
-        )?;
+        maxima.observe(model, population, maximum, index, here.key("maximum"), cx)?;
         // The complete census is proof metadata. Only a constraint's actual
         // population reads participate in the evaluator's preflight bounds.
         let link_allowed = if clause.kind == Clause::Constraint {
-            stage_storage::work(meter, &data_site(index, here), search_work(walked.len()))?;
+            stage_storage::work(cx, &data_site(index, here), search_work(walked.len()))?;
             walked.binary_search(&key).is_ok()
         } else {
             true
@@ -728,14 +722,9 @@ fn census<'a, Body>(
         }
     }
     if row.domains.len() != expected.len() {
-        return Err(occurrence_refusal(
-            meter,
-            at,
-            clause.clause,
-            clause.occurrence,
-        ));
+        return Err(occurrence_refusal(cx, at, clause.clause, clause.occurrence));
     }
-    Ok(held)
+    Ok(cx.retained(held))
 }
 
 #[implements("FSpec-FR-322-AC-676")]
@@ -743,58 +732,58 @@ fn state_authority<'a, Body>(
     graph: &'a Graph<'_, '_, Body>,
     records: &[(usize, u64, &CheckedNodeId)],
     clause: Occurrence<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Authority<'a>, ValidationFailure> {
     let at = Path::root().key("requirement_items");
     let key = (clause.position, clause.occurrence.ordinal);
     let first = records.partition_point(|entry| (entry.0, entry.1) < key);
-    charge(meter, at)?;
+    charge(cx, at)?;
     let absent =
-        |meter: &mut WorkMeter| occurrence_refusal(meter, at, clause.clause, clause.occurrence);
+        |cx: &mut ReadContext| occurrence_refusal(cx, at, clause.clause, clause.occurrence);
     let Some(record) = records
         .get(first)
         .filter(|entry| (entry.0, entry.1) == key)
         .and_then(|entry| graph.term(entry.2))
         .and_then(operation_record_populations)
     else {
-        return Err(absent(meter));
+        return Err(absent(cx));
     };
     if records
         .get(first + 1)
         .is_some_and(|entry| (entry.0, entry.1) == key)
     {
-        return Err(absent(meter));
+        return Err(absent(cx));
     }
-    let mut finite = meter.vec(0)?;
+    let mut finite = cx.vec(0)?;
     for (member_type, ordinal, maximum) in record {
-        charge(meter, at)?;
+        charge(cx, at)?;
         let Some(maximum) = maximum else {
             continue;
         };
         let Some((model, member, _)) = graph.declaration(member_type) else {
-            return Err(absent(meter));
+            return Err(absent(cx));
         };
         let Some(model) = graph.models.selected_model(model) else {
-            return Err(absent(meter));
+            return Err(absent(cx));
         };
         let Some(population) = usize::try_from(ordinal)
             .ok()
             .and_then(|ordinal| model.populations.as_slice().get(ordinal))
         else {
-            return Err(absent(meter));
+            return Err(absent(cx));
         };
         let Some(canonical) = model
             .population_members
             .get(population.as_ref())
             .and_then(|members| members.as_slice().first())
         else {
-            return Err(absent(meter));
+            return Err(absent(cx));
         };
-        let mut budget = Budget::new(meter, model.root, model.bytes);
+        let mut budget = Budget::new(cx, model.root, model.bytes);
         if Graph::<Body>::normalize_member(model, canonical, &mut budget)? != Some(member) {
-            return Err(absent(meter));
+            return Err(absent(cx));
         }
-        meter.push(
+        cx.push(
             &mut finite,
             (
                 (model.identity.as_ref(), population.as_ref()),
@@ -803,7 +792,7 @@ fn state_authority<'a, Body>(
         )?;
     }
     finite.sort_unstable();
-    Ok(finite)
+    Ok(cx.retained(finite))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -816,7 +805,7 @@ pub(super) fn validate<Body>(
     structural: &[Arc<CheckedNodeId>],
     models: &RetainedModels,
     own_claim_rows: &[bool],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = Graph {
         wire,
@@ -837,10 +826,10 @@ pub(super) fn validate<Body>(
     }) {
         return Ok(());
     }
-    let mut wrappers = meter.filled(terms.len(), false)?;
-    let mut clauses = meter.vec(0)?;
+    let mut wrappers = cx.filled(terms.len(), false)?;
+    let mut clauses = cx.vec(0)?;
     for (position, term) in terms.iter().enumerate() {
-        charge(meter, root())?;
+        charge(cx, root())?;
         if kinds[position] == CheckedNodeKind::Claim(ClaimForm::Hyperproperty) {
             if let CheckedTerm::Aggregate { members, .. } = term {
                 if let Some(wrapper) = members
@@ -854,17 +843,17 @@ pub(super) fn validate<Body>(
         }
     }
     for (position, node) in wire.semantic_graph.nodes.iter().enumerate() {
-        charge(meter, root())?;
+        charge(cx, root())?;
         let Some(kind) = graph.clause_kind(position, &wrappers) else {
             continue;
         };
         for occurrence in &node.occurrences {
-            charge(meter, root())?;
+            charge(cx, root())?;
             if occurrence.role == CheckedOccurrenceRole::Claim
                 && !(kind == Clause::OperationCondition
-                    && graph.is_contributing(position, occurrence, own_claim_rows, meter)?)
+                    && graph.is_contributing(position, occurrence, own_claim_rows, cx)?)
             {
-                meter.push(
+                cx.push(
                     &mut clauses,
                     Occurrence {
                         clause: &node.node_id,
@@ -886,7 +875,7 @@ pub(super) fn validate<Body>(
         return match clauses.first() {
             None => Ok(()),
             Some(clause) => Err(occurrence_refusal(
-                meter,
+                cx,
                 root(),
                 clause.clause,
                 clause.occurrence,
@@ -894,7 +883,7 @@ pub(super) fn validate<Body>(
         };
     };
 
-    let mut census_clauses = meter.vec(clauses.len())?;
+    let mut census_clauses = cx.vec(clauses.len())?;
     census_clauses.extend(
         clauses
             .iter()
@@ -909,10 +898,10 @@ pub(super) fn validate<Body>(
         &graph,
         domains,
         |row| (&row.clause, &row.occurrence),
-        meter,
+        cx,
     )?;
-    let mut authorities = meter.vec(census_clauses.len())?;
-    let mut maxima = PopulationMaxima::new(models, meter)?;
+    let mut authorities = cx.vec(census_clauses.len())?;
+    let mut maxima = PopulationMaxima::new(models, cx)?;
     for (index, (row, clause)) in data
         .clause_population_domains
         .iter()
@@ -925,7 +914,7 @@ pub(super) fn validate<Body>(
             row,
             domains.index(index).key("domains"),
             &mut maxima,
-            meter,
+            cx,
         )?);
     }
     groups(
@@ -934,17 +923,17 @@ pub(super) fn validate<Body>(
         &graph,
         bounds,
         |row| (&row.clause, &row.occurrence),
-        meter,
+        cx,
     )?;
 
-    let mut records = meter.vec(0)?;
+    let mut records = cx.vec(0)?;
     for row in wire.requirement_items.iter().flatten() {
-        charge(meter, bounds)?;
+        charge(cx, bounds)?;
         if row.kind == CapabilityKind::OperationContract {
             if let (Some(record), Some(position)) =
-                (&row.record, index.get_charged(&row.claim.node, meter)?)
+                (&row.record, index.get_charged(&row.claim.node, cx)?)
             {
-                meter.push(
+                cx.push(
                     &mut records,
                     (position, row.claim.occurrence.ordinal, record),
                 )?;
@@ -963,32 +952,32 @@ pub(super) fn validate<Body>(
         let authority = if clause.kind.uses_census() {
             authorities
                 .next()
-                .ok_or_else(|| occurrence_refusal(meter, at, clause.clause, clause.occurrence))?
+                .ok_or_else(|| occurrence_refusal(cx, at, clause.clause, clause.occurrence))?
         } else {
-            state_authority(&graph, &records, clause, meter)?
+            state_authority(&graph, &records, clause, cx)?
         };
-        let mut seen = meter.filled(authority.len(), false)?;
+        let mut seen = cx.filled(authority.len(), false)?;
         for (j, link) in row.bounds.iter().enumerate() {
             let here = at.index(j);
-            charge(meter, here)?;
+            charge(cx, here)?;
             let Some(model) = models.selected_model(&link.model) else {
-                return Err(invalid(meter, j, here.key("model")));
+                return Err(invalid(cx, j, here.key("model")));
             };
             let Ok(selected) = authority
                 .binary_search_by_key(&(link.model.as_ref(), link.population.as_ref()), |entry| {
                     entry.0
                 })
             else {
-                return Err(invalid(meter, j, here.key("population")));
+                return Err(invalid(cx, j, here.key("population")));
             };
             let Some(maximum) = authority[selected].1 else {
-                return Err(invalid(meter, j, here.key("population")));
+                return Err(invalid(cx, j, here.key("population")));
             };
             if std::mem::replace(&mut seen[selected], true) {
-                return Err(invalid(meter, j, here.key("population")));
+                return Err(invalid(cx, j, here.key("population")));
             }
             stage_storage::work(
-                meter,
+                cx,
                 &data_site(j, here),
                 search_work(model.populations.len()),
             )?;
@@ -997,7 +986,7 @@ pub(super) fn validate<Body>(
                 .as_slice()
                 .binary_search_by(|candidate| candidate.as_ref().cmp(&link.population))
             else {
-                return Err(invalid(meter, j, here.key("population")));
+                return Err(invalid(cx, j, here.key("population")));
             };
             let canonical = model
                 .population_members
@@ -1007,34 +996,22 @@ pub(super) fn validate<Body>(
                 Some(member) => Graph::<Body>::normalize_member(
                     model,
                     member,
-                    &mut Budget::new(meter, model.root, model.bytes),
+                    &mut Budget::new(cx, model.root, model.bytes),
                 )?,
                 None => None,
             };
             let expected = canonical.map(|member| (link.model.as_ref(), member, maximum));
             if expected.is_none() || graph.bound(&link.bound) != expected {
-                return Err(invalid(meter, j, here.key("bound")));
+                return Err(invalid(cx, j, here.key("bound")));
             }
-            maxima.observe(
-                model,
-                population,
-                Some(maximum),
-                j,
-                here.key("bound"),
-                meter,
-            )?;
+            maxima.observe(model, population, Some(maximum), j, here.key("bound"), cx)?;
         }
         if authority
             .iter()
             .zip(seen)
             .any(|((_, maximum), present)| maximum.is_some() && !present)
         {
-            return Err(occurrence_refusal(
-                meter,
-                at,
-                clause.clause,
-                clause.occurrence,
-            ));
+            return Err(occurrence_refusal(cx, at, clause.clause, clause.occurrence));
         }
     }
     Ok(())

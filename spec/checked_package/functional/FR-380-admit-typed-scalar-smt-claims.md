@@ -136,9 +136,9 @@ cause and locus with no partial successful view. A failure for one selected
 item SHALL NOT shift another request index or rewrite another item's facts.
 An admitted but unsupported term SHALL NOT disappear from accounting.
 
-IR SHALL charge typed projection to the existing caller-owned IR read/work/
-allocation limits, honor cancellation and retain incomplete/exhausted or host
-allocation failures distinctly from unsupported semantics. Limits SHALL NOT
+IR SHALL run typed projection under the existing caller-owned IR `Bounds`, `StorageBudget` and
+visit limits, honor cancellation, and return an `Incomplete` visit outcome and each typed `Stop`
+(cancellation, value limit, storage bound, allocation failure) distinctly from unsupported semantics. Limits SHALL NOT
 change original Integer domains or definitions. Solver process budgets belong
 to CG; symbolic encoding, exact model decoding, native replay, certificate
 checking and final settlement belong to FSL. No IR solver launcher, evaluator,
@@ -155,7 +155,7 @@ remains normative.
 | FR-380-AC-3 | Euclidean, floor and truncating div/rem project their exact admitted law selections; mod projects its independent Euclidean identity. Missing/conflicting/foreign/incompatible definitions retain admission failure. IR exposes the facts without selecting a default law or computing the quotient. | Test |
 | FR-380-AC-4 | The declared scalar syntax is distinguishable from admitted quantifier, recursive, rational, option, collection, object/state and temporal forms. Scalar-only profile refusal preserves unsupported-form and occurrence, while malformed input remains invalid. A bounded-only request over Integer keeps requires-bound; an unbounded mathematical-integer request does not acquire an artificial interval. | Test |
 | FR-380-AC-5 | Lowered source/output ids differing in raw index still select the exact FR-049 result and FR-050 ordered guard contexts. A missing/non-lowered conversion or guard retains its original disposition; opposite guard polarity remains opposite; separately valid guard substitution does not acquire FSL-checked membership from IR alone. | Test |
-| FR-380-AC-6 | Exact-limit typed reads succeed and one-below reads return the existing located work/resource result without a partial view, changed domain or shifted sibling item. Cancellation and allocation failure remain distinct typed non-success; neither is unsupported or proof evidence. | Test |
+| FR-380-AC-6 | Typed reads preserve the selected semantic domain and original sibling positions. A value, discrete stage, cancellation or physical stop returns its original typed cause and publishes no partial view. | Test |
 | FR-380-AC-7 | Dependency and public-boundary inspection finds only IR-owned admitted types/read-only views here: no FSL/CG production edge, SMT query printer, solver process, model decoder, native evaluator or proof checker. Existing checked-package and contract-package wires are unchanged. | Inspection |
 
 ## Dependencies

@@ -80,7 +80,7 @@ admit a FIFO `key` whose type is *FIFO-key-stable*: a FSpec FR-322
 equality-stable type with no `float32` or `float64` leaf at any depth (FSpec
 FR-726). The reader decides this by a structural walk of the key's type node
 through `option`, collection, record, tuple and variant members to every leaf,
-charging the protocol step's work meter for each node it visits. A
+counting one visit against the protocol step's visit limit for each node it visits. A
 `bounded_domain` node other than `float_rounding` and `model_population`
 counts as a leaf of its base type's family; a `carried_quantity` is walked
 through its carrier; a `bounded_quantity`, the bare `unit` node (`Quantity<m>`), a
@@ -129,7 +129,7 @@ closure SHALL stop at a `protocol_reference` carrier, as it stops at a
 `function` node (FSpec FR-728). A carrier denotes the referenced protocol as a
 whole; the referring slot never steps into the referenced clause, so that
 clause's finish binder, captures and `over` input are not reads of the
-referring slot. Walking through the carrier would charge the slot with reads
+referring slot. Walking through the carrier would attribute to the slot reads
 it does not make and refuse every protocol body that names a protocol.
 Stopping at the carrier leaves recursion-group handling unchanged when the
 reference closes a cycle. A carrier is therefore admitted in a `check` or

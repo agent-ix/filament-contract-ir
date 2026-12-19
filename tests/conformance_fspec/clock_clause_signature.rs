@@ -506,6 +506,7 @@ fn clock_clause_signatures_validate_early_and_late_collection_shapes_equally() {
                     assert_eq!(refusal.cause, Some(Cause::MalformedDeclaration));
                     assert!(refusal
                         .document_pointer
+                        .clone()
                         .unwrap()
                         .as_str()
                         .ends_with("/nullable"));

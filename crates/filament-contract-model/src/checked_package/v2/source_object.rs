@@ -3,6 +3,10 @@
 
 //! Source-declared object types (FR-362 through FR-368).
 
+// Refusals carry the kernel `Stop` and their diagnostics inline, so a
+// caller receives the original stop without a further allocation.
+#![allow(clippy::result_large_err)]
+
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedSemanticNodeV2, CheckedTerm,
     ModelForm, RelationForm,
@@ -211,6 +215,9 @@ pub enum SelectedSourceObjectErrorCode {
     /// (FR-369): the read stopped at the first uncharged member.
     #[error("probabilistic join stopped at the first uncharged member")]
     Incomplete,
+    /// Exact execution stopped before the join decided validity.
+    #[error("bounded source-object join stopped")]
+    Stopped,
 }
 
 /// A refused supply, with no partial view: at the `Package` locus, or at the
@@ -223,6 +230,8 @@ pub struct SelectedSourceObjectError {
     /// The member of the package the refusal names; `None` for a refusal at
     /// the `Package` locus.
     pub locus: Option<crate::checked_package::shared::CheckedPackageRefusalLocation>,
+    /// The original typed stop when bounded execution was interrupted.
+    pub stop: Option<filament_exact::Stop>,
 }
 
 /// The complete joined source-object rows of one admitted package instance.
@@ -234,14 +243,20 @@ pub struct SelectedSourceObjects<'a> {
 
 impl<'a> SelectedSourceObjects<'a> {
     /// Classify every row, then join the complete supply to the package. Nothing
-    /// is charged to a work or storage meter.
+    /// is charged to a work or storage read context.
     pub fn from_stage_rows(
         package: &'a super::CheckedPackageV2,
         rows: impl IntoIterator<Item = SelectedSourceObjectRow>,
         clock_rows: super::source_clock_join::SelectedSourceClockRows<'_>,
     ) -> Result<Self, SelectedSourceObjectError> {
         let rows: Vec<SelectedSourceObjectRow> = rows.into_iter().collect();
-        let fail = |code| Err(SelectedSourceObjectError { code, locus: None });
+        let fail = |code| {
+            Err(SelectedSourceObjectError {
+                code,
+                locus: None,
+                stop: None,
+            })
+        };
         let graph = package.resolved_graph();
         let is_type = |position: usize| {
             graph

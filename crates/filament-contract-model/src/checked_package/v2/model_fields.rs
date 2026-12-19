@@ -25,10 +25,12 @@ use super::model_members::{
     ModelOperationClass, NativeMemberTypeCost, NativeTypeRef, Owner, RelationshipDecl,
     SelectedTypeRef, SelectedVariantCase, SortedMap, SortedSet,
 };
+use super::native_join_storage::{DiagnosticText, Leased, LeasedVec};
 use super::traversal_budget::{self, CheckedTraversalBudget};
 use super::NativeJoinLocus;
-use super::{CheckedNodeId, CheckedPackageV2, CheckedTerm, PackageReadStage, WorkMeter};
+use super::{CheckedNodeId, CheckedPackageV2, CheckedTerm, PackageReadStage, ReadContext};
 use crate::checked_package::common::ValidationFailure;
+use filament_exact::{Needed, PhysicalStop, Stop, StorageBox, StorageLease};
 use ix_trace_rs::implements;
 use std::cmp::Ordering;
 use std::fmt;
@@ -38,36 +40,61 @@ use std::sync::Arc;
 struct TuplePositionCost<'a, B: CheckedTraversalBudget + ?Sized> {
     budget: &'a mut B,
     locus: NativeJoinLocus,
+    storage: StorageLease,
 }
 
 impl<B: CheckedTraversalBudget + ?Sized> MemberTypeTraversalCost for TuplePositionCost<'_, B> {
     type Error = CheckedModelTupleReadError<B::Error>;
 
-    fn work(&mut self, units: u128) -> Result<(), Self::Error> {
-        traversal_budget::work(self.budget, units, self.locus)
-            .map_err(CheckedModelTupleReadError::Budget)
+    fn visit(&mut self) -> Result<(), Self::Error> {
+        self.poll()
     }
 
-    fn storage(&mut self, logical_units: u128, owned_bytes: u128) -> Result<(), Self::Error> {
-        traversal_budget::own(self.budget, logical_units, owned_bytes, self.locus)
-            .map_err(CheckedModelTupleReadError::Budget)
+    fn poll(&mut self) -> Result<(), Self::Error> {
+        traversal_budget::poll(&*self.budget).map_err(CheckedModelTupleReadError::Budget)
     }
 
     fn reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
-        traversal_budget::reserve(self.budget, bytes, self.locus)
-            .map_err(CheckedModelTupleReadError::Budget)
+        let lease = traversal_budget::reserve(self.budget, bytes, self.locus)
+            .map_err(CheckedModelTupleReadError::Budget)?;
+        self.storage
+            .merge(lease)
+            .expect("tuple output uses one owner");
+        Ok(())
+    }
+
+    fn release(&mut self, bytes: usize) {
+        self.storage
+            .resize(self.storage.bytes() - bytes as u64)
+            .expect("shrinking is admitted");
+    }
+
+    fn text_length(&mut self, bytes: usize) -> Result<(), Self::Error> {
+        super::native_join_storage::check_text_bytes(self.budget.bounds(), bytes)
+            .map_err(|stop| CheckedModelTupleReadError::Budget(stop.into()))
     }
 
     fn grow<T>(&mut self, list: &mut Vec<T>, capacity: usize) -> Result<(), Self::Error> {
-        let bytes =
-            capacity
-                .checked_mul(size_of::<T>())
-                .ok_or(CheckedModelTupleReadError::Allocation {
-                    requested: usize::MAX,
-                })?;
+        let bytes = capacity.checked_mul(size_of::<T>()).ok_or_else(|| {
+            CheckedModelTupleReadError::Budget(
+                Stop::Physical(PhysicalStop::Capacity {
+                    requested: Needed::Unrepresentable,
+                })
+                .into(),
+            )
+        })?;
+        let previous = list.capacity() * size_of::<T>();
         self.reserve(bytes)?;
-        list.try_reserve_exact(capacity - list.len())
-            .map_err(|_| CheckedModelTupleReadError::Allocation { requested: bytes })
+        list.try_reserve_exact(capacity - list.len()).map_err(|_| {
+            CheckedModelTupleReadError::Budget(
+                Stop::Physical(PhysicalStop::Allocation {
+                    requested_bytes: bytes,
+                })
+                .into(),
+            )
+        })?;
+        self.release(previous);
+        Ok(())
     }
 }
 
@@ -200,7 +227,7 @@ impl FieldTables {
     }
 
     /// The derived member type of one unambiguous field in `node`'s retained
-    /// table. Field-table admission has already paid to resolve every type
+    /// table. Field-table admission has already reserved to resolve every type
     /// alias, so repeated graph reads borrow this value instead of repeating
     /// that walk.
     pub(super) fn member_type(&self, node: &str, name: &str) -> Option<Option<&MemberType>> {
@@ -222,11 +249,11 @@ impl FieldTables {
 /// every row's step 1 has already admitted.
 pub(super) fn build_field_tables(
     models: &mut [DomainModel],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     for (position, model) in models.iter_mut().enumerate() {
         let mut budget =
-            Budget::new(meter, model.root, model.bytes).at(PackageReadStage::Lock, position);
+            Budget::new(cx, model.root, model.bytes).at(PackageReadStage::Lock, position);
         let tables = tables_of(model, &mut budget)?;
         model.fields = tables;
     }
@@ -1139,7 +1166,7 @@ impl RetainedModels {
     /// Charges the selected-owner visits after the package graph validates.
     pub(super) fn charge_selected_owner_visits(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<(), ValidationFailure> {
         for model in &self.models {
             let visits = model.object_types.len()
@@ -1150,7 +1177,7 @@ impl RetainedModels {
                 + model.variant_types.len()
                 + model.populations.len()
                 + model.persistence_interfaces.len();
-            let mut budget = Budget::new(meter, model.root, model.bytes);
+            let mut budget = Budget::new(cx, model.root, model.bytes);
             for _ in 0..visits {
                 budget.charge(1)?;
             }
@@ -1347,7 +1374,7 @@ impl RetainedModels {
     pub(super) fn operation_classes(
         &self,
         identity: &str,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Vec<ModelOperationClass>, ValidationFailure> {
         let mut classes = Vec::new();
         for (id, declared) in self.index.0.iter() {
@@ -1365,7 +1392,7 @@ impl RetainedModels {
             {
                 continue;
             }
-            let mut budget = Budget::new(meter, model.root, model.bytes);
+            let mut budget = Budget::new(cx, model.root, model.bytes);
             for operation in model.effective_operation_names(&declared.node, &mut budget)? {
                 let binder_types =
                     model.model_operation_binder_types(&declared.node, &operation, &mut budget)?;
@@ -1486,8 +1513,8 @@ impl RetainedModels {
     /// The retained tables of `models` with nothing charged to a read-storage
     /// budget.
     pub(super) fn new(index: DeclarationIndex, models: Vec<DomainModel>) -> Self {
-        let mut meter = WorkMeter::new(u64::MAX);
-        let mut budget = Budget::node(&mut meter, 0);
+        let mut cx = ReadContext::new(u64::MAX);
+        let mut budget = Budget::node(&mut cx, 0);
         Self::build(index, models, &mut budget)
             .unwrap_or_else(|_| unreachable!("an unmetered budget admits every request"))
     }
@@ -1597,7 +1624,7 @@ impl RetainedModels {
     pub(super) fn record_binder_types(
         &self,
         key: &CheckedNodeId,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Option<RecordBinderTypes>, ValidationFailure> {
         let Some(declared) = self.index.0.get(key) else {
             return Ok(None);
@@ -1608,7 +1635,7 @@ impl RetainedModels {
         let Some(model) = self.models.get(declared.selection) else {
             return Ok(None);
         };
-        let mut budget = Budget::new(meter, model.root, model.bytes);
+        let mut budget = Budget::new(cx, model.root, model.bytes);
         model.record_binder_types(&declared.node, &mut budget)
     }
 
@@ -1624,7 +1651,7 @@ impl RetainedModels {
         context: &CheckedNodeId,
         name: &str,
         with_result: bool,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Option<Vec<CheckedNodeId>>, ValidationFailure> {
         let Some(declared) = self.index.0.get(context) else {
             return Ok(None);
@@ -1632,7 +1659,7 @@ impl RetainedModels {
         let Some(model) = self.models.get(declared.selection) else {
             return Ok(None);
         };
-        let mut budget = Budget::new(meter, model.root, model.bytes);
+        let mut budget = Budget::new(cx, model.root, model.bytes);
         model.effective_operation_binder_types_with(&declared.node, name, with_result, &mut budget)
     }
 
@@ -1838,18 +1865,132 @@ impl From<CollectionKind> for CheckedCollectionKind {
 
 impl From<&MemberType> for CheckedMemberType {
     fn from(member_type: &MemberType) -> Self {
-        Self::copy_with_cost(member_type, &mut NativeMemberTypeCost(None))
+        Self::copy_with_cost(member_type, &mut NativeMemberTypeCost::new(None))
             .expect("member copy without a native budget cannot be denied")
     }
 }
 
 impl CheckedMemberType {
+    /// Move the admitted resolver result into its public representation. Node
+    /// keys and texts keep their original storage; only wrapper layout changes.
+    fn move_with_cost<C: MemberTypeTraversalCost>(
+        mut member: MemberType,
+        cost: &mut C,
+    ) -> Result<Self, C::Error> {
+        enum Layer {
+            Option,
+            Collection(CollectionKind, Option<(u64, u64)>),
+        }
+        let mut layers = Vec::new();
+        let mut result = loop {
+            cost.poll()?;
+            match member {
+                MemberType::Option(element) => {
+                    if layers.len() == layers.capacity() {
+                        let capacity = layers.capacity().saturating_mul(2).max(4);
+                        cost.grow(&mut layers, capacity)?;
+                    }
+                    layers.push(Layer::Option);
+                    member = *element;
+                    cost.release(size_of::<MemberType>());
+                }
+                MemberType::Collection {
+                    kind,
+                    element,
+                    bounds,
+                } => {
+                    if layers.len() == layers.capacity() {
+                        let capacity = layers.capacity().saturating_mul(2).max(4);
+                        cost.grow(&mut layers, capacity)?;
+                    }
+                    layers.push(Layer::Collection(kind, bounds));
+                    member = *element;
+                    cost.release(size_of::<MemberType>());
+                }
+                MemberType::Boolean => break Self::Boolean,
+                MemberType::Integer => break Self::Integer,
+                MemberType::Float32 => break Self::Float32,
+                MemberType::Float64 => break Self::Float64,
+                MemberType::String => break Self::String,
+                MemberType::Uuid => break Self::Uuid,
+                MemberType::Timestamp => break Self::Timestamp,
+                MemberType::Bytes => break Self::Bytes,
+                MemberType::JsonObject => break Self::JsonObject,
+                MemberType::Clock => break Self::Clock,
+                MemberType::ClockReference => break Self::ClockReference,
+                MemberType::IntRange(range) => {
+                    break Self::IntRange {
+                        lower: range.lower,
+                        upper: range.upper,
+                    }
+                }
+                MemberType::RationalRange(bounds) => {
+                    break Self::RationalRange {
+                        numerator_min: bounds.numerator_min,
+                        numerator_max: bounds.numerator_max,
+                        denominator_min: bounds.denominator_min,
+                        denominator_max: bounds.denominator_max,
+                    }
+                }
+                MemberType::DecimalRange(bounds) => {
+                    break Self::DecimalRange {
+                        coefficient_min: bounds.coefficient_min,
+                        coefficient_max: bounds.coefficient_max,
+                        scale_min: bounds.scale_min,
+                        scale_max: bounds.scale_max,
+                    }
+                }
+                MemberType::CarriedRational(bounds, unit) => {
+                    break Self::CarriedRational {
+                        unit,
+                        carrier: Self::box_with_cost(
+                            Self::RationalRange {
+                                numerator_min: bounds.numerator_min,
+                                numerator_max: bounds.numerator_max,
+                                denominator_min: bounds.denominator_min,
+                                denominator_max: bounds.denominator_max,
+                            },
+                            cost,
+                        )?,
+                    }
+                }
+                MemberType::TextBounds(bounds) => {
+                    break Self::TextBounds {
+                        lower: bounds.lower,
+                        upper: bounds.upper,
+                        profile: bounds.profile,
+                    }
+                }
+                MemberType::Reference(node) => break Self::Reference(node),
+                MemberType::Record(node) => break Self::Record(node),
+                MemberType::Tuple(node) => break Self::Tuple(node),
+                MemberType::Variant(node) => break Self::Variant(node),
+                MemberType::Quantity(node) => break Self::Quantity(node),
+            }
+        };
+        while let Some(layer) = layers.pop() {
+            let element = Self::box_with_cost(result, cost)?;
+            result = match layer {
+                Layer::Option => Self::Option(element),
+                Layer::Collection(kind, bounds) => Self::Collection {
+                    kind: kind.into(),
+                    element,
+                    bounds,
+                },
+            };
+        }
+        let scratch = layers.capacity() * size_of::<Layer>();
+        drop(layers);
+        cost.release(scratch);
+        Ok(result)
+    }
+
     #[implements("FR-038-AC-686")]
     fn copy_with_cost<C: MemberTypeTraversalCost>(
         member_type: &MemberType,
         cost: &mut C,
     ) -> Result<Self, C::Error> {
-        cost.detail_work(1)?;
+        cost.poll()?;
         Ok(match member_type {
             MemberType::Boolean => Self::Boolean,
             MemberType::Integer => Self::Integer,
@@ -1879,7 +2020,7 @@ impl CheckedMemberType {
                 scale_max: bounds.scale_max,
             },
             MemberType::CarriedRational(bounds, unit) => Self::CarriedRational {
-                unit: cost.clone_node(unit, 0, 0)?,
+                unit: cost.clone_node(unit)?,
                 carrier: Self::box_with_cost(
                     Self::RationalRange {
                         numerator_min: bounds.numerator_min,
@@ -1892,8 +2033,7 @@ impl CheckedMemberType {
             },
             MemberType::TextBounds(bounds) => {
                 let bytes = bounds.profile.len();
-                cost.detail_work(bytes as u128)?;
-                cost.storage(1 + bytes as u128, bytes as u128)?;
+                cost.text_length(bytes)?;
                 if bytes != 0 {
                     cost.reserve(bytes)?;
                 }
@@ -1903,11 +2043,11 @@ impl CheckedMemberType {
                     profile: bounds.profile.clone(),
                 }
             }
-            MemberType::Reference(target) => Self::Reference(cost.clone_node(target, 0, 0)?),
-            MemberType::Record(target) => Self::Record(cost.clone_node(target, 0, 0)?),
-            MemberType::Tuple(target) => Self::Tuple(cost.clone_node(target, 0, 0)?),
-            MemberType::Variant(target) => Self::Variant(cost.clone_node(target, 0, 0)?),
-            MemberType::Quantity(target) => Self::Quantity(cost.clone_node(target, 0, 0)?),
+            MemberType::Reference(target) => Self::Reference(cost.clone_node(target)?),
+            MemberType::Record(target) => Self::Record(cost.clone_node(target)?),
+            MemberType::Tuple(target) => Self::Tuple(cost.clone_node(target)?),
+            MemberType::Variant(target) => Self::Variant(cost.clone_node(target)?),
+            MemberType::Quantity(target) => Self::Quantity(cost.clone_node(target)?),
             MemberType::Option(element) => Self::Option(Self::box_with_cost(
                 Self::copy_with_cost(element, cost)?,
                 cost,
@@ -1929,8 +2069,7 @@ impl CheckedMemberType {
         cost: &mut C,
     ) -> Result<Box<Self>, C::Error> {
         let bytes = size_of::<Self>();
-        cost.detail_work(1)?;
-        cost.storage(1, bytes as u128)?;
+        cost.poll()?;
         cost.reserve(bytes)?;
         Ok(Box::new(member))
     }
@@ -2104,7 +2243,7 @@ impl fmt::Display for CheckedModelRecordFieldsError {
 
 impl std::error::Error for CheckedModelRecordFieldsError {}
 
-/// One position in a funded selected model-tuple read.
+/// One position in a bounded selected model-tuple read.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckedModelTuplePosition {
     position: usize,
@@ -2127,7 +2266,7 @@ impl CheckedModelTuplePosition {
 /// Complete selected model-tuple positions, in declaration order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckedModelTuplePositions {
-    positions: Vec<CheckedModelTuplePosition>,
+    positions: StorageBox<Leased<Vec<CheckedModelTuplePosition>>>,
 }
 
 impl CheckedModelTuplePositions {
@@ -2137,7 +2276,7 @@ impl CheckedModelTuplePositions {
     }
 }
 
-/// Stable category for a funded tuple-read stop.
+/// Stable category for a bounded tuple-read stop.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckedModelTupleReadErrorCode {
     /// Original caller admission failure.
@@ -2148,8 +2287,6 @@ pub enum CheckedModelTupleReadErrorCode {
     UnknownNode,
     /// The requested node is not a selected model tuple declaration.
     NotModelTupleType,
-    /// The allocator refused an admitted vector allocation.
-    Allocation,
 }
 
 /// Typed result of [`CheckedPackageV2::model_tuple_positions_with_budget`].
@@ -2167,12 +2304,6 @@ pub enum CheckedModelTupleReadError<E> {
     /// The requested node is not a selected model tuple declaration.
     #[error("the node is not a selected model tuple declaration")]
     NotModelTupleType,
-    /// Physical allocation failed after caller admission.
-    #[error("tuple-position allocation of {requested} bytes failed")]
-    Allocation {
-        /// Requested bytes, or `usize::MAX` when size arithmetic overflowed.
-        requested: usize,
-    },
 }
 
 impl<E> CheckedModelTupleReadError<E> {
@@ -2183,7 +2314,6 @@ impl<E> CheckedModelTupleReadError<E> {
             Self::Compare(_) => CheckedModelTupleReadErrorCode::Compare,
             Self::UnknownNode => CheckedModelTupleReadErrorCode::UnknownNode,
             Self::NotModelTupleType => CheckedModelTupleReadErrorCode::NotModelTupleType,
-            Self::Allocation { .. } => CheckedModelTupleReadErrorCode::Allocation,
         }
     }
 }
@@ -2257,8 +2387,8 @@ impl CheckedPackageV2 {
     ///
     /// Returns a typed budget or comparison stop, [`CheckedModelTupleReadError::UnknownNode`]
     /// when the graph has no such node, [`CheckedModelTupleReadError::NotModelTupleType`]
-    /// when it is not a selected tuple declaration, or `Allocation` if the
-    /// allocator rejects an admitted vector reservation.
+    /// when it is not a selected tuple declaration. An allocator refusal is
+    /// the caller's own error from [`Stop::Physical`].
     #[implements("FR-038-AC-686")]
     pub fn model_tuple_positions_with_budget<B: CheckedTraversalBudget + ?Sized>(
         &self,
@@ -2268,7 +2398,7 @@ impl CheckedPackageV2 {
     ) -> Result<CheckedModelTuplePositions, CheckedModelTupleReadError<B::Error>> {
         use CheckedModelTupleReadError as Error;
 
-        traversal_budget::work(budget, 1, locus).map_err(Error::Budget)?;
+        traversal_budget::poll(&*budget).map_err(Error::Budget)?;
         let exists = traversal_budget::node_position(self, node, budget, locus)
             .map_err(Error::Compare)?
             .is_some();
@@ -2284,12 +2414,20 @@ impl CheckedPackageV2 {
                     .map_err(Error::Compare)
             })?
             .ok_or(Error::NotModelTupleType)?;
-        traversal_budget::work(budget, 1, locus).map_err(Error::Budget)?;
+        traversal_budget::poll(&*budget).map_err(Error::Budget)?;
         if declaration.form != DeclarationForm::TupleValueType {
             return Err(Error::NotModelTupleType);
         }
-        let mut cost = TuplePositionCost { budget, locus };
-        cost.work(1)?;
+        let storage = budget
+            .storage()
+            .reserve(0)
+            .map_err(|stop| Error::Budget(stop.into()))?;
+        let mut cost = TuplePositionCost {
+            budget,
+            locus,
+            storage,
+        };
+        cost.visit()?;
         let model = self
             .models
             .models
@@ -2298,36 +2436,36 @@ impl CheckedPackageV2 {
         let source = cost
             .lookup(&model.tuple_types, &declaration.node)?
             .ok_or(Error::NotModelTupleType)?;
-        let row_size = size_of::<CheckedModelTuplePosition>();
-        let owned_bytes = size_of::<Vec<CheckedModelTuplePosition>>()
-            .checked_add(
-                source
-                    .len()
-                    .checked_mul(row_size)
-                    .ok_or(Error::Allocation {
-                        requested: usize::MAX,
-                    })?,
-            )
-            .ok_or(Error::Allocation {
-                requested: usize::MAX,
-            })?;
-        cost.storage(1 + source.len() as u128, owned_bytes as u128)?;
         let mut positions = Vec::new();
         if !source.is_empty() {
             cost.grow(&mut positions, source.len())?;
         }
         for (position, type_ref) in source.iter().enumerate() {
-            cost.work(1)?;
-            let member_type = model
-                .element_type_with_cost(type_ref, &mut cost)?
-                .as_ref()
-                .map(|member| CheckedMemberType::copy_with_cost(member, &mut cost))
-                .transpose()?;
+            cost.visit()?;
+            let before = cost.storage.bytes();
+            let member = model.element_type_with_cost(type_ref, &mut cost)?;
+            let member_type = match member {
+                Some(member) => Some(CheckedMemberType::move_with_cost(member, &mut cost)?),
+                None => {
+                    let released = cost.storage.bytes() - before;
+                    cost.release(released as usize);
+                    None
+                }
+            };
             positions.push(CheckedModelTuplePosition {
                 position,
                 member_type,
             });
         }
+        let TuplePositionCost {
+            budget, storage, ..
+        } = cost;
+        let positions = StorageBox::admitted(
+            Leased::new((positions, storage)),
+            budget.bounds(),
+            budget.storage(),
+        )
+        .map_err(|stop| Error::Budget(stop.into()))?;
         Ok(CheckedModelTuplePositions { positions })
     }
 
@@ -2601,7 +2739,8 @@ impl<'a> CheckedMemberTypeReader<'a> {
         budget: &mut B,
         locus: NativeJoinLocus,
     ) -> Result<CheckedMemberTypeView<'a>, B::Error> {
-        traversal_budget::work(budget, 1, locus)?;
+        let _ = locus;
+        traversal_budget::poll(&*budget)?;
         Ok(match self.0 {
             MemberType::Boolean => CheckedMemberTypeView::Boolean,
             MemberType::Integer => CheckedMemberTypeView::Integer,
@@ -2686,10 +2825,10 @@ impl<'a> CheckedBorrowedModelField<'a> {
     }
 }
 
-/// A funded row vector borrowing all effective object field payloads.
+/// A leased row vector borrowing all effective object field payloads.
 #[derive(Debug, Eq, PartialEq)]
 pub struct CheckedBorrowedModelObjectFields<'a> {
-    fields: Vec<CheckedBorrowedModelField<'a>>,
+    fields: LeasedVec<CheckedBorrowedModelField<'a>>,
 }
 impl<'a> CheckedBorrowedModelObjectFields<'a> {
     /// Effective fields in inherited source order, followed by own order.
@@ -2730,10 +2869,10 @@ impl<'a> CheckedBorrowedModelRecordField<'a> {
     }
 }
 
-/// A funded row vector borrowing all effective record field payloads.
+/// A leased row vector borrowing all effective record field payloads.
 #[derive(Debug, Eq, PartialEq)]
 pub struct CheckedBorrowedModelRecordFields<'a> {
-    fields: Vec<CheckedBorrowedModelRecordField<'a>>,
+    fields: LeasedVec<CheckedBorrowedModelRecordField<'a>>,
 }
 impl<'a> CheckedBorrowedModelRecordFields<'a> {
     /// Effective fields in their admitted declaration order.
@@ -2743,7 +2882,7 @@ impl<'a> CheckedBorrowedModelRecordFields<'a> {
     }
 }
 
-/// Stable funded field-read failure category.
+/// Stable bounded field-read failure category.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckedModelFieldReadErrorCode {
     /// Original caller admission or cancellation failure.
@@ -2754,11 +2893,9 @@ pub enum CheckedModelFieldReadErrorCode {
     Record,
     /// Original identity comparison owner failure.
     Compare,
-    /// The row or diagnostic buffer allocator refused an admitted request.
-    Allocation,
 }
 
-/// Funded field reads preserve original caller failures and native semantic errors.
+/// Bounded field reads preserve original caller failures and native semantic errors.
 #[derive(Debug, thiserror::Error)]
 pub enum CheckedModelFieldReadError<E> {
     /// Original caller error without conversion.
@@ -2773,11 +2910,23 @@ pub enum CheckedModelFieldReadError<E> {
     /// Original comparator error, including physical scratch allocation failure.
     #[error("field identity comparison failed")]
     Compare(super::CheckedNodeComparisonError<E>),
-    /// Physical allocation failure after successful caller admission.
-    #[error("field allocation of {requested} bytes failed")]
-    Allocation {
-        /// Original requested size, or `usize::MAX` for overflow.
-        requested: usize,
+    /// Two exposed object fields share this leased name.
+    #[error("two exposed fields share the name `{}`", &**.0)]
+    AmbiguousObjectField(DiagnosticText),
+    /// Two effective record fields share this leased name.
+    #[error("two effective record fields share the name `{}`", &**.0)]
+    AmbiguousRecordField(DiagnosticText),
+    /// An effective field's selected declaring owner has no graph declaration.
+    #[error("field `{}` has no declaring graph node", &**.field_identity)]
+    MissingDeclaringNode {
+        /// The selected IR identity of the first affected effective field.
+        field_identity: DiagnosticText,
+    },
+    /// An effective field's selected declaring owner has multiple graph declarations.
+    #[error("field `{}` has multiple declaring graph nodes", &**.field_identity)]
+    AmbiguousDeclaringNode {
+        /// The selected IR identity of the first affected effective field.
+        field_identity: DiagnosticText,
     },
 }
 impl<E> CheckedModelFieldReadError<E> {
@@ -2788,7 +2937,10 @@ impl<E> CheckedModelFieldReadError<E> {
             Self::Object(_) => CheckedModelFieldReadErrorCode::Object,
             Self::Record(_) => CheckedModelFieldReadErrorCode::Record,
             Self::Compare(_) => CheckedModelFieldReadErrorCode::Compare,
-            Self::Allocation { .. } => CheckedModelFieldReadErrorCode::Allocation,
+            Self::AmbiguousObjectField(_)
+            | Self::MissingDeclaringNode { .. }
+            | Self::AmbiguousDeclaringNode { .. } => CheckedModelFieldReadErrorCode::Object,
+            Self::AmbiguousRecordField(_) => CheckedModelFieldReadErrorCode::Record,
         }
     }
 }
@@ -2798,24 +2950,12 @@ struct FieldReadCost<'a, B: CheckedTraversalBudget + ?Sized> {
     locus: NativeJoinLocus,
 }
 impl<B: CheckedTraversalBudget + ?Sized> FieldReadCost<'_, B> {
-    #[implements("FR-038-AC-669", "FR-038-AC-670")]
-    fn work(&mut self, units: u128) -> Result<(), CheckedModelFieldReadError<B::Error>> {
-        traversal_budget::work(self.budget, units, self.locus)
-            .map_err(CheckedModelFieldReadError::Budget)
+    fn stopped(stop: Stop) -> CheckedModelFieldReadError<B::Error> {
+        CheckedModelFieldReadError::Budget(stop.into())
     }
     #[implements("FR-038-AC-669", "FR-038-AC-670")]
-    fn own(
-        &mut self,
-        logical: u128,
-        bytes: u128,
-    ) -> Result<(), CheckedModelFieldReadError<B::Error>> {
-        traversal_budget::own(self.budget, logical, bytes, self.locus)
-            .map_err(CheckedModelFieldReadError::Budget)
-    }
-    #[implements("FR-038-AC-669", "FR-038-AC-670")]
-    fn reserve(&mut self, bytes: usize) -> Result<(), CheckedModelFieldReadError<B::Error>> {
-        traversal_budget::reserve(self.budget, bytes, self.locus)
-            .map_err(CheckedModelFieldReadError::Budget)
+    fn poll(&mut self) -> Result<(), CheckedModelFieldReadError<B::Error>> {
+        traversal_budget::poll(&*self.budget).map_err(CheckedModelFieldReadError::Budget)
     }
     #[implements("FR-038-AC-669", "FR-038-AC-670")]
     fn compare_ids(
@@ -2832,72 +2972,44 @@ impl<B: CheckedTraversalBudget + ?Sized> FieldReadCost<'_, B> {
         left: &str,
         right: &str,
     ) -> Result<Ordering, CheckedModelFieldReadError<B::Error>> {
-        let mut left = left.bytes();
-        let mut right = right.bytes();
-        loop {
-            self.work(1)?;
-            match (left.next(), right.next()) {
-                (Some(left), Some(right)) if left == right => {}
-                (left, right) => return Ok(left.cmp(&right)),
-            }
-        }
+        super::native_join_storage::check_text_bytes(self.budget.bounds(), left.len())
+            .map_err(Self::stopped)?;
+        super::native_join_storage::check_text_bytes(self.budget.bounds(), right.len())
+            .map_err(Self::stopped)?;
+        Ok(left.cmp(right))
     }
+    /// An empty row vector whose block is leased from the caller's owner for
+    /// as long as the vector lives.
     #[implements("FR-038-AC-669", "FR-038-AC-670")]
-    fn rows<T>(&mut self, len: usize) -> Result<Vec<T>, CheckedModelFieldReadError<B::Error>> {
-        self.own(1, size_of::<Vec<T>>() as u128)?;
-        let bytes =
-            len.checked_mul(size_of::<T>())
-                .ok_or(CheckedModelFieldReadError::Allocation {
-                    requested: usize::MAX,
-                })?;
-        if bytes != 0 {
-            self.reserve(bytes)?;
-        }
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(len)
-            .map_err(|_| CheckedModelFieldReadError::Allocation { requested: bytes })?;
-        Ok(rows)
+    fn rows<T>(
+        &mut self,
+        len: usize,
+    ) -> Result<LeasedVec<T>, CheckedModelFieldReadError<B::Error>> {
+        self.poll()?;
+        LeasedVec::with_capacity(self.budget.storage(), len).map_err(Self::stopped)
     }
     #[implements("FR-038-AC-669", "FR-038-AC-670")]
     fn push<T>(
         &mut self,
-        rows: &mut Vec<T>,
+        rows: &mut LeasedVec<T>,
         row: T,
     ) -> Result<(), CheckedModelFieldReadError<B::Error>> {
-        self.work(1)?;
-        self.own(1, size_of::<T>() as u128)?;
-        rows.push(row);
-        Ok(())
+        self.poll()?;
+        rows.push(row).map_err(Self::stopped)
     }
     #[implements("FR-038-AC-669", "FR-038-AC-670")]
-    fn diagnostic(&mut self, text: &str) -> Result<Box<str>, CheckedModelFieldReadError<B::Error>> {
-        self.work(text.len() as u128)?;
-        self.own(
-            1 + text.len() as u128,
-            size_of::<String>() as u128 + text.len() as u128,
-        )?;
-        if !text.is_empty() {
-            self.reserve(text.len())?;
-        }
-        let mut owned = String::new();
-        owned.try_reserve_exact(text.len()).map_err(|_| {
-            CheckedModelFieldReadError::Allocation {
-                requested: text.len(),
-            }
-        })?;
-        owned.push_str(text);
-        // A shrink, if the allocator supplied extra capacity, is a distinct
-        // original reservation. Moving this payload into its Box copies no bytes.
-        if owned.capacity() != owned.len() {
-            self.reserve(owned.len())?;
-        }
-        self.own(1, size_of::<Box<str>>() as u128)?;
-        Ok(owned.into_boxed_str())
+    fn diagnostic(
+        &mut self,
+        text: &str,
+    ) -> Result<DiagnosticText, CheckedModelFieldReadError<B::Error>> {
+        self.poll()?;
+        DiagnosticText::copy(text, self.budget.bounds(), self.budget.storage())
+            .map_err(Self::stopped)
     }
 }
 
 impl RetainedModels {
-    /// The original selected declaring-node resolver with paid comparisons.
+    /// The original selected declaring-node resolver with reserved comparisons.
     #[implements("FR-038-AC-670")]
     fn object_declaration_with_budget<B: CheckedTraversalBudget + ?Sized>(
         &self,
@@ -2907,7 +3019,7 @@ impl RetainedModels {
     ) -> Result<Option<DeclaringNode<'_>>, CheckedModelFieldReadError<B::Error>> {
         let entries = self.index.0.as_slice();
         let row = Self::original_row_using(&self.object_declarations, |row| {
-            cost.work(1)?;
+            cost.poll()?;
             let node = entries
                 .get(row.entry)
                 .map_or("", |entry| entry.1.node.as_ref());
@@ -2922,7 +3034,7 @@ impl RetainedModels {
 
 impl CheckedPackageV2 {
     #[implements("FR-038-AC-670")]
-    fn funded_field_table<'a, B: CheckedTraversalBudget + ?Sized>(
+    fn bounded_field_table<'a, B: CheckedTraversalBudget + ?Sized>(
         &'a self,
         node: &CheckedNodeId,
         record: bool,
@@ -2953,7 +3065,7 @@ impl CheckedPackageV2 {
             .0
             .get_using(|candidate| cost.compare_ids(candidate, node))?
             .ok_or_else(wrong_kind)?;
-        cost.work(1)?;
+        cost.poll()?;
         // The retained declaration index is produced only after declaration
         // shape/body admission; a changed declaration cannot reach this read.
         let required = if record {
@@ -2974,16 +3086,14 @@ impl CheckedPackageV2 {
             .by_type
             .get_using(|candidate| cost.compare_text(candidate, &declared.node))?
             .ok_or_else(wrong_kind)?;
-        cost.work(1)?;
+        cost.poll()?;
         let table = model.fields.components.get(*at).ok_or_else(wrong_kind)?;
         if let Some(name) = &table.ambiguous {
             let name = cost.diagnostic(name)?;
             return Err(if record {
-                CheckedModelFieldReadError::Record(CheckedModelRecordFieldsError::AmbiguousField(
-                    name,
-                ))
+                CheckedModelFieldReadError::AmbiguousRecordField(name)
             } else {
-                CheckedModelFieldReadError::Object(CheckedModelFieldsError::AmbiguousField(name))
+                CheckedModelFieldReadError::AmbiguousObjectField(name)
             });
         }
         Ok((table, declared.selection))
@@ -3000,10 +3110,10 @@ impl CheckedPackageV2 {
         locus: NativeJoinLocus,
     ) -> Result<CheckedBorrowedModelObjectFields<'_>, CheckedModelFieldReadError<B::Error>> {
         let mut cost = FieldReadCost { budget, locus };
-        let (table, selection) = self.funded_field_table(node, false, &mut cost)?;
+        let (table, selection) = self.bounded_field_table(node, false, &mut cost)?;
         let mut fields = cost.rows(table.ordered_exposed.len())?;
         for slot in &table.ordered_exposed {
-            cost.work(1)?;
+            cost.poll()?;
             let entry = &slot.entry;
             let declaring_node_id = match self.models.object_declaration_with_budget(
                 selection,
@@ -3012,21 +3122,16 @@ impl CheckedPackageV2 {
             )? {
                 Some(DeclaringNode::One(id)) => id,
                 Some(DeclaringNode::Ambiguous) => {
-                    return Err(CheckedModelFieldReadError::Object(
-                        CheckedModelFieldsError::AmbiguousDeclaringNode {
-                            field_identity: cost.diagnostic(&entry.identity)?,
-                        },
-                    ))
+                    return Err(CheckedModelFieldReadError::AmbiguousDeclaringNode {
+                        field_identity: cost.diagnostic(&entry.identity)?,
+                    })
                 }
                 None => {
-                    return Err(CheckedModelFieldReadError::Object(
-                        CheckedModelFieldsError::MissingDeclaringNode {
-                            field_identity: cost.diagnostic(&entry.identity)?,
-                        },
-                    ))
+                    return Err(CheckedModelFieldReadError::MissingDeclaringNode {
+                        field_identity: cost.diagnostic(&entry.identity)?,
+                    })
                 }
             };
-            cost.work(entry.identity.len() as u128)?;
             cost.push(
                 &mut fields,
                 CheckedBorrowedModelField {
@@ -3049,12 +3154,11 @@ impl CheckedPackageV2 {
         locus: NativeJoinLocus,
     ) -> Result<CheckedBorrowedModelRecordFields<'_>, CheckedModelFieldReadError<B::Error>> {
         let mut cost = FieldReadCost { budget, locus };
-        let (table, _) = self.funded_field_table(node, true, &mut cost)?;
+        let (table, _) = self.bounded_field_table(node, true, &mut cost)?;
         let mut fields = cost.rows(table.ordered_exposed.len())?;
         for slot in &table.ordered_exposed {
-            cost.work(1)?;
+            cost.poll()?;
             let entry = &slot.entry;
-            cost.work(entry.identity.len() as u128)?;
             cost.push(
                 &mut fields,
                 CheckedBorrowedModelRecordField {

@@ -99,8 +99,8 @@ including recursive declarations, without graph `recursion_group`s.
 
 ### Refusal order, writer and conformance
 
-The reader SHALL keep FR-038 and FSpec FR-322's stage order and bounded work
-charges. A malformed tuple node owner or wire shape refuses at the closed
+The reader SHALL keep FR-038 and FSpec FR-322's stage order and bounded visit
+counts. A malformed tuple node owner or wire shape refuses at the closed
 schema stage; a selected-document defect refuses in step 1 at the model
 selection row before graph admission; a malformed or duplicate structural id refuses at the graph stage; and an owner referring to a different or absent kind
 refuses at the owner join. Within step 1 the reader SHALL check tuples in

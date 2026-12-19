@@ -1,7 +1,7 @@
 //! Private, owned FCD origin retention for selected-document intake refusals.
 //! The borrowed view is also the relationship admission grammar.
 
-use super::{Budget, List, View, units, valid_semantic_identity, valid_semver, valid_source_path};
+use super::{units, valid_semantic_identity, valid_semver, valid_source_path, Budget, List, View};
 use crate::checked_package::v2::ValidationFailure;
 
 #[derive(Debug, Eq, PartialEq)]
@@ -176,17 +176,11 @@ fn charge_origin(value: View<'_>, budget: &mut Budget<'_, '_>) -> Result<(), Val
         let Some(members) = branch.as_object() else {
             continue;
         };
+        // A text member is one visit; its bytes are held storage, not visits.
         for value in members.values() {
             budget.charge(1)?;
-            if let Some(text) = value.as_str() {
-                budget.charge(units(text.len()))?;
-            } else if let Some(inputs) = value.as_array() {
-                for input in inputs {
-                    budget.charge(1)?;
-                    if let Some(text) = input.as_str() {
-                        budget.charge(units(text.len()))?;
-                    }
-                }
+            if let Some(inputs) = value.as_array() {
+                budget.charge(units(inputs.len()))?;
             }
         }
     }

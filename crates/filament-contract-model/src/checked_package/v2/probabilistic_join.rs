@@ -8,13 +8,14 @@
 //!
 //! Implements: FR-369 "Behavior" (join checks).
 
+use super::stage_storage::ScratchVec;
 use ix_trace_rs::implements;
 use unicode_normalization::{is_nfc, is_nfd, is_nfkc, is_nfkd};
 
 use super::model_fields::RetainedModels;
 use super::model_members::{
-    DeclarationForm, DecimalBounds, DomainModel, FieldBearingTypeDecl, MemberType, NativeTypeRef,
-    OperationDecl, SelectedTypeRef, TypedSlot, member_name,
+    member_name, DecimalBounds, DeclarationForm, DomainModel, FieldBearingTypeDecl, MemberType,
+    NativeTypeRef, OperationDecl, SelectedTypeRef, TypedSlot,
 };
 use super::native_join_budget::PackageReadStage;
 use super::operation_effects::own_operation;
@@ -23,7 +24,7 @@ use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     BoundedDomainForm, CheckedBindingNameKind, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner,
     CheckedNodePathSegment, CheckedTerm, ExpressionForm, LiteralKind, ProbabilisticForm,
-    RawCheckedPackageWireV2, ScalarTypeForm, TimedModelForm, ValueForm, WorkMeter,
+    RawCheckedPackageWireV2, ReadContext, ScalarTypeForm, TimedModelForm, ValueForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -123,7 +124,7 @@ struct Join<'a> {
     terms: &'a [CheckedTerm],
     models: &'a RetainedModels,
     /// Graph positions in node-id order.
-    by_id: Vec<usize>,
+    by_id: ScratchVec<usize>,
     structural_keys: &'a [std::sync::Arc<CheckedNodeId>],
 }
 
@@ -142,44 +143,35 @@ fn binding_at(position: usize, member: usize) -> Path<'static> {
         .key("value")
 }
 
-fn fail(
-    meter: &mut WorkMeter,
-    holder: usize,
-    at: Path<'static>,
-    cause: Cause,
-) -> ValidationFailure {
+fn fail(cx: &mut ReadContext, holder: usize, at: Path<'static>, cause: Cause) -> ValidationFailure {
     stage_storage::refuse(
-        meter,
+        cx,
         &Site::new(PackageReadStage::Graph, holder, FORM, at),
         Refusal::new(Code::InvalidPackage, at).because(cause),
     )
 }
 
-fn invalid(meter: &mut WorkMeter, holder: usize, at: Path<'static>) -> ValidationFailure {
-    fail(meter, holder, at, Cause::InvalidValue)
+fn invalid(cx: &mut ReadContext, holder: usize, at: Path<'static>) -> ValidationFailure {
+    fail(cx, holder, at, Cause::InvalidValue)
 }
 
-fn visit(meter: &mut WorkMeter, holder: usize, at: Path<'static>) -> Result<(), ValidationFailure> {
-    stage_storage::work(
-        meter,
-        &Site::new(PackageReadStage::Graph, holder, FORM, at),
-        1,
-    )
+fn visit(cx: &mut ReadContext, holder: usize, at: Path<'static>) -> Result<(), ValidationFailure> {
+    stage_storage::work(cx, &Site::new(PackageReadStage::Graph, holder, FORM, at), 1)
 }
 
 /// Compares caller text in byte order, paying before each byte is inspected.
 fn same_caller_text(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     holder: usize,
     at: Path<'static>,
     left: &str,
     right: &str,
 ) -> Result<bool, ValidationFailure> {
-    Ok(compare_caller_text(meter, holder, at, left, right)? == std::cmp::Ordering::Equal)
+    Ok(compare_caller_text(cx, holder, at, left, right)? == std::cmp::Ordering::Equal)
 }
 
 fn compare_caller_text(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     holder: usize,
     at: Path<'static>,
     left: &str,
@@ -188,11 +180,7 @@ fn compare_caller_text(
     use std::cmp::Ordering;
 
     for (left, right) in left.bytes().zip(right.bytes()) {
-        stage_storage::work(
-            meter,
-            &Site::new(PackageReadStage::Graph, holder, FORM, at),
-            1,
-        )?;
+        stage_storage::work(cx, &Site::new(PackageReadStage::Graph, holder, FORM, at), 1)?;
         match left.cmp(&right) {
             Ordering::Equal => {}
             order => return Ok(order),
@@ -202,7 +190,7 @@ fn compare_caller_text(
 }
 
 fn compare_checked_node_id(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     holder: usize,
     at: Path<'static>,
     left: &CheckedNodeId,
@@ -210,7 +198,7 @@ fn compare_checked_node_id(
 ) -> Result<std::cmp::Ordering, ValidationFailure> {
     use std::cmp::Ordering;
 
-    let package = compare_caller_text(meter, holder, at, &left.package, &right.package)?;
+    let package = compare_caller_text(cx, holder, at, &left.package, &right.package)?;
     if package != Ordering::Equal {
         return Ok(package);
     }
@@ -228,7 +216,7 @@ fn compare_checked_node_id(
         }
         let order = match (left, right) {
             (CheckedNodePathSegment::Name(left), CheckedNodePathSegment::Name(right)) => {
-                compare_caller_text(meter, holder, at, left, right)?
+                compare_caller_text(cx, holder, at, left, right)?
             }
             (CheckedNodePathSegment::Index(left), CheckedNodePathSegment::Index(right))
             | (CheckedNodePathSegment::Operand(left), CheckedNodePathSegment::Operand(right)) => {
@@ -243,13 +231,13 @@ fn compare_checked_node_id(
                     package: right_package,
                     node: right_node,
                 },
-            ) => compare_caller_text(meter, holder, at, left_package, right_package)?
+            ) => compare_caller_text(cx, holder, at, left_package, right_package)?
                 .then_with(|| left_node.cmp(right_node)),
             (CheckedNodePathSegment::Node(left), CheckedNodePathSegment::Node(right)) => {
                 if std::sync::Arc::ptr_eq(left, right) {
                     Ordering::Equal
                 } else {
-                    compare_checked_node_id(meter, holder, at, left, right)?
+                    compare_checked_node_id(cx, holder, at, left, right)?
                 }
             }
             _ => unreachable!("equal segment ranks have matching variants"),
@@ -266,29 +254,29 @@ fn compare_checked_node_id(
 }
 
 fn compare_workload_ordering_key(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     holder: usize,
     at: Path<'static>,
     previous: (&CheckedNodeId, &str),
     current: (&CheckedNodeId, &str),
 ) -> Result<std::cmp::Ordering, ValidationFailure> {
-    let declaring = compare_checked_node_id(meter, holder, at, previous.0, current.0)?;
+    let declaring = compare_checked_node_id(cx, holder, at, previous.0, current.0)?;
     if declaring == std::cmp::Ordering::Equal {
-        compare_caller_text(meter, holder, at, previous.1, current.1)
+        compare_caller_text(cx, holder, at, previous.1, current.1)
     } else {
         Ok(declaring)
     }
 }
 
-fn own_operation_metered<'a>(
+fn own_operation_bounded<'a>(
     declaration: &'a FieldBearingTypeDecl,
     name: &str,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     holder: usize,
     at: Path<'static>,
 ) -> Result<Option<&'a OperationDecl>, ValidationFailure> {
     for operation in &declaration.operations {
-        if same_caller_text(meter, holder, at, member_name(&operation.identity), name)? {
+        if same_caller_text(cx, holder, at, member_name(&operation.identity), name)? {
             return Ok(Some(operation));
         }
     }
@@ -298,12 +286,12 @@ fn own_operation_metered<'a>(
 fn workload_names_contain(
     names: &[&str],
     name: &str,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     holder: usize,
     at: Path<'static>,
 ) -> Result<bool, ValidationFailure> {
     for previous in names {
-        if same_caller_text(meter, holder, at, previous, name)? {
+        if same_caller_text(cx, holder, at, previous, name)? {
             return Ok(true);
         }
     }
@@ -313,19 +301,19 @@ fn workload_names_contain(
 #[implements("FR-369-AC-17")]
 fn selected_operation_count(
     declarations: impl IntoIterator<Item = Option<usize>>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     holder: usize,
     declaration_at: Path<'static>,
     weights_at: Path<'static>,
 ) -> Result<usize, ValidationFailure> {
     let mut expected = 0_usize;
     for operation_count in declarations {
-        visit(meter, holder, declaration_at)?;
+        visit(cx, holder, declaration_at)?;
         for _ in 0..operation_count.unwrap_or_default() {
-            visit(meter, holder, declaration_at)?;
+            visit(cx, holder, declaration_at)?;
             expected = expected
                 .checked_add(1)
-                .ok_or_else(|| invalid(meter, holder, weights_at))?;
+                .ok_or_else(|| invalid(cx, holder, weights_at))?;
         }
     }
     Ok(expected)
@@ -443,16 +431,16 @@ impl<'a> Bounded<'a> {
     }
 }
 
-/// The exact-number parses a membership check asks of its meter: the strict
+/// The exact-number parses a membership check asks of its read context: the strict
 /// read parses through its read-storage reservation, the identity-row join
-/// pays the logical storage of each parse ahead of it.
+/// reserves the live storage of each parse ahead of it.
 pub(super) trait ExactParse {
     /// What a refused charge returns.
     type Error;
 
     /// `text` as an exact integer, `None` when it is not the canonical spelling.
     fn exact_integer(&mut self, text: &str)
-    -> Result<Option<filament_exact::Integer>, Self::Error>;
+        -> Result<Option<filament_exact::Integer>, Self::Error>;
 
     /// `text` as a canonical reduced rational: its numerator and denominator.
     fn canonical_rational(
@@ -461,9 +449,16 @@ pub(super) trait ExactParse {
     ) -> Result<Option<(filament_exact::Integer, filament_exact::Integer)>, Self::Error>;
 
     /// Admits `bytes` of digits copied for a parse, ahead of the copy: the
-    /// strict read reserves them from its read storage, the join pays them as
+    /// strict read reserves them from its read storage, the join reserves them as
     /// logical storage, one unit for the copy and one for each byte.
-    fn charge_copy(&mut self, bytes: usize) -> Result<(), Self::Error>;
+    fn charge_copy(&mut self, bytes: usize) -> Result<filament_exact::StorageLease, Self::Error>;
+
+    fn decimal_member(
+        &mut self,
+        kind: &DecimalBounds,
+        coefficient: &filament_exact::Integer,
+        scale: u32,
+    ) -> Result<bool, Self::Error>;
 
     /// `text` as a canonical decimal: its normalised coefficient and scale,
     /// `None` when it is not the one canonical spelling. The coefficient's
@@ -478,7 +473,7 @@ pub(super) trait ExactParse {
         let Some(spelling) = DecimalSpelling::of(text) else {
             return Ok(None);
         };
-        self.charge_copy(spelling.coefficient_len())?;
+        let _scratch = self.charge_copy(spelling.coefficient_len())?;
         let coefficient = spelling.coefficient();
         Ok(self
             .exact_integer(&coefficient)?
@@ -567,33 +562,66 @@ impl<'t> DecimalSpelling<'t> {
 /// coefficient at that scale is within the bounds. Decided on the normalised
 /// pair the parse produced, so no second copy of the number is made.
 #[implements("FR-369-AC-29")]
-fn decimal_is_member(kind: &filament_exact::DecimalType, coefficient: &filament_exact::Integer, scale: u32) -> bool {
+pub(super) fn decimal_is_member(
+    kind: &DecimalBounds,
+    coefficient: &filament_exact::Integer,
+    scale: u32,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<bool, filament_exact::Stop> {
+    let Some(kind) = kind.exact_type(bounds, storage)? else {
+        return Ok(false);
+    };
     let effective = scale.max(kind.min_scale());
     let shift = u64::from(effective - scale);
-    effective <= kind.max_scale()
-        && filament_exact::compare_shifted(coefficient, shift, kind.lower()).is_ge()
-        && filament_exact::compare_shifted(coefficient, shift, kind.upper()).is_le()
+    Ok(effective <= kind.max_scale()
+        && filament_exact::compare_shifted(coefficient, shift, kind.lower(), bounds, storage)?
+            .is_ge()
+        && filament_exact::compare_shifted(coefficient, shift, kind.upper(), bounds, storage)?
+            .is_le())
 }
 
-impl ExactParse for WorkMeter<'_> {
+impl ExactParse for ReadContext<'_> {
     type Error = ValidationFailure;
 
     fn exact_integer(
         &mut self,
         text: &str,
     ) -> Result<Option<filament_exact::Integer>, ValidationFailure> {
-        WorkMeter::exact_integer(self, text)
+        ReadContext::exact_integer(self, text)
     }
 
     fn canonical_rational(
         &mut self,
         text: &str,
     ) -> Result<Option<(filament_exact::Integer, filament_exact::Integer)>, ValidationFailure> {
-        WorkMeter::canonical_rational(self, text)
+        ReadContext::canonical_rational(self, text)
     }
 
-    fn charge_copy(&mut self, bytes: usize) -> Result<(), ValidationFailure> {
-        self.reserve(bytes)
+    fn charge_copy(
+        &mut self,
+        bytes: usize,
+    ) -> Result<filament_exact::StorageLease, ValidationFailure> {
+        self.reserve(bytes)?;
+        Ok(self
+            .budget_mut()
+            .take_read_allocation(filament_exact::length_amount(bytes)))
+    }
+
+    fn decimal_member(
+        &mut self,
+        kind: &DecimalBounds,
+        coefficient: &filament_exact::Integer,
+        scale: u32,
+    ) -> Result<bool, ValidationFailure> {
+        decimal_is_member(
+            kind,
+            coefficient,
+            scale,
+            &self.execution.bounds,
+            &self.execution.storage,
+        )
+        .map_err(ValidationFailure::Stopped)
     }
 }
 
@@ -604,10 +632,10 @@ impl ExactParse for WorkMeter<'_> {
 /// `Rational[n1, n2; d1, d2]` (also for a quantity over one), a text that is
 /// not in its profile's normal form or whose length is outside
 /// `Text[min, max; profile]`, or a Boolean whose value is no JSON boolean.
-/// Every exact number is parsed through `meter`.
+/// Every exact number is parsed through `cx`.
 #[implements("FR-369-AC-29")]
 pub(super) fn bounded_not_member<M: ExactParse>(
-    meter: &mut M,
+    cx: &mut M,
     rule: Bounded<'_>,
     value: &super::CheckedJson,
 ) -> Result<Option<NotMember>, M::Error> {
@@ -619,11 +647,11 @@ pub(super) fn bounded_not_member<M: ExactParse>(
         return Ok(Some(NotMember::Literal));
     };
     let outside = match rule {
-        Bounded::Integers(bounds) => match meter.exact_integer(spelled)? {
+        Bounded::Integers(bounds) => match cx.exact_integer(spelled)? {
             Some(found) => found < Exact::from(bounds.lower) || found > Exact::from(bounds.upper),
             None => true,
         },
-        Bounded::Rationals(bounds) => match meter.canonical_rational(spelled)? {
+        Bounded::Rationals(bounds) => match cx.canonical_rational(spelled)? {
             Some((numerator, denominator)) => {
                 numerator < Exact::from(bounds.numerator_min)
                     || numerator > Exact::from(bounds.numerator_max)
@@ -639,11 +667,9 @@ pub(super) fn bounded_not_member<M: ExactParse>(
         } => text_length(spelled, profile)
             .and_then(|length| u64::try_from(length).ok())
             .is_none_or(|length| length < lower || length > upper),
-        Bounded::Decimals(bounds) => match meter.canonical_decimal(spelled)? {
+        Bounded::Decimals(bounds) => match cx.canonical_decimal(spelled)? {
             // A bound no exact decimal type holds has no member.
-            Some((coefficient, scale)) => !bounds
-                .exact_type()
-                .is_some_and(|kind| decimal_is_member(&kind, &coefficient, scale)),
+            Some((coefficient, scale)) => !cx.decimal_member(&bounds, &coefficient, scale)?,
             None => true,
         },
         Bounded::Boolean | Bounded::Free => false,
@@ -656,7 +682,7 @@ pub(super) fn bounded_not_member<M: ExactParse>(
 /// a literal typed at another declaration or naming a case the declaration
 /// lacks.
 fn not_member(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     models: &RetainedModels,
     package: &DomainModel,
     slot: &TypedSlot,
@@ -673,7 +699,7 @@ fn not_member(
         return Ok((!declared || type_id != declaration).then_some(NotMember::Literal));
     }
     bounded_not_member(
-        meter,
+        cx,
         member.as_ref().map_or(Bounded::Free, Bounded::of),
         value,
     )
@@ -716,7 +742,7 @@ impl<'a> Join<'a> {
     /// and `operation` of `body`.
     fn operation(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         holder: usize,
         body: &'a CheckedTerm,
         declaring: usize,
@@ -725,17 +751,17 @@ impl<'a> Join<'a> {
         let declaring_at = binding_at(holder, declaring).key("target");
         let operation_at = binding_at(holder, operation).key("value");
         let Some(model) = bound(body, declaring).and_then(target) else {
-            return Err(invalid(meter, holder, declaring_at));
+            return Err(invalid(cx, holder, declaring_at));
         };
         let Some(model_position) = self.position(model) else {
-            return Err(invalid(meter, holder, declaring_at));
+            return Err(invalid(cx, holder, declaring_at));
         };
         if self.is_source_object(model_position) {
             // A source-declared node has no domain document: the strict read
             // checks its kind and `SourceOwner` only, and the identity-row
             // join resolves the operation (FSpec FR-640 Reader rule 1).
             let Some(name) = bound(body, operation).and_then(text) else {
-                return Err(invalid(meter, holder, operation_at));
+                return Err(invalid(cx, holder, operation_at));
             };
             return Ok(Operation::Source {
                 model: &self.nodes[model_position].node_id,
@@ -761,11 +787,11 @@ impl<'a> Join<'a> {
             )
         });
         let Some(owner) = owner else {
-            return Err(invalid(meter, holder, declaring_at));
+            return Err(invalid(cx, holder, declaring_at));
         };
         let declared = owner.package.object_types.get(owner.node);
         let Some(name) = bound(body, operation).and_then(text) else {
-            return Err(invalid(meter, holder, operation_at));
+            return Err(invalid(cx, holder, operation_at));
         };
         match declared.and_then(|declared| own_operation(declared, name)) {
             Some(found) => Ok(Operation::Selected {
@@ -773,7 +799,7 @@ impl<'a> Join<'a> {
                 operation: found,
                 package: owner.package,
             }),
-            None => Err(invalid(meter, holder, operation_at)),
+            None => Err(invalid(cx, holder, operation_at)),
         }
     }
 
@@ -792,13 +818,13 @@ impl<'a> Join<'a> {
     /// each graph node scanned for the root.
     fn dense_unit(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         holder: usize,
         accepts: impl Fn(&CheckedNodeId) -> bool,
         any: bool,
     ) -> Result<Option<&'a CheckedNodeId>, ValidationFailure> {
         for position in 0..self.nodes.len() {
-            visit(meter, holder, node_at(holder))?;
+            visit(cx, holder, node_at(holder))?;
             if self.kinds.get(position) == Some(&CheckedNodeKind::TimedModel(TimedModelForm::Model))
                 && bound(&self.terms[position], 0)
                     .and_then(target)
@@ -829,20 +855,20 @@ impl<'a> Join<'a> {
     /// expressions. One validation visit is charged for each node reached.
     fn reads_beyond_parameters(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         holder: usize,
         start: usize,
         parameters: &[usize],
     ) -> Result<bool, ValidationFailure> {
         let at = node_at(holder);
         let site = Site::new(PackageReadStage::Graph, holder, FORM, at);
-        let mut seen: Vec<bool> = stage_storage::vec(meter, &site, self.nodes.len())?;
+        let mut seen: ScratchVec<bool> = stage_storage::vec(cx, &site, self.nodes.len())?;
         seen.resize(self.nodes.len(), false);
-        let mut pending: Vec<usize> = stage_storage::vec(meter, &site, self.nodes.len())?;
+        let mut pending: ScratchVec<usize> = stage_storage::vec(cx, &site, self.nodes.len())?;
         pending.push(start);
         seen[start] = true;
         while let Some(position) = pending.pop() {
-            stage_storage::work(meter, &site, 1)?;
+            stage_storage::work(cx, &site, 1)?;
             match self.kinds[position] {
                 CheckedNodeKind::ScalarType(_)
                 | CheckedNodeKind::CompositeType(_)
@@ -884,14 +910,14 @@ impl<'a> Join<'a> {
     /// FR-640 Reader rule 4: the reward's `value_type` and `expression`.
     fn reward(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         holder: usize,
         body: &CheckedTerm,
         operation: &Operation<'_>,
     ) -> Result<(), ValidationFailure> {
         let value_type_at = binding_at(holder, 3).key("target");
         let Some(value_type) = bound(body, 3).and_then(target) else {
-            return Err(invalid(meter, holder, value_type_at));
+            return Err(invalid(cx, holder, value_type_at));
         };
         let typed = self.position(value_type).is_some_and(|position| {
             matches!(
@@ -906,7 +932,7 @@ impl<'a> Join<'a> {
             )
         });
         if !typed {
-            return Err(invalid(meter, holder, value_type_at));
+            return Err(invalid(cx, holder, value_type_at));
         }
         let expression_at = binding_at(holder, 4).key("target");
         let function = bound(body, 4)
@@ -914,14 +940,14 @@ impl<'a> Join<'a> {
             .and_then(|function| self.position(function))
             .filter(|&position| matches!(self.kinds[position], CheckedNodeKind::Function(_)));
         let Some(function) = function else {
-            return Err(invalid(meter, holder, expression_at));
+            return Err(invalid(cx, holder, expression_at));
         };
         let node = &self.nodes[function];
         let operation = match operation {
             Operation::Selected { operation, .. } => *operation,
             Operation::Source { position, name, .. } => {
                 return self.source_reward(
-                    meter,
+                    cx,
                     holder,
                     body,
                     (*position, name),
@@ -940,7 +966,7 @@ impl<'a> Join<'a> {
             || &node.semantic_type != value_type
             || !super::owner::is_reward_clause(&self.terms[function])
         {
-            return Err(invalid(meter, holder, expression_at));
+            return Err(invalid(cx, holder, expression_at));
         }
         let parameters = bound(&self.terms[function], 0).map(members);
         let matches_parameters = parameters.is_some_and(|listed| {
@@ -962,8 +988,8 @@ impl<'a> Join<'a> {
             .iter()
             .filter_map(|listed| target(listed).and_then(|id| self.position(id)))
             .collect();
-        if !matches_parameters || self.reads_beyond_parameters(meter, holder, function, &listed)? {
-            return Err(invalid(meter, holder, expression_at));
+        if !matches_parameters || self.reads_beyond_parameters(cx, holder, function, &listed)? {
+            return Err(invalid(cx, holder, expression_at));
         }
         Ok(())
     }
@@ -977,7 +1003,7 @@ impl<'a> Join<'a> {
     /// compared with the operation's at the identity-row join.
     fn source_reward(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         holder: usize,
         body: &CheckedTerm,
         (declaring, operation): (usize, &str),
@@ -1007,13 +1033,13 @@ impl<'a> Join<'a> {
             || &node.semantic_type != value_type
             || !super::owner::is_reward_clause(&self.terms[function])
         {
-            return Err(invalid(meter, holder, expression_at));
+            return Err(invalid(cx, holder, expression_at));
         }
         let entries = bound(&self.terms[function], 0)
             .map(members)
             .unwrap_or_default();
-        let mut listed: Vec<usize> = stage_storage::vec(
-            meter,
+        let mut listed: ScratchVec<usize> = stage_storage::vec(
+            cx,
             &Site::new(PackageReadStage::Graph, holder, FORM, expression_at),
             entries.len(),
         )?;
@@ -1024,12 +1050,12 @@ impl<'a> Join<'a> {
                     self.kinds[position] == CheckedNodeKind::Value(ValueForm::Parameter)
                 });
             let Some(position) = position else {
-                return Err(invalid(meter, holder, expression_at));
+                return Err(invalid(cx, holder, expression_at));
             };
             listed.push(position);
         }
-        if self.reads_beyond_parameters(meter, holder, function, &listed)? {
-            return Err(invalid(meter, holder, expression_at));
+        if self.reads_beyond_parameters(cx, holder, function, &listed)? {
+            return Err(invalid(cx, holder, expression_at));
         }
         Ok(())
     }
@@ -1039,7 +1065,7 @@ impl<'a> Join<'a> {
     /// member of its type. One validation visit is charged for each value.
     fn random_parameter(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         position: usize,
         body: &CheckedTerm,
         operation: &OperationDecl,
@@ -1053,7 +1079,7 @@ impl<'a> Join<'a> {
             .iter()
             .find(|declared| declared.name.as_deref() == Some(name))
         else {
-            return Err(invalid(meter, position, parameter_at));
+            return Err(invalid(cx, position, parameter_at));
         };
         let expected = literal_kind(package, declared);
         let unit = literal_unit(package, declared);
@@ -1070,7 +1096,7 @@ impl<'a> Join<'a> {
                 .key("members")
                 .index(0)
                 .key("value");
-            visit(meter, position, value_at)?;
+            visit(cx, position, value_at)?;
             let (kind, typed_at) = match bound(entry, 0) {
                 Some(CheckedTerm::Literal {
                     value_kind,
@@ -1083,18 +1109,18 @@ impl<'a> Join<'a> {
                 || kind != expected
                 || unit.as_ref().is_some_and(|unit| typed_at != Some(unit))
             {
-                return Err(invalid(meter, position, value_at));
+                return Err(invalid(cx, position, value_at));
             }
             let verdict = match bound(entry, 0) {
-                Some(value) => not_member(meter, join.models, package, declared, value)?,
+                Some(value) => not_member(cx, join.models, package, declared, value)?,
                 None => None,
             };
             match verdict {
                 Some(NotMember::Literal) => {
-                    return Err(invalid(meter, position, value_at));
+                    return Err(invalid(cx, position, value_at));
                 }
                 Some(NotMember::Spelling) => {
-                    return Err(invalid(meter, position, value_at.key("value")));
+                    return Err(invalid(cx, position, value_at.key("value")));
                 }
                 None => {}
             }
@@ -1108,14 +1134,14 @@ impl<'a> Join<'a> {
     /// visit is charged for each parameter member inspected.
     fn delay(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         holder: usize,
         operation: &Operation<'_>,
         body: &CheckedTerm,
     ) -> Result<(), ValidationFailure> {
         let unit = match operation {
             Operation::Selected { model, .. } => {
-                self.dense_unit(meter, holder, |root| root == *model, false)?
+                self.dense_unit(cx, holder, |root| root == *model, false)?
             }
             // One source time member times every source object type of the
             // unit (FSpec FR-640 Reader rule 5, FR-415): any `dense` root
@@ -1123,7 +1149,7 @@ impl<'a> Join<'a> {
             Operation::Source { position, .. } => {
                 let owner = self.nodes[*position].owner.as_ref();
                 self.dense_unit(
-                    meter,
+                    cx,
                     holder,
                     |root| {
                         self.position(root).is_some_and(|root| {
@@ -1135,7 +1161,7 @@ impl<'a> Join<'a> {
             }
         };
         let Some(unit) = unit else {
-            return Err(invalid(meter, holder, binding_at(holder, 0).key("target")));
+            return Err(invalid(cx, holder, binding_at(holder, 0).key("target")));
         };
         let parameters_at = binding_at(holder, 3);
         let in_unit = |term: Option<&CheckedTerm>| match term {
@@ -1162,9 +1188,9 @@ impl<'a> Join<'a> {
                     member_at.key("members").index(0).key("value"),
                 ),
             };
-            visit(meter, holder, quantity_at)?;
+            visit(cx, holder, quantity_at)?;
             if !in_unit(quantity) {
-                return Err(invalid(meter, holder, quantity_at));
+                return Err(invalid(cx, holder, quantity_at));
             }
         }
         Ok(())
@@ -1175,7 +1201,7 @@ impl<'a> Join<'a> {
     /// supertype edge followed.
     fn lineage(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         holder: usize,
         package: &'a DomainModel,
         node: &'a str,
@@ -1188,7 +1214,7 @@ impl<'a> Join<'a> {
                 continue;
             };
             for supertype in &declared.supertypes {
-                visit(meter, holder, node_at(holder))?;
+                visit(cx, holder, node_at(holder))?;
                 if !reached.contains(&supertype.as_ref()) {
                     reached.push(supertype);
                 }
@@ -1201,7 +1227,7 @@ impl<'a> Join<'a> {
     #[implements("FR-369-AC-15")]
     fn workload(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         holder: usize,
         body: &CheckedTerm,
     ) -> Result<(), ValidationFailure> {
@@ -1209,12 +1235,12 @@ impl<'a> Join<'a> {
         let model_position = bound(body, 0)
             .and_then(target)
             .and_then(|id| self.position(id))
-            .ok_or_else(|| invalid(meter, holder, model_at))?;
+            .ok_or_else(|| invalid(cx, holder, model_at))?;
         if self.is_source_object(model_position) {
-            return self.source_workload(meter, holder, body, model_position);
+            return self.source_workload(cx, holder, body, model_position);
         }
         if self.kinds[model_position] == CheckedNodeKind::Model(super::ModelForm::ModelRoot) {
-            return self.selected_root_workload(meter, holder, body, model_position);
+            return self.selected_root_workload(cx, holder, body, model_position);
         }
         let owner = matches!(self.kinds[model_position], CheckedNodeKind::Model(_))
             .then(|| {
@@ -1224,24 +1250,24 @@ impl<'a> Join<'a> {
             .flatten()
             .filter(|owner| is_operation_owner(owner.form));
         let Some(owner) = owner else {
-            return Err(invalid(meter, holder, model_at));
+            return Err(invalid(cx, holder, model_at));
         };
-        let lineage = self.lineage(meter, holder, owner.package, owner.node)?;
+        let lineage = self.lineage(cx, holder, owner.package, owner.node)?;
         let weights_at = binding_at(holder, 2);
         let rows = bound(body, 2).map(members).unwrap_or_default();
         let mut previous: Option<(&CheckedNodeId, &str)> = None;
-        let mut named: Vec<&str> = stage_storage::vec(
-            meter,
+        let mut named: ScratchVec<&str> = stage_storage::vec(
+            cx,
             &Site::new(PackageReadStage::Graph, holder, FORM, weights_at),
             rows.len(),
         )?;
         for (index, row) in rows.iter().enumerate() {
             let row_at = weights_at.key("members").index(index);
-            visit(meter, holder, row_at)?;
+            visit(cx, holder, row_at)?;
             let (Some(declaring), Some(name)) =
                 (bound(row, 0).and_then(target), bound(row, 1).and_then(text))
             else {
-                return Err(invalid(meter, holder, row_at));
+                return Err(invalid(cx, holder, row_at));
             };
             let declaring_at = row_at.key("members").index(0).key("value").key("target");
             let operation_at = row_at.key("members").index(1).key("value").key("value");
@@ -1255,29 +1281,29 @@ impl<'a> Join<'a> {
                         && lineage.contains(&declared.node)
                 });
             let Some(declared) = declared else {
-                return Err(invalid(meter, holder, declaring_at));
+                return Err(invalid(cx, holder, declaring_at));
             };
             let found = declared
                 .package
                 .object_types
                 .get(declared.node)
                 .map(|declaration| {
-                    own_operation_metered(declaration, name, meter, holder, operation_at)
+                    own_operation_bounded(declaration, name, cx, holder, operation_at)
                 })
                 .transpose()?
                 .flatten();
             if found.is_none() {
-                return Err(invalid(meter, holder, operation_at));
+                return Err(invalid(cx, holder, operation_at));
             }
             if let Some(earlier) = previous {
-                if compare_workload_ordering_key(meter, holder, row_at, earlier, (declaring, name))?
+                if compare_workload_ordering_key(cx, holder, row_at, earlier, (declaring, name))?
                     >= std::cmp::Ordering::Equal
                 {
-                    return Err(invalid(meter, holder, row_at));
+                    return Err(invalid(cx, holder, row_at));
                 }
             }
-            if workload_names_contain(&named, name, meter, holder, row_at)? {
-                return Err(invalid(meter, holder, row_at));
+            if workload_names_contain(&named, name, cx, holder, row_at)? {
+                return Err(invalid(cx, holder, row_at));
             }
             previous = Some((declaring, name));
             named.push(name);
@@ -1290,11 +1316,11 @@ impl<'a> Join<'a> {
                 if !workload_names_contain(
                     &named,
                     member_name(&operation.identity),
-                    meter,
+                    cx,
                     holder,
                     weights_at.key("members"),
                 )? {
-                    return Err(invalid(meter, holder, weights_at.key("members")));
+                    return Err(invalid(cx, holder, weights_at.key("members")));
                 }
             }
         }
@@ -1306,7 +1332,7 @@ impl<'a> Join<'a> {
     #[implements("FR-369-AC-17")]
     fn selected_root_workload(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         holder: usize,
         body: &CheckedTerm,
         model_position: usize,
@@ -1315,12 +1341,12 @@ impl<'a> Join<'a> {
         let Some(CheckedNodeOwner::ModelRoot { identity }) =
             self.nodes[model_position].owner.as_ref()
         else {
-            return Err(invalid(meter, holder, model_at));
+            return Err(invalid(cx, holder, model_at));
         };
         if self.nodes[model_position].node_id.package.as_ref() != identity.as_ref()
             || self.models.selected_model(identity).is_none()
         {
-            return Err(invalid(meter, holder, model_at));
+            return Err(invalid(cx, holder, model_at));
         }
 
         let weights_at = binding_at(holder, 2);
@@ -1328,11 +1354,11 @@ impl<'a> Join<'a> {
         let mut previous: Option<(&CheckedNodeId, &str)> = None;
         for (index, row) in rows.iter().enumerate() {
             let row_at = weights_at.key("members").index(index);
-            visit(meter, holder, row_at)?;
+            visit(cx, holder, row_at)?;
             let (Some(declaring), Some(name)) =
                 (bound(row, 0).and_then(target), bound(row, 1).and_then(text))
             else {
-                return Err(invalid(meter, holder, row_at));
+                return Err(invalid(cx, holder, row_at));
             };
             let declaring_at = row_at.key("members").index(0).key("value").key("target");
             let operation_at = row_at.key("members").index(1).key("value").key("value");
@@ -1345,25 +1371,25 @@ impl<'a> Join<'a> {
                         && is_operation_owner(owner.form)
                 });
             let Some(declared) = declared else {
-                return Err(invalid(meter, holder, declaring_at));
+                return Err(invalid(cx, holder, declaring_at));
             };
             let found = declared
                 .package
                 .object_types
                 .get(declared.node)
                 .map(|declaration| {
-                    own_operation_metered(declaration, name, meter, holder, operation_at)
+                    own_operation_bounded(declaration, name, cx, holder, operation_at)
                 })
                 .transpose()?
                 .flatten();
             if found.is_none() {
-                return Err(invalid(meter, holder, operation_at));
+                return Err(invalid(cx, holder, operation_at));
             }
             if let Some(earlier) = previous {
-                if compare_workload_ordering_key(meter, holder, row_at, earlier, (declaring, name))?
+                if compare_workload_ordering_key(cx, holder, row_at, earlier, (declaring, name))?
                     >= std::cmp::Ordering::Equal
                 {
-                    return Err(invalid(meter, holder, row_at));
+                    return Err(invalid(cx, holder, row_at));
                 }
             }
             previous = Some((declaring, name));
@@ -1380,13 +1406,13 @@ impl<'a> Join<'a> {
                     .and_then(|owner| owner.package.object_types.get(owner.node))
                     .map(|declaration| declaration.operations.len())
             }),
-            meter,
+            cx,
             holder,
             node_at(holder),
             weights_at.key("members"),
         )?;
         if rows.len() != expected {
-            return Err(invalid(meter, holder, weights_at.key("members")));
+            return Err(invalid(cx, holder, weights_at.key("members")));
         }
         Ok(())
     }
@@ -1401,7 +1427,7 @@ impl Join<'_> {
     /// model's `SourceOwner`. One validation visit is charged for each row.
     fn source_workload(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         holder: usize,
         body: &CheckedTerm,
         model: usize,
@@ -1411,11 +1437,11 @@ impl Join<'_> {
         let mut previous: Option<(&CheckedNodeId, &str)> = None;
         for (index, row) in rows.iter().enumerate() {
             let row_at = weights_at.key("members").index(index);
-            visit(meter, holder, row_at)?;
+            visit(cx, holder, row_at)?;
             let (Some(declaring), Some(name)) =
                 (bound(row, 0).and_then(target), bound(row, 1).and_then(text))
             else {
-                return Err(invalid(meter, holder, row_at));
+                return Err(invalid(cx, holder, row_at));
             };
             let declaring_at = row_at.key("members").index(0).key("value").key("target");
             let declared = self.position(declaring).is_some_and(|position| {
@@ -1423,10 +1449,10 @@ impl Join<'_> {
                     && self.nodes[position].owner == self.nodes[model].owner
             });
             if !declared {
-                return Err(invalid(meter, holder, declaring_at));
+                return Err(invalid(cx, holder, declaring_at));
             }
             if previous.is_some_and(|earlier| earlier >= (declaring, name)) {
-                return Err(invalid(meter, holder, row_at));
+                return Err(invalid(cx, holder, row_at));
             }
             previous = Some((declaring, name));
         }
@@ -1449,7 +1475,7 @@ pub(super) fn validate(
     terms: &[CheckedTerm],
     models: &RetainedModels,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let nodes = &wire.semantic_graph.nodes;
     let count = kinds
@@ -1464,7 +1490,7 @@ pub(super) fn validate(
         return Ok(());
     }
     let site = Site::new(PackageReadStage::Graph, 0, FORM, Path::root());
-    let mut by_id: Vec<usize> = stage_storage::vec(meter, &site, nodes.len())?;
+    let mut by_id: ScratchVec<usize> = stage_storage::vec(cx, &site, nodes.len())?;
     by_id.extend(0..nodes.len());
     by_id.sort_unstable_by(|&left, &right| nodes[left].node_id.cmp(&nodes[right].node_id));
     let join = Join {
@@ -1476,16 +1502,16 @@ pub(super) fn validate(
         by_id,
         structural_keys,
     };
-    let mut seen: Vec<Key<'_>> = stage_storage::vec(meter, &site, count)?;
+    let mut seen: ScratchVec<Key<'_>> = stage_storage::vec(cx, &site, count)?;
     for &position in &join.by_id {
         let CheckedNodeKind::Probabilistic(form) = kinds[position] else {
             continue;
         };
         let body = &terms[position];
-        visit(meter, position, node_at(position))?;
+        visit(cx, position, node_at(position))?;
         let key: Key<'_> = match form {
             ProbabilisticForm::RandomParameter => {
-                let operation = join.operation(meter, position, body, 0, 1)?;
+                let operation = join.operation(cx, position, body, 0, 1)?;
                 let name = bound(body, 2).and_then(text).unwrap_or_default();
                 match operation {
                     Operation::Selected {
@@ -1493,7 +1519,7 @@ pub(super) fn validate(
                         operation,
                         package,
                     } => {
-                        join.random_parameter(meter, position, body, operation, package)?;
+                        join.random_parameter(cx, position, body, operation, package)?;
                         (0, Some(model), member_name(&operation.identity), name)
                     }
                     // The parameter and its support are checked against the
@@ -1504,7 +1530,7 @@ pub(super) fn validate(
                 }
             }
             ProbabilisticForm::Workload => {
-                join.workload(meter, position, body)?;
+                join.workload(cx, position, body)?;
                 (
                     1,
                     None,
@@ -1513,8 +1539,8 @@ pub(super) fn validate(
                 )
             }
             ProbabilisticForm::Reward => {
-                let operation = join.operation(meter, position, body, 0, 1)?;
-                join.reward(meter, position, body, &operation)?;
+                let operation = join.operation(cx, position, body, 0, 1)?;
+                join.reward(cx, position, body, &operation)?;
                 (
                     2,
                     Some(operation.model()),
@@ -1523,15 +1549,15 @@ pub(super) fn validate(
                 )
             }
             ProbabilisticForm::DelayDistribution => {
-                let operation = join.operation(meter, position, body, 0, 1)?;
-                join.delay(meter, position, &operation, body)?;
+                let operation = join.operation(cx, position, body, 0, 1)?;
+                join.delay(cx, position, &operation, body)?;
                 (3, Some(operation.model()), operation.name(), "")
             }
         };
         match seen.binary_search(&key) {
             Ok(_) => {
                 return Err(fail(
-                    meter,
+                    cx,
                     position,
                     node_at(position),
                     Cause::ConflictingDefinition,
@@ -1540,7 +1566,7 @@ pub(super) fn validate(
             Err(at) => seen.insert(at, key),
         }
     }
-    claims::validate(&join, meter)
+    claims::validate(&join, cx)
 }
 
 #[cfg(test)]
@@ -1553,7 +1579,7 @@ mod tests {
     #[test]
     fn selected_root_operation_enumeration_charges_each_direct_operation() {
         let at = Path::root();
-        let mut no_operations = WorkMeter::new(u64::MAX);
+        let mut no_operations = ReadContext::new(u64::MAX);
         assert_eq!(
             selected_operation_count([Some(0)], &mut no_operations, 0, at, at)
                 .expect("zero-operation scan"),
@@ -1561,7 +1587,7 @@ mod tests {
         );
         let declaration_only_work = no_operations.consumed();
 
-        let mut one_operation = WorkMeter::new(u64::MAX);
+        let mut one_operation = ReadContext::new(u64::MAX);
         assert_eq!(
             selected_operation_count([Some(1)], &mut one_operation, 0, at, at)
                 .expect("one-operation scan"),

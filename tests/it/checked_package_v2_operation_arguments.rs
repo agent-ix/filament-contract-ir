@@ -2649,15 +2649,17 @@ fn tc_492_a_binder_on_another_binding_is_refused() {
     );
 }
 
-#[cfg(feature = "test-support")]
+/// The winning model-correspondence refusal holds its diagnostic as a lease:
+/// every storage bound below its live need stops on storage with nothing
+/// live, and the least bound returns the same refusal.
 #[trace("FR-038-AC-495", "FR-038-AC-511", "FR-358-AC-12")]
 #[test]
-fn model_correspondence_winning_refusal_keeps_its_diagnostic_payment() {
-    use crate::fspec_read_proof::{observe_native, DriverCounter};
-    use crate::support::checked_package::{resolve_operands, structural_fixture_id};
+fn model_correspondence_winning_refusal_holds_its_diagnostic_lease() {
+    use crate::support::checked_package::{
+        read_under_storage_steps, resolve_operands, structural_fixture_id,
+    };
     use filament_contract_model::{
         initialize_operation_catalog, CheckedPackageV2BudgetedReadResult as Outcome,
-        NativeBudgetResource, NativeJoinLocusSource, PackageReadStage,
     };
 
     initialize_operation_catalog().expect("operation catalog");
@@ -2688,18 +2690,10 @@ fn model_correspondence_winning_refusal_keeps_its_diagnostic_payment() {
     settle(&mut case.package);
     index_fixture_node_ids(&mut case.package);
     let bytes = canonical(&case.package);
-    let read = |storage| {
-        observe_native::<DriverCounter>(
-            &bytes,
-            &case.evidence,
-            CheckedPackageReadLimits::bounded(),
-            u64::MAX,
-            storage,
-        )
-    };
-    let (original, events) = read(u64::MAX);
-    let Outcome::Refused(refusal) = &original.result else {
-        panic!("expected a type mismatch: {:?}", original.result);
+    let result =
+        read_under_storage_steps(&bytes, &case.evidence, CheckedPackageReadLimits::bounded());
+    let Outcome::Refused(refusal) = &result else {
+        panic!("expected a type mismatch: {result:?}");
     };
     assert_eq!(refusal.code, Code::IllTyped, "{refusal:?}");
     assert_eq!(refusal.cause, Some(Cause::TypeMismatch));
@@ -2710,48 +2704,6 @@ fn model_correspondence_winning_refusal_keeps_its_diagnostic_payment() {
             "/semantic_graph/nodes/{position}/body/members/0/value"
         )))
     );
-    let diagnostics = events
-        .iter()
-        .filter(|event| event.resource == NativeBudgetResource::ReadStorage && event.admitted)
-        .filter_map(|event| event.locus)
-        .filter(|locus| locus.form == "diagnostic")
-        .map(|locus| locus.source)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        diagnostics,
-        [
-            NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, position),
-            NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, case.node),
-        ]
-    );
-    let required = original.requested;
-    assert_eq!(original.budget.read_storage_consumed(), required);
-    let (exact, _) = read(required);
-    assert_eq!(exact.result, original.result);
-    assert_eq!(exact.requested, required);
-    assert_eq!(exact.budget.read_storage_consumed(), required);
-
-    let (index, last) = events
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, event)| event.resource == NativeBudgetResource::ReadStorage && event.amount > 0)
-        .expect("last allocation");
-    let (short, short_events) = read(required - 1);
-    assert_eq!(short_events[..index], events[..index]);
-    let mut denied = *last;
-    denied.admitted = false;
-    assert_eq!(short_events[index], denied);
-    // Reporting the denied request may itself allocate a paid pointer.
-    let pointer_bytes = match &short.result {
-        Outcome::BudgetIncomplete(stop) => stop.path.as_ref().map_or(0, |p| p.as_str().len()),
-        Outcome::Exhausted(_) => 0,
-        other => panic!("expected a storage denial: {other:?}"),
-    };
-    assert_eq!(short.requested, last.consumed_before + pointer_bytes as u64);
-    assert_eq!(short.budget.read_storage_consumed(), short.requested);
-    assert_eq!(short.budget.first_unpaid_read_storage(), Some(last.amount));
-    assert_eq!(short.budget.first_unpaid_locus(), last.locus);
 }
 
 /// A let returns a container with one integer parameter read. The counterfeit
@@ -2981,10 +2933,9 @@ fn tc_492_one_hundred_thousand_nested_lets_share_the_binder_walk() {
 
 #[trace("TC-492", "FR-038-AC-595")]
 #[test]
-fn tc_492_linked_let_read_storage_is_accounted_at_exact_and_one_short() {
+fn tc_492_linked_let_read_storage_admits_at_its_live_need_and_stops_below() {
     use filament_contract_model::{
         initialize_operation_catalog, CheckedPackageV2BudgetedReadResult as Outcome,
-        NativeJoinBudget,
     };
     initialize_operation_catalog().expect("operation catalog");
     let mut missing = ic_14_let();
@@ -3018,21 +2969,11 @@ fn tc_492_linked_let_read_storage_is_accounted_at_exact_and_one_short() {
         let mut wire = case.package;
         index_fixture_node_ids(&mut wire);
         let bytes = canonical(&wire);
-        let read = |budget: &mut NativeJoinBudget| {
-            CheckedPackageV2::read_with_budget(
-                &bytes,
-                CheckedPackageReadLimits::bounded(),
-                &case.evidence,
-                budget,
-            )
-        };
-        let mut measure = NativeJoinBudget::unlimited();
-        let mut result = None;
-        let allocated = allocation_counter::measure(|| {
-            result = Some(read(&mut measure));
-        })
-        .bytes_total;
-        let reference = result.expect("read ran");
+        let reference = crate::support::checked_package::read_under_storage_steps(
+            &bytes,
+            &case.evidence,
+            CheckedPackageReadLimits::bounded(),
+        );
         assert_eq!(
             matches!(reference, Outcome::Admitted(_)),
             admitted,
@@ -3041,33 +2982,6 @@ fn tc_492_linked_let_read_storage_is_accounted_at_exact_and_one_short() {
         assert!(
             matches!(reference, Outcome::Admitted(_) | Outcome::Refused(_)),
             "{label}: {reference:?}"
-        );
-        let required = measure.read_storage_consumed();
-        assert!(
-            allocated <= required + 4096,
-            "{label}: {allocated} requested, {required} charged"
-        );
-        let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
-        let exact_result = read(&mut exact);
-        assert_eq!(
-            exact_result, reference,
-            "{label}: exact storage changes outcome"
-        );
-        assert_eq!(exact.read_storage_consumed(), required);
-        let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required - 1);
-        let mut denied = None;
-        let allocated = allocation_counter::measure(|| {
-            denied = Some(read(&mut short));
-        })
-        .bytes_total;
-        assert!(
-            matches!(denied, Some(Outcome::BudgetIncomplete(_))),
-            "{label}: {denied:?}"
-        );
-        assert!(short.first_unpaid_read_storage().is_some(), "{label}");
-        assert!(
-            allocated <= short.read_storage_consumed() + 4096,
-            "{label}: short read allocated {allocated} bytes"
         );
     }
 }

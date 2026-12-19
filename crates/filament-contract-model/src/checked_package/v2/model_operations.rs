@@ -4,24 +4,11 @@
 use super::model_members::{
     member_name, Budget, DeclarationForm, MemberKind, ModelFailure, OperationDecl, Resolved,
 };
-use super::{CheckedMemberType, CheckedNodeId, CheckedPackageV2, WorkMeter};
+use super::{CheckedMemberType, CheckedNodeId, CheckedPackageV2, ReadContext};
 use crate::{CheckedPackageRefusalCode, JsonPointer};
 use ix_trace_rs::implements;
 use std::collections::BTreeMap;
 use thiserror::Error;
-
-/// Caller-owned work account for a checked model-operation census.
-///
-/// The reader forwards each original unit or chunk charge before doing the
-/// corresponding work. Implementations must account the charge in the same
-/// finite allowance used by their surrounding operation.
-pub trait CheckedModelOperationMeter {
-    /// Work units still available when the census starts.
-    fn remaining_work(&self) -> u64;
-
-    /// Admit one original census charge, returning `false` when it is denied.
-    fn charge_work(&mut self, work: u64) -> bool;
-}
 
 /// Stable reason a complete model-operation census is unavailable.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -165,56 +152,33 @@ impl CheckedPackageV2 {
         context: &CheckedNodeId,
         work_limit: u64,
     ) -> Result<CheckedModelOperations<'_>, CheckedOperationReadError> {
-        let mut meter = WorkMeter::new(work_limit);
-        self.model_operations_with_work_meter(context, &mut meter)
-    }
-
-    /// Read the complete effective operation declarations using a caller-owned meter.
-    ///
-    /// Every original work charge, including chunked charges, is sent to `meter` at
-    /// its existing boundary. This lets callers preserve the paid prefix and the
-    /// first denied amount in their own budget.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same typed refusal as [`Self::model_operations`]. On a work
-    /// refusal, `meter` retains every successful charge and the original first
-    /// denied charge.
-    #[implements("FR-355-AC-4")]
-    pub fn model_operations_with_meter(
-        &self,
-        context: &CheckedNodeId,
-        meter: &mut dyn CheckedModelOperationMeter,
-    ) -> Result<CheckedModelOperations<'_>, CheckedOperationReadError> {
-        let mut work_meter = WorkMeter::caller(meter);
-        self.model_operations_with_work_meter(context, &mut work_meter)
+        let mut cx = ReadContext::new(work_limit);
+        self.model_operations_with_context(context, &mut cx)
     }
 
     #[implements("FR-355-AC-4")]
-    fn model_operations_with_work_meter(
+    fn model_operations_with_context(
         &self,
         context: &CheckedNodeId,
-        meter: &mut WorkMeter<'_>,
+        cx: &mut ReadContext<'_>,
     ) -> Result<CheckedModelOperations<'_>, CheckedOperationReadError> {
         use CheckedOperationReadErrorCode as Code;
-        let work_limit = meter.limit();
+        let work_limit = cx.limit();
         let failure = |code, work| CheckedOperationReadError {
             code,
             context: context.clone(),
             work,
             limit: work_limit,
         };
-        meter
-            .charge(1, JsonPointer::root)
-            .map_err(|_| failure(Code::WorkLimit, meter.consumed()))?;
+        cx.charge(1, JsonPointer::root)
+            .map_err(|_| failure(Code::WorkLimit, cx.attempted()))?;
         let node = match self.node(context) {
             Some(node) => node,
             None => {
                 let mut selected_package = context.package.as_ref() == self.name();
                 for model in self.models.selected_models() {
-                    meter
-                        .charge(1, JsonPointer::root)
-                        .map_err(|_| failure(Code::WorkLimit, meter.consumed()))?;
+                    cx.charge(1, JsonPointer::root)
+                        .map_err(|_| failure(Code::WorkLimit, cx.attempted()))?;
                     selected_package |= model.identity.as_ref() == context.package.as_ref();
                 }
                 return Err(failure(
@@ -223,7 +187,7 @@ impl CheckedPackageV2 {
                     } else {
                         Code::ForeignContext
                     },
-                    meter.consumed(),
+                    cx.consumed(),
                 ));
             }
         };
@@ -231,13 +195,12 @@ impl CheckedPackageV2 {
             .models
             .owner_by_key(context)
             .filter(|owner| eligible(owner.form))
-            .ok_or_else(|| failure(Code::WrongContextKind, meter.consumed()))?;
+            .ok_or_else(|| failure(Code::WrongContextKind, cx.consumed()))?;
         let model = owner.package;
         let mut declarations = BTreeMap::new();
         for (key, declared) in self.models.selected_declarations() {
-            meter
-                .charge(1, JsonPointer::root)
-                .map_err(|_| failure(Code::WorkLimit, meter.consumed()))?;
+            cx.charge(1, JsonPointer::root)
+                .map_err(|_| failure(Code::WorkLimit, cx.attempted()))?;
             if declared.selection == owner.selection && eligible(declared.form) {
                 declarations
                     .entry(declared.node.as_ref())
@@ -245,12 +208,12 @@ impl CheckedPackageV2 {
                     .or_insert(Some(key));
             }
         }
-        let mut budget = Budget::new(meter, model.root, model.bytes);
+        let mut budget = Budget::new(cx, model.root, model.bytes);
         let persistence = model.persistence_operations.get(owner.node);
         let names = if let Some(declared) = persistence {
             budget
                 .charge(super::model_members::units(declared.operations.len()))
-                .map_err(|_| failure(Code::WorkLimit, budget.work()))?;
+                .map_err(|_| failure(Code::WorkLimit, budget.attempted()))?;
             declared
                 .operations
                 .iter()
@@ -259,14 +222,14 @@ impl CheckedPackageV2 {
         } else {
             model
                 .operation_candidate_names(owner.node, &mut budget)
-                .map_err(|_| failure(Code::WorkLimit, budget.work()))?
+                .map_err(|_| failure(Code::WorkLimit, budget.attempted()))?
         };
         let mut operations = Vec::new();
         for name in names {
             let resolved = if let Some(declared) = persistence {
                 budget
                     .charge(super::model_members::units(declared.operations.len()))
-                    .map_err(|_| failure(Code::WorkLimit, budget.work()))?;
+                    .map_err(|_| failure(Code::WorkLimit, budget.attempted()))?;
                 declared
                     .operations
                     .iter()
@@ -289,7 +252,7 @@ impl CheckedPackageV2 {
                     continue;
                 }
                 Err(ModelFailure::Limit(_)) => {
-                    return Err(failure(Code::WorkLimit, budget.work()));
+                    return Err(failure(Code::WorkLimit, budget.attempted()));
                 }
             };
             let declaring_name = declaration
@@ -305,7 +268,7 @@ impl CheckedPackageV2 {
             for parameter in &declaration.parameters {
                 budget
                     .charge(1)
-                    .map_err(|_| failure(Code::WorkLimit, budget.work()))?;
+                    .map_err(|_| failure(Code::WorkLimit, budget.attempted()))?;
                 parameters.push(CheckedOperationParameter {
                     name: parameter
                         .name
@@ -320,7 +283,7 @@ impl CheckedPackageV2 {
             let result = if let Some(result) = &declaration.result {
                 budget
                     .charge(1)
-                    .map_err(|_| failure(Code::WorkLimit, budget.work()))?;
+                    .map_err(|_| failure(Code::WorkLimit, budget.attempted()))?;
                 Some(
                     model
                         .slot_type(result)

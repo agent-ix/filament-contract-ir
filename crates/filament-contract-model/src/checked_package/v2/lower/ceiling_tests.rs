@@ -33,14 +33,16 @@ fn complete_node() -> CompleteContractNodeV2 {
 fn retain_graph_indices(package: &mut CheckedPackageV2) {
     package.node_index = super::super::retained_node_index(&package.wire).into();
     let nodes = &package.wire.semantic_graph.nodes;
-    package.structural_keys = super::super::node_index::rebuild_keys(
-        nodes.len(),
-        |position| &nodes[position].node_id,
-        |_, _| unreachable!("fixture graph has only valid node IDs"),
-        |_| unreachable!("fixture graph has only valid node IDs"),
-        &mut super::super::native_join_budget::NativeJoinBudget::unlimited(),
-    )
-    .expect("fixture structural keys");
+    package.structural_keys = super::super::retained_vector(
+        super::super::node_index::rebuild_keys(
+            nodes.len(),
+            |position| &nodes[position].node_id,
+            |_, _| unreachable!("fixture graph has only valid node IDs"),
+            |_| unreachable!("fixture graph has only valid node IDs"),
+            &mut super::super::native_join_budget::NativeJoinBudget::unlimited(),
+        )
+        .expect("fixture structural keys"),
+    );
 }
 
 /// A complete typed node is byte-charged at the exact canonical boundary.
@@ -140,17 +142,17 @@ fn package(bytes: u64) -> CheckedPackageV2 {
     let mut package = CheckedPackageV2 {
         use_location_roots: None,
         correlation: Default::default(),
-        protocol_requirement_joins: Vec::new(),
-        schedulability_claim_index: Vec::new(),
-        monitor_plan_index: Vec::new(),
+        protocol_requirement_joins: crate::checked_package::v2::retained_vector(Vec::new()),
+        schedulability_claim_index: crate::checked_package::v2::retained_vector(Vec::new()),
+        monitor_plan_index: crate::checked_package::v2::retained_vector(Vec::new()),
         terminal_rows: std::sync::Arc::new(Vec::new()),
         probabilistic_claims: std::sync::Arc::new(Vec::new()),
-        timed_model_roots: Vec::new(),
+        timed_model_roots: crate::checked_package::v2::retained_vector(Vec::new()),
         node_index: std::sync::Arc::new(super::super::retained_node_index(&wire)),
-        structural_keys: Vec::new(),
+        structural_keys: crate::checked_package::v2::retained_vector(Vec::new()),
         slot_view: Default::default(),
         source_index: std::sync::Arc::new(super::super::retained_source_index(&wire)),
-        lowering_facts: Vec::new(),
+        lowering_facts: crate::checked_package::v2::retained_vector(Vec::new()),
         wire: std::sync::Arc::new(wire),
         kinds: std::sync::Arc::new(kinds),
         bytes,
@@ -170,7 +172,7 @@ fn package(bytes: u64) -> CheckedPackageV2 {
         .enumerate()
         .map(|(position, node)| (&node.node_id, position))
         .collect();
-    package.lowering_facts = package.scan_lowering_facts(&index);
+    package.lowering_facts = super::super::retained_vector(package.scan_lowering_facts(&index));
     package
 }
 
@@ -231,7 +233,7 @@ fn shared_closure_package(roots: usize, shared: usize) -> (CheckedPackageV2, Vec
         .enumerate()
         .map(|(position, node)| (&node.node_id, position))
         .collect();
-    package.lowering_facts = package.scan_lowering_facts(&index);
+    package.lowering_facts = super::super::retained_vector(package.scan_lowering_facts(&index));
     let requests = (shared..shared + roots)
         .map(|position| serde_json::from_value(id(position)).expect("request"))
         .collect();
@@ -240,7 +242,7 @@ fn shared_closure_package(roots: usize, shared: usize) -> (CheckedPackageV2, Vec
 
 /// Lowering validates no body again: admission's body validations depend on the
 /// shared nodes and leaves, not on the number of requested leaves. Each
-/// request's work meter still charges its full closure.
+/// request's read context still charges its full closure.
 ///
 /// Tracing: FR-038-AC-308
 #[trace("TC-050", "FR-038-AC-308")]
@@ -419,7 +421,7 @@ fn grouped_recursive_shared_closure_keeps_independent_records() {
         .enumerate()
         .map(|(position, node)| (&node.node_id, position))
         .collect();
-    package.lowering_facts = package.scan_lowering_facts(&index);
+    package.lowering_facts = super::super::retained_vector(package.scan_lowering_facts(&index));
     let batch = package.lower(&requests, &profile());
     assert_eq!(batch.records.len(), 3);
     for (request, record) in requests.iter().zip(&batch.records) {

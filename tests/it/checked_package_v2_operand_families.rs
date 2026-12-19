@@ -388,7 +388,13 @@ fn admitted_native_literals_expose_exact_public_values() {
         let term = admitted
             .term(&serde_json::from_value(node_id(&key)).unwrap())
             .unwrap();
-        let literal = term.literal_read().expect("admitted native literal");
+        let literal = term
+            .literal_read(
+                &filament_contract_model::exact_fixture::bounds(),
+                &filament_contract_model::exact_fixture::storage(),
+            )
+            .unwrap()
+            .expect("admitted native literal");
         assert_eq!(literal.kind.as_wire(), kind);
         assert_eq!(
             serde_json::to_value(literal.type_id).unwrap(),
@@ -442,7 +448,7 @@ fn native_refuses(
         Some(path.to_owned())
     );
     assert_eq!(
-        serde_json::to_value(actual.locus.expect("node locus")).expect("locus"),
+        serde_json::to_value(actual.locus().expect("node locus")).expect("locus"),
         package["semantic_graph"]["nodes"][position]["node_id"]
     );
 }
@@ -1337,7 +1343,7 @@ fn quantity_convert_checks_member_result_before_rounding_type() {
             Some(format!("/semantic_graph/nodes/{at}/body/result_type"))
         );
         assert_eq!(
-            serde_json::to_value(refusal.locus).expect("locus"),
+            serde_json::to_value(refusal.locus()).expect("locus"),
             adverse["semantic_graph"]["nodes"][at]["node_id"]
         );
     }
@@ -2295,13 +2301,13 @@ fn an_empty_body_location_origin_name_is_malformed_wire() {
     );
 }
 
-/// The origin `name` is charged to the work budget by its length, at the wire
-/// check and at each comparison with the function's held name: a name longer
-/// by `extra` bytes raises the least admitting limit by at least `extra`, and
-/// one unit below that limit is incomplete.
+/// The origin `name` is one visit at the wire check and one at each
+/// comparison with the function's held name, whatever its length: a name
+/// longer by `extra` bytes needs the same least admitting visit limit, and
+/// one visit below that limit is incomplete.
 #[trace("TC-491", "FR-038-AC-581")]
 #[test]
-fn a_body_location_origin_name_is_charged_by_its_length() {
+fn a_body_location_origin_name_is_visited_once_whatever_its_length() {
     let short = fold_with_body_rows();
     let mut long = short.clone();
     let extra = 4096_usize;
@@ -2317,10 +2323,9 @@ fn a_body_location_origin_name_is_charged_by_its_length() {
     }
     let base = least_admitting_work(&short);
     let needed = least_admitting_work(&long);
-    assert!(
-        needed >= base + u64::try_from(extra).expect("extra"),
-        "the {extra}-byte longer name costs {} work units",
-        needed - base
+    assert_eq!(
+        needed, base,
+        "the {extra}-byte longer name needs no more visits"
     );
     assert!(matches!(
         read_fold_with_work(&long, needed),

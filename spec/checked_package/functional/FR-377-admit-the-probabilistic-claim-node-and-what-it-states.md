@@ -47,8 +47,8 @@ selection without exactly one equal `temporal_profile` lock row SHALL refuse
 `temporal_profile`. Malformed references SHALL refuse `malformed_wire` at
 that member, or at its malformed `authority` or `identity` submember as
 the shared definition reader specifies. Non-LongRun claims without a selection
-retain their existing behavior. Reader visits and retained reference allocations SHALL be charged
-to the original caller before inspecting or cloning them.
+retain their existing behavior. Each reader visit SHALL be counted against the caller's visit limit, and each retained reference allocation SHALL reserve its
+live bytes with the caller's storage owner, before inspecting or cloning the value.
 
 ## Inputs
 
@@ -109,12 +109,12 @@ against the temporal profile, an event's finite window or the object type of
 an `over` or `on each` parameter (FSpec FR-640 rule 7, last paragraph): those
 are the frontend's checks.
 
-The reader SHALL charge the caller's reader budget as FR-640 "Reader" states,
+The reader SHALL count visits against the caller's visit limit as FR-640 "Reader" states,
 one visit per claim node, per `reward`, `distributions`, `delays` and fairness
 member, and per binding of `form`, `over`, `activation` and `confidence` and
 per binding nested in them, each before inspecting it, a binding before the
-bindings nested in it, and on exhaustion return its `incomplete` result at the
-first uncharged member with no partial package.
+bindings nested in it, and when the visit limit is reached return its `incomplete` result at the
+first member whose visit is denied, with no partial package.
 
 ### Body grammar of the claim node
 
@@ -191,7 +191,7 @@ The writer SHALL write each claim node exactly as admitted.
 | --- | --- | --- |
 | FR-377-AC-1 | The reader admits FSpec TC-1563's packages of FR-640-AC-8 and FR-640-AC-10. `probabilistic_claims()` returns `Avail`, `Cost`, `Fair` and `P95` in that order; `P95` gives `Quantile` with `level` `19/20`, an `Accumulate` measure whose `within` is `Integer(10)`, `bound` `AtMost` `Quantity` `5` at the unit node of `ms`, `over` `None`, `Origin` and confidence `1/100` three times; `Avail` gives `Probability` over a `Formula` event and `AtLeast` `Rational(1/2)`; `Cost` gives `ExpectedReward` with `AtMost` `Rational(3)`; `Fair` gives `Every` with its one fairness member. Each package of FR-640-AC-10's spellings returns equal entries, and each of its identity changes returns an entry with another `node`. The writer's output read back returns equal entries, and the same package with its nodes in another graph order returns equal entries. | Test (TC-489) |
 | FR-377-AC-2 | Each refusing mutation of FSpec FR-640-AC-9 and FR-640-AC-11 refuses with FR-640's exact code, cause and pointer, observed through the public reader, with no partial package: among them `P95`'s `form` `kind` `median` at that `kind`, `P95`'s `bound` `value` `Rational(5)` at the literal, `P95`'s `level` `1` at the literal, `P95`'s `level` spelled `38/40` at the literal's `value` (FR-322's refusal, not rule 7's), `Avail`'s `event` `formula` referencing the `true` literal node as `ill_typed`/`operator-ineligible`, `Avail`'s `trigger` referencing it as `invalid_model_binding`/`malformed-declaration`, `Cost`'s empty `reward` at `reward`, and the node with both a rule-6 and a rule-7 defect at rule 6's member. FR-640-AC-11's path rewrite is admitted. | Test (TC-489) |
-| FR-377-AC-3 | The claim checks run inside `probabilistic_join::validate` after rules 1 to 5 and before FR-376's step: a package with a rule-7 defect and a requirement-record defect refuses at the rule-7 defect. FR-640-AC-8's package is admitted with exactly its full charged count, which includes FR-376's visits for its `requirement_items` rows and their domains; a reader budget one visit short of the visits charged up to the end of FR-640's reader (every step before it included, FR-376's step excluded) returns `incomplete` at `P95`'s `confidence` `indifference` member, the last member FR-640's reader charges (FSpec FR-640-AC-9), with no partial package. | Test (TC-489) |
+| FR-377-AC-3 | The claim checks run inside `probabilistic_join::validate` after rules 1 to 5 and before FR-376's step: a package with a rule-7 defect and a requirement-record defect refuses at the rule-7 defect. FR-640-AC-8's package is admitted with exactly its full visit count, which includes FR-376's visits for its `requirement_items` rows and their domains; a visit limit one short of the visits counted up to the end of FR-640's reader (every step before it included, FR-376's step excluded) returns `incomplete` at `P95`'s `confidence` `indifference` member, the last member FR-640's reader visits (FSpec FR-640-AC-9), with no partial package. | Test (TC-489) |
 | FR-377-AC-4 | The placement pass admits FSpec FR-640-AC-8's package, whose `Avail` and `Fair` `event` `formula` bindings reference a `temporal`/`formula` node, and refuses `ill_typed`/`operator-ineligible` at the claim node, before FR-640's rules, each package of FSpec FR-370-AC-22: the formula node referenced as `P95`'s `measure` `from`, and a `temporal`/`fairness` node referenced as `Avail`'s `event` `formula`. Over FSL FR-233-AC-3's `tick` `Rpc` model, the `expected_elapsed` and `elapsed` claims of FSpec FR-640-AC-11 are admitted with quantities at `ms`, and the `delay` weighting refuses at its `kind`; a `within` `integer` `10` typed at an `Int[0, 10]` node refuses `invalid-value` at the literal. | Test (TC-489) |
 | FR-377-AC-5 | The mixed-profile package of FSpec FR-640-AC-16 retains Claim's infinite-trace selection and Other's event-position selection in their body aggregates and typed reads through canonical emission and definition-reference visitation, including reversed declaration order. Changing only a selection changes the canonical claim material. Missing, foreign and wrong-role LongRun selections refuse operation-law-unselected at body/temporal_profile; malformed references retain the shared definition reader's malformed_wire loci. Existing claim failures keep their earlier loci. Exact caller work and storage admit the selected read; one-less work or storage stops without a partial package. | Test (TC-489) |
 

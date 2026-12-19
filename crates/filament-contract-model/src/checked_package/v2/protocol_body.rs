@@ -4,14 +4,15 @@
 
 use super::graph_storage::GraphIndex;
 use super::model_members::{Budget, ModelOwners};
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{
     node_id_clone_bytes, node_path, refuse_at, refuse_unlocated, Path, Position, Refusal,
 };
 use super::{
     ApplicationOperator, BoundedDomainForm, CheckedFairnessTarget, CheckedNodeKind,
     CheckedPackageLockV2, CheckedPackageV2, CheckedSelectionRole, CheckedTerm, CompositeTypeForm,
-    ExpressionForm, LiteralKind, ModelForm, ProtocolForm, RawSemanticNodeV2, RelationForm,
-    ScalarTypeForm, StateClauseKind, StateForm, TemporalForm, ValueForm, WorkMeter,
+    ExpressionForm, LiteralKind, ModelForm, ProtocolForm, RawSemanticNodeV2, ReadContext,
+    RelationForm, ScalarTypeForm, StateClauseKind, StateForm, TemporalForm, ValueForm,
 };
 use crate::checked_package::common::{Trail, ValidationFailure};
 use crate::checked_package::shared::{
@@ -30,7 +31,7 @@ use std::mem::size_of;
 /// `detail_bytes` of heap it owns are charged with the rest of the diagnostic
 /// before any of it is built.
 fn refuse_detailed<'a>(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     code: Code,
     cause: Cause,
     at: impl Into<Position<'a>>,
@@ -39,25 +40,25 @@ fn refuse_detailed<'a>(
     detail: impl FnOnce() -> CheckedProtocolRefusalDetail,
 ) -> ValidationFailure {
     let at = at.into();
-    let site = super::natural::site(meter, at);
+    let site = super::natural::site(cx, at);
     let refusal = Refusal::new(code, at)
         .at_node(node)
         .because(cause)
         .with_extra(size_of::<CheckedProtocolRefusalDetail>().saturating_add(detail_bytes));
-    let mut failure = super::stage_storage::refuse(meter, &site, refusal);
+    let mut failure = super::stage_storage::refuse(cx, &site, refusal);
     if let ValidationFailure::Refused(refused) = &mut failure {
-        refused.protocol_detail = Some(Box::new(detail()));
+        refused.building_mut().protocol_detail = Some(Box::new(detail()));
     }
     failure
 }
 
-fn node_work(meter: &mut WorkMeter, position: usize) -> Result<(), ValidationFailure> {
+fn node_work(cx: &mut ReadContext, position: usize) -> Result<(), ValidationFailure> {
     let path = super::stage_storage::Path::root()
         .key("semantic_graph")
         .key("nodes")
         .index(position);
-    let site = super::natural::site(meter, path);
-    super::natural::work_at(meter, site, 1)
+    let site = super::natural::site(cx, path);
+    super::natural::work_at(cx, site, 1)
 }
 
 /// The owner operand of a clause's node path: the index or node-ID segment of
@@ -656,7 +657,7 @@ fn clause_details_fit(arguments: &[CheckedTerm]) -> bool {
 fn canonical_term_bytes(
     term: &CheckedTerm,
     bytes: u64,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<Vec<u8>>, ValidationFailure> {
     struct Count(u64);
     impl filament_canonical::Sink for Count {
@@ -666,9 +667,9 @@ fn canonical_term_bytes(
         }
     }
     let limits = filament_canonical::Limits::new(bytes);
-    let site = super::natural::site(meter, Path::root());
+    let site = super::natural::site(cx, Path::root());
     let mut count = Count(0);
-    let mut charges = super::stage_storage::WriterCharges::new(meter, site);
+    let mut charges = super::stage_storage::WriterCharges::new(cx, site);
     let counted =
         filament_canonical::encode_with_reservation(&mut count, term, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
@@ -680,9 +681,9 @@ fn canonical_term_bytes(
     let Ok(length) = usize::try_from(count.0) else {
         return Ok(None);
     };
-    meter.reserve(length)?;
+    cx.reserve(length)?;
     let mut encoded = Vec::with_capacity(length);
-    let mut charges = super::stage_storage::WriterCharges::new(meter, site);
+    let mut charges = super::stage_storage::WriterCharges::new(cx, site);
     let encoding =
         filament_canonical::encode_with_reservation(&mut encoded, term, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
@@ -694,7 +695,7 @@ fn canonical_term_bytes(
 fn related_records_are_ordered(
     term: &CheckedTerm,
     bytes: u64,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let Some(records) = members(term) else {
         return Ok(false);
@@ -708,14 +709,14 @@ fn related_records_are_ordered(
         let Some(relationship) = reference_target(relationship) else {
             return Ok(false);
         };
-        let Some(from) = canonical_term_bytes(from, bytes, meter)? else {
+        let Some(from) = canonical_term_bytes(from, bytes, cx)? else {
             return Ok(false);
         };
-        let Some(to) = canonical_term_bytes(to, bytes, meter)? else {
+        let Some(to) = canonical_term_bytes(to, bytes, cx)? else {
             return Ok(false);
         };
         if let Some((held, held_from, held_to)) = &previous {
-            let order = meter
+            let order = cx
                 .compare_ids(held, relationship)?
                 .then_with(|| held_from.cmp(&from))
                 .then_with(|| held_to.cmp(&to));
@@ -1073,7 +1074,7 @@ fn selected_protocol_profile<'a>(
     body: &'a CheckedTerm,
     lock: &CheckedPackageLockV2,
     position: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<&'a CheckedArtifactRef>, ValidationFailure> {
     let CheckedTerm::Application { operation, .. } = body else {
         return Ok(None);
@@ -1100,8 +1101,8 @@ fn selected_protocol_profile<'a>(
         } else {
             1
         };
-        let site = super::natural::site(meter, at);
-        super::natural::work_at(meter, site, work as u64)?;
+        let site = super::natural::site(cx, at);
+        super::natural::work_at(cx, site, work as u64)?;
         if selection.role == CheckedSelectionRole::ProtocolProfile
             && selection.definition == law.definition
         {
@@ -1232,7 +1233,7 @@ fn reference_sets_are_ranked(
     operator: &str,
     arguments: &[CheckedTerm],
     graph: &SetGraph<'_, '_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     for position in set_positions(form, operator) {
         let Some(items) = argument(arguments, position).and_then(members) else {
@@ -1245,7 +1246,7 @@ fn reference_sets_are_ranked(
             };
             let key = graph.index.resolved(target, graph.structural_keys);
             if let Some(held) = &previous {
-                if held.order(&key, meter)? != std::cmp::Ordering::Less {
+                if held.order(&key, cx)? != std::cmp::Ordering::Less {
                     return Ok(false);
                 }
             }
@@ -1261,7 +1262,7 @@ fn validate_related_order(
     operator: &str,
     arguments: &[CheckedTerm],
     bytes: u64,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ProtocolBodyDefect>, ValidationFailure> {
     let related = match (form, operator) {
         (ProtocolForm::Control, "send" | "effect") => Some(2),
@@ -1274,7 +1275,7 @@ fn validate_related_order(
         return Ok(None);
     };
     let ordered = match argument(arguments, ordinal) {
-        Some(records) => related_records_are_ordered(records, bytes, meter)?,
+        Some(records) => related_records_are_ordered(records, bytes, cx)?,
         None => false,
     };
     Ok((!ordered).then_some(ProtocolBodyDefect::NoncanonicalSet))
@@ -1483,9 +1484,9 @@ pub(super) fn validate_protocol_body(
 ) -> Result<(), ProtocolBodyDefect> {
     let (operator, arguments) = validate_envelope(form, body, semantic_type, selected_profile)?;
     validate_layout(form, operator, arguments)?;
-    // This view is not on the read path: its own unmetered meter.
-    let mut meter = WorkMeter::new(u64::MAX);
-    match validate_related_order(form, operator, arguments, bytes, &mut meter) {
+    // This view is not on the read path: its own unmetered read context.
+    let mut cx = ReadContext::new(u64::MAX);
+    match validate_related_order(form, operator, arguments, bytes, &mut cx) {
         Ok(None) => Ok(()),
         Ok(Some(defect)) => Err(defect),
         Err(_) => Err(ProtocolBodyDefect::NoncanonicalSet),
@@ -1493,7 +1494,7 @@ pub(super) fn validate_protocol_body(
 }
 
 fn body_defect(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     position: usize,
     node: &RawSemanticNodeV2,
     defect: ProtocolBodyDefect,
@@ -1536,13 +1537,13 @@ fn body_defect(
         }
         ProtocolBodyDefect::NoncanonicalSet => (Code::InvalidSemanticGraph, None, node_at, None),
     };
-    let site = super::natural::site(meter, path);
+    let site = super::natural::site(cx, path);
     let mut refusal = Refusal::new(code, path).at_node(&node.node_id);
     refusal.cause = cause;
     if let Some(document_pointer) = document_pointer {
         refusal = refusal.in_document(document_pointer);
     }
-    super::stage_storage::refuse(meter, &site, refusal)
+    super::stage_storage::refuse(cx, &site, refusal)
 }
 
 /// Checks name collisions involving a protocol declaration at reader step 3.
@@ -1552,11 +1553,11 @@ fn validate_protocol_declaration_names(
     nodes: &[RawSemanticNodeV2],
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     // Declared names in order, each with whether a protocol holds it.
-    meter.at_node(0, "protocol");
-    let mut holders: Vec<(&[Box<str>], bool)> = meter.vec(
+    cx.at_node(0, "protocol");
+    let mut holders: ScratchVec<(&[Box<str>], bool)> = cx.vec(
         nodes
             .iter()
             .filter(|node| node.declaration.is_some())
@@ -1581,7 +1582,7 @@ fn validate_protocol_declaration_names(
             let previous_protocol = holders[previous].1;
             if protocol || previous_protocol {
                 return Err(refuse_at(
-                    meter,
+                    cx,
                     Code::AmbiguousDeclaration,
                     Some(Cause::AmbiguousName),
                     node_path(position).key("declaration").key("qualified_name"),
@@ -1678,28 +1679,28 @@ fn control_positions(
     operator: &str,
     arguments: &[CheckedTerm],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<usize>, ValidationFailure> {
     let mut count = 0_usize;
     visit_control_children(operator, arguments, &mut |child| {
         count += usize::from(index.get(child).is_some());
     });
-    let mut children = meter.vec(count)?;
+    let mut children = cx.vec(count)?;
     visit_control_children(operator, arguments, &mut |child| {
         if let Some(&position) = index.get(child) {
             children.push(position);
         }
     });
-    Ok(children)
+    Ok(cx.retained(children))
 }
 
 fn declaration_defect(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     position: usize,
     node: &RawSemanticNodeV2,
 ) -> ValidationFailure {
     refuse_at(
-        meter,
+        cx,
         Code::InvalidSemanticGraph,
         None,
         node_path(position),
@@ -1720,12 +1721,12 @@ struct MemberCheck<'a> {
 impl MemberCheck<'_> {
     fn refuse<'p>(
         &'p self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         code: Code,
         cause: Option<Cause>,
         path: impl Into<Position<'p>>,
     ) -> ValidationFailure {
-        refuse_at(meter, code, cause, path, &self.nodes[self.position].node_id)
+        refuse_at(cx, code, cause, path, &self.nodes[self.position].node_id)
     }
 
     /// The refusal carrying `detail`, whose owned heap is `detail_bytes`
@@ -1733,7 +1734,7 @@ impl MemberCheck<'_> {
     /// built.
     fn refuse_with_detail<'p>(
         &'p self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         code: Code,
         cause: Cause,
         path: impl Into<Position<'p>>,
@@ -1741,7 +1742,7 @@ impl MemberCheck<'_> {
         detail: impl FnOnce() -> CheckedProtocolRefusalDetail,
     ) -> ValidationFailure {
         refuse_detailed(
-            meter,
+            cx,
             code,
             cause,
             path,
@@ -1754,13 +1755,13 @@ impl MemberCheck<'_> {
     /// A payload binder whose type differs from the one its channel carries.
     fn payload_type_refusal(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         path: Path<'_>,
         expected: &CheckedNodeId,
         actual: &CheckedNodeId,
     ) -> ValidationFailure {
         self.refuse_with_detail(
-            meter,
+            cx,
             Code::IllTyped,
             Cause::TypeMismatch,
             path,
@@ -1776,14 +1777,14 @@ impl MemberCheck<'_> {
     /// held and charged.
     fn interval_refusal(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         path: Path<'_>,
         member: &str,
         expected: &str,
         actual: Box<str>,
     ) -> ValidationFailure {
         self.refuse_with_detail(
-            meter,
+            cx,
             Code::IllTyped,
             Cause::TypeMismatch,
             path,
@@ -1806,18 +1807,18 @@ impl MemberCheck<'_> {
 
     fn check_target(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         term: &CheckedTerm,
         path: impl FnOnce() -> Path<'static>,
         expected: impl Fn(usize) -> bool,
     ) -> Result<usize, ValidationFailure> {
         // The pointer is built only to name a refusal.
         let Some(target) = reference_target(term) else {
-            return Err(self.refuse(meter, Code::MalformedWire, None, path()));
+            return Err(self.refuse(cx, Code::MalformedWire, None, path()));
         };
         let Some(&position) = self.index.get(target) else {
             return Err(self.refuse(
-                meter,
+                cx,
                 Code::MissingDeclaration,
                 Some(Cause::MissingName),
                 path().key("target"),
@@ -1825,7 +1826,7 @@ impl MemberCheck<'_> {
         };
         if !expected(position) {
             return Err(self.refuse(
-                meter,
+                cx,
                 Code::InvalidModelBinding,
                 Some(Cause::MalformedDeclaration),
                 path().key("target"),
@@ -1841,13 +1842,13 @@ impl MemberCheck<'_> {
 
     fn target_at(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         arguments: &[CheckedTerm],
         ordinal: usize,
         expected: impl Fn(usize) -> bool,
     ) -> Result<usize, ValidationFailure> {
         self.check_target(
-            meter,
+            cx,
             self.at(arguments, ordinal),
             || self.argument_path(ordinal),
             expected,
@@ -1886,14 +1887,14 @@ impl MemberCheck<'_> {
 
     fn boolean(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         term: &CheckedTerm,
         path: impl FnOnce() -> Path<'static>,
     ) -> Result<(), ValidationFailure> {
         if self.is_boolean(term) {
             Ok(())
         } else {
-            Err(self.refuse(meter, Code::IllTyped, Some(Cause::NonBooleanRoot), path()))
+            Err(self.refuse(cx, Code::IllTyped, Some(Cause::NonBooleanRoot), path()))
         }
     }
 
@@ -1901,7 +1902,7 @@ impl MemberCheck<'_> {
     /// the package-document position.
     fn boolean_at_node(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         term: &CheckedTerm,
         document_pointer: Path<'_>,
     ) -> Result<(), ValidationFailure> {
@@ -1909,23 +1910,23 @@ impl MemberCheck<'_> {
             return Ok(());
         }
         let at = node_path(self.position);
-        let site = super::natural::site(meter, at);
+        let site = super::natural::site(cx, at);
         let mut refusal = Refusal::new(Code::IllTyped, at)
             .at_node(&self.nodes[self.position].node_id)
             .in_document(document_pointer);
         refusal.cause = Some(Cause::NonBooleanRoot);
-        Err(super::stage_storage::refuse(meter, &site, refusal))
+        Err(super::stage_storage::refuse(cx, &site, refusal))
     }
 
     fn scalar_literal(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         term: &CheckedTerm,
         form: ScalarTypeForm,
         path: impl FnOnce() -> Path<'static>,
     ) -> Result<(), ValidationFailure> {
         let CheckedTerm::Literal { type_id, .. } = term else {
-            return Err(self.refuse(meter, Code::MalformedWire, None, path()));
+            return Err(self.refuse(cx, Code::MalformedWire, None, path()));
         };
         if self
             .index
@@ -1934,13 +1935,13 @@ impl MemberCheck<'_> {
         {
             Ok(())
         } else {
-            Err(self.refuse(meter, Code::IllTyped, Some(Cause::TypeMismatch), path()))
+            Err(self.refuse(cx, Code::IllTyped, Some(Cause::TypeMismatch), path()))
         }
     }
 
     fn same_type(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         binder: usize,
         expected: &CheckedNodeId,
     ) -> Result<(), ValidationFailure> {
@@ -1948,7 +1949,7 @@ impl MemberCheck<'_> {
             Ok(())
         } else {
             Err(self.refuse(
-                meter,
+                cx,
                 Code::IllTyped,
                 Some(Cause::TypeMismatch),
                 node_path(self.position),
@@ -1975,14 +1976,14 @@ impl MemberCheck<'_> {
         &self,
         position: usize,
         owners: &ModelOwners<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<bool, ValidationFailure> {
         let Some(owner) = owners.owner_by_key(&self.nodes[position].node_id) else {
             // Unreachable: the owner join refuses a model node with no
             // selected declaration before this step. Fail closed.
             return Ok(true);
         };
-        let mut budget = Budget::node(meter, self.position);
+        let mut budget = Budget::node(cx, self.position);
         owner
             .package
             .holds_key_unstable_leaf(owner.node, &mut budget)
@@ -1992,17 +1993,17 @@ impl MemberCheck<'_> {
         &self,
         type_id: &CheckedNodeId,
         owners: &ModelOwners<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<bool, ValidationFailure> {
-        let mut pending = meter.vec(1)?;
+        let mut pending = cx.vec(1)?;
         pending.push(type_id);
-        let mut visited: Vec<usize> = Vec::new();
+        let mut visited: ScratchVec<usize> = ScratchVec::default();
         while let Some(type_id) = pending.pop() {
-            node_work(meter, self.position)?;
+            node_work(cx, self.position)?;
             let Some(&position) = self.index.get(type_id) else {
                 return Ok(false);
             };
-            if !meter.insert_sorted(&mut visited, position)? {
+            if !cx.insert_sorted(&mut visited, position)? {
                 continue;
             }
             match self.kinds[position] {
@@ -2026,7 +2027,7 @@ impl MemberCheck<'_> {
                     let Some(term) = self.terms[position].as_ref() else {
                         return Ok(false);
                     };
-                    if !collect_type_children(term, &mut pending, meter)? {
+                    if !collect_type_children(term, &mut pending, cx)? {
                         return Ok(false);
                     }
                 }
@@ -2046,7 +2047,7 @@ impl MemberCheck<'_> {
                     else {
                         return Ok(false);
                     };
-                    meter.push(&mut pending, carrier)?;
+                    cx.push(&mut pending, carrier)?;
                 }
                 CheckedNodeKind::ScalarType(ScalarTypeForm::BoundedQuantity) => {}
                 CheckedNodeKind::Model(
@@ -2055,13 +2056,13 @@ impl MemberCheck<'_> {
                     | ModelForm::RecordValueType
                     | ModelForm::VariantType,
                 ) => {
-                    if self.model_value_is_key_unstable(position, owners, meter)? {
+                    if self.model_value_is_key_unstable(position, owners, cx)? {
                         return Ok(false);
                     }
                     let Some(term) = self.terms[position].as_ref() else {
                         return Ok(false);
                     };
-                    if !collect_type_children(term, &mut pending, meter)? {
+                    if !collect_type_children(term, &mut pending, cx)? {
                         return Ok(false);
                     }
                 }
@@ -2075,7 +2076,7 @@ impl MemberCheck<'_> {
         &self,
         target: usize,
         segment: &str,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<bool, ValidationFailure> {
         let Some(own) = self.nodes[self.position].declaration.as_ref() else {
             return Ok(false);
@@ -2098,7 +2099,7 @@ impl MemberCheck<'_> {
         };
         let mut clause: Option<&[Box<str>]> = None;
         for &position in self.index.values() {
-            node_work(meter, self.position)?;
+            node_work(cx, self.position)?;
             if !self.is(
                 position,
                 CheckedNodeKind::Protocol(ProtocolForm::ProtocolClause),
@@ -2131,7 +2132,7 @@ impl MemberCheck<'_> {
     fn clause_lists_relationship(
         &self,
         relationship: &CheckedNodeId,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<bool, ValidationFailure> {
         let Some(path) = self.nodes[self.position]
             .declaration
@@ -2141,7 +2142,7 @@ impl MemberCheck<'_> {
             return Ok(false);
         };
         for &clause in self.index.values() {
-            node_work(meter, self.position)?;
+            node_work(cx, self.position)?;
             if !self.is(
                 clause,
                 CheckedNodeKind::Protocol(ProtocolForm::ProtocolClause),
@@ -2179,7 +2180,7 @@ impl MemberCheck<'_> {
 
     fn nonnegative(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         term: &CheckedTerm,
         path: Path<'_>,
         positive: bool,
@@ -2188,7 +2189,7 @@ impl MemberCheck<'_> {
             return Ok(());
         };
         if (positive && value == Numeral::exact(0)) || value < Numeral::exact(0) {
-            Err(self.refuse(meter, Code::IllTyped, Some(Cause::TypeMismatch), path))
+            Err(self.refuse(cx, Code::IllTyped, Some(Cause::TypeMismatch), path))
         } else {
             Ok(())
         }
@@ -2267,7 +2268,7 @@ impl<'a> Numeral<'a> {
     /// Whether `self > other`. Two canonical spellings (an optional `-`, no
     /// leading zero, no `-0`) are compared as filament-exact integers built on
     /// the read's budget; any other spelling is ordered by its digits.
-    fn exceeds(&self, other: &Self, meter: &mut WorkMeter) -> Result<bool, ValidationFailure> {
+    fn exceeds(&self, other: &Self, cx: &mut ReadContext) -> Result<bool, ValidationFailure> {
         fn canonical(text: &str) -> bool {
             let digits = text.strip_prefix('-').unwrap_or(text);
             match digits.as_bytes() {
@@ -2279,7 +2280,7 @@ impl<'a> Numeral<'a> {
         if let (Some(left), Some(right)) = (self.text, other.text) {
             if canonical(left) && canonical(right) {
                 if let (Some(left), Some(right)) =
-                    (meter.exact_integer(left)?, meter.exact_integer(right)?)
+                    (cx.exact_integer(left)?, cx.exact_integer(right)?)
                 {
                     return Ok(left > right);
                 }
@@ -2356,23 +2357,23 @@ impl std::fmt::Display for Numeral<'_> {
 
 fn collect_type_children<'a>(
     term: &'a CheckedTerm,
-    pending: &mut Vec<&'a CheckedNodeId>,
-    meter: &mut WorkMeter,
+    pending: &mut ScratchVec<&'a CheckedNodeId>,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     match term {
         CheckedTerm::Reference { target } => {
-            meter.push(pending, target)?;
+            cx.push(pending, target)?;
             Ok(true)
         }
         CheckedTerm::Aggregate { members, .. } => {
             for member in members {
-                if !collect_type_children(member, pending, meter)? {
+                if !collect_type_children(member, pending, cx)? {
                     return Ok(false);
                 }
             }
             Ok(true)
         }
-        CheckedTerm::Binding { value, .. } => collect_type_children(value, pending, meter),
+        CheckedTerm::Binding { value, .. } => collect_type_children(value, pending, cx),
         CheckedTerm::Literal { .. } => Ok(true),
         _ => Ok(false),
     }
@@ -2384,7 +2385,7 @@ pub(super) fn group_value<'a>(term: &'a CheckedTerm, name: &str) -> Option<&'a C
 
 fn check_member_targets(
     check: &MemberCheck<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     term: &CheckedTerm,
     path: &Trail<'_>,
 ) -> Result<(), ValidationFailure> {
@@ -2392,7 +2393,7 @@ fn check_member_targets(
         CheckedTerm::Reference { target } => {
             if !check.index.contains_key(target) {
                 return Err(check.refuse(
-                    meter,
+                    cx,
                     Code::MissingDeclaration,
                     Some(Cause::MissingName),
                     path.key("target"),
@@ -2400,11 +2401,11 @@ fn check_member_targets(
             }
         }
         CheckedTerm::Binding { value, .. } => {
-            check_member_targets(check, meter, value, &path.key("value"))?
+            check_member_targets(check, cx, value, &path.key("value"))?
         }
         CheckedTerm::Aggregate { members, .. } => {
             for (position, member) in members.iter().enumerate() {
-                check_member_targets(check, meter, member, &path.key("members").index(position))?;
+                check_member_targets(check, cx, member, &path.key("members").index(position))?;
             }
         }
         _ => {}
@@ -2417,7 +2418,7 @@ fn check_related_references(
     arguments: &[CheckedTerm],
     ordinal: usize,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let records = members(check.at(arguments, ordinal)).expect("validated related records");
     for (index, record) in records.iter().enumerate() {
@@ -2429,7 +2430,7 @@ fn check_related_references(
             .key("members")
             .index(0)
             .key("value");
-        let position = check.check_target(meter, relationship, || path, |_| true)?;
+        let position = check.check_target(cx, relationship, || path, |_| true)?;
         if !check.is(
             position,
             CheckedNodeKind::Relation(RelationForm::Relationship),
@@ -2439,15 +2440,15 @@ fn check_related_references(
             .is_none_or(|owner| !owner.package.relationships.contains_key(owner.node))
         {
             return Err(check.refuse(
-                meter,
+                cx,
                 Code::InvalidModelBinding,
                 Some(Cause::WrongExport),
                 path.key("target"),
             ));
         }
-        if !check.clause_lists_relationship(&check.nodes[position].node_id, meter)? {
+        if !check.clause_lists_relationship(&check.nodes[position].node_id, cx)? {
             return Err(check.refuse(
-                meter,
+                cx,
                 Code::MissingDeclaration,
                 Some(Cause::MissingName),
                 path.key("target"),
@@ -2462,7 +2463,7 @@ fn check_related_types(
     arguments: &[CheckedTerm],
     ordinal: usize,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let records = members(check.at(arguments, ordinal)).expect("validated related records");
     for (index, record) in records.iter().enumerate() {
@@ -2496,7 +2497,7 @@ fn check_related_types(
                 .and_then(|form| owners.declaration_id(&owner.package.identity, declared, form))
             else {
                 return Err(check.refuse(
-                    meter,
+                    cx,
                     Code::InvalidModelBinding,
                     Some(Cause::WrongExport),
                     check
@@ -2529,7 +2530,7 @@ fn check_related_types(
                 if actual_owner.object_type().is_some()
                     && std::ptr::eq(owner.package, actual_owner.package)
                 {
-                    let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
+                    let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
                     owner
                         .package
                         .conforms_to(actual_owner.node, declared, &mut budget)?
@@ -2541,7 +2542,7 @@ fn check_related_types(
             };
             if !conforms {
                 return Err(check.refuse_with_detail(
-                    meter,
+                    cx,
                     Code::IllTyped,
                     Cause::TypeMismatch,
                     check
@@ -2574,17 +2575,17 @@ fn check_control_prefix(
     operator: &str,
     arguments: &[CheckedTerm],
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let control = |position| check.is(position, CheckedNodeKind::Protocol(ProtocolForm::Control));
-    let check_list = |meter: &mut WorkMeter, ordinal, expected: &dyn Fn(usize) -> bool| {
+    let check_list = |cx: &mut ReadContext, ordinal, expected: &dyn Fn(usize) -> bool| {
         for (position, target) in members(check.at(arguments, ordinal))
             .expect("validated list")
             .iter()
             .enumerate()
         {
             check.check_target(
-                meter,
+                cx,
                 target,
                 || check.argument_path(ordinal).key("members").index(position),
                 expected,
@@ -2602,25 +2603,25 @@ fn check_control_prefix(
             _ => None,
         };
     match operator {
-        "check" => check.boolean(meter, check.at(arguments, 0), || check.argument_path(0))?,
+        "check" => check.boolean(cx, check.at(arguments, 0), || check.argument_path(0))?,
         "fence" => {}
         "send" | "receive" => {
-            let channel = check.target_at(meter, arguments, 0, |position| {
+            let channel = check.target_at(cx, arguments, 0, |position| {
                 check.is(position, CheckedNodeKind::Protocol(ProtocolForm::Channel))
             })?;
             let binder_ordinal = if operator == "receive" { 2 } else { 1 };
             let send = if operator == "receive" {
-                Some(check.target_at(meter, arguments, 1, |position| {
+                Some(check.target_at(cx, arguments, 1, |position| {
                     control_operator(position) == Some("send")
                 })?)
             } else {
                 None
             };
-            let binder = check.target_at(meter, arguments, binder_ordinal, |position| {
+            let binder = check.target_at(cx, arguments, binder_ordinal, |position| {
                 check.is(position, CheckedNodeKind::Value(ValueForm::Parameter))
             })?;
             let related_ordinal = if operator == "receive" { 3 } else { 2 };
-            check_related_references(check, arguments, related_ordinal, owners, meter)?;
+            check_related_references(check, arguments, related_ordinal, owners, cx)?;
             let carries = check.terms[channel]
                 .as_ref()
                 .and_then(|term| match term {
@@ -2633,7 +2634,7 @@ fn check_control_prefix(
                 .expect("validated channel carries");
             if &check.nodes[binder].semantic_type != carries {
                 return Err(check.payload_type_refusal(
-                    meter,
+                    cx,
                     node_path(check.position),
                     carries,
                     &check.nodes[binder].semantic_type,
@@ -2652,7 +2653,7 @@ fn check_control_prefix(
                     == Some(&check.nodes[channel].node_id);
                 if !same_channel {
                     return Err(check.refuse(
-                        meter,
+                        cx,
                         Code::IllTyped,
                         Some(Cause::OperatorIneligible),
                         node_path(check.position),
@@ -2660,10 +2661,10 @@ fn check_control_prefix(
                 }
             }
             let constraint_ordinal = if operator == "receive" { 4 } else { 3 };
-            check.boolean(meter, check.at(arguments, constraint_ordinal), || {
+            check.boolean(cx, check.at(arguments, constraint_ordinal), || {
                 check.argument_path(constraint_ordinal)
             })?;
-            check_related_types(check, arguments, related_ordinal, owners, meter)?;
+            check_related_types(check, arguments, related_ordinal, owners, cx)?;
         }
         "attempt" | "recommend" => {
             // A `recommend` is an `attempt` without the `ordering` member
@@ -2675,40 +2676,40 @@ fn check_control_prefix(
                 4 + after_ordering,
                 5 + after_ordering,
             );
-            let role = check.target_at(meter, arguments, 0, |position| {
+            let role = check.target_at(cx, arguments, 0, |position| {
                 check.is(position, CheckedNodeKind::Protocol(ProtocolForm::Role))
             })?;
-            if !check.same_clause(role, "role", meter)? {
+            if !check.same_clause(role, "role", cx)? {
                 return Err(check.refuse(
-                    meter,
+                    cx,
                     Code::InvalidModelBinding,
                     Some(Cause::MalformedDeclaration),
                     check.argument_path(0).key("target"),
                 ));
             }
-            let operation = check.target_at(meter, arguments, 1, |position| {
+            let operation = check.target_at(cx, arguments, 1, |position| {
                 check.is(position, CheckedNodeKind::State(StateForm::OperationAnchor))
             })?;
             let listed_contracts =
                 members(check.at(arguments, contracts_at)).expect("validated contracts");
-            let mut contracts = meter.vec(listed_contracts.len())?;
+            let mut contracts = cx.vec(listed_contracts.len())?;
             for (ordinal, contract) in listed_contracts.iter().enumerate() {
                 let path = check
                     .argument_path(contracts_at)
                     .key("members")
                     .index(ordinal);
                 let clause = check.check_target(
-                    meter,
+                    cx,
                     contract,
                     || path,
                     |position| check.is(position, CheckedNodeKind::State(StateForm::StateClause)),
                 )?;
                 contracts.push((clause, path));
             }
-            check.target_at(meter, arguments, binder_at, |position| {
+            check.target_at(cx, arguments, binder_at, |position| {
                 check.is(position, CheckedNodeKind::Value(ValueForm::Parameter))
             })?;
-            check_related_references(check, arguments, related_at, owners, meter)?;
+            check_related_references(check, arguments, related_at, owners, cx)?;
             for (clause, path) in contracts {
                 let valid = check.terms[clause]
                     .as_ref()
@@ -2721,36 +2722,36 @@ fn check_control_prefix(
                     });
                 if !valid {
                     return Err(check.refuse(
-                        meter,
+                        cx,
                         Code::InvalidModelBinding,
                         Some(Cause::MalformedDeclaration),
                         path.key("target"),
                     ));
                 }
             }
-            check.boolean(meter, check.at(arguments, constraint_at), || {
+            check.boolean(cx, check.at(arguments, constraint_at), || {
                 check.argument_path(constraint_at)
             })?;
-            check_related_types(check, arguments, related_at, owners, meter)?;
+            check_related_types(check, arguments, related_at, owners, cx)?;
         }
         "effect" => {
-            check.target_at(meter, arguments, 0, |position| {
+            check.target_at(cx, arguments, 0, |position| {
                 control_operator(position) == Some("attempt")
             })?;
-            check.target_at(meter, arguments, 1, |position| {
+            check.target_at(cx, arguments, 1, |position| {
                 check.is(position, CheckedNodeKind::Value(ValueForm::Parameter))
             })?;
-            check_related_references(check, arguments, 2, owners, meter)?;
-            check.boolean(meter, check.at(arguments, 3), || check.argument_path(3))?;
-            check_related_types(check, arguments, 2, owners, meter)?;
+            check_related_references(check, arguments, 2, owners, cx)?;
+            check.boolean(cx, check.at(arguments, 3), || check.argument_path(3))?;
+            check_related_types(check, arguments, 2, owners, cx)?;
         }
         "event" => {
-            let role = check.target_at(meter, arguments, 0, |position| {
+            let role = check.target_at(cx, arguments, 0, |position| {
                 check.is(position, CheckedNodeKind::Protocol(ProtocolForm::Role))
             })?;
-            if !check.same_clause(role, "role", meter)? {
+            if !check.same_clause(role, "role", cx)? {
                 return Err(check.refuse(
-                    meter,
+                    cx,
                     Code::InvalidModelBinding,
                     Some(Cause::MalformedDeclaration),
                     check.argument_path(0).key("target"),
@@ -2761,7 +2762,7 @@ fn check_control_prefix(
             {
                 let path = check.argument_path(1).key("members").index(0);
                 let template = check.check_target(
-                    meter,
+                    cx,
                     compensation,
                     || path,
                     |position| {
@@ -2771,46 +2772,46 @@ fn check_control_prefix(
                         )
                     },
                 )?;
-                if !check.same_clause(template, "compensate", meter)? {
+                if !check.same_clause(template, "compensate", cx)? {
                     return Err(check.refuse(
-                        meter,
+                        cx,
                         Code::InvalidModelBinding,
                         Some(Cause::MalformedDeclaration),
                         path.key("target"),
                     ));
                 }
             }
-            check.target_at(meter, arguments, 2, |position| {
+            check.target_at(cx, arguments, 2, |position| {
                 check.is(position, CheckedNodeKind::Value(ValueForm::Parameter))
             })?;
-            check_related_references(check, arguments, 3, owners, meter)?;
-            check.boolean(meter, check.at(arguments, 4), || check.argument_path(4))?;
-            check_related_types(check, arguments, 3, owners, meter)?;
+            check_related_references(check, arguments, 3, owners, cx)?;
+            check.boolean(cx, check.at(arguments, 4), || check.argument_path(4))?;
+            check_related_types(check, arguments, 3, owners, cx)?;
         }
         "commit" => {
-            let role = check.target_at(meter, arguments, 0, |position| {
+            let role = check.target_at(cx, arguments, 0, |position| {
                 check.is(position, CheckedNodeKind::Protocol(ProtocolForm::Role))
             })?;
-            if !check.same_clause(role, "role", meter)? {
+            if !check.same_clause(role, "role", cx)? {
                 return Err(check.refuse(
-                    meter,
+                    cx,
                     Code::InvalidModelBinding,
                     Some(Cause::MalformedDeclaration),
                     check.argument_path(0).key("target"),
                 ));
             }
-            check.target_at(meter, arguments, 1, |position| {
+            check.target_at(cx, arguments, 1, |position| {
                 check.is(position, CheckedNodeKind::Value(ValueForm::Parameter))
             })?;
-            check.boolean(meter, check.at(arguments, 2), || check.argument_path(2))?;
+            check.boolean(cx, check.at(arguments, 2), || check.argument_path(2))?;
         }
-        "sequence" => check_list(meter, 0, &control)?,
+        "sequence" => check_list(cx, 0, &control)?,
         "choice" | "parallel" => {
             let (records_ordinal, body_ordinal) = if operator == "choice" {
-                check.target_at(meter, arguments, 0, |position| {
+                check.target_at(cx, arguments, 0, |position| {
                     check.is(position, CheckedNodeKind::Protocol(ProtocolForm::Role))
                 })?;
-                check_list(meter, 1, &|position| {
+                check_list(cx, 1, &|position| {
                     matches!(check.kinds[position], CheckedNodeKind::Expression(_))
                 })?;
                 (2, 2)
@@ -2825,7 +2826,7 @@ fn check_control_prefix(
                     .key("members")
                     .index(position);
                 check.check_target(
-                    meter,
+                    cx,
                     argument(fields, body_ordinal).expect("validated body"),
                     || path.key("members").index(body_ordinal).key("value"),
                     control,
@@ -2835,7 +2836,7 @@ fn check_control_prefix(
                 let join = check.at(arguments, 2);
                 if argument_text(join, 0) == Some("predicate") {
                     check.check_target(
-                        meter,
+                        cx,
                         group_value(join, "predicate").expect("validated predicate"),
                         || check.argument_path(2).key("members").index(1).key("value"),
                         |position| matches!(check.kinds[position], CheckedNodeKind::Function(_)),
@@ -2843,12 +2844,12 @@ fn check_control_prefix(
                 }
             }
             let mut previous: Option<&str> = None;
-            let mut labels: Vec<&str> = meter.vec(records.len())?;
+            let mut labels: ScratchVec<&str> = cx.vec(records.len())?;
             for record in records {
                 let label = argument_text(record, 0).expect("validated label");
-                if !meter.insert_sorted(&mut labels, label)? {
+                if !cx.insert_sorted(&mut labels, label)? {
                     return Err(check.refuse(
-                        meter,
+                        cx,
                         Code::AmbiguousDeclaration,
                         Some(Cause::AmbiguousName),
                         node_path(check.position),
@@ -2856,7 +2857,7 @@ fn check_control_prefix(
                 }
                 if previous.is_some_and(|prior| prior.as_bytes() > label.as_bytes()) {
                     return Err(check.refuse(
-                        meter,
+                        cx,
                         Code::InvalidSemanticGraph,
                         None,
                         node_path(check.position),
@@ -2867,7 +2868,7 @@ fn check_control_prefix(
             if operator == "choice" {
                 for (position, record) in records.iter().enumerate() {
                     check.boolean(
-                        meter,
+                        cx,
                         group_value(record, "guard").expect("validated guard"),
                         || {
                             check
@@ -2889,7 +2890,7 @@ fn check_control_prefix(
                     let label = text_value(item).expect("validated joined label");
                     if labels.binary_search(&label).is_err() {
                         return Err(check.refuse(
-                            meter,
+                            cx,
                             Code::MissingDeclaration,
                             Some(Cause::MissingName),
                             check.argument_path(3).key("members").index(position),
@@ -2897,7 +2898,7 @@ fn check_control_prefix(
                     }
                     if prior.is_some_and(|previous| previous.as_bytes() >= label.as_bytes()) {
                         return Err(check.refuse(
-                            meter,
+                            cx,
                             Code::InvalidSemanticGraph,
                             None,
                             node_path(check.position),
@@ -2923,7 +2924,7 @@ fn check_control_prefix(
                         check.argument_path(3)
                     };
                     return Err(check.refuse(
-                        meter,
+                        cx,
                         Code::InvalidPackage,
                         Some(Cause::InvalidValue),
                         path,
@@ -2939,34 +2940,34 @@ fn check_control_prefix(
                     .is_some_and(|maximum| maximum == Numeral::exact(0))
             {
                 return Err(check.refuse(
-                    meter,
+                    cx,
                     Code::InvalidPackage,
                     Some(Cause::InvalidValue),
                     node_path(check.position),
                 ));
             }
-            check.target_at(meter, arguments, 0, |position| {
+            check.target_at(cx, arguments, 0, |position| {
                 check.is(position, CheckedNodeKind::Protocol(ProtocolForm::Role))
             })?;
-            check_list(meter, 1, &|position| {
+            check_list(cx, 1, &|position| {
                 matches!(check.kinds[position], CheckedNodeKind::Expression(_))
             })?;
-            check.target_at(meter, arguments, 5, control)?;
+            check.target_at(cx, arguments, 5, control)?;
             if let Some(exhausted) = members(check.at(arguments, 6)).and_then(|items| items.first())
             {
                 check.check_target(
-                    meter,
+                    cx,
                     exhausted,
                     || check.argument_path(6).key("members").index(0),
                     control,
                 )?;
             }
             if let Some(invariant) = group_value(check.at(arguments, 3), "invariant") {
-                check.boolean(meter, invariant, || {
+                check.boolean(cx, invariant, || {
                     check.argument_path(3).key("members").index(0).key("value")
                 })?;
             }
-            check.boolean_at_node(meter, check.at(arguments, 4), check.argument_path(4))?;
+            check.boolean_at_node(cx, check.at(arguments, 4), check.argument_path(4))?;
         }
         "await" => {
             let after = check.at(arguments, 0);
@@ -2975,7 +2976,7 @@ fn check_control_prefix(
             let anchor_path = check.argument_path(0).key("members").index(1).key("value");
             if kind == "compensation" {
                 check.check_target(
-                    meter,
+                    cx,
                     anchor,
                     || anchor_path,
                     |position| {
@@ -2987,7 +2988,7 @@ fn check_control_prefix(
                 )?;
             } else {
                 check.check_target(
-                    meter,
+                    cx,
                     anchor,
                     || anchor_path,
                     |position| {
@@ -2998,12 +2999,12 @@ fn check_control_prefix(
                     },
                 )?;
             }
-            let event = check.target_at(meter, arguments, 3, control)?;
-            check.target_at(meter, arguments, 4, control)?;
-            check.target_at(meter, arguments, 5, control)?;
+            let event = check.target_at(cx, arguments, 3, control)?;
+            check.target_at(cx, arguments, 4, control)?;
+            check.target_at(cx, arguments, 5, control)?;
             let Some(event_form) = control_operator(event) else {
                 return Err(check.refuse(
-                    meter,
+                    cx,
                     Code::InvalidModelBinding,
                     Some(Cause::MalformedDeclaration),
                     check.argument_path(3).key("target"),
@@ -3011,7 +3012,7 @@ fn check_control_prefix(
             };
             if !matches!(event_form, "receive" | "effect" | "event") {
                 return Err(check.refuse_with_detail(
-                    meter,
+                    cx,
                     Code::UnsupportedConstruct,
                     Cause::DeclarationForm,
                     node_path(check.position),
@@ -3030,13 +3031,13 @@ fn check_control_prefix(
                 group_value(within, "lower").and_then(integer_value),
                 group_value(within, "upper").and_then(integer_value),
             ) else {
-                return Err(check.refuse(meter, Code::MalformedWire, None, check.argument_path(2)));
+                return Err(check.refuse(cx, Code::MalformedWire, None, check.argument_path(2)));
             };
-            if lower.exceeds(&upper, meter)? {
+            if lower.exceeds(&upper, cx)? {
                 return Err({
-                    let actual = meter.formatted(format_args!("[{lower}, {upper}]"))?;
+                    let actual = cx.formatted(format_args!("[{lower}, {upper}]"))?;
                     check.interval_refusal(
-                        meter,
+                        cx,
                         check.argument_path(2),
                         "within",
                         "closed interval with lower <= upper",
@@ -3056,38 +3057,38 @@ fn check_compensation(
     check: &MemberCheck<'_>,
     arguments: &[CheckedTerm],
     validated: &[Option<(&str, &[CheckedTerm])>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let parameter = |position| check.is(position, CheckedNodeKind::Value(ValueForm::Parameter));
-    let forward = check.target_at(meter, arguments, 0, |position| {
+    let forward = check.target_at(cx, arguments, 0, |position| {
         check.is(position, CheckedNodeKind::Protocol(ProtocolForm::Control))
             && check.terms[position].as_ref().is_some_and(|term| {
                 matches!(term, CheckedTerm::Application { operation, .. }
                     if operation.member_text("operator") == Some("effect"))
             })
     })?;
-    let forward_binder = check.target_at(meter, arguments, 1, parameter)?;
-    let role = check.target_at(meter, arguments, 2, |position| {
+    let forward_binder = check.target_at(cx, arguments, 1, parameter)?;
+    let role = check.target_at(cx, arguments, 2, |position| {
         check.is(position, CheckedNodeKind::Protocol(ProtocolForm::Role))
     })?;
-    if !check.same_clause(role, "role", meter)? {
+    if !check.same_clause(role, "role", cx)? {
         return Err(check.refuse(
-            meter,
+            cx,
             Code::InvalidModelBinding,
             Some(Cause::MalformedDeclaration),
             check.argument_path(2).key("target"),
         ));
     }
-    check.target_at(meter, arguments, 3, |position| {
+    check.target_at(cx, arguments, 3, |position| {
         check.is(position, CheckedNodeKind::State(StateForm::OperationAnchor))
     })?;
     for ordinal in [5, 7] {
         let captures = members(check.at(arguments, ordinal)).expect("validated captures");
         for (position, record) in captures.iter().enumerate() {
-            node_work(meter, check.position)?;
+            node_work(cx, check.position)?;
             let binder = group_value(record, "binder").expect("validated capture binder");
             check.check_target(
-                meter,
+                cx,
                 binder,
                 || {
                     check
@@ -3104,14 +3105,14 @@ fn check_compensation(
     }
     let trigger = check.at(arguments, 6);
     check.check_target(
-        meter,
+        cx,
         group_value(trigger, "binder").expect("validated trigger binder"),
         || check.argument_path(6).key("members").index(0).key("value"),
         parameter,
     )?;
     let attempts = check.at(arguments, 9);
     let record_type = check.check_target(
-        meter,
+        cx,
         group_value(attempts, "record_type").expect("validated record type"),
         || check.argument_path(9).key("members").index(1).key("value"),
         |position| {
@@ -3126,7 +3127,7 @@ fn check_compensation(
     let mut retry_binders = [0_usize; 2];
     for (position, name) in ["earlier", "later"].into_iter().enumerate() {
         let binder = check.check_target(
-            meter,
+            cx,
             group_value(retry, name).expect("validated retry binder"),
             || {
                 check
@@ -3141,7 +3142,7 @@ fn check_compensation(
     }
     if let Some(commit) = members(check.at(arguments, 11)).and_then(|items| items.first()) {
         check.check_target(
-            meter,
+            cx,
             commit,
             || check.argument_path(11).key("members").index(0),
             |position| {
@@ -3155,18 +3156,18 @@ fn check_compensation(
     }
     let recovery = check.at(arguments, 12);
     check.check_target(
-        meter,
+        cx,
         group_value(recovery, "binder").expect("validated recovery binder"),
         || check.argument_path(12).key("members").index(0).key("value"),
         parameter,
     )?;
-    check.scalar_literal(meter, check.at(arguments, 4), ScalarTypeForm::Text, || {
+    check.scalar_literal(cx, check.at(arguments, 4), ScalarTypeForm::Text, || {
         check.argument_path(4)
     })?;
     let within = check.at(arguments, 8);
     for (index, name) in ["lower", "upper"].into_iter().enumerate() {
         check.scalar_literal(
-            meter,
+            cx,
             group_value(within, name).expect("validated interval bound"),
             ScalarTypeForm::Integer,
             || {
@@ -3179,7 +3180,7 @@ fn check_compensation(
         )?;
     }
     check.scalar_literal(
-        meter,
+        cx,
         group_value(attempts, "maximum").expect("validated maximum"),
         ScalarTypeForm::Integer,
         || check.argument_path(9).key("members").index(0).key("value"),
@@ -3194,7 +3195,7 @@ fn check_compensation(
         .and_then(|target| check.index.get(target).copied());
     let Some(effect_binder) = forward_effect_binder.filter(|&position| parameter(position)) else {
         return Err(check.refuse(
-            meter,
+            cx,
             Code::InvalidModelBinding,
             Some(Cause::MalformedDeclaration),
             check.argument_path(0).key("target"),
@@ -3203,14 +3204,14 @@ fn check_compensation(
     let expected = &check.nodes[effect_binder].semantic_type;
     let actual = &check.nodes[forward_binder].semantic_type;
     if actual != expected {
-        return Err(check.payload_type_refusal(meter, node_path(check.position), expected, actual));
+        return Err(check.payload_type_refusal(cx, node_path(check.position), expected, actual));
     }
     for binder in retry_binders {
         let expected = &check.nodes[record_type].node_id;
         let actual = &check.nodes[binder].semantic_type;
         if actual != expected {
             return Err(check.payload_type_refusal(
-                meter,
+                cx,
                 node_path(check.position),
                 expected,
                 actual,
@@ -3218,17 +3219,17 @@ fn check_compensation(
         }
     }
     check.boolean(
-        meter,
+        cx,
         group_value(trigger, "guard").expect("validated trigger guard"),
         || check.argument_path(6).key("members").index(1).key("value"),
     )?;
     check.boolean(
-        meter,
+        cx,
         group_value(retry, "relation").expect("validated retry relation"),
         || check.argument_path(10).key("members").index(2).key("value"),
     )?;
     check.boolean(
-        meter,
+        cx,
         group_value(recovery, "predicate").expect("validated recovery predicate"),
         || check.argument_path(12).key("members").index(1).key("value"),
     )?;
@@ -3236,13 +3237,13 @@ fn check_compensation(
         group_value(within, "lower").and_then(integer_value),
         group_value(within, "upper").and_then(integer_value),
     ) else {
-        return Err(check.refuse(meter, Code::MalformedWire, None, check.argument_path(8)));
+        return Err(check.refuse(cx, Code::MalformedWire, None, check.argument_path(8)));
     };
-    if lower.exceeds(&upper, meter)? {
+    if lower.exceeds(&upper, cx)? {
         return Err({
-            let actual = meter.formatted(format_args!("[{lower}, {upper}]"))?;
+            let actual = cx.formatted(format_args!("[{lower}, {upper}]"))?;
             check.interval_refusal(
-                meter,
+                cx,
                 check.argument_path(8),
                 "within",
                 "closed interval with lower <= upper",
@@ -3252,7 +3253,7 @@ fn check_compensation(
     }
     let Some(maximum) = group_value(attempts, "maximum").and_then(integer_value) else {
         return Err(check.refuse(
-            meter,
+            cx,
             Code::MalformedWire,
             None,
             check.argument_path(9).key("members").index(0).key("value"),
@@ -3260,9 +3261,9 @@ fn check_compensation(
     };
     if maximum < Numeral::exact(1) {
         return Err({
-            let actual = meter.formatted(format_args!("{maximum}"))?;
+            let actual = cx.formatted(format_args!("{maximum}"))?;
             check.interval_refusal(
-                meter,
+                cx,
                 check.argument_path(9).key("members").index(0).key("value"),
                 "attempts",
                 "count of at least one",
@@ -3270,7 +3271,7 @@ fn check_compensation(
             )
         });
     }
-    validate_compensation_commit_position(check, arguments, validated, meter)?;
+    validate_compensation_commit_position(check, arguments, validated, cx)?;
     Ok(())
 }
 
@@ -3288,16 +3289,16 @@ fn check_role_member(
     check: &MemberCheck<'_>,
     arguments: &[CheckedTerm],
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let Some(member) = binding_value(arguments, "model_member") else {
         return Ok(());
     };
-    node_work(meter, check.position)?;
+    node_work(cx, check.position)?;
     let texts = role_member_texts(member);
-    let invalid = |meter: &mut WorkMeter| match texts {
+    let invalid = |cx: &mut ReadContext| match texts {
         Some((package, node)) => check.refuse_with_detail(
-            meter,
+            cx,
             Code::InvalidModelBinding,
             Cause::MalformedDeclaration,
             node_path(check.position),
@@ -3308,7 +3309,7 @@ fn check_role_member(
             },
         ),
         None => check.refuse(
-            meter,
+            cx,
             Code::InvalidModelBinding,
             Some(Cause::MalformedDeclaration),
             node_path(check.position),
@@ -3317,16 +3318,16 @@ fn check_role_member(
     // The model/selection check has already run. A selected whole-model text
     // still cannot carry a member, before the member's contents are considered.
     let Some(model) = argument(arguments, 0).and_then(reference_target) else {
-        return Err(invalid(meter));
+        return Err(invalid(cx));
     };
     let Some((package, node)) = texts else {
-        return Err(check.refuse(meter, Code::MalformedWire, None, node_path(check.position)));
+        return Err(check.refuse(cx, Code::MalformedWire, None, node_path(check.position)));
     };
     let Some(owner) = owners.owner_by_key(model) else {
-        return Err(invalid(meter));
+        return Err(invalid(cx));
     };
     if owner.package.identity.as_ref() != package || !owner.package.is_systems_port(node) {
-        return Err(invalid(meter));
+        return Err(invalid(cx));
     }
     Ok(())
 }
@@ -3339,14 +3340,14 @@ fn check_member(
     arguments: &[CheckedTerm],
     validated: &[Option<(&str, &[CheckedTerm])>],
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     for (ordinal, term) in arguments.iter().enumerate() {
         let base = node_path(check.position)
             .key("body")
             .key("arguments")
             .index(ordinal);
-        check_member_targets(check, meter, term, &Trail::Base(base.steps()))?;
+        check_member_targets(check, cx, term, &Trail::Base(base.steps()))?;
     }
     let role = |position| check.is(position, CheckedNodeKind::Protocol(ProtocolForm::Role));
     let parameter = |position| check.is(position, CheckedNodeKind::Value(ValueForm::Parameter));
@@ -3354,10 +3355,10 @@ fn check_member(
         ProtocolForm::Role => {
             let replication = check.at(arguments, 1);
             if let Some(identity) = text_value(check.at(arguments, 0)) {
-                node_work(meter, check.position)?;
+                node_work(cx, check.position)?;
                 if !owners.selects(identity) {
                     return Err(check.refuse(
-                        meter,
+                        cx,
                         Code::MissingDeclaration,
                         Some(Cause::MissingSelection),
                         node_path(check.position),
@@ -3365,14 +3366,14 @@ fn check_member(
                 }
                 if !members(replication).is_some_and(|fields| fields.is_empty()) {
                     return Err(check.refuse(
-                        meter,
+                        cx,
                         Code::InvalidModelBinding,
                         Some(Cause::MalformedDeclaration),
                         node_path(check.position),
                     ));
                 }
             } else {
-                let model = check.target_at(meter, arguments, 0, |position| {
+                let model = check.target_at(cx, arguments, 0, |position| {
                     matches!(
                         check.kinds[position],
                         CheckedNodeKind::Model(
@@ -3386,14 +3387,14 @@ fn check_member(
                 })?;
                 if !members(replication).is_some_and(|fields| fields.is_empty()) {
                     check.nonnegative(
-                        meter,
+                        cx,
                         group_value(replication, "max").expect("validated replication"),
                         check.argument_path(1).key("members").index(1).key("value"),
                         true,
                     )?;
                     let binder = group_value(replication, "binder").expect("validated replication");
                     let binder = check.check_target(
-                        meter,
+                        cx,
                         binder,
                         || check.argument_path(1).key("members").index(2).key("value"),
                         parameter,
@@ -3411,32 +3412,32 @@ fn check_member(
                                 matches!(items, [CheckedTerm::Reference { target }] if target == &check.nodes[model].node_id)
                             })
                     }) {
-                        return Err(check.refuse(meter,
+                        return Err(check.refuse(cx,
                             Code::IllTyped,
                             Some(Cause::TypeMismatch),
                             node_path(check.position),
                         ));
                     }
                     if let Some(until) = group_value(replication, "until") {
-                        check.boolean(meter, until, || node_path(check.position))?;
+                        check.boolean(cx, until, || node_path(check.position))?;
                     }
                 }
             }
-            check_role_member(check, arguments, owners, meter)?;
+            check_role_member(check, arguments, owners, cx)?;
         }
         ProtocolForm::Channel => {
             for ordinal in [0, 1] {
-                let target = check.target_at(meter, arguments, ordinal, role)?;
-                if !check.same_clause(target, "role", meter)? {
+                let target = check.target_at(cx, arguments, ordinal, role)?;
+                if !check.same_clause(target, "role", cx)? {
                     return Err(check.refuse(
-                        meter,
+                        cx,
                         Code::InvalidModelBinding,
                         Some(Cause::MalformedDeclaration),
                         check.argument_path(ordinal).key("target"),
                     ));
                 }
             }
-            let carries = check.target_at(meter, arguments, 2, |position| {
+            let carries = check.target_at(cx, arguments, 2, |position| {
                 matches!(
                     check.kinds[position],
                     CheckedNodeKind::ScalarType(_)
@@ -3461,21 +3462,21 @@ fn check_member(
             if argument_text(ordering, 0) == Some("fifo") {
                 let binder = group_value(ordering, "binder").expect("validated fifo");
                 let position = check.check_target(
-                    meter,
+                    cx,
                     binder,
                     || check.argument_path(3).key("members").index(1).key("value"),
                     parameter,
                 )?;
-                check.same_type(meter, position, &check.nodes[carries].node_id)?;
+                check.same_type(cx, position, &check.nodes[carries].node_id)?;
                 let key = group_value(ordering, "key").expect("validated fifo");
                 let key_type = check.term_type(key);
                 let stable = match key_type {
-                    Some(type_id) => check.equality_stable(type_id, owners, meter)?,
+                    Some(type_id) => check.equality_stable(type_id, owners, cx)?,
                     None => false,
                 };
                 if !stable {
                     return Err(check.refuse(
-                        meter,
+                        cx,
                         Code::IllTyped,
                         Some(Cause::OperatorIneligible),
                         check.argument_path(3).key("members").index(2).key("value"),
@@ -3484,26 +3485,26 @@ fn check_member(
             }
         }
         ProtocolForm::Queue => {
-            check.target_at(meter, arguments, 0, |position| {
+            check.target_at(cx, arguments, 0, |position| {
                 check.is(position, CheckedNodeKind::Protocol(ProtocolForm::Channel))
             })?;
         }
         ProtocolForm::Obligation => match operator {
             "finish" => {
-                check.target_at(meter, arguments, 0, parameter)?;
-                check.boolean(meter, check.at(arguments, 1), || node_path(check.position))?;
+                check.target_at(cx, arguments, 0, parameter)?;
+                check.boolean(cx, check.at(arguments, 1), || node_path(check.position))?;
             }
             "terminal" => {
                 if let Some(condition) =
                     members(check.at(arguments, 1)).and_then(|items| items.first())
                 {
-                    check.boolean(meter, condition, || node_path(check.position))?;
+                    check.boolean(cx, condition, || node_path(check.position))?;
                 }
             }
             _ => unreachable!("validated protocol operator"),
         },
-        ProtocolForm::Control => check_control_prefix(check, operator, arguments, owners, meter)?,
-        ProtocolForm::Compensation => check_compensation(check, arguments, validated, meter)?,
+        ProtocolForm::Control => check_control_prefix(check, operator, arguments, owners, cx)?,
+        ProtocolForm::Compensation => check_compensation(check, arguments, validated, cx)?,
         ProtocolForm::ProtocolClause
         | ProtocolForm::ProtocolReference
         | ProtocolForm::StepRead
@@ -3542,11 +3543,11 @@ fn validate_protocol_declaration_paths(
     kinds: &[CheckedNodeKind],
     validated: &[Option<(&str, &[CheckedTerm])>],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    meter.at_node(0, "protocol");
-    let mut expected = meter.filled(nodes.len(), None)?;
-    let mut pending = Vec::new();
+    cx.at_node(0, "protocol");
+    let mut expected = cx.filled(nodes.len(), None)?;
+    let mut pending = ScratchVec::default();
     for &clause in index.values() {
         if kinds.get(clause) != Some(&CheckedNodeKind::Protocol(ProtocolForm::ProtocolClause)) {
             continue;
@@ -3612,7 +3613,7 @@ fn validate_protocol_declaration_paths(
             .and_then(|key| index.get(key))
         {
             if kinds.get(position) == Some(&CheckedNodeKind::Protocol(ProtocolForm::Control)) {
-                meter.push(
+                cx.push(
                     &mut pending,
                     (
                         position,
@@ -3629,7 +3630,7 @@ fn validate_protocol_declaration_paths(
 
     // The visited set bounds malformed containment cycles. Membership and
     // repeated holders are checked in the later graph pass.
-    let mut visited = meter.filled(nodes.len(), false)?;
+    let mut visited = cx.filled(nodes.len(), false)?;
     while let Some((position, holder)) = pending.pop() {
         record_declared_path(&mut expected, position, holder);
         if std::mem::replace(&mut visited[position], true) {
@@ -3641,9 +3642,9 @@ fn validate_protocol_declaration_paths(
         let Some((operator, args)) = validated[position] else {
             continue;
         };
-        for child in control_positions(operator, args, index, meter)? {
+        for child in control_positions(operator, args, index, cx)? {
             if kinds.get(child) == Some(&CheckedNodeKind::Protocol(ProtocolForm::Control)) {
-                meter.push(
+                cx.push(
                     &mut pending,
                     (child, PathHolder::Control { holder: position }),
                 )?;
@@ -3670,7 +3671,7 @@ fn validate_protocol_declaration_paths(
                 .as_ref()
                 .map(|d| d.qualified_name.as_slice())
             else {
-                return Err(declaration_defect(meter, position, node));
+                return Err(declaration_defect(cx, position, node));
             };
             let matches = match holder {
                 PathHolder::ClauseMember {
@@ -3699,7 +3700,7 @@ fn validate_protocol_declaration_paths(
                 }
             };
             if !matches {
-                return Err(declaration_defect(meter, position, node));
+                return Err(declaration_defect(cx, position, node));
             }
         }
     }
@@ -3723,17 +3724,17 @@ fn collect_protocol_membership(
     kinds: &[CheckedNodeKind],
     validated: &[Option<(&str, &[CheckedTerm])>],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
-) -> Result<(Vec<Option<usize>>, Vec<bool>), ValidationFailure> {
-    meter.at_node(0, "protocol");
-    let mut owners = meter.filled(nodes.len(), None)?;
-    let mut repeated = meter.filled(nodes.len(), false)?;
-    let mut pending = Vec::new();
+    cx: &mut ReadContext,
+) -> Result<(ScratchVec<Option<usize>>, ScratchVec<bool>), ValidationFailure> {
+    cx.at_node(0, "protocol");
+    let mut owners = cx.filled(nodes.len(), None)?;
+    let mut repeated = cx.filled(nodes.len(), false)?;
+    let mut pending = ScratchVec::default();
     for &clause in index.values() {
         if kinds.get(clause) != Some(&CheckedNodeKind::Protocol(ProtocolForm::ProtocolClause)) {
             continue;
         }
-        node_work(meter, clause)?;
+        node_work(cx, clause)?;
         let Some((_, arguments)) = validated[clause] else {
             continue;
         };
@@ -3745,7 +3746,7 @@ fn collect_protocol_membership(
         ] {
             if let Some(value) = binding_value(arguments, field) {
                 for target in listed_targets(value) {
-                    node_work(meter, clause)?;
+                    node_work(cx, clause)?;
                     if let Some(&position) = index.get(target) {
                         if kinds.get(position) == Some(&CheckedNodeKind::Protocol(form)) {
                             record_member_owner(&mut owners, &mut repeated, position, clause);
@@ -3757,7 +3758,7 @@ fn collect_protocol_membership(
         for field in ["finish", "terminal"] {
             if let Some(value) = binding_value(arguments, field) {
                 for target in listed_targets(value).chain(reference_target(value)) {
-                    node_work(meter, clause)?;
+                    node_work(cx, clause)?;
                     if let Some(&position) = index.get(target) {
                         if kinds.get(position)
                             == Some(&CheckedNodeKind::Protocol(ProtocolForm::Obligation))
@@ -3773,14 +3774,14 @@ fn collect_protocol_membership(
             .and_then(|target| index.get(target))
         {
             if kinds.get(position) == Some(&CheckedNodeKind::Protocol(ProtocolForm::Control)) {
-                meter.push(&mut pending, (position, clause))?;
+                cx.push(&mut pending, (position, clause))?;
             }
         }
     }
 
-    let mut visited = meter.filled(nodes.len(), false)?;
+    let mut visited = cx.filled(nodes.len(), false)?;
     while let Some((position, clause)) = pending.pop() {
-        node_work(meter, position)?;
+        node_work(cx, position)?;
         record_member_owner(&mut owners, &mut repeated, position, clause);
         if std::mem::replace(&mut visited[position], true) {
             continue;
@@ -3788,10 +3789,10 @@ fn collect_protocol_membership(
         let Some((operator, arguments)) = validated[position] else {
             continue;
         };
-        for child in control_positions(operator, arguments, index, meter)? {
-            node_work(meter, position)?;
+        for child in control_positions(operator, arguments, index, cx)? {
+            node_work(cx, position)?;
             if kinds.get(child) == Some(&CheckedNodeKind::Protocol(ProtocolForm::Control)) {
-                meter.push(&mut pending, (child, clause))?;
+                cx.push(&mut pending, (child, clause))?;
             }
         }
     }
@@ -3809,15 +3810,15 @@ pub(super) fn validate_temporal_fairness(
     graph: &super::frame::StepGraph<'_, '_>,
     terms: &[Option<CheckedTerm>],
     lock: &CheckedPackageLockV2,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    meter.at_node(0, "protocol");
-    let mut validated = meter.filled(graph.nodes.len(), None)?;
+    cx.at_node(0, "protocol");
+    let mut validated = cx.filled(graph.nodes.len(), None)?;
     for &position in graph.index.values() {
         let Some(CheckedNodeKind::Protocol(form)) = graph.kinds.get(position).copied() else {
             continue;
         };
-        node_work(meter, position)?;
+        node_work(cx, position)?;
         let Some(term) = terms.get(position).and_then(Option::as_ref) else {
             continue;
         };
@@ -3825,7 +3826,7 @@ pub(super) fn validate_temporal_fairness(
             form,
             term,
             &graph.nodes[position].semantic_type,
-            selected_protocol_profile(term, lock, position, meter)?,
+            selected_protocol_profile(term, lock, position, cx)?,
         ) {
             if validate_layout(form, operator, arguments).is_ok() {
                 validated[position] = Some((operator, arguments));
@@ -3833,7 +3834,7 @@ pub(super) fn validate_temporal_fairness(
         }
     }
     let (owners, _) =
-        collect_protocol_membership(graph.nodes, graph.kinds, &validated, graph.index, meter)?;
+        collect_protocol_membership(graph.nodes, graph.kinds, &validated, graph.index, cx)?;
     let context = ProtocolFairnessContext {
         terms,
         nodes: graph.nodes,
@@ -3847,7 +3848,7 @@ pub(super) fn validate_temporal_fairness(
         if graph.kinds[clause] != CheckedNodeKind::Protocol(ProtocolForm::ProtocolClause) {
             continue;
         }
-        node_work(meter, clause)?;
+        node_work(cx, clause)?;
         let Some((_, arguments)) = validated[clause] else {
             continue;
         };
@@ -3855,10 +3856,10 @@ pub(super) fn validate_temporal_fairness(
             continue;
         };
         for key in listed_targets(requirements) {
-            node_work(meter, clause)?;
+            node_work(cx, clause)?;
             if key == &graph.nodes[requirement].node_id {
                 matched = true;
-                validate_protocol_fairness_target(&context, target, fair, clause, meter)?;
+                validate_protocol_fairness_target(&context, target, fair, clause, cx)?;
             }
         }
     }
@@ -3868,10 +3869,10 @@ pub(super) fn validate_temporal_fairness(
                 graph.nodes[clause].node_id.package == graph.nodes[requirement].node_id.package
             })
         {
-            validate_protocol_fairness_target(&context, target, fair, clause, meter)?;
+            validate_protocol_fairness_target(&context, target, fair, clause, cx)?;
         } else {
             return Err(fairness_defect(
-                meter,
+                cx,
                 fair,
                 graph.nodes,
                 target_identity(target).1,
@@ -3889,10 +3890,9 @@ fn validate_protocol_membership(
     kinds: &[CheckedNodeKind],
     validated: &[Option<(&str, &[CheckedTerm])>],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let (owners, mut repeated) =
-        collect_protocol_membership(nodes, kinds, validated, index, meter)?;
+    let (owners, mut repeated) = collect_protocol_membership(nodes, kinds, validated, index, cx)?;
 
     validate_protocol_fairness(
         &ProtocolFairnessContext {
@@ -3903,16 +3903,16 @@ fn validate_protocol_membership(
             index,
             owners: &owners,
         },
-        meter,
+        cx,
     )?;
 
-    meter.at_node(0, "protocol");
-    let mut queue_count = meter.filled(nodes.len(), 0u8)?;
+    cx.at_node(0, "protocol");
+    let mut queue_count = cx.filled(nodes.len(), 0u8)?;
     for &position in index.values() {
         if kinds.get(position) != Some(&CheckedNodeKind::Protocol(ProtocolForm::Queue)) {
             continue;
         }
-        node_work(meter, position)?;
+        node_work(cx, position)?;
         let Some((_, arguments)) = validated[position] else {
             continue;
         };
@@ -3944,12 +3944,12 @@ fn validate_protocol_membership(
         ) {
             continue;
         }
-        node_work(meter, position)?;
+        node_work(cx, position)?;
         if owners[position].is_none()
             || repeated[position]
             || (*form == ProtocolForm::Channel && queue_count[position] != 1)
         {
-            return Err(declaration_defect(meter, position, &nodes[position]));
+            return Err(declaration_defect(cx, position, &nodes[position]));
         }
     }
     Ok(())
@@ -3967,7 +3967,7 @@ struct ProtocolFairnessContext<'a> {
 /// Join fairness through the same retained clause membership used by controls.
 fn validate_protocol_fairness(
     context: &ProtocolFairnessContext<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let &ProtocolFairnessContext {
         terms,
@@ -3977,8 +3977,8 @@ fn validate_protocol_fairness(
         index,
         ..
     } = context;
-    meter.at_node(0, "protocol");
-    let mut checked = meter.filled(nodes.len(), false)?;
+    cx.at_node(0, "protocol");
+    let mut checked = cx.filled(nodes.len(), false)?;
     for &clause in index.values() {
         if kinds.get(clause) != Some(&CheckedNodeKind::Protocol(ProtocolForm::ProtocolClause)) {
             continue;
@@ -3990,7 +3990,7 @@ fn validate_protocol_fairness(
             continue;
         };
         for requirement in listed_targets(requirements) {
-            node_work(meter, clause)?;
+            node_work(cx, clause)?;
             let Some(&requirement) = index.get(requirement) else {
                 continue;
             };
@@ -4002,11 +4002,11 @@ fn validate_protocol_fairness(
                 continue;
             };
             for fair in listed_targets(fairness) {
-                node_work(meter, requirement)?;
+                node_work(cx, requirement)?;
                 let Some(&fair) = index.get(fair) else {
                     continue;
                 };
-                let Some(target) = fairness_target(terms[fair].as_ref(), meter)? else {
+                let Some(target) = fairness_target(terms[fair].as_ref(), cx)? else {
                     continue;
                 };
                 if matches!(
@@ -4017,13 +4017,13 @@ fn validate_protocol_fairness(
                     continue;
                 }
                 checked[fair] = true;
-                validate_protocol_fairness_target(context, &target, fair, clause, meter)?;
+                validate_protocol_fairness_target(context, &target, fair, clause, cx)?;
             }
         }
     }
     let mut external_references = None;
     for &fair in index.values() {
-        let Some(target) = fairness_target(terms[fair].as_ref(), meter)? else {
+        let Some(target) = fairness_target(terms[fair].as_ref(), cx)? else {
             continue;
         };
         if checked[fair]
@@ -4037,7 +4037,7 @@ fn validate_protocol_fairness(
         }
         if matches!(target, CheckedFairnessTarget::CompensationTemplate { .. }) {
             if external_references.is_none() {
-                external_references = Some(external_temporal_fairness_references(context, meter)?);
+                external_references = Some(external_temporal_fairness_references(context, cx)?);
             }
             if external_references
                 .as_ref()
@@ -4046,9 +4046,9 @@ fn validate_protocol_fairness(
                 continue;
             }
         }
-        node_work(meter, fair)?;
+        node_work(cx, fair)?;
         return Err(fairness_defect(
-            meter,
+            cx,
             fair,
             nodes,
             target_identity(&target).1,
@@ -4074,10 +4074,10 @@ fn external_compensation_owner_clause(
 
 fn external_temporal_fairness_references(
     context: &ProtocolFairnessContext<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<bool>, ValidationFailure> {
-    meter.at_node(0, "protocol");
-    let mut references = meter.filled(context.nodes.len(), false)?;
+    cx.at_node(0, "protocol");
+    let mut references = cx.filled(context.nodes.len(), false)?;
     for &clause in context.index.values() {
         if context.kinds.get(clause)
             != Some(&CheckedNodeKind::Temporal(TemporalForm::TemporalClause))
@@ -4092,25 +4092,25 @@ fn external_temporal_fairness_references(
         let Some(fairness) = arguments.get(4) else {
             continue;
         };
-        node_work(meter, clause)?;
+        node_work(cx, clause)?;
         for key in listed_targets(fairness) {
-            node_work(meter, clause)?;
+            node_work(cx, clause)?;
             if let Some(&fair) = context.index.get(key) {
                 references[fair] = true;
             }
         }
     }
-    Ok(references)
+    Ok(cx.retained(references))
 }
 
 fn fairness_target(
     term: Option<&CheckedTerm>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<CheckedFairnessTarget>, ValidationFailure> {
     let Some(CheckedTerm::Application { operation, .. }) = term else {
         return Ok(None);
     };
-    operation.fairness_target_syntax(meter)
+    operation.fairness_target_syntax(cx)
 }
 
 fn target_identity(target: &CheckedFairnessTarget) -> (&CheckedNodeId, &'static str) {
@@ -4127,14 +4127,14 @@ fn target_identity(target: &CheckedFairnessTarget) -> (&CheckedNodeId, &'static 
 }
 
 fn fairness_defect(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     fair: usize,
     nodes: &[RawSemanticNodeV2],
     field: &str,
     malformed: bool,
 ) -> ValidationFailure {
     refuse_at(
-        meter,
+        cx,
         if malformed {
             Code::InvalidModelBinding
         } else {
@@ -4161,7 +4161,7 @@ fn validate_protocol_fairness_target(
     target: &CheckedFairnessTarget,
     fair: usize,
     clause: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let &ProtocolFairnessContext {
         nodes,
@@ -4172,15 +4172,15 @@ fn validate_protocol_fairness_target(
         ..
     } = context;
     let (identity, field) = target_identity(target);
-    node_work(meter, fair)?;
+    node_work(cx, fair)?;
     if identity.package != nodes[clause].node_id.package {
-        return Err(fairness_defect(meter, fair, nodes, field, false));
+        return Err(fairness_defect(cx, fair, nodes, field, false));
     }
     let Some(&position) = index.get(identity) else {
-        return Err(fairness_defect(meter, fair, nodes, field, false));
+        return Err(fairness_defect(cx, fair, nodes, field, false));
     };
     if position != clause && owners[position] != Some(clause) {
-        return Err(fairness_defect(meter, fair, nodes, field, false));
+        return Err(fairness_defect(cx, fair, nodes, field, false));
     }
     let kind_matches = match target {
         CheckedFairnessTarget::ProtocolRoot { .. } => position == clause,
@@ -4199,21 +4199,21 @@ fn validate_protocol_fairness_target(
         | CheckedFairnessTarget::HybridTransition { .. } => return Ok(()),
     };
     if !kind_matches {
-        return Err(fairness_defect(meter, fair, nodes, field, true));
+        return Err(fairness_defect(cx, fair, nodes, field, true));
     }
     if let CheckedFairnessTarget::ParallelBranch { branch, .. } = target {
         let mut found = false;
         if let Some((_, arguments)) = validated[position] {
             if let Some(branches) = binding_value(arguments, "branches").and_then(members) {
                 for record in branches {
-                    node_work(meter, fair)?;
+                    node_work(cx, fair)?;
                     found |=
                         group_value(record, "label").and_then(text_value) == Some(branch.as_ref());
                 }
             }
         }
         if !found {
-            return Err(fairness_defect(meter, fair, nodes, "branch", false));
+            return Err(fairness_defect(cx, fair, nodes, "branch", false));
         }
     }
     Ok(())
@@ -4223,17 +4223,17 @@ fn validate_protocol_fairness_target(
 /// reused by every search of it, so a search costs only what it visits.
 struct CommitScratch {
     generation: u32,
-    seen: Vec<u32>,
+    seen: ScratchVec<u32>,
     /// The generation a verdict was recorded in, and the verdict.
-    taken: Vec<(u32, bool)>,
+    taken: ScratchVec<(u32, bool)>,
 }
 
 impl CommitScratch {
-    fn new(nodes: usize, meter: &mut WorkMeter) -> Result<Self, ValidationFailure> {
+    fn new(nodes: usize, cx: &mut ReadContext) -> Result<Self, ValidationFailure> {
         Ok(Self {
             generation: 0,
-            seen: meter.filled(nodes, 0)?,
-            taken: meter.filled(nodes, (0, false))?,
+            seen: cx.filled(nodes, 0)?,
+            taken: cx.filled(nodes, (0, false))?,
         })
     }
 
@@ -4249,14 +4249,14 @@ fn commit_is_taken(
     validated: &[Option<(&str, &[CheckedTerm])>],
     index: &GraphIndex<'_>,
     scratch: &mut CommitScratch,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     scratch.generation += 1;
     let generation = scratch.generation;
-    let mut pending = meter.vec(1)?;
+    let mut pending = cx.vec(1)?;
     pending.push((root, false));
     while let Some((position, expanded)) = pending.pop() {
-        node_work(meter, position)?;
+        node_work(cx, position)?;
         if !expanded && std::mem::replace(&mut scratch.seen[position], generation) == generation {
             continue;
         }
@@ -4264,13 +4264,13 @@ fn commit_is_taken(
             continue;
         };
         if !expanded && !matches!(operator, "repeat" | "commit") {
-            meter.push(&mut pending, (position, true))?;
-            for child in control_positions(operator, arguments, index, meter)? {
-                meter.push(&mut pending, (child, false))?;
+            cx.push(&mut pending, (position, true))?;
+            for child in control_positions(operator, arguments, index, cx)? {
+                cx.push(&mut pending, (child, false))?;
             }
             continue;
         }
-        let children = control_positions(operator, arguments, index, meter)?;
+        let children = control_positions(operator, arguments, index, cx)?;
         let holds = match operator {
             "commit" => position == commit,
             "repeat" => false,
@@ -4301,7 +4301,7 @@ fn validate_compensation_commit_position(
     check: &MemberCheck<'_>,
     arguments: &[CheckedTerm],
     validated: &[Option<(&str, &[CheckedTerm])>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let Some(effect) = argument(arguments, 0)
         .and_then(reference_target)
@@ -4317,29 +4317,29 @@ fn validate_compensation_commit_position(
     else {
         return Ok(());
     };
-    meter.at_node(0, "protocol");
-    let mut parents: Vec<Option<usize>> = meter.filled(check.nodes.len(), None)?;
+    cx.at_node(0, "protocol");
+    let mut parents: ScratchVec<Option<usize>> = cx.filled(check.nodes.len(), None)?;
     for &position in check.index.values() {
         if check.kinds[position] != CheckedNodeKind::Protocol(ProtocolForm::Control) {
             continue;
         }
-        node_work(meter, position)?;
+        node_work(cx, position)?;
         let Some((operator, arguments)) = validated[position] else {
             continue;
         };
-        for child in control_positions(operator, arguments, check.index, meter)? {
-            node_work(meter, position)?;
+        for child in control_positions(operator, arguments, check.index, cx)? {
+            node_work(cx, position)?;
             parents[child] = Some(position);
         }
     }
     let mut child = effect;
-    let mut seen = meter.filled(check.nodes.len(), false)?;
-    let mut scratch = CommitScratch::new(check.nodes.len(), meter)?;
+    let mut seen = cx.filled(check.nodes.len(), false)?;
+    let mut scratch = CommitScratch::new(check.nodes.len(), cx)?;
     while let Some(parent) = parents[child] {
         if std::mem::replace(&mut seen[parent], true) {
             break;
         }
-        node_work(meter, parent)?;
+        node_work(cx, parent)?;
         let Some(("sequence", parent_arguments)) = validated[parent] else {
             child = parent;
             continue;
@@ -4354,11 +4354,11 @@ fn validate_compensation_commit_position(
             if earlier == child {
                 break;
             }
-            if commit_is_taken(earlier, commit, validated, check.index, &mut scratch, meter)? {
+            if commit_is_taken(earlier, commit, validated, check.index, &mut scratch, cx)? {
                 let commit_id = &check.nodes[commit].node_id;
                 let effect_id = &check.nodes[effect].node_id;
                 return Err(refuse_detailed(
-                    meter,
+                    cx,
                     Code::UnsupportedConstruct,
                     Cause::DeclarationForm,
                     node_path(commit),
@@ -4392,16 +4392,16 @@ fn check_clause(
     check: &MemberCheck<'_>,
     arguments: &[CheckedTerm],
     validated: &[Option<(&str, &[CheckedTerm])>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let parameter = |position| check.is(position, CheckedNodeKind::Value(ValueForm::Parameter));
-    let over = check.target_at(meter, arguments, 0, parameter)?;
+    let over = check.target_at(cx, arguments, 0, parameter)?;
     let activation = check.at(arguments, 1);
     let each = group_value(activation, "kind").and_then(text_value) == Some("each");
     let trigger_position = if each {
         let trigger = group_value(activation, "trigger").expect("validated each trigger");
         Some(check.check_target(
-            meter,
+            cx,
             trigger,
             || check.argument_path(1).key("members").index(1).key("value"),
             parameter,
@@ -4410,12 +4410,12 @@ fn check_clause(
         None
     };
     let captures = members(check.at(arguments, 2)).expect("validated captures");
-    let mut capture_positions = meter.vec(captures.len())?;
+    let mut capture_positions = cx.vec(captures.len())?;
     for (entry, record) in captures.iter().enumerate() {
-        node_work(meter, check.position)?;
+        node_work(cx, check.position)?;
         let binder = group_value(record, "binder").expect("validated capture binder");
         capture_positions.push(check.check_target(
-            meter,
+            cx,
             binder,
             || {
                 check
@@ -4430,15 +4430,15 @@ fn check_clause(
         )?);
     }
     // Binders introduced: the subject, the trigger when present, each capture.
-    let mut readable_names: Vec<&str> = meter.vec(2 + captures.len())?;
-    let mut introduce = |position: usize, expected: usize, meter: &mut WorkMeter| {
+    let mut readable_names: ScratchVec<&str> = cx.vec(2 + captures.len())?;
+    let mut introduce = |position: usize, expected: usize, cx: &mut ReadContext| {
         let actual = check.terms[position]
             .as_ref()
             .and_then(|body| group_value(body, "level"))
             .and_then(integer_value);
         if actual != Some(Numeral::exact(expected)) {
             return Err(refuse_at(
-                meter,
+                cx,
                 Code::InvalidSemanticGraph,
                 None,
                 node_path(position),
@@ -4451,16 +4451,16 @@ fn check_clause(
             .and_then(text_value)
         else {
             return Err(refuse_at(
-                meter,
+                cx,
                 Code::MalformedWire,
                 None,
                 node_path(position).key("body"),
                 &check.nodes[position].node_id,
             ));
         };
-        if !meter.insert_sorted(&mut readable_names, name)? {
+        if !cx.insert_sorted(&mut readable_names, name)? {
             return Err(refuse_at(
-                meter,
+                cx,
                 Code::AmbiguousDeclaration,
                 Some(Cause::AmbiguousName),
                 node_path(position),
@@ -4482,9 +4482,9 @@ fn check_clause(
             .iter()
             .enumerate()
         {
-            node_work(meter, check.position)?;
+            node_work(cx, check.position)?;
             let path = || check.argument_path(ordinal).key("members").index(entry);
-            let position = check.check_target(meter, target, path, |_| true)?;
+            let position = check.check_target(cx, target, path, |_| true)?;
             if !check.is(position, expected) {
                 let cause = if ordinal == 4 {
                     Cause::WrongExport
@@ -4492,7 +4492,7 @@ fn check_clause(
                     Cause::MalformedDeclaration
                 };
                 return Err(refuse_at(
-                    meter,
+                    cx,
                     Code::InvalidModelBinding,
                     Some(cause),
                     path().key("target"),
@@ -4503,7 +4503,7 @@ fn check_clause(
     }
     if let Some(terminal) = members(check.at(arguments, 9)).and_then(|items| items.first()) {
         check.check_target(
-            meter,
+            cx,
             terminal,
             || check.argument_path(9).key("members").index(0),
             |position| {
@@ -4520,21 +4520,21 @@ fn check_clause(
         } else {
             ProtocolForm::Obligation
         };
-        check.target_at(meter, arguments, ordinal, |position| {
+        check.target_at(cx, arguments, ordinal, |position| {
             check.is(position, CheckedNodeKind::Protocol(expected))
                 && (ordinal == 11
                     || validated[position].is_some_and(|(operator, _)| operator == "finish"))
         })?;
     }
 
-    introduce(over, 0, meter)?;
+    introduce(over, 0, cx)?;
     if let Some(trigger_position) = trigger_position {
-        introduce(trigger_position, 1, meter)?;
+        introduce(trigger_position, 1, cx)?;
     }
 
     for (entry, &binder_position) in capture_positions.iter().enumerate() {
-        node_work(meter, check.position)?;
-        introduce(binder_position, 1 + usize::from(each) + entry, meter)?;
+        node_work(cx, check.position)?;
+        introduce(binder_position, 1 + usize::from(each) + entry, cx)?;
     }
     Ok(())
 }
@@ -4544,18 +4544,18 @@ fn check_clause_slots(
     check: &MemberCheck<'_>,
     arguments: &[CheckedTerm],
     validated: &[Option<(&str, &[CheckedTerm])>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let scope = ProtocolScope::new(check, arguments, validated, meter)?;
+    let scope = ProtocolScope::new(check, arguments, validated, cx)?;
     let activation = check.at(arguments, 1);
     if let Some(guard) = group_value(activation, "guard") {
         let path = check.argument_path(1).key("members").index(2).key("value");
-        check_member_targets(check, meter, guard, &Trail::Base(path.steps()))?;
+        check_member_targets(check, cx, guard, &Trail::Base(path.steps()))?;
         let triggers: &[usize] = match &scope.activation {
             Some(trigger) => std::slice::from_ref(trigger),
             None => &[],
         };
-        let allowed = PositionSet::of(&[triggers, &scope.model_population_positions], meter)?;
+        let allowed = PositionSet::of(&[triggers, &scope.model_population_positions], cx)?;
         scope.slot(
             check.position,
             guard,
@@ -4563,13 +4563,13 @@ fn check_clause_slots(
             "protocol-activation",
             Some("activation.guard"),
             None,
-            meter,
+            cx,
         )?;
-        check.boolean(meter, guard, || path)?;
+        check.boolean(cx, guard, || path)?;
     }
     let captures = members(check.at(arguments, 2)).expect("validated captures");
     for (entry, record) in captures.iter().enumerate() {
-        node_work(meter, check.position)?;
+        node_work(cx, check.position)?;
         let initializer = group_value(record, "initializer").expect("validated initializer");
         let path = check
             .argument_path(2)
@@ -4578,14 +4578,14 @@ fn check_clause_slots(
             .key("members")
             .index(1)
             .key("value");
-        check_member_targets(check, meter, initializer, &Trail::Base(path.steps()))?;
+        check_member_targets(check, cx, initializer, &Trail::Base(path.steps()))?;
         let allowed = PositionSet::of(
             &[
                 &scope.c0[..1 + usize::from(scope.activation.is_some())],
                 &scope.captures[..entry],
                 &scope.model_population_positions,
             ],
-            meter,
+            cx,
         )?;
         scope.slot(
             check.position,
@@ -4594,13 +4594,13 @@ fn check_clause_slots(
             "protocol-capture",
             None,
             Some(entry),
-            meter,
+            cx,
         )?;
     }
-    scope.check_declaration_slots(meter)?;
-    scope.check_control_slots(meter)?;
-    scope.check_finish_terminal(meter)?;
-    scope.check_compensation_slots(meter)?;
+    scope.check_declaration_slots(cx)?;
+    scope.check_control_slots(cx)?;
+    scope.check_finish_terminal(cx)?;
+    scope.check_compensation_slots(cx)?;
     Ok(())
 }
 
@@ -4620,13 +4620,13 @@ struct ProtocolScope<'a, 'b> {
     check: &'a MemberCheck<'b>,
     arguments: &'a [CheckedTerm],
     validated: &'a [Option<(&'a str, &'a [CheckedTerm])>],
-    model_population_positions: Vec<usize>,
-    c0: Vec<usize>,
+    model_population_positions: ScratchVec<usize>,
+    c0: ScratchVec<usize>,
     activation: Option<usize>,
-    captures: Vec<usize>,
+    captures: ScratchVec<usize>,
     /// Where each node was introduced as a binder, by node position.
-    known: Vec<Vec<ProtocolBinderOrigin>>,
-    fact_roles: Vec<Option<usize>>,
+    known: ScratchVec<ScratchVec<ProtocolBinderOrigin>>,
+    fact_roles: ScratchVec<Option<usize>>,
 }
 
 impl<'a, 'b> ProtocolScope<'a, 'b> {
@@ -4645,31 +4645,31 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
         check: &'a MemberCheck<'b>,
         arguments: &'a [CheckedTerm],
         validated: &'a [Option<(&'a str, &'a [CheckedTerm])>],
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Self, ValidationFailure> {
-        let over = check.target_at(meter, arguments, 0, |_| true)?;
+        let over = check.target_at(cx, arguments, 0, |_| true)?;
         let activation = group_value(check.at(arguments, 1), "trigger")
             .and_then(reference_target)
             .and_then(|id| check.index.get(id).copied());
         let capture_records = members(check.at(arguments, 2)).expect("validated captures");
-        let mut captures = meter.vec(capture_records.len())?;
+        let mut captures = cx.vec(capture_records.len())?;
         captures.extend(capture_records.iter().map(|record| {
             group_value(record, "binder")
                 .and_then(reference_target)
                 .and_then(|id| check.index.get(id).copied())
                 .expect("validated capture binder")
         }));
-        let mut c0 = meter.vec(2 + captures.len())?;
+        let mut c0 = cx.vec(2 + captures.len())?;
         c0.push(over);
         if let Some(trigger) = activation {
             c0.push(trigger);
         }
         c0.extend(captures.iter().copied());
-        let mut known: Vec<Vec<ProtocolBinderOrigin>> =
-            meter.filled(check.nodes.len(), Vec::new())?;
-        let mut model_population_positions = meter.vec(0)?;
+        let mut known: ScratchVec<ScratchVec<ProtocolBinderOrigin>> =
+            cx.filled_with(check.nodes.len(), ScratchVec::default)?;
+        let mut model_population_positions = cx.vec(0)?;
         for (position, node) in check.nodes.iter().enumerate() {
-            node_work(meter, check.position)?;
+            node_work(cx, check.position)?;
             if (check.is(position, CheckedNodeKind::Value(ValueForm::Parameter))
                 || check.is(
                     position,
@@ -4680,11 +4680,11 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                     .as_ref()
                     .is_some_and(|owner| matches!(owner, super::CheckedNodeOwner::Model { .. }))
             {
-                meter.push(&mut model_population_positions, position)?;
+                cx.push(&mut model_population_positions, position)?;
             }
         }
         for (index, &position) in c0.iter().enumerate() {
-            node_work(meter, check.position)?;
+            node_work(cx, check.position)?;
             let capture = if index > usize::from(activation.is_some()) {
                 Some((
                     "protocol-capture",
@@ -4693,7 +4693,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
             } else {
                 None
             };
-            meter.push(
+            cx.push(
                 &mut known[position],
                 ProtocolBinderOrigin {
                     owner: check.position,
@@ -4710,11 +4710,11 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
             activation,
             captures,
             known,
-            fact_roles: meter.filled(check.nodes.len(), None)?,
+            fact_roles: cx.filled(check.nodes.len(), None)?,
         };
         for field in ["roles", "channels", "compensations"] {
             for target in listed_targets(binding_value(arguments, field).expect("validated list")) {
-                node_work(meter, check.position)?;
+                node_work(cx, check.position)?;
                 let position = *check.index.get(target).expect("validated member");
                 let (_, args) = scope.node_arguments(position);
                 match field {
@@ -4723,7 +4723,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                             group_value(argument(args, 1).expect("role replication"), "binder")
                         {
                             let binder = scope.target(binder);
-                            meter.push(
+                            cx.push(
                                 &mut scope.known[binder],
                                 ProtocolBinderOrigin {
                                     owner: check.position,
@@ -4737,7 +4737,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                             group_value(argument(args, 3).expect("channel ordering"), "binder")
                         {
                             let binder = scope.target(binder);
-                            meter.push(
+                            cx.push(
                                 &mut scope.known[binder],
                                 ProtocolBinderOrigin {
                                     owner: check.position,
@@ -4756,9 +4756,9 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                                 .expect("activation captures")
                                 .len();
                         for (ordinal, binder) in
-                            compensation_binders(args, meter)?.into_iter().enumerate()
+                            compensation_binders(args, cx)?.into_iter().enumerate()
                         {
-                            node_work(meter, position)?;
+                            node_work(cx, position)?;
                             let capture = if ordinal > 0 && ordinal <= registration_count {
                                 Some(("registration-capture", ordinal - 1))
                             } else if ordinal > registration_count + 1
@@ -4769,7 +4769,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                                 None
                             };
                             let binder = scope.target(binder);
-                            meter.push(
+                            cx.push(
                                 &mut scope.known[binder],
                                 ProtocolBinderOrigin {
                                     owner: position,
@@ -4783,7 +4783,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
             }
         }
         for &position in check.index.values() {
-            node_work(meter, check.position)?;
+            node_work(cx, check.position)?;
             if !check.is(
                 position,
                 CheckedNodeKind::Protocol(ProtocolForm::Compensation),
@@ -4791,14 +4791,14 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                 continue;
             }
             let (_, args) = scope.node_arguments(position);
-            for binder in compensation_binders(args, meter)? {
-                node_work(meter, position)?;
+            for binder in compensation_binders(args, cx)? {
+                node_work(cx, position)?;
                 let binder = scope.target(binder);
                 if !scope.known[binder]
                     .iter()
                     .any(|origin| origin.owner == position)
                 {
-                    meter.push(
+                    cx.push(
                         &mut scope.known[binder],
                         ProtocolBinderOrigin {
                             owner: position,
@@ -4811,7 +4811,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
         let finish = scope.target(binding_value(arguments, "finish").expect("validated finish"));
         let (_, args) = scope.node_arguments(finish);
         let finish_binder = scope.target(argument(args, 0).expect("validated finish binder"));
-        meter.push(
+        cx.push(
             &mut scope.known[finish_binder],
             ProtocolBinderOrigin {
                 owner: check.position,
@@ -4819,11 +4819,11 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
             },
         )?;
         let root = scope.target(binding_value(arguments, "run").expect("validated root"));
-        let mut pending = meter.vec(1)?;
+        let mut pending = cx.vec(1)?;
         pending.push(root);
-        let mut visited = meter.filled(check.nodes.len(), false)?;
+        let mut visited = cx.filled(check.nodes.len(), false)?;
         while let Some(position) = pending.pop() {
-            node_work(meter, position)?;
+            node_work(cx, position)?;
             if std::mem::replace(&mut visited[position], true) {
                 continue;
             }
@@ -4844,7 +4844,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                 if let Some(role) = fact_role {
                     scope.fact_roles[binder] = Some(role);
                 }
-                meter.push(
+                cx.push(
                     &mut scope.known[binder],
                     ProtocolBinderOrigin {
                         owner: check.position,
@@ -4852,9 +4852,9 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                     },
                 )?;
             }
-            for child in control_positions(operator, args, check.index, meter)? {
-                node_work(meter, position)?;
-                meter.push(&mut pending, child)?;
+            for child in control_positions(operator, args, check.index, cx)? {
+                node_work(cx, position)?;
+                cx.push(&mut pending, child)?;
             }
         }
         Ok(scope)
@@ -4869,21 +4869,21 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
         stage: &'static str,
         barred_slot: Option<&'static str>,
         capture: Option<usize>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<(), ValidationFailure> {
-        let mut pending = meter.vec(1)?;
+        let mut pending = cx.vec(1)?;
         pending.push(SlotWalk::Term(term, None));
         // Nodes entered, with the local scope each was entered in.
-        let mut visited: Vec<(usize, Option<usize>)> = Vec::new();
+        let mut visited: ScratchVec<(usize, Option<usize>)> = ScratchVec::default();
         let mut locals = SlotLocals::default();
-        let mut arm_binders: Vec<usize> = Vec::new();
-        let mut reads: Vec<usize> = Vec::new();
+        let mut arm_binders: ScratchVec<usize> = ScratchVec::default();
+        let mut reads: ScratchVec<usize> = ScratchVec::default();
         let mut state_read = None;
         while let Some(item) = pending.pop() {
-            node_work(meter, owner)?;
+            node_work(cx, owner)?;
             match item {
                 SlotWalk::Node(position, scope) => {
-                    if !meter.insert_sorted(&mut visited, (position, scope))? {
+                    if !cx.insert_sorted(&mut visited, (position, scope))? {
                         continue;
                     }
                     if self
@@ -4898,16 +4898,9 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                         // A same-name lexical binding cannot launder an actual
                         // protocol-stage parameter into a local one.
                         if !self.known[position].is_empty()
-                            || !locals.contains(
-                                scope,
-                                position,
-                                name,
-                                &arm_binders,
-                                meter,
-                                owner,
-                            )?
+                            || !locals.contains(scope, position, name, &arm_binders, cx, owner)?
                         {
-                            meter.insert_sorted(&mut reads, position)?;
+                            cx.insert_sorted(&mut reads, position)?;
                         }
                         continue;
                     }
@@ -4942,10 +4935,10 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                         {
                             if operation.identity() == Some("filament.op.control.case") {
                                 if let Some((scrutinee, arms)) = arguments.split_first() {
-                                    let mut scoped_arms = meter.vec(arms.len())?;
+                                    let mut scoped_arms = cx.vec(arms.len())?;
                                     let mut valid = true;
                                     'arms: for (ordinal, arm) in arms.iter().enumerate() {
-                                        node_work(meter, owner)?;
+                                        node_work(cx, owner)?;
                                         let CheckedTerm::Binding { value, .. } = arm else {
                                             valid = false;
                                             break;
@@ -4962,9 +4955,9 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                                             valid = false;
                                             break;
                                         };
-                                        let mut binder_positions = meter.vec(binders.len())?;
+                                        let mut binder_positions = cx.vec(binders.len())?;
                                         for binder in binders {
-                                            node_work(meter, owner)?;
+                                            node_work(cx, owner)?;
                                             let CheckedTerm::Reference { target } = binder else {
                                                 valid = false;
                                                 break 'arms;
@@ -4982,20 +4975,15 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                                             scoped_arms.into_iter().rev()
                                         {
                                             let mut arm_scope =
-                                                Some(locals.arm(scope, position, ordinal, meter)?);
+                                                Some(locals.arm(scope, position, ordinal, cx)?);
                                             for binder in binders {
-                                                meter.insert_sorted(&mut arm_binders, binder)?;
-                                                arm_scope = Some(
-                                                    locals.bind_node(arm_scope, binder, meter)?,
-                                                );
+                                                cx.insert_sorted(&mut arm_binders, binder)?;
+                                                arm_scope =
+                                                    Some(locals.bind_node(arm_scope, binder, cx)?);
                                             }
-                                            meter.push(
-                                                &mut pending,
-                                                SlotWalk::Term(body, arm_scope),
-                                            )?;
+                                            cx.push(&mut pending, SlotWalk::Term(body, arm_scope))?;
                                         }
-                                        meter
-                                            .push(&mut pending, SlotWalk::Term(scrutinee, scope))?;
+                                        cx.push(&mut pending, SlotWalk::Term(scrutinee, scope))?;
                                         continue;
                                     }
                                 }
@@ -5003,24 +4991,24 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                         }
                     }
                     if let Some(body) = &self.check.terms[position] {
-                        meter.push(&mut pending, SlotWalk::Term(body, scope))?;
+                        cx.push(&mut pending, SlotWalk::Term(body, scope))?;
                     }
                 }
                 SlotWalk::Bind(CheckedTerm::Binding { name, value, .. }, scope) => {
-                    let scope = Some(locals.bind(scope, name.as_ref(), meter)?);
+                    let scope = Some(locals.bind(scope, name.as_ref(), cx)?);
                     if matches!(value.as_ref(), CheckedTerm::Binding { .. }) {
-                        meter.push(&mut pending, SlotWalk::Bind(value, scope))?;
+                        cx.push(&mut pending, SlotWalk::Bind(value, scope))?;
                     } else {
-                        meter.push(&mut pending, SlotWalk::Term(value, scope))?;
+                        cx.push(&mut pending, SlotWalk::Term(value, scope))?;
                     }
                 }
                 SlotWalk::Bind(term, scope) => {
-                    meter.push(&mut pending, SlotWalk::Term(term, scope))?
+                    cx.push(&mut pending, SlotWalk::Term(term, scope))?
                 }
                 SlotWalk::Term(term, scope) => match term {
                     CheckedTerm::Reference { target } => {
                         if let Some(&position) = self.check.index.get(target) {
-                            meter.push(&mut pending, SlotWalk::Node(position, scope))?;
+                            cx.push(&mut pending, SlotWalk::Node(position, scope))?;
                         }
                     }
                     CheckedTerm::Application {
@@ -5037,13 +5025,13 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                             if let [CheckedTerm::Binding { name, value, .. }, body] =
                                 arguments.as_slice()
                             {
-                                let inner = Some(locals.bind(scope, name.as_ref(), meter)?);
-                                meter.push(&mut pending, SlotWalk::Term(body, inner))?;
-                                meter.push(&mut pending, SlotWalk::Term(value, scope))?;
+                                let inner = Some(locals.bind(scope, name.as_ref(), cx)?);
+                                cx.push(&mut pending, SlotWalk::Term(body, inner))?;
+                                cx.push(&mut pending, SlotWalk::Term(value, scope))?;
                                 continue;
                             }
                         }
-                        meter.room(&mut pending, arguments.len())?;
+                        cx.room(&mut pending, arguments.len())?;
                         for (ordinal, argument) in arguments.iter().enumerate().rev() {
                             if entry
                                 .and_then(|entry| entry.operands.get(ordinal))
@@ -5056,11 +5044,11 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                         }
                     }
                     CheckedTerm::Aggregate { members, .. } => {
-                        meter.room(&mut pending, members.len())?;
+                        cx.room(&mut pending, members.len())?;
                         pending.extend(members.iter().rev().map(|term| SlotWalk::Term(term, scope)))
                     }
                     CheckedTerm::Binding { value, .. } => {
-                        meter.push(&mut pending, SlotWalk::Term(value, scope))?
+                        cx.push(&mut pending, SlotWalk::Term(value, scope))?
                     }
                     CheckedTerm::Literal { .. }
                     | CheckedTerm::DependencyReference { .. }
@@ -5086,7 +5074,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                 .or(state_read);
             if let Some(position) = barred {
                 return Err(refuse_detailed(
-                    meter,
+                    cx,
                     Code::IllTyped,
                     Cause::OperatorIneligible,
                     node_path(position),
@@ -5137,7 +5125,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
             };
             let scope_owner = &self.check.nodes[scope_owner].node_id;
             return Err(refuse_detailed(
-                meter,
+                cx,
                 Code::MissingDeclaration,
                 Cause::MissingName,
                 node_path(owner),
@@ -5164,7 +5152,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
         owner: usize,
         listed: &PositionSet,
         use_at: DecisionFactUse,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<(), ValidationFailure> {
         let CheckedTerm::Reference { target } = term else {
             return Ok(());
@@ -5172,12 +5160,12 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
         let Some(&root) = self.check.index.get(target) else {
             return Ok(());
         };
-        let mut pending = meter.vec(1)?;
+        let mut pending = cx.vec(1)?;
         pending.push(root);
-        let mut visited: Vec<usize> = Vec::new();
+        let mut visited: ScratchVec<usize> = ScratchVec::default();
         while let Some(position) = pending.pop() {
-            node_work(meter, owner)?;
-            if !meter.insert_sorted(&mut visited, position)?
+            node_work(cx, owner)?;
+            if !cx.insert_sorted(&mut visited, position)?
                 || (matches!(use_at, DecisionFactUse::Guard) && listed.contains(position))
             {
                 continue;
@@ -5219,7 +5207,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                                         let owner_id = &self.check.nodes[owner].node_id;
                                         let binder_id = &self.check.nodes[binder].node_id;
                                         return Err(refuse_detailed(
-                                            meter,
+                                            cx,
                                             Code::WrongSnapshot,
                                             Cause::WrongObservation,
                                             node_path(position),
@@ -5248,9 +5236,9 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                 }
             }
             for target in self.check.nodes[position].dependencies.iter().rev() {
-                node_work(meter, owner)?;
+                node_work(cx, owner)?;
                 if let Some(&next) = self.check.index.get(target) {
-                    meter.push(&mut pending, next)?;
+                    cx.push(&mut pending, next)?;
                 }
             }
         }
@@ -5265,7 +5253,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
         listed: &PositionSet,
         use_at: DecisionFactUse,
         slot: &'static str,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<(), ValidationFailure> {
         let CheckedTerm::Reference { target } = term else {
             return Ok(());
@@ -5273,12 +5261,12 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
         let Some(&root) = self.check.index.get(target) else {
             return Ok(());
         };
-        let mut pending = meter.vec(1)?;
+        let mut pending = cx.vec(1)?;
         pending.push(root);
-        let mut visited: Vec<usize> = Vec::new();
+        let mut visited: ScratchVec<usize> = ScratchVec::default();
         while let Some(position) = pending.pop() {
-            node_work(meter, owner)?;
-            if !meter.insert_sorted(&mut visited, position)?
+            node_work(cx, owner)?;
+            if !cx.insert_sorted(&mut visited, position)?
                 || (matches!(use_at, DecisionFactUse::Guard) && listed.contains(position))
                 || matches!(self.check.kinds[position], CheckedNodeKind::Function(_))
             {
@@ -5308,7 +5296,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
             };
             if let Some(read) = bare {
                 return Err(refuse_detailed(
-                    meter,
+                    cx,
                     Code::IllTyped,
                     Cause::OperatorIneligible,
                     node_path(read),
@@ -5321,9 +5309,9 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                 continue;
             }
             for target in self.check.nodes[position].dependencies.iter().rev() {
-                node_work(meter, owner)?;
+                node_work(cx, owner)?;
                 if let Some(&next) = self.check.index.get(target) {
-                    meter.push(&mut pending, next)?;
+                    cx.push(&mut pending, next)?;
                 }
             }
         }
@@ -5350,16 +5338,16 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
         &self,
         position: usize,
         input: &PositionSet,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<PositionSet, ValidationFailure> {
-        node_work(meter, position)?;
+        node_work(cx, position)?;
         let actual = self.check.terms[position]
             .as_ref()
             .and_then(|body| group_value(body, "level"))
             .and_then(integer_value);
         if actual != Some(Numeral::exact(input.len())) {
             return Err(refuse_at(
-                meter,
+                cx,
                 Code::InvalidSemanticGraph,
                 None,
                 node_path(position),
@@ -5372,7 +5360,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
             .and_then(text_value)
             .expect("validated binder name");
         for other in input.iter() {
-            node_work(meter, position)?;
+            node_work(cx, position)?;
             let other_name = self.check.terms[other]
                 .as_ref()
                 .and_then(|body| group_value(body, "name"))
@@ -5380,7 +5368,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                 .expect("validated binder name");
             if name == other_name {
                 return Err(refuse_at(
-                    meter,
+                    cx,
                     Code::AmbiguousDeclaration,
                     Some(Cause::AmbiguousName),
                     node_path(position),
@@ -5388,40 +5376,32 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                 ));
             }
         }
-        input.with(&[position], meter)
+        input.with(&[position], cx)
     }
 
-    fn check_declaration_slots(&self, meter: &mut WorkMeter) -> Result<(), ValidationFailure> {
-        let base = PositionSet::of(&[&self.c0], meter)?;
+    fn check_declaration_slots(&self, cx: &mut ReadContext) -> Result<(), ValidationFailure> {
+        let base = PositionSet::of(&[&self.c0], cx)?;
         for target in listed_targets(binding_value(self.arguments, "roles").expect("roles")) {
-            node_work(meter, self.check.position)?;
+            node_work(cx, self.check.position)?;
             let role = *self.check.index.get(target).expect("validated role");
             let (_, args) = self.node_arguments(role);
             let replication = argument(args, 1).expect("replication");
             if let Some(binder) = group_value(replication, "binder") {
-                let with_binder = self.introduce(self.target(binder), &base, meter)?;
+                let with_binder = self.introduce(self.target(binder), &base, cx)?;
                 if let Some(until) = group_value(replication, "until") {
-                    self.slot(
-                        role,
-                        until,
-                        &with_binder,
-                        "role-lifetime",
-                        None,
-                        None,
-                        meter,
-                    )?;
+                    self.slot(role, until, &with_binder, "role-lifetime", None, None, cx)?;
                 }
             }
         }
         for target in listed_targets(binding_value(self.arguments, "channels").expect("channels")) {
-            node_work(meter, self.check.position)?;
+            node_work(cx, self.check.position)?;
             let channel = *self.check.index.get(target).expect("validated channel");
             let (_, args) = self.node_arguments(channel);
             let ordering = argument(args, 3).expect("ordering");
             if let Some(binder) = group_value(ordering, "binder") {
-                self.introduce(self.target(binder), &base, meter)?;
+                self.introduce(self.target(binder), &base, cx)?;
                 if let Some(key) = group_value(ordering, "key") {
-                    let allowed = PositionSet::of(&[&[self.target(binder)]], meter)?;
+                    let allowed = PositionSet::of(&[&[self.target(binder)]], cx)?;
                     self.slot(
                         channel,
                         key,
@@ -5429,7 +5409,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                         "channel-key",
                         Some("channel.key"),
                         None,
-                        meter,
+                        cx,
                     )?;
                 }
             }
@@ -5442,43 +5422,43 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
         &self,
         position: usize,
         input: PositionSet,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<ControlScopeFrame, ValidationFailure> {
-        node_work(meter, position)?;
+        node_work(cx, position)?;
         let (operator, args) = self.node_arguments(position);
         for _ in input.iter() {
-            node_work(meter, position)?;
+            node_work(cx, position)?;
         }
         let output = if let Some(binder) = control_binder(operator, args) {
-            self.introduce(self.target(binder), &input, meter)?
+            self.introduce(self.target(binder), &input, cx)?
         } else {
-            input.duplicate(meter)?
+            input.duplicate(cx)?
         };
         match operator {
             "choice" | "repeat" => {
                 if operator == "choice" {
                     let visible = argument(args, 1).expect("visible");
                     let entries = members(visible).expect("visible entries");
-                    let mut targets = meter.vec(entries.len())?;
+                    let mut targets = cx.vec(entries.len())?;
                     targets.extend(entries.iter().map(|entry| self.target(entry)));
-                    let listed = PositionSet::of(&[&targets], meter)?;
+                    let listed = PositionSet::of(&[&targets], cx)?;
                     let owner = self.target(argument(args, 0).expect("decision owner"));
                     for entry in members(visible).expect("visible entries") {
-                        self.slot(position, entry, &input, "run", Some("visible"), None, meter)?;
+                        self.slot(position, entry, &input, "run", Some("visible"), None, cx)?;
                         self.bare_decision_record_read(
                             entry,
                             owner,
                             &listed,
                             DecisionFactUse::VisibleEntry,
                             "visible",
-                            meter,
+                            cx,
                         )?;
                         self.decision_facts(
                             entry,
                             owner,
                             &listed,
                             DecisionFactUse::VisibleEntry,
-                            meter,
+                            cx,
                         )?;
                     }
                     for case in members(argument(args, 2).expect("cases")).expect("cases") {
@@ -5490,7 +5470,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                             "run",
                             Some("choice.guard"),
                             None,
-                            meter,
+                            cx,
                         )?;
                         self.bare_decision_record_read(
                             guard,
@@ -5498,9 +5478,9 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                             &listed,
                             DecisionFactUse::Guard,
                             "choice.guard",
-                            meter,
+                            cx,
                         )?;
-                        self.decision_facts(guard, owner, &listed, DecisionFactUse::Guard, meter)?;
+                        self.decision_facts(guard, owner, &listed, DecisionFactUse::Guard, cx)?;
                     }
                 }
             }
@@ -5512,7 +5492,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                     "run",
                     Some("check.condition"),
                     None,
-                    meter,
+                    cx,
                 )?;
             }
             "send" | "receive" | "attempt" | "recommend" | "effect" | "event" | "commit" => {
@@ -5527,9 +5507,9 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                     _ => unreachable!("step control"),
                 };
                 let constraint_scope = if matches!(operator, "send" | "event") {
-                    output.with(&self.model_population_positions, meter)?
+                    output.with(&self.model_population_positions, cx)?
                 } else {
-                    output.duplicate(meter)?
+                    output.duplicate(cx)?
                 };
                 self.slot(
                     position,
@@ -5538,7 +5518,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                     "run",
                     None,
                     None,
-                    meter,
+                    cx,
                 )?;
                 if matches!(
                     operator,
@@ -5556,7 +5536,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                                 "run",
                                 None,
                                 None,
-                                meter,
+                                cx,
                             )?;
                         }
                     }
@@ -5564,7 +5544,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
             }
             _ => {}
         }
-        let children = control_positions(operator, args, self.check.index, meter)?;
+        let children = control_positions(operator, args, self.check.index, cx)?;
         Ok(ControlScopeFrame {
             position,
             input,
@@ -5581,13 +5561,13 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
         arguments: &[CheckedTerm],
         pre_test_scope: &PositionSet,
         body_scope: &PositionSet,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<(), ValidationFailure> {
         let visible = argument(arguments, 1).expect("visible");
         let entries = members(visible).expect("visible entries");
-        let mut targets = meter.vec(entries.len())?;
+        let mut targets = cx.vec(entries.len())?;
         targets.extend(entries.iter().map(|entry| self.target(entry)));
-        let listed = PositionSet::of(&[&targets], meter)?;
+        let listed = PositionSet::of(&[&targets], cx)?;
         let owner = self.target(argument(arguments, 0).expect("decision owner"));
         for entry in entries {
             self.slot(
@@ -5597,7 +5577,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                 "run",
                 Some("visible"),
                 None,
-                meter,
+                cx,
             )?;
             self.bare_decision_record_read(
                 entry,
@@ -5605,9 +5585,9 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                 &listed,
                 DecisionFactUse::VisibleEntry,
                 "visible",
-                meter,
+                cx,
             )?;
-            self.decision_facts(entry, owner, &listed, DecisionFactUse::VisibleEntry, meter)?;
+            self.decision_facts(entry, owner, &listed, DecisionFactUse::VisibleEntry, cx)?;
         }
         let guard = argument(arguments, 4).expect("repeat guard");
         let guard_scope = if binding_value(arguments, "test").and_then(text_value) == Some("post") {
@@ -5622,7 +5602,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
             "run",
             Some("repeat.guard"),
             None,
-            meter,
+            cx,
         )?;
         self.bare_decision_record_read(
             guard,
@@ -5630,36 +5610,36 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
             &listed,
             DecisionFactUse::Guard,
             "repeat.guard",
-            meter,
+            cx,
         )?;
-        self.decision_facts(guard, owner, &listed, DecisionFactUse::Guard, meter)?;
+        self.decision_facts(guard, owner, &listed, DecisionFactUse::Guard, cx)?;
         let proof = argument(arguments, 3).expect("repeat proof");
         for item in members(proof).expect("proof") {
             if let CheckedTerm::Binding { value, .. } = item {
-                self.slot(position, value, body_scope, "run", None, None, meter)?;
+                self.slot(position, value, body_scope, "run", None, None, cx)?;
             }
         }
         Ok(())
     }
 
     #[string_edge]
-    fn check_control_slots(&self, meter: &mut WorkMeter) -> Result<(), ValidationFailure> {
+    fn check_control_slots(&self, cx: &mut ReadContext) -> Result<(), ValidationFailure> {
         let root = self.target(binding_value(self.arguments, "run").expect("run"));
-        let base = PositionSet::of(&[&self.c0], meter)?;
-        let mut frames = meter.vec(1)?;
-        frames.push(self.control_entry(root, base, meter)?);
+        let base = PositionSet::of(&[&self.c0], cx)?;
+        let mut frames = cx.vec(1)?;
+        frames.push(self.control_entry(root, base, cx)?);
         while let Some(frame) = frames.last_mut() {
             let (operator, args) = self.node_arguments(frame.position);
             if let Some(&child) = frame.children.get(frame.next) {
                 let child_number = frame.next;
                 frame.next += 1;
                 let child_input = match operator {
-                    "sequence" => frame.output.duplicate(meter)?,
-                    "await" if child_number == 1 => frame.output.duplicate(meter)?,
-                    _ => frame.input.duplicate(meter)?,
+                    "sequence" => frame.output.duplicate(cx)?,
+                    "await" if child_number == 1 => frame.output.duplicate(cx)?,
+                    _ => frame.input.duplicate(cx)?,
                 };
-                let entered = self.control_entry(child, child_input, meter)?;
-                meter.push(&mut frames, entered)?;
+                let entered = self.control_entry(child, child_input, cx)?;
+                cx.push(&mut frames, entered)?;
                 continue;
             }
             let all_join = operator == "parallel"
@@ -5667,11 +5647,11 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                     .and_then(text_value)
                     == Some("all");
             let out = if operator == "sequence" || all_join {
-                frame.output.duplicate(meter)?
+                frame.output.duplicate(cx)?
             } else if matches!(operator, "choice" | "repeat" | "parallel" | "await") {
-                frame.input.duplicate(meter)?
+                frame.input.duplicate(cx)?
             } else {
-                frame.output.duplicate(meter)?
+                frame.output.duplicate(cx)?
             };
             frames.pop();
             if let Some(parent) = frames.last_mut() {
@@ -5685,7 +5665,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                         repeat_args,
                         &parent.input,
                         &out,
-                        meter,
+                        cx,
                     )?;
                 }
                 if parent_operator == "sequence" || parent_operator == "await" {
@@ -5707,7 +5687,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                             .expect("validated binder name");
                         let mut duplicate = parent.output.contains(*binder);
                         for previous in parent.output.difference(&parent.input) {
-                            node_work(meter, *binder)?;
+                            node_work(cx, *binder)?;
                             let previous_name = self.check.terms[previous]
                                 .as_ref()
                                 .and_then(|body| group_value(body, "name"))
@@ -5717,18 +5697,18 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                         }
                         if duplicate {
                             return Err(refuse_at(
-                                meter,
+                                cx,
                                 Code::AmbiguousDeclaration,
                                 Some(Cause::AmbiguousName),
                                 node_path(*binder),
                                 &self.check.nodes[*binder].node_id,
                             ));
                         }
-                        parent.output.insert(*binder, meter)?;
+                        parent.output.insert(*binder, cx)?;
                     }
                 }
             } else {
-                self.check_finish_slot(&out, meter)?;
+                self.check_finish_slot(&out, cx)?;
             }
         }
         Ok(())
@@ -5737,14 +5717,14 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
     fn check_finish_slot(
         &self,
         input: &PositionSet,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<(), ValidationFailure> {
         let finish = self.target(binding_value(self.arguments, "finish").expect("finish"));
         let (_, args) = self.node_arguments(finish);
         let binder = self.target(argument(args, 0).expect("finish binder"));
         let allowed = self
-            .introduce(binder, input, meter)?
-            .with(&self.model_population_positions, meter)?;
+            .introduce(binder, input, cx)?
+            .with(&self.model_population_positions, cx)?;
         self.slot(
             finish,
             argument(args, 1).expect("finish constraint"),
@@ -5752,11 +5732,11 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
             "finish",
             None,
             None,
-            meter,
+            cx,
         )
     }
 
-    fn check_finish_terminal(&self, meter: &mut WorkMeter) -> Result<(), ValidationFailure> {
+    fn check_finish_terminal(&self, cx: &mut ReadContext) -> Result<(), ValidationFailure> {
         let Some(term) = binding_value(self.arguments, "terminal") else {
             return Ok(());
         };
@@ -5779,27 +5759,27 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                     &[]
                 },
             ],
-            meter,
+            cx,
         )?;
-        self.slot(terminal, condition, &allowed, "terminal", None, None, meter)
+        self.slot(terminal, condition, &allowed, "terminal", None, None, cx)
     }
 
-    fn check_compensation_slots(&self, meter: &mut WorkMeter) -> Result<(), ValidationFailure> {
-        let base = PositionSet::of(&[&self.c0], meter)?;
+    fn check_compensation_slots(&self, cx: &mut ReadContext) -> Result<(), ValidationFailure> {
+        let base = PositionSet::of(&[&self.c0], cx)?;
         for target in
             listed_targets(binding_value(self.arguments, "compensations").expect("compensations"))
         {
-            node_work(meter, self.check.position)?;
+            node_work(cx, self.check.position)?;
             let template = *self.check.index.get(target).expect("validated template");
             let (_, args) = self.node_arguments(template);
             let forward = self.target(argument(args, 1).expect("forward binder"));
-            let mut level_set = self.introduce(forward, &base, meter)?;
+            let mut level_set = self.introduce(forward, &base, cx)?;
             let registration_captures = members(argument(args, 5).expect("registration captures"))
                 .expect("registration captures");
-            let mut registration = meter.vec(registration_captures.len())?;
+            let mut registration = cx.vec(registration_captures.len())?;
             for (ordinal, capture) in registration_captures.iter().enumerate() {
                 let initializer = group_value(capture, "initializer").expect("initializer");
-                let allowed = level_set.with(&self.model_population_positions, meter)?;
+                let allowed = level_set.with(&self.model_population_positions, cx)?;
                 self.slot(
                     template,
                     initializer,
@@ -5807,18 +5787,18 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                     "registration-capture",
                     None,
                     Some(ordinal),
-                    meter,
+                    cx,
                 )?;
                 let binder = self.target(group_value(capture, "binder").expect("capture binder"));
-                level_set = self.introduce(binder, &level_set, meter)?;
+                level_set = self.introduce(binder, &level_set, cx)?;
                 registration.push(binder);
             }
             let trigger = argument(args, 6).expect("trigger");
             let trigger_binder =
                 self.target(group_value(trigger, "binder").expect("trigger binder"));
-            level_set = self.introduce(trigger_binder, &level_set, meter)?;
+            level_set = self.introduce(trigger_binder, &level_set, cx)?;
             let guard_allowed =
-                PositionSet::of(&[&self.captures, &registration, &[trigger_binder]], meter)?;
+                PositionSet::of(&[&self.captures, &registration, &[trigger_binder]], cx)?;
             self.slot(
                 template,
                 group_value(trigger, "guard").expect("trigger guard"),
@@ -5826,11 +5806,11 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                 "trigger-guard",
                 Some("trigger.guard"),
                 None,
-                meter,
+                cx,
             )?;
             let activation_captures = members(argument(args, 7).expect("activation captures"))
                 .expect("activation captures");
-            let mut activation = meter.vec(activation_captures.len())?;
+            let mut activation = cx.vec(activation_captures.len())?;
             for (ordinal, capture) in activation_captures.iter().enumerate() {
                 let initializer = group_value(capture, "initializer").expect("initializer");
                 let allowed = PositionSet::of(
@@ -5840,7 +5820,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                         &activation,
                         &self.model_population_positions,
                     ],
-                    meter,
+                    cx,
                 )?;
                 self.slot(
                     template,
@@ -5849,20 +5829,19 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                     "activation-capture",
                     None,
                     Some(ordinal),
-                    meter,
+                    cx,
                 )?;
                 let binder = self.target(group_value(capture, "binder").expect("capture binder"));
-                level_set = self.introduce(binder, &level_set, meter)?;
+                level_set = self.introduce(binder, &level_set, cx)?;
                 activation.push(binder);
             }
             let retry = argument(args, 10).expect("retry");
             let earlier = self.target(group_value(retry, "earlier").expect("earlier"));
-            level_set = self.introduce(earlier, &level_set, meter)?;
+            level_set = self.introduce(earlier, &level_set, cx)?;
             let later = self.target(group_value(retry, "later").expect("later"));
-            level_set = self.introduce(later, &level_set, meter)?;
-            let mut captured =
-                PositionSet::of(&[&self.captures, &registration, &activation], meter)?;
-            let retry_allowed = captured.with(&[earlier, later], meter)?;
+            level_set = self.introduce(later, &level_set, cx)?;
+            let mut captured = PositionSet::of(&[&self.captures, &registration, &activation], cx)?;
+            let retry_allowed = captured.with(&[earlier, later], cx)?;
             self.slot(
                 template,
                 group_value(retry, "relation").expect("retry relation"),
@@ -5870,13 +5849,13 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                 "retry",
                 Some("retry.relation"),
                 None,
-                meter,
+                cx,
             )?;
             let recovery = argument(args, 12).expect("recovery");
             let recovery_binder =
                 self.target(group_value(recovery, "binder").expect("recovery binder"));
-            self.introduce(recovery_binder, &level_set, meter)?;
-            captured.insert(recovery_binder, meter)?;
+            self.introduce(recovery_binder, &level_set, cx)?;
+            captured.insert(recovery_binder, cx)?;
             self.slot(
                 template,
                 group_value(recovery, "predicate").expect("recovery predicate"),
@@ -5884,7 +5863,7 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                 "recovery",
                 Some("recovery.predicate"),
                 None,
-                meter,
+                cx,
             )?;
         }
         Ok(())
@@ -5902,13 +5881,13 @@ enum SlotWalk<'a> {
 /// dense node indices, so the order is the numeric order a position map
 /// would iterate in.
 #[derive(Default)]
-struct PositionSet(Vec<usize>);
+struct PositionSet(ScratchVec<usize>);
 
 impl PositionSet {
     /// The union of `parts`, in a block sized for their total length.
-    fn of(parts: &[&[usize]], meter: &mut WorkMeter) -> Result<Self, ValidationFailure> {
+    fn of(parts: &[&[usize]], cx: &mut ReadContext) -> Result<Self, ValidationFailure> {
         let total = parts.iter().map(|part| part.len()).sum();
-        let mut items = meter.vec(total)?;
+        let mut items = cx.vec(total)?;
         for part in parts {
             items.extend_from_slice(part);
         }
@@ -5918,16 +5897,16 @@ impl PositionSet {
     }
 
     /// This set with `extra` added, in a new block.
-    fn with(&self, extra: &[usize], meter: &mut WorkMeter) -> Result<Self, ValidationFailure> {
-        Self::of(&[&self.0, extra], meter)
+    fn with(&self, extra: &[usize], cx: &mut ReadContext) -> Result<Self, ValidationFailure> {
+        Self::of(&[&self.0, extra], cx)
     }
 
-    fn duplicate(&self, meter: &mut WorkMeter) -> Result<Self, ValidationFailure> {
-        Ok(Self(meter.copy_slice(&self.0)?))
+    fn duplicate(&self, cx: &mut ReadContext) -> Result<Self, ValidationFailure> {
+        Ok(Self(cx.copy_slice(&self.0)?))
     }
 
-    fn insert(&mut self, position: usize, meter: &mut WorkMeter) -> Result<(), ValidationFailure> {
-        meter.insert_sorted(&mut self.0, position).map(drop)
+    fn insert(&mut self, position: usize, cx: &mut ReadContext) -> Result<(), ValidationFailure> {
+        cx.insert_sorted(&mut self.0, position).map(drop)
     }
 
     fn contains(&self, position: usize) -> bool {
@@ -5961,8 +5940,8 @@ enum SlotKey<'a> {
 /// is one sorted exact block grown only after the growth is charged.
 #[derive(Default)]
 struct SlotLocals<'a> {
-    nodes: Vec<(Option<usize>, SlotLocal<'a>)>,
-    entered: Vec<(SlotKey<'a>, usize)>,
+    nodes: ScratchVec<(Option<usize>, SlotLocal<'a>)>,
+    entered: ScratchVec<(SlotKey<'a>, usize)>,
 }
 
 enum SlotLocal<'a> {
@@ -5977,14 +5956,14 @@ impl<'a> SlotLocals<'a> {
         parent: Option<usize>,
         key: SlotKey<'a>,
         local: SlotLocal<'a>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<usize, ValidationFailure> {
         match self.entered.binary_search_by(|(held, _)| held.cmp(&key)) {
             Ok(at) => Ok(self.entered[at].1),
             Err(at) => {
                 let id = self.nodes.len();
-                meter.push(&mut self.nodes, (parent, local))?;
-                meter.room(&mut self.entered, 1)?;
+                cx.push(&mut self.nodes, (parent, local))?;
+                cx.room(&mut self.entered, 1)?;
                 self.entered.insert(at, (key, id));
                 Ok(id)
             }
@@ -5995,13 +5974,13 @@ impl<'a> SlotLocals<'a> {
         &mut self,
         parent: Option<usize>,
         name: &'a str,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<usize, ValidationFailure> {
         self.enter(
             parent,
             SlotKey::Name(parent, name),
             SlotLocal::Name(name),
-            meter,
+            cx,
         )
     }
 
@@ -6010,13 +5989,13 @@ impl<'a> SlotLocals<'a> {
         parent: Option<usize>,
         case: usize,
         ordinal: usize,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<usize, ValidationFailure> {
         self.enter(
             parent,
             SlotKey::Arm(parent, case, ordinal),
             SlotLocal::Arm,
-            meter,
+            cx,
         )
     }
 
@@ -6024,13 +6003,13 @@ impl<'a> SlotLocals<'a> {
         &mut self,
         parent: Option<usize>,
         binder: usize,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<usize, ValidationFailure> {
         self.enter(
             parent,
             SlotKey::Binder(parent, binder),
             SlotLocal::Binder(binder),
-            meter,
+            cx,
         )
     }
 
@@ -6040,11 +6019,11 @@ impl<'a> SlotLocals<'a> {
         position: usize,
         name: &str,
         arm_binders: &[usize],
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         owner: usize,
     ) -> Result<bool, ValidationFailure> {
         while let Some(id) = scope {
-            node_work(meter, owner)?;
+            node_work(cx, owner)?;
             let (parent, local) = &self.nodes[id];
             let found = match local {
                 SlotLocal::Name(local) => {
@@ -6103,13 +6082,13 @@ fn control_binder<'a>(operator: &str, args: &'a [CheckedTerm]) -> Option<&'a Che
 /// a block sized for them and charged first.
 fn compensation_binders<'a>(
     args: &'a [CheckedTerm],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<&'a CheckedTerm>, ValidationFailure> {
     let registration =
         members(argument(args, 5).expect("registration captures")).expect("capture list");
     let activation =
         members(argument(args, 7).expect("activation captures")).expect("capture list");
-    let mut binders = meter.vec(6 + registration.len() + activation.len())?;
+    let mut binders = cx.vec(6 + registration.len() + activation.len())?;
     binders.push(argument(args, 1).expect("forward binder"));
     for capture in registration {
         binders.push(group_value(capture, "binder").expect("capture binder"));
@@ -6126,18 +6105,18 @@ fn compensation_binders<'a>(
     binders.push(
         group_value(argument(args, 12).expect("recovery"), "binder").expect("recovery binder"),
     );
-    Ok(binders)
+    Ok(cx.retained(binders))
 }
 
 fn causal_edge(
-    edges: &mut [Vec<usize>],
+    edges: &mut [ScratchVec<usize>],
     from: usize,
     to: usize,
     position: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    node_work(meter, position)?;
-    meter.push(&mut edges[from], to)
+    node_work(cx, position)?;
+    cx.push(&mut edges[from], to)
 }
 
 #[derive(Clone, Copy)]
@@ -6177,15 +6156,15 @@ fn guard_never_exits(
     check: &MemberCheck<'_>,
     args: &[CheckedTerm],
     position: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let visible = binding_value(args, "visible").expect("validated visible");
-    let mut atoms: Vec<GuardAtom<'_>> = meter.vec(listed_targets(visible).count())?;
+    let mut atoms: ScratchVec<GuardAtom<'_>> = cx.vec(listed_targets(visible).count())?;
     atoms.extend(listed_targets(visible).map(GuardAtom::Node));
-    let mut program = Vec::new();
-    let mut compiled = Vec::new();
+    let mut program = ScratchVec::default();
+    let mut compiled = ScratchVec::default();
     let guard = binding_value(args, "guard").expect("validated guard");
-    let mut pending = meter.vec(1)?;
+    let mut pending = cx.vec(1)?;
     pending.push((guard, None, false));
     while let Some((term, key, complete)) = pending.pop() {
         if complete {
@@ -6197,7 +6176,7 @@ fn guard_never_exits(
             else {
                 unreachable!("only connective applications complete")
             };
-            meter.push(
+            cx.push(
                 &mut program,
                 guard_connective(operation.identity(), arguments.len())
                     .expect("validated connective arity"),
@@ -6207,13 +6186,13 @@ fn guard_never_exits(
                     .iter()
                     .position(|candidate| candidate == &id)
                     .expect("registered connective");
-                meter.push(&mut program, GuardOp::Store(index))?;
+                cx.push(&mut program, GuardOp::Store(index))?;
             }
             continue;
         }
         if let Some(id) = key {
             if let Some(index) = atoms.iter().position(|candidate| candidate.same_node(id)) {
-                meter.push(&mut program, GuardOp::Atom(index))?;
+                cx.push(&mut program, GuardOp::Atom(index))?;
                 continue;
             }
         }
@@ -6223,11 +6202,11 @@ fn guard_never_exits(
                     .iter()
                     .position(|candidate| candidate.same_node(target))
                 {
-                    meter.push(&mut program, GuardOp::Atom(index))?;
+                    cx.push(&mut program, GuardOp::Atom(index))?;
                     continue;
                 }
                 if let Some(index) = compiled.iter().position(|candidate| *candidate == target) {
-                    meter.push(&mut program, GuardOp::Load(index))?;
+                    cx.push(&mut program, GuardOp::Load(index))?;
                     continue;
                 }
                 let target_position = *check.index.get(target).expect("validated guard reference");
@@ -6236,14 +6215,14 @@ fn guard_never_exits(
                     CheckedNodeKind::Value(ValueForm::Literal) | CheckedNodeKind::Expression(_)
                 ) {
                     let index = atoms.len();
-                    meter.push(&mut atoms, GuardAtom::Node(target))?;
-                    meter.push(&mut program, GuardOp::Atom(index))?;
+                    cx.push(&mut atoms, GuardAtom::Node(target))?;
+                    cx.push(&mut program, GuardOp::Atom(index))?;
                     continue;
                 }
                 let Some(referenced) = check.terms[target_position].as_ref() else {
                     let index = atoms.len();
-                    meter.push(&mut atoms, GuardAtom::Node(target))?;
-                    meter.push(&mut program, GuardOp::Atom(index))?;
+                    cx.push(&mut atoms, GuardAtom::Node(target))?;
+                    cx.push(&mut program, GuardOp::Atom(index))?;
                     continue;
                 };
                 (referenced, Some(target))
@@ -6256,7 +6235,7 @@ fn guard_never_exits(
                 value,
                 ..
             } => {
-                meter.push(
+                cx.push(
                     &mut program,
                     GuardOp::Constant(value.as_bool().expect("validated Boolean literal")),
                 )?;
@@ -6267,32 +6246,32 @@ fn guard_never_exits(
                 ..
             } if guard_connective(operation.identity(), arguments.len()).is_some() => {
                 if let Some(id) = key {
-                    meter.push(&mut compiled, id)?;
+                    cx.push(&mut compiled, id)?;
                 }
-                meter.push(&mut pending, (term, key, true))?;
-                meter.room(&mut pending, arguments.len())?;
+                cx.push(&mut pending, (term, key, true))?;
+                cx.room(&mut pending, arguments.len())?;
                 for argument in arguments {
                     pending.push((argument, None, false));
                 }
             }
             _ => {
                 let index = atoms.len();
-                meter.push(
+                cx.push(
                     &mut atoms,
                     match key {
                         Some(id) => GuardAtom::Node(id),
                         None => GuardAtom::Inline,
                     },
                 )?;
-                meter.push(&mut program, GuardOp::Atom(index))?;
+                cx.push(&mut program, GuardOp::Atom(index))?;
             }
         }
     }
-    let mut valuation = meter.filled(atoms.len(), false)?;
-    let mut values = meter.vec(program.len())?;
-    let mut cache = meter.filled(compiled.len(), false)?;
+    let mut valuation = cx.filled(atoms.len(), false)?;
+    let mut values = cx.vec(program.len())?;
+    let mut cache = cx.filled(compiled.len(), false)?;
     loop {
-        node_work(meter, position)?;
+        node_work(cx, position)?;
         values.clear();
         for op in &program {
             match op {
@@ -6334,40 +6313,41 @@ fn check_clause_causality(
     check: &MemberCheck<'_>,
     arguments: &[CheckedTerm],
     validated: &[Option<(&str, &[CheckedTerm])>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let root = binding_value(arguments, "run")
         .and_then(reference_target)
         .and_then(|target| check.index.get(target).copied())
         .expect("validated clause root");
-    meter.at_node(root, "protocol");
-    let mut preorder = meter.vec(check.nodes.len())?;
-    let mut order: Vec<Option<usize>> = meter.filled(check.nodes.len(), None)?;
-    let mut pending = meter.vec(1)?;
+    cx.at_node(root, "protocol");
+    let mut preorder = cx.vec(check.nodes.len())?;
+    let mut order: ScratchVec<Option<usize>> = cx.filled(check.nodes.len(), None)?;
+    let mut pending = cx.vec(1)?;
     pending.push(root);
     while let Some(position) = pending.pop() {
-        node_work(meter, position)?;
+        node_work(cx, position)?;
         if order[position].is_some() {
             continue;
         }
         order[position] = Some(preorder.len());
         preorder.push(position);
         let (operator, args) = validated[position].expect("validated control");
-        for child in control_positions(operator, args, check.index, meter)?
+        for child in control_positions(operator, args, check.index, cx)?
             .into_iter()
             .rev()
         {
-            meter.push(&mut pending, child)?;
+            cx.push(&mut pending, child)?;
         }
     }
-    let mut edges: Vec<Vec<usize>> = meter.filled(preorder.len() * 2, Vec::new())?;
+    let mut edges: ScratchVec<ScratchVec<usize>> =
+        cx.filled_with(preorder.len() * 2, ScratchVec::default)?;
     let port =
         |position: usize, exit: bool| order[position].map(|index| index * 2 + usize::from(exit));
     let cross_port =
-        |meter: &mut WorkMeter, target: usize, exit: bool, owner: usize, path: Path<'static>| {
+        |cx: &mut ReadContext, target: usize, exit: bool, owner: usize, path: Path<'static>| {
             port(target, exit).ok_or_else(|| {
                 refuse_at(
-                    meter,
+                    cx,
                     Code::InvalidModelBinding,
                     Some(Cause::MalformedDeclaration),
                     path,
@@ -6376,11 +6356,11 @@ fn check_clause_causality(
             })
         };
     for &position in &preorder {
-        node_work(meter, position)?;
+        node_work(cx, position)?;
         let (operator, args) = validated[position].expect("validated control");
         let enter = port(position, false).expect("tree member");
         let exit = enter + 1;
-        let children = control_positions(operator, args, check.index, meter)?;
+        let children = control_positions(operator, args, check.index, cx)?;
         match operator {
             "sequence" => {
                 let mut previous = enter;
@@ -6390,11 +6370,11 @@ fn check_clause_causality(
                         previous,
                         port(child, false).expect("tree child"),
                         position,
-                        meter,
+                        cx,
                     )?;
                     previous = port(child, true).expect("tree child");
                 }
-                causal_edge(&mut edges, previous, exit, position, meter)?;
+                causal_edge(&mut edges, previous, exit, position, cx)?;
             }
             "choice" => {
                 for &child in &children {
@@ -6403,14 +6383,14 @@ fn check_clause_causality(
                         enter,
                         port(child, false).expect("tree child"),
                         position,
-                        meter,
+                        cx,
                     )?;
                     causal_edge(
                         &mut edges,
                         port(child, true).expect("tree child"),
                         exit,
                         position,
-                        meter,
+                        cx,
                     )?;
                 }
             }
@@ -6424,7 +6404,7 @@ fn check_clause_causality(
                         .flat_map(|term| members(term).into_iter().flatten())
                         .filter_map(text_value)
                 };
-                let mut joined: Vec<&str> = meter.vec(joined_labels().count())?;
+                let mut joined: ScratchVec<&str> = cx.vec(joined_labels().count())?;
                 joined.extend(joined_labels());
                 joined.sort_unstable();
                 for (branch, &child) in branches.iter().zip(&children) {
@@ -6433,7 +6413,7 @@ fn check_clause_causality(
                         enter,
                         port(child, false).expect("tree child"),
                         position,
-                        meter,
+                        cx,
                     )?;
                     let label = group_value(branch, "label")
                         .and_then(text_value)
@@ -6444,7 +6424,7 @@ fn check_clause_causality(
                             port(child, true).expect("tree child"),
                             exit,
                             position,
-                            meter,
+                            cx,
                         )?;
                     }
                 }
@@ -6456,14 +6436,14 @@ fn check_clause_causality(
                     enter,
                     port(body, false).expect("tree child"),
                     position,
-                    meter,
+                    cx,
                 )?;
                 causal_edge(
                     &mut edges,
                     port(body, true).expect("tree child"),
                     exit,
                     position,
-                    meter,
+                    cx,
                 )?;
                 if let Some(&exhausted) = children.get(1) {
                     causal_edge(
@@ -6471,14 +6451,14 @@ fn check_clause_causality(
                         enter,
                         port(exhausted, false).expect("tree child"),
                         position,
-                        meter,
+                        cx,
                     )?;
                     causal_edge(
                         &mut edges,
                         port(exhausted, true).expect("tree child"),
                         exit,
                         position,
-                        meter,
+                        cx,
                     )?;
                 }
             }
@@ -6493,7 +6473,7 @@ fn check_clause_causality(
                     (port(*then, true).expect("tree child"), Some(exit)),
                     (port(*timeout, true).expect("tree child"), Some(exit)),
                 ] {
-                    causal_edge(&mut edges, from, to.expect("tree child"), position, meter)?;
+                    causal_edge(&mut edges, from, to.expect("tree child"), position, cx)?;
                 }
                 let after = binding_value(args, "after").expect("validated after");
                 let target = group_value(after, "target")
@@ -6508,7 +6488,7 @@ fn check_clause_causality(
                             .and_then(|id| check.index.get(id).copied())
                             .expect("validated forward effect");
                         cross_port(
-                            meter,
+                            cx,
                             effect,
                             false,
                             position,
@@ -6524,7 +6504,7 @@ fn check_clause_causality(
                         )?
                     } else {
                         cross_port(
-                            meter,
+                            cx,
                             target,
                             true,
                             position,
@@ -6539,16 +6519,16 @@ fn check_clause_causality(
                                 .key("target"),
                         )?
                     };
-                causal_edge(&mut edges, anchor, enter, position, meter)?;
+                causal_edge(&mut edges, anchor, enter, position, cx)?;
             }
             "receive" | "effect" => {
-                causal_edge(&mut edges, enter, exit, position, meter)?;
+                causal_edge(&mut edges, enter, exit, position, cx)?;
                 let source = binding_value(args, "of")
                     .and_then(reference_target)
                     .and_then(|id| check.index.get(id).copied())
                     .expect("validated source");
                 let source_port = cross_port(
-                    meter,
+                    cx,
                     source,
                     true,
                     position,
@@ -6559,22 +6539,22 @@ fn check_clause_causality(
                         .key("value")
                         .key("target"),
                 )?;
-                causal_edge(&mut edges, source_port, enter, position, meter)?;
+                causal_edge(&mut edges, source_port, enter, position, cx)?;
             }
-            _ => causal_edge(&mut edges, enter, exit, position, meter)?,
+            _ => causal_edge(&mut edges, enter, exit, position, cx)?,
         }
     }
 
-    let mut colors = meter.filled(edges.len(), 0_u8)?;
-    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut colors = cx.filled(edges.len(), 0_u8)?;
+    let mut stack: ScratchVec<(usize, usize)> = ScratchVec::default();
     for start in 0..edges.len() {
         if colors[start] != 0 {
             continue;
         }
         colors[start] = 1;
-        meter.push(&mut stack, (start, 0_usize))?;
+        cx.push(&mut stack, (start, 0_usize))?;
         while let Some((vertex, next)) = stack.last_mut() {
-            node_work(meter, preorder[*vertex / 2])?;
+            node_work(cx, preorder[*vertex / 2])?;
             if let Some(&successor) = edges[*vertex].get(*next) {
                 *next += 1;
                 if colors[successor] == 1 {
@@ -6582,7 +6562,7 @@ fn check_clause_causality(
                         .iter()
                         .position(|(node, _)| *node == successor)
                         .expect("gray node in stack");
-                    let mut ordinals = meter.vec(stack.len() - first)?;
+                    let mut ordinals = cx.vec(stack.len() - first)?;
                     ordinals.extend(stack[first..].iter().map(|(node, _)| *node / 2));
                     ordinals.sort_unstable();
                     ordinals.dedup();
@@ -6595,7 +6575,7 @@ fn check_clause_causality(
                             ))
                     });
                     return Err(refuse_detailed(
-                        meter,
+                        cx,
                         Code::InvalidPackage,
                         Cause::DefinitionCycle,
                         node_path(position),
@@ -6611,7 +6591,7 @@ fn check_clause_causality(
                 }
                 if colors[successor] == 0 {
                     colors[successor] = 1;
-                    meter.push(&mut stack, (successor, 0))?;
+                    cx.push(&mut stack, (successor, 0))?;
                 }
             } else {
                 colors[*vertex] = 2;
@@ -6620,15 +6600,15 @@ fn check_clause_causality(
         }
     }
 
-    let mut nested = meter.filled(check.nodes.len(), false)?;
-    let mut pending = meter.vec(1)?;
+    let mut nested = cx.filled(check.nodes.len(), false)?;
+    let mut pending = cx.vec(1)?;
     pending.push((root, false, false));
     while let Some((position, inside_body, in_exhausted)) = pending.pop() {
         nested[position] = inside_body && !in_exhausted;
         let (operator, args) = validated[position].expect("validated control");
-        let children = control_positions(operator, args, check.index, meter)?;
+        let children = control_positions(operator, args, check.index, cx)?;
         for (ordinal, child) in children.into_iter().enumerate().rev() {
-            meter.push(
+            cx.push(
                 &mut pending,
                 (
                     child,
@@ -6638,21 +6618,20 @@ fn check_clause_causality(
             )?;
         }
     }
-    let mut guard_never_exits_by_control = meter.filled(check.nodes.len(), false)?;
+    let mut guard_never_exits_by_control = cx.filled(check.nodes.len(), false)?;
     for &position in &preorder {
         let Some(("repeat", args)) = validated[position] else {
             continue;
         };
         if nested[position] {
-            guard_never_exits_by_control[position] =
-                guard_never_exits(check, args, position, meter)?;
+            guard_never_exits_by_control[position] = guard_never_exits(check, args, position, cx)?;
         }
     }
-    let mut steps = meter.filled(check.nodes.len(), false)?;
+    let mut steps = cx.filled(check.nodes.len(), false)?;
     for &position in preorder.iter().rev() {
-        node_work(meter, position)?;
+        node_work(cx, position)?;
         let (operator, args) = validated[position].expect("validated control");
-        let children = control_positions(operator, args, check.index, meter)?;
+        let children = control_positions(operator, args, check.index, cx)?;
         steps[position] = match operator {
             "send" | "receive" | "attempt" | "recommend" | "effect" | "event" | "commit"
             | "fence" | "await" | "parallel" => true,
@@ -6683,7 +6662,7 @@ fn check_clause_causality(
         if !steps[body] {
             let control = &check.nodes[position].node_id;
             return Err(refuse_detailed(
-                meter,
+                cx,
                 Code::UnsupportedConstruct,
                 Cause::DeclarationForm,
                 node_path(position),
@@ -6753,7 +6732,7 @@ fn type_reaches_object_type(
     kinds: &[CheckedNodeKind],
     terms: &[Option<CheckedTerm>],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let Some(&root_position) = index.get(root) else {
         return Ok(false);
@@ -6764,12 +6743,12 @@ fn type_reaches_object_type(
     ) {
         return Ok(false);
     }
-    let mut pending = meter.vec(1)?;
+    let mut pending = cx.vec(1)?;
     pending.push(root_position);
-    let mut visited = meter.vec(0)?;
+    let mut visited = cx.vec(0)?;
     while let Some(position) = pending.pop() {
-        node_work(meter, position)?;
-        if !meter.insert_sorted(&mut visited, position)? {
+        node_work(cx, position)?;
+        if !cx.insert_sorted(&mut visited, position)? {
             continue;
         }
         if kinds.get(position) == Some(&CheckedNodeKind::Model(ModelForm::ObjectType)) {
@@ -6777,9 +6756,9 @@ fn type_reaches_object_type(
         }
         if matches!(kinds.get(position), Some(CheckedNodeKind::CompositeType(_))) {
             if let Some(body) = terms.get(position).and_then(Option::as_ref) {
-                body.visit_reference_targets_in(meter, |target, meter| {
+                body.visit_reference_targets_in(cx, |target, cx| {
                     if let Some(&target) = index.get(target) {
-                        meter.push(&mut pending, target)?;
+                        cx.push(&mut pending, target)?;
                     }
                     Ok(())
                 })?;
@@ -6797,7 +6776,7 @@ fn protocol_over_reaches_object_type(
     terms: &[Option<CheckedTerm>],
     validated: &[Option<(&str, &[CheckedTerm])>],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let type_id = validated[position]
         .and_then(|(_, arguments)| argument(arguments, 0))
@@ -6805,7 +6784,7 @@ fn protocol_over_reaches_object_type(
         .and_then(|binder| index.get(binder))
         .map(|&binder| &nodes[binder].semantic_type);
     match type_id {
-        Some(type_id) => type_reaches_object_type(type_id, kinds, terms, index, meter),
+        Some(type_id) => type_reaches_object_type(type_id, kinds, terms, index, cx),
         None => Ok(false),
     }
 }
@@ -6816,10 +6795,10 @@ fn references_protocol_member(
     body: &CheckedTerm,
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let mut found = false;
-    body.visit_reference_targets_in(meter, |target, _| {
+    body.visit_reference_targets_in(cx, |target, _| {
         found |= index
             .get(target)
             .and_then(|&position| kinds.get(position))
@@ -6848,7 +6827,7 @@ fn observe_regions(
     kinds: &[CheckedNodeKind],
     validated: &[Option<(&str, &[CheckedTerm])>],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<Vec<Option<usize>>>, ValidationFailure> {
     let control = |position: usize| {
         kinds.get(position) == Some(&CheckedNodeKind::Protocol(ProtocolForm::Control))
@@ -6862,7 +6841,7 @@ fn observe_regions(
     {
         return Ok(None);
     }
-    let mut held = meter.filled(kinds.len(), false)?;
+    let mut held = cx.filled(kinds.len(), false)?;
     for &position in index.values() {
         let Some((operator, arguments)) = validated[position].filter(|_| control(position)) else {
             continue;
@@ -6873,16 +6852,16 @@ fn observe_regions(
             }
         });
     }
-    let mut region = meter.filled(kinds.len(), None)?;
-    let mut seen = meter.filled(kinds.len(), false)?;
-    let mut pending: Vec<(usize, Option<usize>)> = meter.vec(0)?;
+    let mut region = cx.filled(kinds.len(), None)?;
+    let mut seen = cx.filled(kinds.len(), false)?;
+    let mut pending: ScratchVec<(usize, Option<usize>)> = cx.vec(0)?;
     for &position in index.values() {
         if control(position) && !held[position] {
-            meter.push(&mut pending, (position, None))?;
+            cx.push(&mut pending, (position, None))?;
         }
     }
     while let Some((position, above)) = pending.pop() {
-        node_work(meter, position)?;
+        node_work(cx, position)?;
         if seen[position] {
             continue;
         }
@@ -6896,13 +6875,13 @@ fn observe_regions(
         let Some((operator, arguments)) = validated[position] else {
             continue;
         };
-        for child in control_positions(operator, arguments, index, meter)? {
+        for child in control_positions(operator, arguments, index, cx)? {
             if control(child) {
-                meter.push(&mut pending, (child, innermost))?;
+                cx.push(&mut pending, (child, innermost))?;
             }
         }
     }
-    Ok(Some(region))
+    Ok(Some(cx.retained(region)))
 }
 
 /// FSpec FR-466 check 7 and FR-465 check 6: an `attempt`, `effect`, `send`,
@@ -6918,7 +6897,7 @@ fn check_observe_only(
     arguments: &[CheckedTerm],
     regions: Option<&[Option<usize>]>,
     validated: &[Option<(&str, &[CheckedTerm])>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let action = match (form, operator) {
         (ProtocolForm::Control, "attempt") => "attempt",
@@ -6957,7 +6936,7 @@ fn check_observe_only(
     };
     let boundary = &check.nodes[boundary].node_id;
     Err(check.refuse_with_detail(
-        meter,
+        cx,
         Code::IllTyped,
         Cause::OperatorIneligible,
         node_path(check.position),
@@ -6988,7 +6967,7 @@ pub(super) fn validate_protocol_nodes(
     index: &GraphIndex<'_>,
     pass: ProtocolPass<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let ProtocolPass {
         catalog,
@@ -7006,10 +6985,10 @@ pub(super) fn validate_protocol_nodes(
         .any(|selection| selection.role == CheckedSelectionRole::TemporalProfile);
 
     // Placement is one complete pass, so it precedes every operator defect.
-    meter.at_node(0, "protocol");
-    let mut validated = meter.filled(nodes.len(), None)?;
+    cx.at_node(0, "protocol");
+    let mut validated = cx.filled(nodes.len(), None)?;
     for &position in index.values() {
-        meter.at_node(
+        cx.at_node(
             position,
             super::graph_storage::node_form(&nodes[position].node_tag),
         );
@@ -7029,7 +7008,7 @@ pub(super) fn validate_protocol_nodes(
             )
         ) {
             return Err(body_defect(
-                meter,
+                cx,
                 position,
                 &nodes[position],
                 ProtocolBodyDefect::OperatorIneligible,
@@ -7037,12 +7016,12 @@ pub(super) fn validate_protocol_nodes(
         }
         if kinds.get(position) == Some(&CheckedNodeKind::State(StateForm::StateClause)) {
             let has_protocol_member_reference = match terms.get(position).and_then(Option::as_ref) {
-                Some(body) => references_protocol_member(body, kinds, index, meter)?,
+                Some(body) => references_protocol_member(body, kinds, index, cx)?,
                 None => false,
             };
             if has_protocol_member_reference {
                 return Err(refuse_at(
-                    meter,
+                    cx,
                     Code::IllTyped,
                     Some(Cause::OperatorIneligible),
                     node_path(position),
@@ -7065,17 +7044,17 @@ pub(super) fn validate_protocol_nodes(
             continue;
         }
         let node = &nodes[position];
-        meter.at_node(position, super::graph_storage::node_form(&node.node_tag));
+        cx.at_node(position, super::graph_storage::node_form(&node.node_tag));
         let work_path = super::stage_storage::Path::root()
             .key("semantic_graph")
             .key("nodes")
             .index(position)
             .key("body");
-        let work_site = super::natural::site(meter, work_path);
-        super::natural::work_at(meter, work_site, 1)?;
+        let work_site = super::natural::site(cx, work_path);
+        super::natural::work_at(cx, work_site, 1)?;
         let Some(body) = terms.get(position).and_then(Option::as_ref) else {
             return Err(body_defect(
-                meter,
+                cx,
                 position,
                 node,
                 ProtocolBodyDefect::OperatorIneligible,
@@ -7083,7 +7062,7 @@ pub(super) fn validate_protocol_nodes(
         };
         if !has_temporal_profile && uses_temporal_protocol_operator(body) {
             return Err(refuse_at(
-                meter,
+                cx,
                 Code::MissingDeclaration,
                 Some(Cause::MissingSelection),
                 node_path(position),
@@ -7094,16 +7073,16 @@ pub(super) fn validate_protocol_nodes(
             form,
             body,
             &node.semantic_type,
-            selected_protocol_profile(body, lock, position, meter)?,
+            selected_protocol_profile(body, lock, position, cx)?,
         )
-        .map_err(|defect| body_defect(meter, position, node, defect))?;
+        .map_err(|defect| body_defect(cx, position, node, defect))?;
         if index
             .get(&node.semantic_type)
             .and_then(|&type_position| kinds.get(type_position))
             != Some(&CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean))
         {
             return Err(refuse_at(
-                meter,
+                cx,
                 Code::IllTyped,
                 Some(Cause::OperatorIneligible),
                 node_path(position),
@@ -7120,11 +7099,11 @@ pub(super) fn validate_protocol_nodes(
             continue;
         }
         let over_reaches_object = protocol_over_reaches_object_type(
-            position, nodes, kinds, terms, &validated, index, meter,
+            position, nodes, kinds, terms, &validated, index, cx,
         )?;
         if nodes[position].owner_model.is_some() != over_reaches_object {
             return Err(refuse_unlocated(
-                meter,
+                cx,
                 Code::MalformedWire,
                 node_path(position),
             ));
@@ -7136,9 +7115,9 @@ pub(super) fn validate_protocol_nodes(
         }
         let node = &nodes[position];
         if node.owner_model.is_none() && owner_path_operand(node).is_some() {
-            node_work(meter, position)?;
+            node_work(cx, position)?;
             return Err(refuse_at(
-                meter,
+                cx,
                 Code::InvalidPackage,
                 Some(Cause::DeclarationNominalMismatch),
                 node_path(position).key("node_id").key("path"),
@@ -7146,9 +7125,9 @@ pub(super) fn validate_protocol_nodes(
             ));
         }
     }
-    validate_protocol_declaration_names(nodes, kinds, index, meter)?;
-    validate_protocol_declaration_paths(nodes, kinds, &validated, index, meter)?;
-    let regions = observe_regions(kinds, &validated, index, meter)?;
+    validate_protocol_declaration_names(nodes, kinds, index, cx)?;
+    validate_protocol_declaration_paths(nodes, kinds, &validated, index, cx)?;
+    let regions = observe_regions(kinds, &validated, index, cx)?;
     // Local member shapes precede membership, which precedes clause checks.
     for form in [
         ProtocolForm::Role,
@@ -7164,28 +7143,28 @@ pub(super) fn validate_protocol_nodes(
             }
             let Some((operator, arguments)) = validated[position] else {
                 return Err(body_defect(
-                    meter,
+                    cx,
                     position,
                     &nodes[position],
                     ProtocolBodyDefect::OperatorIneligible,
                 ));
             };
             validate_layout(form, operator, arguments)
-                .map_err(|defect| body_defect(meter, position, &nodes[position], defect))?;
-            meter.at_node(
+                .map_err(|defect| body_defect(cx, position, &nodes[position], defect))?;
+            cx.at_node(
                 position,
                 super::graph_storage::node_form(&nodes[position].node_tag),
             );
-            if !reference_sets_are_ranked(form, operator, arguments, &set_graph, meter)? {
+            if !reference_sets_are_ranked(form, operator, arguments, &set_graph, cx)? {
                 return Err(body_defect(
-                    meter,
+                    cx,
                     position,
                     &nodes[position],
                     ProtocolBodyDefect::NoncanonicalSet,
                 ));
             }
-            if let Some(defect) = validate_related_order(form, operator, arguments, bytes, meter)? {
-                return Err(body_defect(meter, position, &nodes[position], defect));
+            if let Some(defect) = validate_related_order(form, operator, arguments, bytes, cx)? {
+                return Err(body_defect(cx, position, &nodes[position], defect));
             }
             let check = MemberCheck {
                 catalog,
@@ -7198,11 +7177,11 @@ pub(super) fn validate_protocol_nodes(
                     terms[position].as_ref().expect("validated body"),
                     lock,
                     position,
-                    meter,
+                    cx,
                 )?
                 .expect("validated protocol profile law"),
             };
-            check_member(&check, form, operator, arguments, &validated, owners, meter)?;
+            check_member(&check, form, operator, arguments, &validated, owners, cx)?;
             check_observe_only(
                 &check,
                 form,
@@ -7210,11 +7189,11 @@ pub(super) fn validate_protocol_nodes(
                 arguments,
                 regions.as_deref(),
                 &validated,
-                meter,
+                cx,
             )?;
         }
     }
-    validate_protocol_membership(terms, nodes, kinds, &validated, index, meter)?;
+    validate_protocol_membership(terms, nodes, kinds, &validated, index, cx)?;
     for &position in index.values() {
         if kinds.get(position) != Some(&CheckedNodeKind::Protocol(ProtocolForm::ProtocolClause)) {
             continue;
@@ -7224,7 +7203,7 @@ pub(super) fn validate_protocol_nodes(
             let owner_at = || node_path(position).key("owner_model");
             let owner_position = index.get(owner_model).copied().ok_or_else(|| {
                 refuse_at(
-                    meter,
+                    cx,
                     Code::MissingDeclaration,
                     Some(Cause::MissingName),
                     owner_at(),
@@ -7234,7 +7213,7 @@ pub(super) fn validate_protocol_nodes(
             let target = &nodes[owner_position];
             if kinds[owner_position] != CheckedNodeKind::Model(ModelForm::ObjectType) {
                 return Err(refuse_at(
-                    meter,
+                    cx,
                     Code::InvalidModelBinding,
                     Some(Cause::MalformedDeclaration),
                     owner_at(),
@@ -7247,7 +7226,7 @@ pub(super) fn validate_protocol_nodes(
             {
                 let owner = owners.recover(target).map_err(|failure| {
                     refuse_at(
-                        meter,
+                        cx,
                         failure.code,
                         Some(failure.cause),
                         owner_at(),
@@ -7256,7 +7235,7 @@ pub(super) fn validate_protocol_nodes(
                 })?;
                 if owner.form != super::model_members::DeclarationForm::ObjectType {
                     return Err(refuse_at(
-                        meter,
+                        cx,
                         Code::InvalidModelBinding,
                         Some(Cause::MalformedDeclaration),
                         owner_at(),
@@ -7264,12 +7243,12 @@ pub(super) fn validate_protocol_nodes(
                     ));
                 }
             }
-            node_work(meter, position)?;
+            node_work(cx, position)?;
             if !owner_path_operand(node).is_some_and(|operand| {
                 owner_operand_names(operand, owner_position, structural_keys)
             }) {
                 return Err(refuse_at(
-                    meter,
+                    cx,
                     Code::InvalidPackage,
                     Some(Cause::StaleNodeKey),
                     owner_at(),
@@ -7279,23 +7258,23 @@ pub(super) fn validate_protocol_nodes(
         }
         let Some((operator, arguments)) = validated[position] else {
             return Err(body_defect(
-                meter,
+                cx,
                 position,
                 &nodes[position],
                 ProtocolBodyDefect::OperatorIneligible,
             ));
         };
         validate_layout(ProtocolForm::ProtocolClause, operator, arguments)
-            .map_err(|defect| body_defect(meter, position, &nodes[position], defect))?;
+            .map_err(|defect| body_defect(cx, position, &nodes[position], defect))?;
         if !reference_sets_are_ranked(
             ProtocolForm::ProtocolClause,
             operator,
             arguments,
             &set_graph,
-            meter,
+            cx,
         )? {
             return Err(body_defect(
-                meter,
+                cx,
                 position,
                 &nodes[position],
                 ProtocolBodyDefect::NoncanonicalSet,
@@ -7312,13 +7291,13 @@ pub(super) fn validate_protocol_nodes(
                 terms[position].as_ref().expect("validated body"),
                 lock,
                 position,
-                meter,
+                cx,
             )?
             .expect("validated protocol profile law"),
         };
-        check_clause(&check, arguments, &validated, meter)?;
-        check_clause_causality(&check, arguments, &validated, meter)?;
-        check_clause_slots(&check, arguments, &validated, meter)?;
+        check_clause(&check, arguments, &validated, cx)?;
+        check_clause_causality(&check, arguments, &validated, cx)?;
+        check_clause_slots(&check, arguments, &validated, cx)?;
     }
     Ok(())
 }
@@ -7326,6 +7305,7 @@ pub(super) fn validate_protocol_nodes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::CheckedNodeId;
     use crate::checked_package::v2::CheckedTerm;
     use ix_trace_rs::trace;
@@ -7333,7 +7313,7 @@ mod tests {
 
     #[trace("FR-038-AC-504", "FR-038-AC-511", "FR-358-AC-12", "FR-358-AC-13")]
     #[test]
-    fn legacy_protocol_reference_callers_pay_every_worklist_growth_before_allocation() {
+    fn legacy_protocol_reference_callers_reserve_every_worklist_growth_before_allocation() {
         let keys: Vec<CheckedNodeId> = ['a', 'b', 'c']
             .into_iter()
             .map(|name| serde_json::from_value(id(name)).unwrap())
@@ -7349,55 +7329,45 @@ mod tests {
             CheckedNodeKind::Model(ModelForm::ObjectType),
             CheckedNodeKind::Protocol(ProtocolForm::Control),
         ];
-        let index = GraphIndex::build(keys.iter(), &mut WorkMeter::new(u64::MAX)).unwrap();
+        let index = GraphIndex::build(keys.iter(), &mut ReadContext::new(u64::MAX)).unwrap();
         for member_check in [false, true] {
             let run = |limit| {
-                let mut budget =
-                    super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-                let mut result = Ok(false);
-                let allocated = allocation_counter::measure(|| {
-                    let mut meter = WorkMeter::over(&mut budget);
-                    meter.at_node(0, "protocol");
-                    result = if member_check {
+                let mut budget = super::super::NativeJoinBudget::new(u64::MAX, limit);
+                let result = {
+                    let mut cx = ReadContext::over(&mut budget);
+                    cx.at_node(0, "protocol");
+                    if member_check {
                         references_protocol_member(
                             terms[0].as_ref().unwrap(),
                             &kinds,
                             &index,
-                            &mut meter,
+                            &mut cx,
                         )
                     } else {
-                        type_reaches_object_type(&keys[0], &kinds, &terms, &index, &mut meter)
-                    };
-                })
-                .bytes_total;
-                assert_eq!(budget.consumed().storage, 0);
-                assert!(
-                    allocated <= budget.read_storage_consumed(),
-                    "every actual allocation is funded"
-                );
-                (result, budget, allocated)
+                        type_reaches_object_type(&keys[0], &kinds, &terms, &index, &mut cx)
+                    }
+                };
+                let storage = budget.storage().clone();
+                let locus = budget.denial_locus();
+                drop(budget);
+                (result, locus, storage.live())
             };
-            let (result, full, allocated) = run(u64::MAX);
+            let stopped = |result: &Result<bool, ValidationFailure>| {
+                result.as_ref().is_err_and(is_storage_failure)
+            };
+            let (result, _, live_after) = run(u64::MAX);
             assert!(result.unwrap());
-            let total = full.read_storage_consumed();
-            assert_eq!(allocated, total);
-            assert!(run(total).0.unwrap());
-            let mut bound = 0;
-            while bound < total {
-                let (result, denied, _) = run(bound);
-                assert!(result.is_err());
-                let request = denied.first_unpaid_read_storage().unwrap();
-                let next = bound + u64::try_from(request).unwrap();
-                let (short, short_budget, _) = run(next - 1);
-                assert!(short.is_err());
-                assert_eq!(short_budget.first_unpaid_read_storage(), Some(request));
-                assert_eq!(
-                    short_budget.first_unpaid_locus(),
-                    denied.first_unpaid_locus()
-                );
-                bound = next;
-            }
-            assert_eq!(bound, total);
+            assert_eq!(live_after, 0, "the worklists are scratch");
+            let needed = smallest_unstopped(|limit| stopped(&run(limit).0));
+            assert!(needed > 0, "the worklists reserve live storage");
+            assert!(run(needed).0.unwrap());
+            let (short, locus, live_after) = run(needed - 1);
+            assert!(stopped(&short), "{short:?}");
+            assert_eq!(live_after, 0);
+            let (none, none_locus, live_after) = run(0);
+            assert!(stopped(&none), "{none:?}");
+            assert_eq!(live_after, 0);
+            assert!(locus.is_some() && none_locus.is_some());
         }
     }
 
@@ -7636,77 +7606,79 @@ mod tests {
             };
             let arguments = validated[position].expect("clause arguments").1;
             let run = |budget: &mut super::super::NativeJoinBudget| {
-                let before = budget.read_storage_consumed();
-                let mut result = None;
-                let allocated = allocation_counter::measure(|| {
-                    let mut meter = WorkMeter::over(budget);
-                    meter.at_node(position, "protocol");
-                    result = Some(if slot_checks {
-                        check_clause_slots(&check, arguments, &validated, &mut meter)
+                let mut cx = ReadContext::over(budget);
+                cx.at_node(position, "protocol");
+                cx.with_validation_scratch(|cx| {
+                    if slot_checks {
+                        check_clause_slots(&check, arguments, &validated, cx)
                     } else {
-                        check_clause(&check, arguments, &validated, &mut meter)
-                    });
+                        check_clause(&check, arguments, &validated, cx)
+                    }
                 })
-                .bytes_total;
-                assert_eq!(
-                    allocated,
-                    budget.read_storage_consumed() - before,
-                    "only actual charged scratch requests are made on healthy clauses"
-                );
-                result.expect("measured clause result")
             };
-            let mut ample =
-                super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            let mut ample = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
             let ample_result = run(&mut ample);
             assert!(
                 ample_result.is_ok(),
                 "healthy clause must validate (slots={slot_checks}, listed={listed}, captures={captures}): {ample_result:?}"
             );
-            let required = ample.read_storage_consumed();
-            assert!(required > 0, "real clause scratch blocks are exercised");
-            let work = ample.consumed().work;
-            let mut exact =
-                super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
+            assert_eq!(
+                ample.storage().live(),
+                0,
+                "a healthy clause retains no diagnostic and releases its scratch"
+            );
+            let work = ample.visits();
+            let needed = smallest_unstopped(|limit| {
+                let mut budget = super::super::NativeJoinBudget::new(u64::MAX, limit);
+                run(&mut budget).as_ref().is_err_and(is_storage_failure)
+            });
+            assert!(needed > 0, "real clause scratch blocks are exercised");
+            let mut exact = super::super::NativeJoinBudget::new(u64::MAX, needed);
             assert!(run(&mut exact).is_ok());
-            assert_eq!(exact.consumed().work, work);
-            for limit in [0, required - 1] {
-                let mut denied =
-                    super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-                let Err(ValidationFailure::Budget(stop)) = run(&mut denied) else {
-                    panic!("scratch allocation must be denied")
-                };
-                assert_eq!(
-                    stop.resource,
-                    super::super::PackageReadResource::ReadStorage
+            assert_eq!(exact.visits(), work);
+            for limit in [0, needed - 1] {
+                let mut denied = super::super::NativeJoinBudget::new(u64::MAX, limit);
+                let result = run(&mut denied);
+                assert!(
+                    result.as_ref().is_err_and(is_storage_failure),
+                    "scratch reservation must be denied: {result:?}"
                 );
-                assert!(denied.first_unpaid_read_storage().is_some());
+                drop(result);
+                let storage = denied.storage().clone();
+                drop(denied);
+                assert_eq!(storage.live(), 0, "a stopped read leaves nothing live");
             }
-            let mut repeated = super::super::NativeJoinBudget::new(u64::MAX, 0)
-                .with_read_storage_limit(2 * required);
+            let mut repeated = super::super::NativeJoinBudget::new(u64::MAX, needed);
             assert!(run(&mut repeated).is_ok());
             assert!(run(&mut repeated).is_ok());
-            assert_eq!(repeated.read_storage_consumed(), 2 * required);
-            assert_eq!(repeated.consumed().work, 2 * work);
+            assert_eq!(
+                repeated.storage().live(),
+                0,
+                "scratch is released between runs"
+            );
+            assert_eq!(repeated.visits(), 2 * work);
         }
     }
 
     /// The position set agrees with the ordered set it replaces on every
-    /// operation the binder scopes use, and each block is charged first
+    /// operation the binder scopes use, and each block is reserved first
     /// (FR-038-AC-504).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn position_sets_agree_with_ordered_sets_and_charge_each_block() {
+    fn position_sets_agree_with_ordered_sets_and_reserve_each_block() {
         use crate::NativeJoinBudget;
         use std::collections::BTreeSet;
-        let run = |limit: u64| -> Option<u64> {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut meter = WorkMeter::over(&mut budget);
+        let run = |limit: u64| -> bool {
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut cx = ReadContext::over(&mut budget);
             let base_parts: [&[usize]; 3] = [&[9, 2, 7], &[2, 11], &[]];
             let mut reference: BTreeSet<usize> = base_parts
                 .iter()
                 .flat_map(|part| part.iter().copied())
                 .collect();
-            let mut set = PositionSet::of(&base_parts, &mut meter).ok()?;
+            let Ok(mut set) = PositionSet::of(&base_parts, &mut cx) else {
+                return false;
+            };
             let check = |set: &PositionSet, reference: &BTreeSet<usize>| {
                 assert_eq!(
                     set.iter().collect::<Vec<_>>(),
@@ -7718,14 +7690,20 @@ mod tests {
                 }
             };
             check(&set, &reference);
-            let wider = set.with(&[4, 7, 13], &mut meter).ok()?;
+            let Ok(wider) = set.with(&[4, 7, 13], &mut cx) else {
+                return false;
+            };
             let wider_reference: BTreeSet<usize> =
                 reference.iter().copied().chain([4, 7, 13]).collect();
             check(&wider, &wider_reference);
-            let copy = set.duplicate(&mut meter).ok()?;
+            let Ok(copy) = set.duplicate(&mut cx) else {
+                return false;
+            };
             check(&copy, &reference);
             for position in [5, 9, 0] {
-                set.insert(position, &mut meter).ok()?;
+                if set.insert(position, &mut cx).is_err() {
+                    return false;
+                }
                 reference.insert(position);
                 check(&set, &reference);
             }
@@ -7736,12 +7714,13 @@ mod tests {
                     .copied()
                     .collect::<Vec<_>>()
             );
-            Some(budget.read_storage_consumed())
+            true
         };
-        let spent = run(u64::MAX).expect("unbounded run completes");
-        assert!(spent > 0, "the blocks are charged");
-        assert_eq!(run(spent), Some(spent));
-        assert_eq!(run(spent - 1), None, "one byte short is denied");
+        assert!(run(u64::MAX), "unbounded run completes");
+        let needed = smallest_unstopped(|limit| !run(limit));
+        assert!(needed > 0, "the blocks are reserved");
+        assert!(run(needed));
+        assert!(!run(needed - 1), "one byte short is denied");
     }
 
     /// Protocol integers order exactly beyond any machine width, and read in
@@ -7869,8 +7848,8 @@ mod tests {
                 "profile_selections":definitions.into_iter().map(|definition| json!({"role":"protocol_profile","definition":definition})).collect::<Vec<_>>(),
                 "definition_selections":[], "required_features":[], "dependency_selections":[]
             })).unwrap();
-            let named =
-                selected_protocol_profile(&term, &lock, 0, &mut WorkMeter::new(u64::MAX)).unwrap();
+            let named = selected_protocol_profile(&term, &lock, 0, &mut ReadContext::new(u64::MAX))
+                .unwrap();
             assert_eq!(serde_json::to_value(named.unwrap()).unwrap(), b);
             assert!(validate_envelope(ProtocolForm::Role, &term, &id, named).is_ok());
             let mut unselected = lock;
@@ -7878,7 +7857,7 @@ mod tests {
                 .profile_selections
                 .retain(|selection| selection.definition.authority.as_ref() != "second-authority");
             let named =
-                selected_protocol_profile(&term, &unselected, 0, &mut WorkMeter::new(u64::MAX))
+                selected_protocol_profile(&term, &unselected, 0, &mut ReadContext::new(u64::MAX))
                     .unwrap();
             assert_eq!(
                 validate_envelope(ProtocolForm::Role, &term, &id, named),
@@ -8640,7 +8619,7 @@ mod work_storage_tests {
 
     #[trace("TC-472", "FR-038-AC-508", "FR-038-AC-511")]
     #[test]
-    fn protocol_work_denial_prepays_exact_pointer_and_retains_prior_locus() {
+    fn protocol_work_denial_names_the_pointer_and_retains_prior_locus() {
         for (position, body) in [(0, false), (23, false), (1000, false), (23, true)] {
             let path = Path::root()
                 .key("semantic_graph")
@@ -8655,55 +8634,38 @@ mod work_storage_tests {
             };
             let run = |budget: &mut NativeJoinBudget| {
                 budget.set_active_locus(Some(locus));
-                let mut result = None;
-                let allocated = allocation_counter::measure(|| {
-                    let mut meter = WorkMeter::over(budget);
-                    meter.at_node(position, "protocol");
-                    result = Some(if body {
-                        let site = super::super::natural::site(&meter, path);
-                        super::super::natural::work_at(&mut meter, site, 1)
-                    } else {
-                        node_work(&mut meter, position)
-                    });
-                })
-                .bytes_total;
-                (result.unwrap(), allocated)
+                let mut cx = ReadContext::over(budget);
+                cx.at_node(position, "protocol");
+                if body {
+                    let site = super::super::natural::site(&cx, path);
+                    super::super::natural::work_at(&mut cx, site, 1)
+                } else {
+                    node_work(&mut cx, position)
+                }
             };
             let mut admitted = NativeJoinBudget::new(1, 0);
-            assert_eq!(run(&mut admitted), (Ok(()), 0));
-            assert_eq!(admitted.consumed().work, 1);
-            let mut ample = NativeJoinBudget::new(0, 0).with_read_storage_limit(u64::MAX);
-            let (expected, allocated) = run(&mut ample);
-            let Err(ValidationFailure::Budget(stop)) = &expected else {
-                panic!("Work denial")
-            };
-            assert_eq!(stop.resource, super::super::PackageReadResource::Work);
-            assert_eq!(stop.amount, 1);
-            assert_eq!(stop.path.as_ref(), Some(&expected_path));
-            let required = ample.read_storage_consumed();
-            assert_eq!(required, expected_path.as_str().len() as u64);
-            assert_eq!(allocated, required);
-            assert_eq!(ample.first_unpaid_locus(), Some(locus));
-            let mut exact = NativeJoinBudget::new(0, 0).with_read_storage_limit(required);
-            assert_eq!(run(&mut exact), (expected.clone(), required));
-            for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(0, 0).with_read_storage_limit(limit);
-                let (result, allocated) = run(&mut short);
-                let Err(ValidationFailure::Budget(stop)) = result else {
-                    panic!("Work denial")
+            assert_eq!(run(&mut admitted), Ok(()));
+            assert_eq!(admitted.visits(), 1);
+            // The visit-limit denial names the pointer whatever the storage
+            // bound, and keeps the inherited locus.
+            for storage in [0, u64::MAX] {
+                let mut denied = NativeJoinBudget::new(0, storage);
+                let Err(ValidationFailure::Incomplete(incomplete)) = run(&mut denied) else {
+                    panic!("visit-limit denial")
                 };
-                assert_eq!(stop.path, None);
-                assert_eq!(allocated, 0);
-                assert_eq!(short.read_storage_consumed(), 0);
-                assert_eq!(short.first_unpaid_locus(), Some(locus));
-                assert_eq!(short.consumed(), ample.consumed());
+                assert_eq!(
+                    incomplete.limit_kind,
+                    crate::checked_package::shared::CheckedPackageLimit::Work
+                );
+                assert_eq!(incomplete.consumed, 1);
+                assert_eq!(incomplete.path.as_ref(), Some(&expected_path));
+                assert_eq!(denied.denial_locus(), Some(locus));
+                assert_eq!(denied.visits(), 0);
+                assert_eq!(denied.storage().live(), 0);
+                let repeated = run(&mut denied);
+                assert!(matches!(repeated, Err(ValidationFailure::Incomplete(_))));
+                assert_eq!(denied.denial_locus(), Some(locus));
             }
-            let mut repeated = NativeJoinBudget::new(0, 0).with_read_storage_limit(2 * required);
-            assert_eq!(run(&mut repeated), (expected.clone(), required));
-            assert_eq!(run(&mut repeated), (expected, required));
-            assert_eq!(repeated.read_storage_consumed(), 2 * required);
-            assert_eq!(repeated.first_unpaid_locus(), Some(locus));
-            assert_eq!(repeated.consumed(), ample.consumed());
         }
     }
 }

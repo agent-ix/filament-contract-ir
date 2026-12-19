@@ -33,16 +33,17 @@ use super::model_members::{MemberKind, ModelOwners, ModelRefusal, Resolved};
 use super::natural::{compare_rationals, coprime};
 use super::operation_catalog::OperationCatalog;
 use super::operations::resolve_family;
+use super::stage_storage::ScratchVec;
 // These validators consume the strict decoder's authenticated typed table.
 use super::structural::typed_admitted_reference as typed_reference;
 use super::{
-    ApplicationOperator, BoundedDomainForm, CheckedDiagnosticV2, CheckedNodeKind,
+    member_pointer, ApplicationOperator, BoundedDomainForm, CheckedDiagnosticV2, CheckedNodeKind,
     CheckedPackageLockV2, CheckedSelectionRole, CheckedTerm, ClockConfiguration,
     FairnessGranularity, FairnessKind, HybridForm, IntervalEnd, IntervalFit, LawRole, LiteralKind,
-    ModelForm, OperationMemberKind, RawSemanticNodeV2 as CheckedSemanticNodeV2, TemporalBinding,
-    TemporalForm, TemporalProfile, TermNode, TermView, ValueForm, WorkMeter, member_pointer,
+    ModelForm, OperationMemberKind, RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext,
+    TemporalBinding, TemporalForm, TemporalProfile, TermNode, TermView, ValueForm,
 };
-use crate::checked_package::common::{ValidationFailure, node_pointer};
+use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::{
     CheckedArtifactRef, CheckedNodeId, CheckedNodePathSegment, CheckedPackageRefusalCause,
     CheckedPackageRefusalCode, JsonPointer,
@@ -89,35 +90,25 @@ fn is_placed_class(operator: ApplicationOperator) -> bool {
 pub(in crate::checked_package) fn references_refused_node(
     term: TermNode<'_>,
     refused_target: impl Fn(&CheckedNodeId) -> bool,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
-    let mut pending: Vec<TermNode<'_>> = meter.vec(1)?;
+    let mut pending: ScratchVec<TermNode<'_>> = cx.vec(1)?;
     pending.push(term);
     while let Some(term) = pending.pop() {
         if let Some(TermView::Reference { target }) = term.view() {
-            // The target ID is charged before it is allocated; the budget is
-            // the caller's, or a free one for a meter that owns its limit.
-            let id = match meter.budget_and_site() {
-                Some((budget, site)) => target
-                    .node_id(budget, site)
-                    .map_err(|_| super::budgeted_read::denial(budget))?,
-                None => target
-                    .node_id(
-                        &mut super::NativeJoinBudget::unlimited(),
-                        super::read_charge::Site::new(super::PackageReadStage::Graph, 0, "details"),
-                    )
-                    .map_err(|_| {
-                        super::budgeted_read::denial(&super::NativeJoinBudget::unlimited())
-                    })?,
-            };
+            // The target ID's storage is reserved before it is allocated.
+            let (budget, site) = cx.budget_and_site();
+            let id = target
+                .node_id(budget, site)
+                .map_err(|_| super::budgeted_read::denial(budget))?;
             if id.valid().is_some_and(|id| refused_target(&id)) {
                 return Ok(true);
             }
         }
         let subterms = term.subterms();
-        meter.room(&mut pending, subterms.size_hint().0)?;
+        cx.room(&mut pending, subterms.size_hint().0)?;
         for subterm in subterms {
-            meter.push(&mut pending, subterm.value)?;
+            cx.push(&mut pending, subterm.value)?;
         }
     }
     Ok(false)
@@ -162,14 +153,14 @@ impl IntegerString {
     }
 
     #[ix_trace_rs::string_edge]
-    fn parse_charged(text: &str, meter: &mut WorkMeter) -> Result<Option<Self>, ValidationFailure> {
+    fn parse_charged(text: &str, cx: &mut ReadContext) -> Result<Option<Self>, ValidationFailure> {
         let Some((negative, digits)) = Self::parts(text) else {
             return Ok(None);
         };
         Ok(Some(Self {
             negative,
             zero: digits == "0",
-            digits: meter.boxed_str(digits)?,
+            digits: cx.boxed_str(digits)?,
         }))
     }
 
@@ -185,7 +176,7 @@ impl IntegerString {
 }
 
 /// Compare borrowed, canonical signed-decimal parts without numeric conversion.
-/// Callers retain ownership and account for examining digits in their own meter.
+/// Callers retain ownership and account for examining digits in their own read context.
 #[ix_trace_rs::string_edge]
 pub(super) fn compare_integer_parts(
     left_negative: bool,
@@ -235,7 +226,7 @@ pub(in crate::checked_package) struct Rational {
 impl Rational {
     fn read_node(
         value: TermNode<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Option<Self>, ValidationFailure> {
         if !value.exact_members(&["numerator", "denominator"]) {
             return Ok(None);
@@ -247,8 +238,8 @@ impl Rational {
             return Ok(None);
         };
         let (Some(numerator), Some(denominator)) = (
-            IntegerString::parse_charged(numerator, meter)?,
-            IntegerString::parse_charged(denominator, meter)?,
+            IntegerString::parse_charged(numerator, cx)?,
+            IntegerString::parse_charged(denominator, cx)?,
         ) else {
             return Ok(None);
         };
@@ -266,13 +257,13 @@ impl Rational {
     fn compare(
         &self,
         other: &Self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         at: super::stage_storage::Site<'_>,
     ) -> Result<Ordering, ValidationFailure> {
         compare_rationals(
             (self.numerator.digits(), self.denominator.digits()),
             (other.numerator.digits(), other.denominator.digits()),
-            meter,
+            cx,
             at,
         )
     }
@@ -418,13 +409,13 @@ pub(super) fn timed_null_upper_is_closed_node(operation: TermNode<'_>) -> bool {
 pub(super) fn validate_timed_bounds_reduced(
     nodes: &[CheckedSemanticNodeV2],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     for &position in index.values() {
         let Some(node) = nodes.get(position) else {
             continue;
         };
-        let Some((body, _row)) = meter.body(position) else {
+        let Some((body, _row)) = cx.body(position) else {
             continue;
         };
         let Some(super::TermView::Application { operation, .. }) = body.view() else {
@@ -440,13 +431,13 @@ pub(super) fn validate_timed_bounds_reduced(
             let Some(bound_node) = interval.get(bound) else {
                 continue;
             };
-            let Some(rational) = Rational::read_node(bound_node, meter)? else {
+            let Some(rational) = Rational::read_node(bound_node, cx)? else {
                 continue;
             };
             if !coprime(
                 rational.numerator.digits(),
                 rational.denominator.digits(),
-                meter,
+                cx,
                 super::stage_storage::Site::new(
                     super::PackageReadStage::Graph,
                     position,
@@ -468,7 +459,7 @@ pub(super) fn validate_timed_bounds_reduced(
                     .key("interval")
                     .key(bound);
                 return Err(super::stage_storage::refuse(
-                    meter,
+                    cx,
                     &super::stage_storage::Site::new(
                         super::PackageReadStage::Graph,
                         position,
@@ -652,7 +643,7 @@ pub(super) fn validate_temporal(
     index: &GraphIndex<'_>,
     owners: &ModelOwners<'_>,
     context: TemporalContext<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = StepGraph {
         nodes,
@@ -662,20 +653,20 @@ pub(super) fn validate_temporal(
         structural_keys: &[],
     };
     for &position in index.values() {
-        if let Some(failure) = placement_defect(position, &graph, terms, meter)? {
+        if let Some(failure) = placement_defect(position, &graph, terms, cx)? {
             return Err(failure);
         }
     }
-    validate_diagnostic_references(kinds, index, context.diagnostics, meter)?;
-    meter.at_node(0, "temporal");
-    let clock_units = aggregate_clock_units(context.bindings, meter)?;
-    let mut stamps = Stamps::new(nodes.len(), meter)?;
-    let mut scratch = ClauseScratch::build(&graph, terms, nodes.len(), meter)?;
+    validate_diagnostic_references(kinds, index, context.diagnostics, cx)?;
+    cx.at_node(0, "temporal");
+    let clock_units = aggregate_clock_units(context.bindings, cx)?;
+    let mut stamps = Stamps::new(nodes.len(), cx)?;
+    let mut scratch = ClauseScratch::build(&graph, terms, nodes.len(), cx)?;
     // FR-322 "Hyper clause source unit": each hyper clause's units resolve in
     // the unit its `claim_names` row states, after those rows pass (the
     // `claim_names` step ran earlier), and a body wrapper reads the clock of
     // the clause that references it.
-    let mut wrapper_clocks: Vec<(&CheckedNodeId, ClauseClock<'_>)> = meter.vec(0)?;
+    let mut wrapper_clocks: ScratchVec<(&CheckedNodeId, ClauseClock<'_>)> = cx.vec(0)?;
     for &position in index.values() {
         if graph.kinds.get(position)
             != Some(&CheckedNodeKind::Claim(super::ClaimForm::Hyperproperty))
@@ -692,15 +683,7 @@ pub(super) fn validate_temporal(
         else {
             continue;
         };
-        validate_source_clock_unit(
-            &context,
-            position,
-            hyper,
-            &graph,
-            terms,
-            Some(source),
-            meter,
-        )?;
+        validate_source_clock_unit(&context, position, hyper, &graph, terms, Some(source), cx)?;
         let unit = clock_units
             .binary_search_by(|(declaration, _)| (*declaration).cmp(hyper))
             .ok()
@@ -716,7 +699,7 @@ pub(super) fn validate_temporal(
             _ => None,
         };
         if let Some(wrapper) = wrapper {
-            meter.push(
+            cx.push(
                 &mut wrapper_clocks,
                 (
                     wrapper,
@@ -755,7 +738,7 @@ pub(super) fn validate_temporal(
                     &graph,
                     terms,
                     clock,
-                    meter,
+                    cx,
                     &mut scratch,
                     &mut stamps,
                 )?;
@@ -768,8 +751,8 @@ pub(super) fn validate_temporal(
         if graph.kinds.get(position) == Some(&CheckedNodeKind::Temporal(TemporalForm::Formula))
             && !scratch.covered.get(position).copied().unwrap_or(false)
         {
-            if let Some(interval) = interval_of(context.catalog, position, terms, meter)? {
-                check_bounds(position, &interval, &graph, meter)?;
+            if let Some(interval) = interval_of(context.catalog, position, terms, cx)? {
+                check_bounds(position, &interval, &graph, cx)?;
             }
         }
     }
@@ -782,11 +765,11 @@ fn validate_diagnostic_references(
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
     diagnostics: &[CheckedDiagnosticV2],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     for (entry_index, entry) in diagnostics.iter().enumerate() {
         for (detail_index, detail) in entry.details.iter().enumerate() {
-            meter.at_row("diagnostic_details", entry_index);
+            cx.at_row("diagnostic_details", entry_index);
             if references_refused_node(
                 TermNode::of(detail),
                 |target| {
@@ -802,7 +785,7 @@ fn validate_diagnostic_references(
                             )
                         })
                 },
-                meter,
+                cx,
             )? {
                 return Err(ValidationFailure::refused_because(
                     CheckedPackageRefusalCode::IllTyped,
@@ -822,10 +805,10 @@ fn validate_diagnostic_references(
 fn ineligible(
     graph: &StepGraph<'_, '_>,
     position: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
     temporal_fault(
-        meter,
+        cx,
         position,
         CheckedPackageRefusalCode::IllTyped,
         CheckedPackageRefusalCause::OperatorIneligible,
@@ -894,7 +877,7 @@ fn placement_defect<'a>(
     position: usize,
     graph: &StepGraph<'a, '_>,
     terms: &'a [Option<CheckedTerm>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let Some(kind) = graph.kinds.get(position).copied() else {
         return Ok(None);
@@ -910,9 +893,9 @@ fn placement_defect<'a>(
         .map(|(class, _)| *class);
     match (required, root_class) {
         (Some(required), Some(root)) if root == required => {}
-        (Some(_), _) => return Ok(Some(ineligible(graph, position, meter))),
+        (Some(_), _) => return Ok(Some(ineligible(graph, position, cx))),
         (None, Some(root)) if is_placed_class(root) => {
-            return Ok(Some(ineligible(graph, position, meter)));
+            return Ok(Some(ineligible(graph, position, cx)));
         }
         (None, _) => {}
     }
@@ -924,14 +907,14 @@ fn placement_defect<'a>(
     let Some(root) = root else {
         return Ok(None);
     };
-    meter.at_node(
+    cx.at_node(
         position,
         super::graph_storage::node_form(&graph.nodes[position].node_tag),
     );
     Ok(
-        match meter.walk(&mut Placement { graph, kind }, (root, true, Slot::Other))? {
+        match cx.walk(&mut Placement { graph, kind }, (root, true, Slot::Other))? {
             ControlFlow::Continue(()) => None,
-            ControlFlow::Break(()) => Some(ineligible(graph, position, meter)),
+            ControlFlow::Break(()) => Some(ineligible(graph, position, cx)),
         },
     )
 }
@@ -1042,7 +1025,7 @@ fn operation_of(
 
 fn read_interval_member_node(
     member: TermNode<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<Interval>, ValidationFailure> {
     macro_rules! need {
         ($value:expr) => {
@@ -1054,19 +1037,19 @@ fn read_interval_member_node(
     }
     fn integer(
         value: TermNode<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Option<IntegerString>, ValidationFailure> {
         let Some(text) = value.as_str() else {
             return Ok(None);
         };
-        IntegerString::parse_charged(text, meter)
+        IntegerString::parse_charged(text, cx)
     }
     fn rational(
         value: TermNode<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Option<Rational>, ValidationFailure> {
-        let numerator = need!(integer(need!(value.get("numerator")), meter)?);
-        let denominator = need!(integer(need!(value.get("denominator")), meter)?);
+        let numerator = need!(integer(need!(value.get("numerator")), cx)?);
+        let denominator = need!(integer(need!(value.get("denominator")), cx)?);
         Ok(Some(Rational {
             numerator,
             denominator,
@@ -1086,35 +1069,31 @@ fn read_interval_member_node(
     let lower = need!(interval.get("lower"));
     let upper = need!(interval.get("upper"));
     if interval.exact_members(&["lower", "upper"]) {
-        let lower = need!(integer(lower, meter)?);
+        let lower = need!(integer(lower, cx)?);
         return Ok(Some(if upper.is_null() {
             Interval::LowerBounded
         } else {
             Interval::Closed {
                 lower,
-                upper: need!(integer(upper, meter)?),
+                upper: need!(integer(upper, cx)?),
             }
         }));
     }
     Ok(Some(Interval::Timed {
-        lower: need!(rational(lower, meter)?),
+        lower: need!(rational(lower, cx)?),
         upper: if upper.is_null() {
             None
         } else {
-            Some(need!(rational(upper, meter)?))
+            Some(need!(rational(upper, cx)?))
         },
-        lower_end: need!(
-            interval
-                .get("lower_end")
-                .and_then(TermNode::as_str)
-                .and_then(IntervalEnd::from_wire)
-        ),
-        upper_end: need!(
-            interval
-                .get("upper_end")
-                .and_then(TermNode::as_str)
-                .and_then(IntervalEnd::from_wire)
-        ),
+        lower_end: need!(interval
+            .get("lower_end")
+            .and_then(TermNode::as_str)
+            .and_then(IntervalEnd::from_wire)),
+        upper_end: need!(interval
+            .get("upper_end")
+            .and_then(TermNode::as_str)
+            .and_then(IntervalEnd::from_wire)),
     }))
 }
 
@@ -1123,7 +1102,7 @@ fn interval_of(
     catalog: &OperationCatalog,
     position: usize,
     terms: &[Option<CheckedTerm>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<Interval>, ValidationFailure> {
     let Some(operation) = operation_of(terms.get(position).and_then(Option::as_ref)) else {
         return Ok(None);
@@ -1143,7 +1122,7 @@ fn interval_of(
     let Some(member) = operation.member.as_ref().map(TermNode::of) else {
         return Ok(None);
     };
-    read_interval_member_node(member, meter)
+    read_interval_member_node(member, cx)
 }
 
 /// `invalid_package`/`invalid-value` at the application when a closed integer
@@ -1154,7 +1133,7 @@ fn check_bounds(
     position: usize,
     interval: &Interval,
     graph: &StepGraph<'_, '_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let at_body = super::stage_storage::Path::root()
         .key("semantic_graph")
@@ -1172,7 +1151,7 @@ fn check_bounds(
         } => match upper {
             Some(upper) => match lower.compare(
                 upper,
-                meter,
+                cx,
                 super::stage_storage::Site::new(
                     super::PackageReadStage::Graph,
                     position,
@@ -1195,7 +1174,7 @@ fn check_bounds(
     };
     if defective {
         Err(super::stage_storage::refuse(
-            meter,
+            cx,
             &super::stage_storage::Site::new(
                 super::PackageReadStage::Graph,
                 position,
@@ -1224,9 +1203,9 @@ fn selected_under_another_role(
         })
 }
 
-/// An owned temporal fault, paid at its original holder before materialization.
+/// An owned temporal fault, reserved at its original holder before materialization.
 fn temporal_fault(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     position: usize,
     code: CheckedPackageRefusalCode,
     cause: CheckedPackageRefusalCause,
@@ -1234,7 +1213,7 @@ fn temporal_fault(
     locus: &CheckedNodeId,
 ) -> ValidationFailure {
     super::stage_storage::refuse(
-        meter,
+        cx,
         &super::stage_storage::Site::new(super::PackageReadStage::Graph, position, "temporal", at),
         super::stage_storage::Refusal::new(code, at)
             .because(cause)
@@ -1258,7 +1237,7 @@ fn member_binding<'a>(members: &'a [CheckedTerm], wanted: &str) -> Option<&'a Ch
 /// one visit of each node and edge.
 struct ClauseScratch {
     /// The formula nodes some clause has reached.
-    covered: Vec<bool>,
+    covered: ScratchVec<bool>,
     wrapper: Vec<bool>,
     clean: Vec<bool>,
 }
@@ -1268,10 +1247,10 @@ impl ClauseScratch {
         graph: &StepGraph<'_, '_>,
         terms: &[Option<CheckedTerm>],
         nodes: usize,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Self, ValidationFailure> {
-        let mut wrapper = meter.filled(graph.nodes.len(), false)?;
-        let clean = meter.filled(graph.nodes.len(), false)?;
+        let mut wrapper = cx.filled(graph.nodes.len(), false)?;
+        let clean = cx.filled(graph.nodes.len(), false)?;
         for (position, _) in graph.each(CheckedNodeKind::Claim(super::ClaimForm::Hyperproperty)) {
             if let Some(CheckedTerm::Aggregate { members, .. }) =
                 terms.get(position).and_then(Option::as_ref)
@@ -1285,9 +1264,9 @@ impl ClauseScratch {
             }
         }
         Ok(Self {
-            covered: meter.filled(nodes, false)?,
-            wrapper,
-            clean,
+            covered: cx.filled(nodes, false)?,
+            wrapper: cx.retained(wrapper),
+            clean: cx.retained(clean),
         })
     }
 }
@@ -1422,24 +1401,24 @@ pub(super) fn wrapper_slot_scope<B>(
     index: &GraphIndex<'_>,
     terms: &[Option<CheckedTerm>],
     stamps: &mut Stamps,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<usize>, ValidationFailure> {
     stamps.next();
-    let mut pending = meter.vec(1)?;
-    let mut slots: Vec<(&str, Option<usize>, usize)> = meter.vec(1)?;
+    let mut pending = cx.vec(1)?;
+    let mut slots: ScratchVec<(&str, Option<usize>, usize)> = cx.vec(1)?;
     stamps.insert(formula);
-    meter.push(&mut pending, formula)?;
+    cx.push(&mut pending, formula)?;
     while let Some(position) = pending.pop() {
         if let Some((name, level)) = slot_parameter_of(
             kinds.get(position),
             terms.get(position).and_then(Option::as_ref),
         ) {
-            meter.push(&mut slots, (name, level, position))?;
+            cx.push(&mut slots, (name, level, position))?;
         }
         let Some(node) = nodes.get(position) else {
             continue;
         };
-        meter.room(&mut pending, node.dependencies.len())?;
+        cx.room(&mut pending, node.dependencies.len())?;
         for dependency in &node.dependencies {
             if let Some(&next) = index.get(dependency) {
                 if stamps.insert(next) {
@@ -1454,11 +1433,11 @@ pub(super) fn wrapper_slot_scope<B>(
             .then(left.1.cmp(&right.1))
             .then_with(|| nodes[left.2].node_id.cmp(&nodes[right.2].node_id))
     });
-    let mut scope = meter.vec(slots.len())?;
+    let mut scope = cx.vec(slots.len())?;
     for (_, _, position) in slots {
         scope.push(position);
     }
-    Ok(scope)
+    Ok(cx.retained(scope))
 }
 
 /// Whether the formula `reference` reaches, through `dependencies`, a slot
@@ -1469,7 +1448,7 @@ fn formula_reads_slot_parameter(
     graph: &StepGraph<'_, '_>,
     terms: &[Option<CheckedTerm>],
     state: &mut ClauseScratch,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let Some(start) = reference
         .and_then(typed_reference)
@@ -1481,8 +1460,8 @@ fn formula_reads_slot_parameter(
         return Ok(false);
     }
     state.clean[start] = true;
-    let mut pending = meter.vec(1)?;
-    meter.push(&mut pending, start)?;
+    let mut pending = cx.vec(1)?;
+    cx.push(&mut pending, start)?;
     while let Some(position) = pending.pop() {
         if graph.kinds.get(position) == Some(&CheckedNodeKind::Value(ValueForm::Parameter)) {
             let named = match terms.get(position).and_then(Option::as_ref) {
@@ -1495,7 +1474,7 @@ fn formula_reads_slot_parameter(
             }
         }
         let dependencies = &graph.nodes[position].dependencies;
-        meter.room(&mut pending, dependencies.len())?;
+        cx.room(&mut pending, dependencies.len())?;
         for dependency in dependencies {
             if let Some(&next) = graph.index.get(dependency) {
                 if !state.clean[next] {
@@ -1519,14 +1498,14 @@ fn check_clause(
     graph: &StepGraph<'_, '_>,
     terms: &[Option<CheckedTerm>],
     clock: ClauseClock<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     scratch: &mut ClauseScratch,
     stamps: &mut Stamps,
 ) -> Result<(), ValidationFailure> {
     let catalog = context.catalog;
     let lock = context.lock;
     let node = &graph.nodes[position];
-    meter.at_node(position, super::graph_storage::node_form(&node.node_tag));
+    cx.at_node(position, super::graph_storage::node_form(&node.node_tag));
     let Some(operation) = operation_of(terms.get(position).and_then(Option::as_ref)) else {
         return Ok(());
     };
@@ -1576,7 +1555,7 @@ fn check_clause(
                     CheckedPackageRefusalCause::UnsupportedSelection
                 };
                 return Err(temporal_fault(
-                    meter,
+                    cx,
                     position,
                     CheckedPackageRefusalCode::UnknownProfile,
                     cause,
@@ -1606,13 +1585,7 @@ fn check_clause(
             // whose formula reads no slot parameter, and of no other clause.
             Some((_, CheckedNodeKind::Model(ModelForm::ModelRoot))) => {
                 if scratch.wrapper[position]
-                    && !formula_reads_slot_parameter(
-                        arguments.get(5),
-                        graph,
-                        terms,
-                        scratch,
-                        meter,
-                    )?
+                    && !formula_reads_slot_parameter(arguments.get(5), graph, terms, scratch, cx)?
                 {
                     None
                 } else {
@@ -1626,7 +1599,7 @@ fn check_clause(
         };
         if let Some((refusal, locus)) = refusal {
             return Err(temporal_fault(
-                meter,
+                cx,
                 position,
                 refusal.code,
                 refusal.cause,
@@ -1645,7 +1618,7 @@ fn check_clause(
         })
         .unwrap_or(&[]);
     for reference in fairness {
-        let Some((fair, member)) = fairness_member(reference, graph, terms, meter)? else {
+        let Some((fair, member)) = fairness_member(reference, graph, terms, cx)? else {
             continue;
         };
         let super::CheckedFairnessTarget::Operation { declaration, name } = &member.target else {
@@ -1660,7 +1633,7 @@ fn check_clause(
                     graph,
                     terms,
                     lock,
-                    meter,
+                    cx,
                 )?;
             }
             if !hybrid_claim
@@ -1670,7 +1643,7 @@ fn check_clause(
                 )
             {
                 return Err(temporal_fault(
-                    meter,
+                    cx,
                     fair,
                     CheckedPackageRefusalCode::InvalidModelBinding,
                     CheckedPackageRefusalCause::MalformedDeclaration,
@@ -1688,9 +1661,9 @@ fn check_clause(
             }
             continue;
         };
-        if let Err(failure) = resolve_fairness(declaration, name, graph, meter)? {
+        if let Err(failure) = resolve_fairness(declaration, name, graph, cx)? {
             return Err(temporal_fault(
-                meter,
+                cx,
                 fair,
                 failure.refusal.code,
                 failure.refusal.cause,
@@ -1719,7 +1692,7 @@ fn check_clause(
         arguments.get(5),
         graph,
         terms,
-        meter,
+        cx,
         super::stage_storage::Site::new(
             super::PackageReadStage::Graph,
             position,
@@ -1734,7 +1707,7 @@ fn check_clause(
         for (formula, interval) in &intervals {
             if !interval_fits(fit, interval) {
                 return Err(temporal_fault(
-                    meter,
+                    cx,
                     *formula,
                     CheckedPackageRefusalCode::InvalidPackage,
                     CheckedPackageRefusalCause::OperationMemberMismatch,
@@ -1749,7 +1722,7 @@ fn check_clause(
         }
         if !fairness.is_empty() && !profile.admits_fairness() {
             return Err(temporal_fault(
-                meter,
+                cx,
                 position,
                 CheckedPackageRefusalCode::InvalidPackage,
                 CheckedPackageRefusalCause::OperationMemberMismatch,
@@ -1759,7 +1732,7 @@ fn check_clause(
         }
     }
     for (formula, interval) in &intervals {
-        check_bounds(*formula, interval, graph, meter)?;
+        check_bounds(*formula, interval, graph, cx)?;
     }
     let mut aggregates = reached;
     aggregates.retain(|&formula| {
@@ -1779,7 +1752,7 @@ fn check_clause(
             .iter()
             .any(|&formula| aggregate_declares_duration_window(formula, terms))
     {
-        validate_source_clock_unit(context, position, &node.node_id, graph, terms, None, meter)?;
+        validate_source_clock_unit(context, position, &node.node_id, graph, terms, None, cx)?;
     }
     let source_owner = clock.source.filter(|_| !aggregates.is_empty()).map(|unit| {
         super::CheckedNodeOwner::Source {
@@ -1795,7 +1768,7 @@ fn check_clause(
             source_owner.as_ref(),
             graph,
             terms,
-            meter,
+            cx,
         )?;
     }
     Ok(())
@@ -2037,10 +2010,10 @@ struct ClauseClock<'b> {
 /// name one `source_unit` (checked with the rows), so the first row's stands.
 fn aggregate_clock_units<'b>(
     bindings: Option<&'b [TemporalBinding]>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<(&'b CheckedNodeId, ClauseClock<'b>)>, ValidationFailure> {
     let rows = bindings.unwrap_or(&[]);
-    let mut keyed: Vec<(&CheckedNodeId, ClauseClock<'_>, usize)> = meter.vec(rows.len())?;
+    let mut keyed: ScratchVec<(&CheckedNodeId, ClauseClock<'_>, usize)> = cx.vec(rows.len())?;
     for (at, row) in rows.iter().enumerate() {
         let unit = match &row.clock {
             ClockConfiguration::TimestampedEvent { timestamp_unit } => {
@@ -2064,7 +2037,7 @@ fn aggregate_clock_units<'b>(
         .filter(|(at, row)| *at == 0 || keyed[*at - 1].0 != row.0)
         .count();
     // One entry per clause, in id order: the clock its rows share, else none.
-    let mut units: Vec<(&CheckedNodeId, ClauseClock<'_>)> = meter.vec(clauses)?;
+    let mut units: ScratchVec<(&CheckedNodeId, ClauseClock<'_>)> = cx.vec(clauses)?;
     for (declaration, clock, _) in keyed {
         match units.last_mut() {
             Some((last, shared)) if *last == declaration => {
@@ -2075,7 +2048,7 @@ fn aggregate_clock_units<'b>(
             _ => units.push((declaration, clock)),
         }
     }
-    Ok(units)
+    Ok(cx.retained(units))
 }
 
 /// Whether a bound's type path is the clock's timestamp unit
@@ -2169,7 +2142,7 @@ fn validate_source_clock_unit(
     graph: &StepGraph<'_, '_>,
     terms: &[Option<CheckedTerm>],
     stated: Option<&super::CheckedSourceRef>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let Some(bindings) = context.bindings else {
         return Ok(());
@@ -2218,7 +2191,7 @@ fn validate_source_clock_unit(
             .key("timestamp_unit");
         if !source_unit && !model_unit {
             return Err(temporal_fault(
-                meter,
+                cx,
                 position,
                 CheckedPackageRefusalCode::MissingDeclaration,
                 CheckedPackageRefusalCause::MissingName,
@@ -2233,10 +2206,10 @@ fn validate_source_clock_unit(
                     terms,
                     timestamp_unit,
                     source_owner,
-                    meter,
+                    cx,
                 )? {
                     return Err(temporal_fault(
-                        meter,
+                        cx,
                         position,
                         CheckedPackageRefusalCode::IllTyped,
                         CheckedPackageRefusalCause::UnitMismatch,
@@ -2258,7 +2231,7 @@ fn check_aggregate(
     source_owner: Option<&super::CheckedNodeOwner>,
     graph: &StepGraph<'_, '_>,
     terms: &[Option<CheckedTerm>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     use CheckedPackageRefusalCause as Cause;
     use CheckedPackageRefusalCode as Code;
@@ -2269,9 +2242,9 @@ fn check_aggregate(
         .index(formula)
         .key("body");
     let argument = body.key("arguments").index(0);
-    let fail = |meter: &mut WorkMeter, code, cause, at: super::stage_storage::Path<'_>| {
+    let fail = |cx: &mut ReadContext, code, cause, at: super::stage_storage::Path<'_>| {
         super::stage_storage::refuse(
-            meter,
+            cx,
             &super::stage_storage::Site::new(
                 super::PackageReadStage::Graph,
                 formula,
@@ -2286,7 +2259,7 @@ fn check_aggregate(
     let window = match profile {
         Some(TemporalProfile::EventPositionFalseExtension) => AggregateWindow::Positions,
         Some(TemporalProfile::TimestampedEventFiniteWindow) => AggregateWindow::Duration,
-        _ => return Err(fail(meter, Code::InvalidPackage, Cause::InvalidValue, body)),
+        _ => return Err(fail(cx, Code::InvalidPackage, Cause::InvalidValue, body)),
     };
     let Some(CheckedTerm::Application { arguments, .. }) =
         terms.get(formula).and_then(Option::as_ref)
@@ -2312,7 +2285,7 @@ fn check_aggregate(
         let pointer = argument.key("members").index(at);
         let Some(rank) = rank else {
             return Err(fail(
-                meter,
+                cx,
                 Code::InvalidPackage,
                 Cause::UnknownMember,
                 pointer,
@@ -2321,26 +2294,21 @@ fn check_aggregate(
         let name = AGGREGATE_NAMES[rank];
         if held.contains_key(name) {
             return Err(fail(
-                meter,
+                cx,
                 Code::InvalidPackage,
                 Cause::DuplicateMember,
                 pointer,
             ));
         }
         if last_rank.is_some_and(|last| rank < last) {
-            return Err(fail(
-                meter,
-                Code::InvalidPackage,
-                Cause::InvalidValue,
-                pointer,
-            ));
+            return Err(fail(cx, Code::InvalidPackage, Cause::InvalidValue, pointer));
         }
         held.insert(name, at);
         last_rank = Some(rank);
     }
     let Some(&kind_at) = held.get("kind") else {
         return Err(fail(
-            meter,
+            cx,
             Code::InvalidPackage,
             Cause::MissingMember,
             argument,
@@ -2353,7 +2321,7 @@ fn check_aggregate(
     let value_pointer = |at: usize| argument.key("members").index(at).key("value");
     let Some(kind_text) = aggregate_literal(value_of("kind"), LiteralKind::Text) else {
         return Err(fail(
-            meter,
+            cx,
             Code::InvalidPackage,
             Cause::WrongValueKind,
             value_pointer(kind_at),
@@ -2361,7 +2329,7 @@ fn check_aggregate(
     };
     let Some(kind) = AggregateKind::from_wire(kind_text) else {
         return Err(fail(
-            meter,
+            cx,
             Code::InvalidPackage,
             Cause::InvalidValue,
             value_pointer(kind_at),
@@ -2377,7 +2345,7 @@ fn check_aggregate(
         };
         if !aggregate_presence(kind, name).0 {
             return Err(fail(
-                meter,
+                cx,
                 Code::InvalidPackage,
                 Cause::UnknownMember,
                 argument.key("members").index(at),
@@ -2387,7 +2355,7 @@ fn check_aggregate(
     for name in AGGREGATE_NAMES {
         if aggregate_presence(kind, name).1 && !held.contains_key(name) {
             return Err(fail(
-                meter,
+                cx,
                 Code::InvalidPackage,
                 Cause::MissingMember,
                 argument,
@@ -2406,7 +2374,7 @@ fn check_aggregate(
             "q" => {
                 let Some(text) = aggregate_literal(term, LiteralKind::Rational) else {
                     return Err(fail(
-                        meter,
+                        cx,
                         Code::InvalidPackage,
                         Cause::WrongValueKind,
                         pointer,
@@ -2418,7 +2386,7 @@ fn check_aggregate(
                     || compare_rationals(
                         (numerator, denominator),
                         ("1", "1"),
-                        meter,
+                        cx,
                         super::stage_storage::Site::new(
                             super::PackageReadStage::Graph,
                             formula,
@@ -2427,12 +2395,7 @@ fn check_aggregate(
                         ),
                     )? != Ordering::Less
                 {
-                    return Err(fail(
-                        meter,
-                        Code::InvalidPackage,
-                        Cause::InvalidValue,
-                        pointer,
-                    ));
+                    return Err(fail(cx, Code::InvalidPackage, Cause::InvalidValue, pointer));
                 }
             }
             "predicate" | "filter" => {
@@ -2441,7 +2404,7 @@ fn check_aggregate(
                     .map(|family| family.kind)
                     != Some(AggregateFamilyKind::Boolean)
                 {
-                    return Err(fail(meter, Code::IllTyped, Cause::TypeMismatch, pointer));
+                    return Err(fail(cx, Code::IllTyped, Cause::TypeMismatch, pointer));
                 }
             }
             "value" => {
@@ -2456,13 +2419,13 @@ fn check_aggregate(
                         )
                     })
                 {
-                    return Err(fail(meter, Code::IllTyped, Cause::TypeMismatch, pointer));
+                    return Err(fail(cx, Code::IllTyped, Cause::TypeMismatch, pointer));
                 }
             }
             "window_kind" | "comparison" => {
                 let Some(text) = aggregate_literal(term, LiteralKind::Text) else {
                     return Err(fail(
-                        meter,
+                        cx,
                         Code::InvalidPackage,
                         Cause::WrongValueKind,
                         pointer,
@@ -2477,15 +2440,10 @@ fn check_aggregate(
                     matches!(text, "<" | "<=" | "=" | ">=" | ">")
                 };
                 if !valid {
-                    return Err(fail(
-                        meter,
-                        Code::InvalidPackage,
-                        Cause::InvalidValue,
-                        pointer,
-                    ));
+                    return Err(fail(cx, Code::InvalidPackage, Cause::InvalidValue, pointer));
                 }
                 if name == "window_kind" && parsed_window != Some(window) {
-                    return Err(fail(meter, Code::IllTyped, Cause::UnitMismatch, pointer));
+                    return Err(fail(cx, Code::IllTyped, Cause::UnitMismatch, pointer));
                 }
             }
             "lower" | "upper" => {
@@ -2496,7 +2454,7 @@ fn check_aggregate(
                 };
                 let Some(text) = aggregate_literal(term, required) else {
                     return Err(fail(
-                        meter,
+                        cx,
                         Code::InvalidPackage,
                         Cause::WrongValueKind,
                         pointer,
@@ -2509,20 +2467,15 @@ fn check_aggregate(
                 if window == AggregateWindow::Duration
                     && !is_clock_unit_path(bound_type, clock_unit, source_owner, graph)
                 {
-                    return Err(fail(meter, Code::IllTyped, Cause::UnitMismatch, pointer));
+                    return Err(fail(cx, Code::IllTyped, Cause::UnitMismatch, pointer));
                 }
                 if text.starts_with('-') {
-                    return Err(fail(
-                        meter,
-                        Code::InvalidPackage,
-                        Cause::InvalidValue,
-                        pointer,
-                    ));
+                    return Err(fail(cx, Code::InvalidPackage, Cause::InvalidValue, pointer));
                 }
                 if name == "upper" {
                     let Some(lower) = aggregate_literal(value_of("lower"), required) else {
                         return Err(fail(
-                            meter,
+                            cx,
                             Code::InvalidPackage,
                             Cause::WrongValueKind,
                             value_pointer(held["lower"]),
@@ -2531,7 +2484,7 @@ fn check_aggregate(
                     if compare_rationals(
                         magnitude(lower),
                         magnitude(text),
-                        meter,
+                        cx,
                         super::stage_storage::Site::new(
                             super::PackageReadStage::Graph,
                             formula,
@@ -2541,7 +2494,7 @@ fn check_aggregate(
                     )? == Ordering::Greater
                     {
                         return Err(fail(
-                            meter,
+                            cx,
                             Code::InvalidPackage,
                             Cause::InvalidValue,
                             argument,
@@ -2552,7 +2505,7 @@ fn check_aggregate(
             "min_count" => {
                 let Some(text) = aggregate_literal(term, LiteralKind::Integer) else {
                     return Err(fail(
-                        meter,
+                        cx,
                         Code::InvalidPackage,
                         Cause::WrongValueKind,
                         pointer,
@@ -2561,12 +2514,7 @@ fn check_aggregate(
                 if text.starts_with('-')
                     || (text == "0" && !matches!(kind, AggregateKind::Count | AggregateKind::Sum))
                 {
-                    return Err(fail(
-                        meter,
-                        Code::InvalidPackage,
-                        Cause::InvalidValue,
-                        pointer,
-                    ));
+                    return Err(fail(cx, Code::InvalidPackage, Cause::InvalidValue, pointer));
                 }
             }
             "threshold" => {
@@ -2590,10 +2538,10 @@ fn check_aggregate(
                         .is_some_and(|family| family.kind == AggregateFamilyKind::Quantity)
                     && expected != actual
                 {
-                    return Err(fail(meter, Code::IllTyped, Cause::UnitMismatch, pointer));
+                    return Err(fail(cx, Code::IllTyped, Cause::UnitMismatch, pointer));
                 }
                 if expected != actual {
-                    return Err(fail(meter, Code::IllTyped, Cause::TypeMismatch, pointer));
+                    return Err(fail(cx, Code::IllTyped, Cause::TypeMismatch, pointer));
                 }
             }
             _ => {}
@@ -2608,7 +2556,7 @@ fn fairness_member(
     entry: &CheckedTerm,
     graph: &StepGraph<'_, '_>,
     terms: &[Option<CheckedTerm>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<(usize, FairnessMember)>, ValidationFailure> {
     let Some(target) = typed_reference(entry) else {
         return Ok(None);
@@ -2631,11 +2579,8 @@ fn fairness_member(
     let Some(target_node) = member.get("target") else {
         return Ok(None);
     };
-    let Some(target) = super::CheckedFairnessTarget::from_validated_node(
-        target_node,
-        &operation.member_ids,
-        meter,
-    )?
+    let Some(target) =
+        super::CheckedFairnessTarget::from_validated_node(target_node, &operation.member_ids, cx)?
     else {
         return Ok(None);
     };
@@ -2705,7 +2650,7 @@ fn resolve_fairness(
     declaration: &CheckedNodeId,
     name: &str,
     graph: &StepGraph<'_, '_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Result<(), FairnessRefusal>, ValidationFailure> {
     // A `declaration` that names no node is a target that is no
     // `model`/`object_type` node (merged FR-370 "Fairness resolution" step 1),
@@ -2732,7 +2677,7 @@ fn resolve_fairness(
     Ok(
         match graph
             .owners
-            .resolve_member(declaring, MemberKind::Operation, name, meter)?
+            .resolve_member(declaring, MemberKind::Operation, name, cx)?
         {
             Ok((_, Resolved::Operation(_))) => Ok(()),
             Ok((_, Resolved::Field(_))) => {
@@ -2756,7 +2701,7 @@ pub(super) fn validate_hyperproperties(
     index: &GraphIndex<'_>,
     owners: &ModelOwners<'_>,
     terms: &[Option<CheckedTerm>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = StepGraph {
         nodes,
@@ -2765,19 +2710,19 @@ pub(super) fn validate_hyperproperties(
         owners,
         structural_keys: &[],
     };
-    let mut stamps = Stamps::new(nodes.len(), meter)?;
+    let mut stamps = Stamps::new(nodes.len(), cx)?;
     for &position in index.values() {
         if graph.kinds.get(position)
             == Some(&CheckedNodeKind::Claim(super::ClaimForm::Hyperproperty))
         {
-            let decoded = meter.decode_body(position)?.map_err(|_| {
+            let decoded = cx.decode_body(position)?.map_err(|_| {
                 ValidationFailure::refused(
                     CheckedPackageRefusalCode::InvalidSemanticGraph,
                     node_pointer(position).key("body"),
                 )
             })?;
-            check_hyper_shape(position, &graph, &decoded, terms, &mut stamps, meter)?;
-            check_hyper_fairness(position, &graph, &decoded, terms, meter)?;
+            check_hyper_shape(position, &graph, &decoded, terms, &mut stamps, cx)?;
+            check_hyper_fairness(position, &graph, &decoded, terms, cx)?;
         }
     }
     Ok(())
@@ -2792,7 +2737,7 @@ fn check_hyper_shape(
     body: &CheckedTerm,
     terms: &[Option<CheckedTerm>],
     stamps: &mut Stamps,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     const NAMES: [&str; 7] = [
         "domain",
@@ -2905,9 +2850,9 @@ fn check_hyper_shape(
         }
     }
     let bindings_in_group: usize = if finite { 2 } else { 3 };
-    let mut aliases = meter.vec(quantifiers.len())?;
+    let mut aliases = cx.vec(quantifiers.len())?;
     // The variable texts of the Groups read so far, in ascending order.
-    let mut variables = meter.vec(quantifiers.len())?;
+    let mut variables = cx.vec(quantifiers.len())?;
     for (group_at, group) in quantifiers.iter().enumerate() {
         let at_group = || at_value(3).key("members").index(group_at);
         let CheckedTerm::Aggregate {
@@ -2966,26 +2911,26 @@ fn check_hyper_shape(
             let alias = binding(&group_members[2])
                 .and_then(|(_, value)| text_literal(value))
                 .unwrap_or_default();
-            meter.push(&mut aliases, alias)?;
+            cx.push(&mut aliases, alias)?;
         }
     }
     let match_work = super::natural::site(
-        meter,
+        cx,
         super::stage_storage::Path::root()
             .key("semantic_graph")
             .key("nodes")
             .index(position),
     );
-    let mut match_targets = meter.vec(matched.len())?;
+    let mut match_targets = cx.vec(matched.len())?;
     for (entry, term) in matched.iter().enumerate() {
-        super::natural::work_at(meter, match_work, 1)?;
+        super::natural::work_at(cx, match_work, 1)?;
         let Some(target) = typed_reference(term) else {
             return Err(graph_defect(at_value(4).key("members").index(entry)));
         };
-        meter.push(&mut match_targets, (entry, target))?;
+        cx.push(&mut match_targets, (entry, target))?;
     }
     // Step 2: subjects.
-    let mut subject_names = meter.vec(subjects.len())?;
+    let mut subject_names = cx.vec(subjects.len())?;
     for (subject_at, subject) in subjects.iter().enumerate() {
         let Some((name, value)) = binding(subject) else {
             return Err(graph_defect(at_value(1).key("members").index(subject_at)));
@@ -3006,7 +2951,7 @@ fn check_hyper_shape(
                 target.unwrap_or(&node.node_id).clone(),
             ));
         }
-        meter.push(&mut subject_names, name)?;
+        cx.push(&mut subject_names, name)?;
     }
     if let Some(group_at) = aliases
         .iter()
@@ -3029,9 +2974,9 @@ fn check_hyper_shape(
     {
         return Err(graph_defect(at_value(1).key("members").index(subject_at)));
     }
-    let mut match_positions = meter.vec(match_targets.len())?;
+    let mut match_positions = cx.vec(match_targets.len())?;
     for (entry, target) in match_targets {
-        super::natural::work_at(meter, match_work, 1)?;
+        super::natural::work_at(cx, match_work, 1)?;
         let boolean = graph.node(target).is_some_and(|(target, kind)| {
             matches!(
                 kind,
@@ -3053,7 +2998,7 @@ fn check_hyper_shape(
                 at_value(4).key("members").index(entry).key("target"),
             ));
         };
-        meter.push(&mut match_positions, target)?;
+        cx.push(&mut match_positions, target)?;
     }
     // Step 3: the body.
     let body_target = value_of(6).and_then(typed_reference).cloned();
@@ -3075,36 +3020,36 @@ fn check_hyper_shape(
         }
         // Graph admission owns dependency order. This pass checks membership
         // by retained graph positions without changing either wire order or IDs.
-        let mut expected_dependencies = meter.vec(2_usize.saturating_add(match_positions.len()))?;
+        let mut expected_dependencies = cx.vec(2_usize.saturating_add(match_positions.len()))?;
         for target in [finite_domain.as_ref(), body_target.as_ref()] {
             let target = target
                 .and_then(|target| graph.index.get(target))
                 .copied()
                 .ok_or_else(|| graph_defect(node_pointer(position).key("dependencies")))?;
-            meter.push(&mut expected_dependencies, target)?;
+            cx.push(&mut expected_dependencies, target)?;
         }
         for target in match_positions {
-            meter.push(&mut expected_dependencies, target)?;
+            cx.push(&mut expected_dependencies, target)?;
         }
         let count = u64::try_from(expected_dependencies.len()).unwrap_or(u64::MAX);
         super::natural::work_at(
-            meter,
+            cx,
             match_work,
             count.saturating_mul(u64::from(count.checked_ilog2().unwrap_or(0)) + 1),
         )?;
         expected_dependencies.sort_unstable();
         expected_dependencies.dedup();
-        let mut actual_dependencies = meter.vec(node.dependencies.len())?;
+        let mut actual_dependencies = cx.vec(node.dependencies.len())?;
         for target in &node.dependencies {
-            super::natural::work_at(meter, match_work, 1)?;
+            super::natural::work_at(cx, match_work, 1)?;
             let Some(&target) = graph.index.get(target) else {
                 return Err(graph_defect(node_pointer(position).key("dependencies")));
             };
-            meter.push(&mut actual_dependencies, target)?;
+            cx.push(&mut actual_dependencies, target)?;
         }
         let count = u64::try_from(actual_dependencies.len()).unwrap_or(u64::MAX);
         super::natural::work_at(
-            meter,
+            cx,
             match_work,
             count.saturating_mul(u64::from(count.checked_ilog2().unwrap_or(0)) + 1),
         )?;
@@ -3115,13 +3060,13 @@ fn check_hyper_shape(
     } else {
         let Some((wrapper, CheckedNodeKind::Temporal(TemporalForm::TemporalClause))) = body_node
         else {
-            return Err(ineligible(graph, position, meter));
+            return Err(ineligible(graph, position, cx));
         };
         let wrapper_position = body_target
             .as_ref()
             .and_then(|target| graph.index.get(target).copied());
         let wrapper_body = match wrapper_position {
-            Some(position) => meter.decode_body(position)?.ok(),
+            Some(position) => cx.decode_body(position)?.ok(),
             None => None,
         };
         let wrapper_arguments: &[CheckedTerm] = match &wrapper_body {
@@ -3180,7 +3125,7 @@ fn check_hyper_shape(
                 graph.index,
                 terms,
                 stamps,
-                meter,
+                cx,
             )?,
             None => Vec::new(),
         };
@@ -3248,7 +3193,7 @@ fn check_hyper_fairness(
     graph: &StepGraph<'_, '_>,
     body: &CheckedTerm,
     terms: &[Option<CheckedTerm>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let CheckedTerm::Aggregate { members, .. } = body else {
         return Ok(());
@@ -3359,14 +3304,14 @@ fn check_hyper_fairness(
                     ));
                 }
             }
-            let Some((_, fairness)) = fairness_member(member, graph, terms, meter)? else {
+            let Some((_, fairness)) = fairness_member(member, graph, terms, cx)? else {
                 continue;
             };
             let super::CheckedFairnessTarget::Operation { declaration, name } = &fairness.target
             else {
                 return Err(malformed(group_at, member_at, fair_id));
             };
-            if let Err(failure) = resolve_fairness(declaration, name, graph, meter)? {
+            if let Err(failure) = resolve_fairness(declaration, name, graph, cx)? {
                 return Err(ValidationFailure::refused_at(
                     failure.refusal.code,
                     reference_pointer(group_at, member_at),
@@ -3401,12 +3346,12 @@ fn check_hyper_fairness(
 /// The interval of every interval operator of the formula tree under `root`,
 /// in pre-order, each with its formula node's position: the `temporal`/`formula`
 /// nodes reachable from the clause's formula argument by operand references,
-/// each visited once and charged one unit of work. A node that is no formula
+/// each visited once and admitted as one visit. A node that is no formula
 /// node ends its branch.
 struct FormulaReach {
-    intervals: Vec<(usize, Interval)>,
+    intervals: ScratchVec<(usize, Interval)>,
     /// The positions reached, ascending.
-    reached: Vec<usize>,
+    reached: ScratchVec<usize>,
 }
 
 fn formula_intervals(
@@ -3414,34 +3359,34 @@ fn formula_intervals(
     root: Option<&CheckedTerm>,
     graph: &StepGraph<'_, '_>,
     terms: &[Option<CheckedTerm>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: super::stage_storage::Site<'_>,
     covered: &mut [bool],
     stamps: &mut Stamps,
 ) -> Result<FormulaReach, ValidationFailure> {
     stamps.next();
-    let mut pending: Vec<usize> = meter.vec(graph.nodes.len())?;
+    let mut pending: ScratchVec<usize> = cx.vec(graph.nodes.len())?;
     if let Some(start) = root
         .and_then(typed_reference)
         .and_then(|target| graph.index.get(target).copied())
     {
-        meter.push(&mut pending, start)?;
+        cx.push(&mut pending, start)?;
     }
-    let mut reached: Vec<usize> = meter.vec(graph.nodes.len())?;
-    let mut intervals = meter.vec(graph.nodes.len())?;
+    let mut reached: ScratchVec<usize> = cx.vec(graph.nodes.len())?;
+    let mut intervals = cx.vec(graph.nodes.len())?;
     while let Some(position) = pending.pop() {
         if graph.kinds.get(position) != Some(&CheckedNodeKind::Temporal(TemporalForm::Formula))
             || !stamps.insert(position)
         {
             continue;
         }
-        super::natural::work_at(meter, at, 1)?;
-        meter.push(&mut reached, position)?;
+        super::natural::work_at(cx, at, 1)?;
+        cx.push(&mut reached, position)?;
         if let Some(mark) = covered.get_mut(position) {
             *mark = true;
         }
-        if let Some(interval) = interval_of(catalog, position, terms, meter)? {
-            meter.push(&mut intervals, (position, interval))?;
+        if let Some(interval) = interval_of(catalog, position, terms, cx)? {
+            cx.push(&mut intervals, (position, interval))?;
         }
         let operands = || {
             terms
@@ -3457,18 +3402,20 @@ fn formula_intervals(
                 .filter_map(|target| graph.index.get(target).copied())
         };
         // The operands are pushed last-first so the first is visited first.
-        meter.room(&mut pending, operands().count())?;
+        cx.room(&mut pending, operands().count())?;
         let first = pending.len();
         pending.extend(operands());
         pending[first..].reverse();
     }
     reached.sort_unstable();
+    // Scratch of the clause's check: released when the check drops them.
     Ok(FormulaReach { intervals, reached })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::CheckedSelection;
     use crate::checked_package::v2::CheckedJson;
     use crate::checked_package::v2::CheckedNodeTag;
@@ -3518,7 +3465,7 @@ mod tests {
     #[trace("TC-472", "FR-038-AC-516", "FR-038-AC-5")]
     #[test]
     fn invalid_reference_id_refuses_in_the_graph_term_pass_before_temporal_views() {
-        use crate::checked_package::common::{Step, TermGrammar, Trail, validate_term};
+        use crate::checked_package::common::{validate_term, Step, TermGrammar, Trail};
         let body = CheckedJson::from_value(&json!({"term":"reference","target":{
             "package":"", "path":[], "ordinal":0
         }}))
@@ -3529,8 +3476,7 @@ mod tests {
             Step::Index(7),
             Step::Key("body"),
         ];
-        let mut budget =
-            super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut visited = 0;
         let result = validate_term(
             TermNode::of(&body),
@@ -3565,7 +3511,7 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn profile_fault_contexts_are_paid_at_exact_and_short_storage() {
+    fn profile_fault_contexts_are_reserved_or_stopped_by_the_storage_bound() {
         use super::super::stage_storage::Path;
         let node: CheckedNodeId = serde_json::from_value(id('a')).unwrap();
         let body = Path::root()
@@ -3591,34 +3537,33 @@ mod tests {
             ),
         ] {
             let run = |limit| {
-                let mut budget =
-                    super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-                let mut result = None;
-                let allocated = allocation_counter::measure(|| {
-                    result = Some(temporal_fault(
-                        &mut WorkMeter::over(&mut budget),
-                        7,
-                        code,
-                        cause,
-                        at,
-                        &node,
-                    ));
-                });
-                (result.unwrap(), allocated.bytes_total, budget)
+                let mut budget = super::super::NativeJoinBudget::new(u64::MAX, limit);
+                let result = temporal_fault(
+                    &mut ReadContext::over(&mut budget),
+                    7,
+                    code,
+                    cause,
+                    at,
+                    &node,
+                );
+                (result, budget)
             };
-            let (result, allocated, budget) = run(u64::MAX);
+            let (result, budget) = run(u64::MAX);
             let ValidationFailure::Refused(refusal) = &result else {
                 panic!("profile fault")
             };
             assert_eq!(refusal.code, code);
             assert_eq!(refusal.cause, Some(cause));
             assert_eq!(refusal.loci[0].path.as_ref().unwrap(), &at.build());
-            assert_eq!(allocated, budget.read_storage_consumed());
-            assert_eq!(run(allocated).0, result);
-            let (short, allocated, budget) = run(allocated - 1);
-            assert!(matches!(short, ValidationFailure::Budget(_)));
-            assert_eq!(allocated, budget.read_storage_consumed());
-            let locus = budget.first_unpaid_locus().unwrap();
+            // The refusal holds its diagnostic's live storage until dropped.
+            assert!(budget.storage().live() > 0);
+            drop(budget);
+            let needed = smallest_unstopped(|limit| is_storage_failure(&run(limit).0));
+            assert!(needed > 0);
+            assert_eq!(run(needed).0, result);
+            let (short, budget) = run(needed - 1);
+            assert!(is_storage_failure(&short), "{short:?}");
+            let locus = budget.denial_locus().unwrap();
             assert_eq!(locus.form, "diagnostic");
             assert_eq!(
                 locus.source,
@@ -3627,6 +3572,7 @@ mod tests {
                     7
                 )
             );
+            assert_eq!(budget.storage().live(), 0);
         }
     }
 
@@ -3643,7 +3589,7 @@ mod tests {
             references_refused_node(
                 TermNode::of(&json),
                 |node| node == &target,
-                &mut WorkMeter::new(u64::MAX),
+                &mut ReadContext::new(u64::MAX),
             )
             .ok()
         };
@@ -3663,13 +3609,13 @@ mod tests {
         );
     }
 
-    /// The diagnostic reference walk requests its stack and each target ID
-    /// before making them: the bytes the allocator is asked for equal the
-    /// bytes charged, the measured requirement admits and one byte below is
-    /// denied (FR-038-AC-504).
+    /// The diagnostic reference walk reserves its stack and each target ID
+    /// before making them: the smallest sufficient bound admits and one byte
+    /// below stops with the storage bound, leaving nothing live
+    /// (FR-038-AC-504).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn diagnostic_reference_walk_allocates_exactly_what_it_charges() {
+    fn diagnostic_reference_walk_reserves_live_storage_before_allocating() {
         let reference = json!({"term": "reference", "target": id('a')});
         let value = json!({"term": "aggregate", "members": [
             {"term": "binding", "name": "n", "value": reference.clone()},
@@ -3678,29 +3624,29 @@ mod tests {
         ]});
         let json = CheckedJson::from_serializable(&value).expect("document");
         let run = |limit: u64| {
-            let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut walked = None;
-            let measured = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                walked = Some(references_refused_node(
-                    TermNode::of(&json),
-                    |_| false,
-                    &mut meter,
-                ));
-            });
-            (
-                walked.expect("ran").ok(),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-            )
+            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let walked = {
+                let mut cx = ReadContext::over(&mut budget);
+                references_refused_node(TermNode::of(&json), |_| false, &mut cx)
+            };
+            let storage = budget.storage().clone();
+            drop(budget);
+            (walked, storage.live())
         };
-        let (walked, allocated, charged) = run(u64::MAX);
-        assert_eq!(walked, Some(false));
-        assert!(charged > 0);
-        assert_eq!(allocated, charged, "allocated == requested");
-        assert_eq!(run(charged).0, walked, "the measured limit admits");
-        assert_eq!(run(charged - 1).0, None, "one byte short is denied");
+        let (walked, live_after) = run(u64::MAX);
+        assert_eq!(walked.ok(), Some(false));
+        assert_eq!(live_after, 0, "the walk's stack and IDs are scratch");
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+        assert!(needed > 0);
+        assert_eq!(
+            run(needed).0.ok(),
+            Some(false),
+            "the smallest sufficient bound admits"
+        );
+        let (short, live_after) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        assert_eq!(live_after, 0);
     }
 
     /// FR-038-AC-97: an interval bound is an integer string of unbounded size,
@@ -3850,14 +3796,14 @@ mod tests {
                 bindings: None,
                 claim_names: None,
             },
-            &mut WorkMeter::new(1_000),
+            &mut ReadContext::new(1_000),
         )
     }
 
-    /// Placement borrows terms and asks for the walker's storage before growth.
+    /// Placement borrows terms and reserves the walker's storage before growth.
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn temporal_placement_allocates_only_charged_walker_storage() {
+    fn temporal_placement_reserves_only_walker_storage() {
         let nodes = clause_graph(&['1', '2']);
         let kinds: Vec<_> = nodes
             .iter()
@@ -3889,42 +3835,33 @@ mod tests {
             structural_keys: &[],
         };
         let run = |limit| {
-            let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut result = None;
-            let allocations = allocation_counter::measure(|| {
-                result = Some(placement_defect(
-                    0,
-                    &graph,
-                    &terms,
-                    &mut WorkMeter::over(&mut budget),
-                ));
-            });
-            (
-                result.expect("placement ran"),
-                allocations.bytes_total,
-                budget.read_storage_consumed(),
-            )
+            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let result = placement_defect(0, &graph, &terms, &mut ReadContext::over(&mut budget));
+            let storage = budget.storage().clone();
+            drop(budget);
+            (result, storage.live())
         };
-        let (result, allocated, charged) = run(u64::MAX);
+        let (result, live_after) = run(u64::MAX);
         assert!(
             matches!(result, Ok(None)),
             "valid clause has no placement defect"
         );
-        assert!(charged > 0);
-        assert_eq!(allocated, charged, "only walker storage is requested");
-        assert!(matches!(run(charged).0, Ok(None)));
+        assert_eq!(live_after, 0, "the walker's storage is released");
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+        assert!(needed > 0, "placement reserves walker storage");
+        assert!(matches!(run(needed).0, Ok(None)));
         assert!(
-            run(charged - 1).0.is_err(),
+            run(needed - 1).0.as_ref().is_err_and(is_storage_failure),
             "denied walker storage stops placement"
         );
     }
 
-    /// Placement faults pay their complete owned diagnostic after the walk
-    /// releases the caller meter, before building either pointer or node clone.
+    /// Placement faults reserve their complete owned diagnostic after the walk
+    /// releases the caller's read context, before building either pointer or node clone.
     #[trace("TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn placement_faults_prepay_diagnostics_at_exact_short_zero_and_repeated_limits() {
+    fn placement_faults_reserve_diagnostics_at_sufficient_short_zero_and_repeated_limits() {
         for route in 0..5 {
             let mut nodes = clause_graph(&['1', '2']);
             match route {
@@ -3986,24 +3923,17 @@ mod tests {
                 structural_keys: &[],
             };
             let run = |limit| {
-                let mut budget =
-                    super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-                let mut result = None;
-                let allocations = allocation_counter::measure(|| {
-                    result = Some(placement_defect(
-                        0,
-                        &graph,
-                        &terms,
-                        &mut WorkMeter::over(&mut budget),
-                    ));
-                });
-                (
-                    result.expect("placement ran"),
-                    allocations.bytes_total,
-                    budget,
-                )
+                let mut budget = super::super::NativeJoinBudget::new(u64::MAX, limit);
+                let result =
+                    placement_defect(0, &graph, &terms, &mut ReadContext::over(&mut budget));
+                (result, budget)
             };
-            let (result, allocated, mut budget) = run(u64::MAX);
+            let stopped =
+                |result: &Result<Option<ValidationFailure>, ValidationFailure>| match result {
+                    Err(failure) | Ok(Some(failure)) => is_storage_failure(failure),
+                    Ok(None) => false,
+                };
+            let (result, budget) = run(u64::MAX);
             let Ok(Some(ValidationFailure::Refused(refusal))) = &result else {
                 panic!("route {route} must refuse operator placement")
             };
@@ -4018,46 +3948,28 @@ mod tests {
                 refusal.loci[0].path.as_ref().unwrap().as_str(),
                 "/semantic_graph/nodes/0"
             );
-            assert_eq!(
-                allocated,
-                budget.read_storage_consumed(),
-                "route {route} pays every request"
+            assert!(
+                budget.storage().live() > 0,
+                "route {route} holds its diagnostic's live storage"
             );
-            assert_eq!(budget.consumed().work, 0, "placement adds no logical work");
+            assert_eq!(budget.visits(), 0, "placement adds no logical work");
+            let storage = budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(), 0);
+            let needed = smallest_unstopped(|limit| stopped(&run(limit).0));
+            assert!(needed > 0);
             assert_eq!(
-                budget.take_paid(),
-                Some(super::super::CheckedPackagePendingOutcome::Refused(
-                    CheckedPackageRefusalCode::IllTyped
-                ))
-            );
-            assert_eq!(
-                run(allocated).0,
+                run(needed).0,
                 result,
-                "exact allowance retains the complete fault"
+                "the smallest sufficient bound retains the complete fault"
             );
-            for limit in [allocated - 1, 0] {
-                let (stopped, requested, mut budget) = run(limit);
-                assert!(matches!(
-                    stopped,
-                    Err(ValidationFailure::Budget(_)) | Ok(Some(ValidationFailure::Budget(_)))
-                ));
-                assert_eq!(
-                    requested,
-                    budget.read_storage_consumed(),
-                    "denial allocates only paid storage"
-                );
-                assert_eq!(budget.consumed().work, 0);
-                let pending = budget.take_pending();
+            for limit in [needed - 1, 0] {
+                let (stopped_result, budget) = run(limit);
+                assert!(stopped(&stopped_result), "{stopped_result:?}");
+                assert_eq!(budget.visits(), 0);
+                assert_eq!(budget.storage().live(), 0);
                 if limit > 0 || route < 3 {
-                    assert_eq!(
-                        pending,
-                        Some(super::super::CheckedPackagePendingOutcome::Refused(
-                            CheckedPackageRefusalCode::IllTyped
-                        ))
-                    );
-                    let locus = budget
-                        .first_unpaid_locus()
-                        .expect("diagnostic denial locus");
+                    let locus = budget.denial_locus().expect("diagnostic denial locus");
                     assert_eq!(locus.form, "diagnostic");
                     assert_eq!(
                         locus.source,
@@ -4067,17 +3979,13 @@ mod tests {
                         )
                     );
                 }
-                let (repeated, repeated_requests, mut repeated_budget) = run(limit);
+                let (repeated, repeated_budget) = run(limit);
                 assert_eq!(
-                    repeated, stopped,
+                    repeated, stopped_result,
                     "the same allowance retains its first stop"
                 );
-                assert_eq!(repeated_requests, requested);
-                assert_eq!(repeated_budget.take_pending(), pending);
-                assert_eq!(
-                    repeated_budget, budget,
-                    "the complete caller budget repeats"
-                );
+                assert_eq!(repeated_budget.visits(), budget.visits());
+                assert_eq!(repeated_budget.denial_locus(), budget.denial_locus());
             }
         }
     }

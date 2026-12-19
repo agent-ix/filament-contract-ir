@@ -1,22 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Structural admission and bounded reads of producer-selected equality decisions.
 
+// Refusals carry the kernel `Stop` and their diagnostics inline, so a
+// caller receives the original stop without a further allocation.
+#![allow(clippy::result_large_err)]
+
 use super::checked_term_data::{CheckedEqualityOperator, CheckedTermDataV2};
 use super::dispatch_projection::{self, data_site};
 use super::exact_projection::SelectedSourceUnitRow;
 use super::extension::integer_range_bounds;
+use super::native_join_storage::{self, LeasedVec};
 use super::operations::is_type_shaped;
 use super::stage_storage::{self, Path};
 use super::{
     ApplicationOperator, BoundedDomainForm, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2,
     CheckedPackageWireV2, CheckedResolvedEqualityUnitForm, CheckedTerm, ExpressionForm, ModelForm,
-    NativeJoinBudget, NativeJoinChargeKind, ScalarTypeForm, ValueForm, WorkMeter,
+    NativeJoinBudget, ReadContext, ScalarTypeForm, ValueForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceMapEntry};
 use filament_exact::{
-    FloatType, IeeeWidth, Integer, IntegerInterval, LimitKind, Location, Meter, NodeKey, Rational,
-    RoundingMode, ScalarLimits, TextProfile, TextType, UnitId, ValueType, VariantId,
+    FloatType, IeeeWidth, Integer, IntegerInterval, Location, NodeKey, Rational, RoundingMode,
+    Stop, StorageBox, StorageLease, TextProfile, TextType, UnitId, ValueType,
 };
 use filament_semantic_value::declaration::{
     AdmittedEqualityDecision, EqualityDecisionDescriptor, EqualityEnumDeclarationDescriptor,
@@ -28,7 +33,6 @@ use filament_semantic_value::reader_admission::{
     EqualityMaterializationLocus, ReaderSeal,
 };
 use ix_trace_rs::implements;
-use std::collections::BTreeSet;
 
 fn argument_type<'a, Body>(
     argument: &'a CheckedTerm,
@@ -59,14 +63,14 @@ fn float_operand_type<Body>(
     kinds: &[CheckedNodeKind],
     index: &[(&CheckedNodeId, usize)],
     terms: &[CheckedTerm],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     row: usize,
     at: Path<'static>,
 ) -> Result<Option<(ScalarTypeForm, RoundingMode)>, ValidationFailure> {
     let mut current = type_id;
     let mut rounding = RoundingMode::Exact;
     loop {
-        stage_storage::work(meter, &data_site(row, at), 1)?;
+        stage_storage::work(cx, &data_site(row, at), 1)?;
         let Some(position) = dispatch_projection::position_of(index, current) else {
             return Ok(None);
         };
@@ -188,7 +192,7 @@ pub(super) fn validate<Body>(
     wire: &CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],
     terms: &[CheckedTerm],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     if data.equality_decisions.is_empty() {
         return Ok(());
@@ -196,29 +200,29 @@ pub(super) fn validate<Body>(
     let nodes = &wire.semantic_graph.nodes;
     let data_at = Path::root().key("checked_term_data");
     // The graph's node ids and the source map's occurrences, ascending, each
-    // charged one unit of work per member as it is entered.
-    let mut index: Vec<(&CheckedNodeId, usize)> =
-        stage_storage::vec(meter, &data_site(0, data_at), nodes.len())?;
+    // admitted as one visit per member as it is entered.
+    let mut index: stage_storage::ScratchVec<(&CheckedNodeId, usize)> =
+        stage_storage::scratch_vec(cx, &data_site(0, data_at), nodes.len())?;
     for (position, node) in nodes.iter().enumerate() {
         let at = Path::root()
             .key("semantic_graph")
             .key("nodes")
             .index(position);
-        stage_storage::work(meter, &data_site(position, at), 1)?;
+        stage_storage::work(cx, &data_site(position, at), 1)?;
         index.push((&node.node_id, position));
     }
     index.sort_unstable();
-    let mut source_occurrences: Vec<dispatch_projection::Occurrence<'_>> =
-        stage_storage::vec(meter, &data_site(0, data_at), wire.source_map.len())?;
+    let mut source_occurrences: stage_storage::ScratchVec<dispatch_projection::Occurrence<'_>> =
+        stage_storage::scratch_vec(cx, &data_site(0, data_at), wire.source_map.len())?;
     for (position, entry) in wire.source_map.iter().enumerate() {
         let at = Path::root().key("source_map").index(position);
-        stage_storage::work(meter, &data_site(position, at), 1)?;
+        stage_storage::work(cx, &data_site(position, at), 1)?;
         source_occurrences.push((&entry.node_id, &entry.role, entry.ordinal));
     }
     source_occurrences.sort_unstable();
     let decisions = data_at.key("equality_decisions");
     let repeated = stage_storage::first_repeat(
-        meter,
+        cx,
         &data_site(0, decisions),
         data.equality_decisions
             .iter()
@@ -226,15 +230,15 @@ pub(super) fn validate<Body>(
     )?;
     for (row_index, decision) in data.equality_decisions.iter().enumerate() {
         let row = decisions.index(row_index);
-        stage_storage::work(meter, &data_site(row_index, row), 1)?;
+        stage_storage::work(cx, &data_site(row_index, row), 1)?;
         if repeated == Some(row_index) {
-            return Err(dispatch_projection::conflicting(meter, row_index, row));
+            return Err(dispatch_projection::conflicting(cx, row_index, row));
         }
-        let invalid = |meter: &mut WorkMeter, at: Path<'static>| {
-            dispatch_projection::invalid(meter, row_index, at)
+        let invalid = |cx: &mut ReadContext, at: Path<'static>| {
+            dispatch_projection::invalid(cx, row_index, at)
         };
         let Some(position) = dispatch_projection::position_of(&index, &decision.application) else {
-            return Err(invalid(meter, row.key("application")));
+            return Err(invalid(cx, row.key("application")));
         };
         let (expected_form, expected_operator) = match decision.schedule {
             super::CheckedEqualitySchedule::Float => {
@@ -254,29 +258,29 @@ pub(super) fn validate<Body>(
             ..
         }) = terms.get(position)
         else {
-            return Err(invalid(meter, row.key("application")));
+            return Err(invalid(cx, row.key("application")));
         };
         let operation_identity = operation.identity();
         if operation_identity == Some("filament.op.ieee.numeric_equal")
             && decision.schedule != super::CheckedEqualitySchedule::Float
         {
-            return Err(invalid(meter, row.key("schedule")));
+            return Err(invalid(cx, row.key("schedule")));
         }
         if decision.schedule == super::CheckedEqualitySchedule::Float {
             if !decision.units.is_empty() {
-                return Err(invalid(meter, row.key("units").index(0)));
+                return Err(invalid(cx, row.key("units").index(0)));
             }
             if !decision.enum_members.is_empty() {
-                return Err(invalid(meter, row.key("enum_members").index(0)));
+                return Err(invalid(cx, row.key("enum_members").index(0)));
             }
         }
         if decision.application.package.as_ref() != wire.name.as_ref()
             || kinds.get(position) != Some(&CheckedNodeKind::Expression(expected_form))
         {
-            return Err(invalid(meter, row.key("application")));
+            return Err(invalid(cx, row.key("application")));
         }
         let Some(node) = nodes.get(position) else {
-            return Err(invalid(meter, row.key("application")));
+            return Err(invalid(cx, row.key("application")));
         };
         if !node.occurrences.contains(&decision.occurrence)
             || source_occurrences
@@ -287,49 +291,49 @@ pub(super) fn validate<Body>(
                 ))
                 .is_err()
         {
-            return Err(invalid(meter, row.key("occurrence")));
+            return Err(invalid(cx, row.key("occurrence")));
         }
         if !decision.term_path.is_empty() {
-            return Err(invalid(meter, row.key("term_path").index(0)));
+            return Err(invalid(cx, row.key("term_path").index(0)));
         }
         if *operator != expected_operator {
-            return Err(invalid(meter, row.key("application")));
+            return Err(invalid(cx, row.key("application")));
         }
         let Some(actual_operator) = operation_identity.and_then(equality_operator) else {
-            return Err(invalid(meter, row.key("application")));
+            return Err(invalid(cx, row.key("application")));
         };
         if decision.schedule == super::CheckedEqualitySchedule::Float
             && operation_identity != Some("filament.op.ieee.numeric_equal")
         {
-            return Err(invalid(meter, row.key("schedule")));
+            return Err(invalid(cx, row.key("schedule")));
         }
         if actual_operator != decision.operator {
-            return Err(invalid(meter, row.key("operator")));
+            return Err(invalid(cx, row.key("operator")));
         }
         if arguments.len() != 2 {
-            return Err(invalid(meter, row.key("application")));
+            return Err(invalid(cx, row.key("application")));
         }
         let mut left_float_type = None;
         let mut right_float_type = None;
         for (ordinal, operand) in [&decision.left, &decision.right].into_iter().enumerate() {
             let at = row.key(if ordinal == 0 { "left" } else { "right" });
-            stage_storage::work(meter, &data_site(row_index, at), 1)?;
+            stage_storage::work(cx, &data_site(row_index, at), 1)?;
             if usize::from(operand.operand) != ordinal {
-                return Err(invalid(meter, at.key("operand")));
+                return Err(invalid(cx, at.key("operand")));
             }
             if decision.schedule == super::CheckedEqualitySchedule::Float
                 && operand.conversion_target.is_some()
             {
-                return Err(invalid(meter, at.key("conversion_target")));
+                return Err(invalid(cx, at.key("conversion_target")));
             }
             let Some((source_type, conversion_target)) = arguments
                 .get(ordinal)
                 .and_then(|argument| argument_types(argument, wire, kinds, terms, &index))
             else {
-                return Err(invalid(meter, at.key("source_type")));
+                return Err(invalid(cx, at.key("source_type")));
             };
             if *source_type != operand.source_type {
-                return Err(invalid(meter, at.key("source_type")));
+                return Err(invalid(cx, at.key("source_type")));
             }
             if decision.schedule == super::CheckedEqualitySchedule::Float {
                 let Some(float_type) = float_operand_type(
@@ -338,12 +342,12 @@ pub(super) fn validate<Body>(
                     kinds,
                     &index,
                     terms,
-                    meter,
+                    cx,
                     row_index,
                     at,
                 )?
                 else {
-                    return Err(invalid(meter, at.key("source_type")));
+                    return Err(invalid(cx, at.key("source_type")));
                 };
                 if ordinal == 0 {
                     left_float_type = Some(float_type);
@@ -352,13 +356,13 @@ pub(super) fn validate<Body>(
                 }
             }
             if conversion_target != operand.conversion_target.as_ref() {
-                return Err(invalid(meter, at.key("conversion_target")));
+                return Err(invalid(cx, at.key("conversion_target")));
             }
         }
         if decision.schedule == super::CheckedEqualitySchedule::Float
             && left_float_type != right_float_type
         {
-            return Err(invalid(meter, row.key("right").key("source_type")));
+            return Err(invalid(cx, row.key("right").key("source_type")));
         }
     }
     Ok(())
@@ -400,7 +404,7 @@ pub struct SelectedEqualityFactRow {
     /// Owner of the emitted structural node, if present.
     pub owner: Option<CheckedNodeOwner>,
     /// Checker-held Exact type for a typed operand or comparison fact.
-    pub value_type: Option<ValueType>,
+    pub value_type: Option<std::sync::Arc<ValueType>>,
     /// The producer's selected fact and role.
     pub fact: EqualityFactWitness,
 }
@@ -584,12 +588,9 @@ pub enum AdmittedEqualityReadErrorCode {
     /// A read charge exceeded the finite work limit.
     #[error("equality read work limit exhausted")]
     WorkLimit,
-    /// A logical storage charge could not be admitted.
-    #[error("equality read storage limit exhausted")]
-    StorageLimit,
-    /// FSV refused a non-work resource charge while materializing admitted facts.
-    #[error("equality materialization resource limit exhausted")]
-    Resource,
+    /// Bounded execution stopped without a decision.
+    #[error("equality read stopped")]
+    Stopped,
     /// The already joined descriptor could not be materialized by FSV.
     #[error("equality materialization failed")]
     Materialization,
@@ -602,21 +603,40 @@ pub struct AdmittedEqualityReadError {
     /// Stable refusal kind.
     pub code: AdmittedEqualityReadErrorCode,
     /// Requested equality application when diagnostic storage was affordable.
-    pub application: Option<Box<CheckedNodeId>>,
+    pub application: Option<super::DiagnosticNode>,
     /// First structural node whose join failed, when diagnostic storage was affordable.
-    pub at: Option<Box<CheckedNodeId>>,
+    pub at: Option<super::DiagnosticNode>,
     /// Missing witness kind, when a witness is unavailable.
     pub witness: Option<EqualityWitnessKind>,
-    /// Cumulative work admitted by the caller's shared budget.
+    /// Visits the caller's context had admitted when the read refused.
     pub consumed_work: u64,
-    /// First refused work charge; storage denial details live in the budget.
+    /// Visits of the refused step; zero for a refusal that is not a visit limit.
     pub attempted_work: u64,
     /// FSV's stable typed materialization cause, including compact refusals.
     pub materialization_code: Option<EqualityMaterializationCode>,
     /// FSV's first materialization locus, including compact refusals.
     pub materialization_locus: Option<EqualityMaterializationLocus>,
-    /// FSV's full typed failure when its owned payload was precharged.
-    pub materialization: Option<Box<EqualityMaterializationError>>,
+    /// FSV's full typed failure, moved into the outcome without a new allocation.
+    pub materialization: Option<EqualityMaterializationError>,
+    /// Direct stop from the structural join (FSV materialization stops retain their locus).
+    pub stop: Option<Stop>,
+}
+
+impl AdmittedEqualityReadError {
+    fn stopped(budget: &NativeJoinBudget, stop: Stop) -> Self {
+        Self {
+            code: AdmittedEqualityReadErrorCode::Stopped,
+            application: None,
+            at: None,
+            witness: None,
+            consumed_work: budget.visits(),
+            attempted_work: 0,
+            materialization_code: None,
+            materialization_locus: None,
+            materialization: None,
+            stop: Some(stop),
+        }
+    }
 }
 
 fn charge_work(
@@ -633,7 +653,11 @@ fn charge_work_amount(
     at: &CheckedNodeId,
     amount: u64,
 ) -> Result<(), AdmittedEqualityReadError> {
-    if budget.charge(NativeJoinChargeKind::Work, u128::from(amount)) {
+    budget
+        .bounds()
+        .poll()
+        .map_err(|stop| AdmittedEqualityReadError::stopped(budget, stop))?;
+    if budget.visit(u128::from(amount)) {
         Ok(())
     } else {
         Err(read_error(
@@ -646,29 +670,9 @@ fn charge_work_amount(
     }
 }
 
-fn charge_storage(
-    budget: &mut NativeJoinBudget,
-    application: &CheckedNodeId,
-    at: &CheckedNodeId,
-    amount: u128,
-) -> Result<(), AdmittedEqualityReadError> {
-    if budget.charge(NativeJoinChargeKind::Storage, amount) {
-        Ok(())
-    } else {
-        Err(read_error(
-            budget,
-            AdmittedEqualityReadErrorCode::StorageLimit,
-            application,
-            at,
-            0,
-        ))
-    }
-}
-
-fn diagnostic_floor(application: &CheckedNodeId, at: &CheckedNodeId) -> u128 {
-    super::native_join_storage::node(application)
-        .saturating_add(super::native_join_storage::node(at))
-        .saturating_add(1)
+fn check_text(work: &NativeJoinBudget, value: &str) -> Result<(), AdmittedEqualityReadError> {
+    native_join_storage::check_text_bytes(work.bounds(), value.len())
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))
 }
 
 fn read_error(
@@ -678,28 +682,32 @@ fn read_error(
     at: &CheckedNodeId,
     attempted_work: u64,
 ) -> AdmittedEqualityReadError {
-    let owned = budget.charge(
-        NativeJoinChargeKind::Storage,
-        diagnostic_floor(application, at),
-    );
-    AdmittedEqualityReadError {
-        code: if !owned
-            && budget
-                .first_unpaid()
-                .is_some_and(|denied| denied.kind == NativeJoinChargeKind::Storage)
-        {
-            AdmittedEqualityReadErrorCode::StorageLimit
+    let owned = (|| {
+        let application =
+            super::DiagnosticNode::copy(application, budget.bounds(), budget.storage())?;
+        let at = if at == &*application {
+            application.clone()
         } else {
-            code
-        },
-        application: owned.then(|| Box::new(application.clone())),
-        at: owned.then(|| Box::new(at.clone())),
+            super::DiagnosticNode::copy(at, budget.bounds(), budget.storage())?
+        };
+        Ok::<_, Stop>((application, at))
+    })();
+    // A diagnostic that cannot be built returns the stop that prevented it.
+    let (application, at) = match owned {
+        Ok(owned) => owned,
+        Err(stop) => return AdmittedEqualityReadError::stopped(budget, stop),
+    };
+    AdmittedEqualityReadError {
+        code,
+        application: Some(application),
+        at: Some(at),
         witness: None,
-        consumed_work: budget.consumed().work,
+        consumed_work: budget.visits(),
         attempted_work,
         materialization_code: None,
         materialization_locus: None,
         materialization: None,
+        stop: None,
     }
 }
 
@@ -716,15 +724,45 @@ fn missing_witness(
         at,
         0,
     );
-    error.witness = Some(kind);
+    if error.stop.is_none() {
+        error.witness = Some(kind);
+    }
     error
+}
+
+/// Borrow all producer rows or a selection of them without copying row payloads.
+pub(super) enum EqualityRows<'a, T> {
+    All(&'a [T]),
+    Selected(&'a [&'a T]),
+}
+
+impl<T> Clone for EqualityRows<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for EqualityRows<'_, T> {}
+
+impl<'a, T> IntoIterator for EqualityRows<'a, T> {
+    type Item = &'a T;
+    type IntoIter =
+        std::iter::Chain<std::slice::Iter<'a, T>, std::iter::Copied<std::slice::Iter<'a, &'a T>>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        let (all, selected) = match self {
+            Self::All(rows) => (rows, &[][..]),
+            Self::Selected(rows) => (&[][..], rows),
+        };
+        all.iter().chain(selected.iter().copied())
+    }
 }
 
 fn selected_fact<'a>(
     package: &CheckedPackageV2,
     application: &CheckedNodeId,
     application_row: &SelectedEqualityApplicationRow,
-    rows: &'a [SelectedEqualityFactRow],
+    rows: EqualityRows<'a, SelectedEqualityFactRow>,
     at: &CheckedNodeId,
     kind: EqualityWitnessKind,
     predicate: impl Fn(&EqualityFactWitness) -> bool,
@@ -798,28 +836,14 @@ fn exact_type(
                 .ok_or_else(|| {
                     missing_witness(application, type_id, EqualityWitnessKind::PlanType, work)
                 })?;
-            let bytes = lower.len().saturating_add(upper.len());
-            charge_work_amount(
-                work,
-                application,
-                type_id,
-                u64::try_from(bytes).unwrap_or(u64::MAX),
-            )?;
-            charge_storage(
-                work,
-                application,
-                type_id,
-                (bytes as u128).saturating_add(2),
-            )?;
-            let lower: Integer = lower.parse().map_err(|_| {
-                missing_witness(application, type_id, EqualityWitnessKind::PlanType, work)
-            })?;
-            let upper: Integer = upper.parse().map_err(|_| {
-                missing_witness(application, type_id, EqualityWitnessKind::PlanType, work)
-            })?;
-            let interval = IntegerInterval::new(lower, upper).map_err(|_| {
-                missing_witness(application, type_id, EqualityWitnessKind::PlanType, work)
-            })?;
+            check_text(work, lower)?;
+            check_text(work, upper)?;
+            let lower = Integer::parse_canonical(lower, work.bounds(), work.storage())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            let upper = Integer::parse_canonical(upper, work.bounds(), work.storage())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            let interval = IntegerInterval::construct(lower, upper, work.bounds(), work.storage())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
             Ok(ValueType::Int(interval))
         }
         CheckedNodeKind::BoundedDomain(BoundedDomainForm::TextBounds) => {
@@ -827,22 +851,9 @@ fn exact_type(
                 package.term(type_id).and_then(text_bounds).ok_or_else(|| {
                     missing_witness(application, type_id, EqualityWitnessKind::TextType, work)
                 })?;
-            let bytes = min
-                .len()
-                .saturating_add(max.len())
-                .saturating_add(profile.len());
-            charge_work_amount(
-                work,
-                application,
-                type_id,
-                u64::try_from(bytes).unwrap_or(u64::MAX),
-            )?;
-            charge_storage(
-                work,
-                application,
-                type_id,
-                (bytes as u128).saturating_add(2),
-            )?;
+            for text in [min, max, profile] {
+                check_text(work, text)?;
+            }
             let min = min.parse().map_err(|_| {
                 missing_witness(application, type_id, EqualityWitnessKind::TextType, work)
             })?;
@@ -972,7 +983,7 @@ fn operand_type(
     application: &CheckedNodeId,
     application_row: &SelectedEqualityApplicationRow,
     decision: &super::CheckedEqualityDecision,
-    rows: &[SelectedEqualityFactRow],
+    rows: EqualityRows<'_, SelectedEqualityFactRow>,
     type_id: &CheckedNodeId,
     selection: OperandFactSelection,
     work: &mut NativeJoinBudget,
@@ -1031,7 +1042,7 @@ fn operand_type(
     )?;
     let value = operand_row
         .value_type
-        .as_ref()
+        .as_deref()
         .ok_or_else(|| missing_witness(application, type_id, witness, work))?;
     if decision.schedule == super::CheckedEqualitySchedule::Text
         && (!matches!(value, ValueType::Text(_))
@@ -1099,7 +1110,7 @@ fn operand_type(
             work,
         )?;
         if type_row.structural_key != operand_row.structural_key
-            || type_row.value_type.as_ref() != Some(value)
+            || type_row.value_type.as_deref() != Some(value)
         {
             return Err(read_error(
                 work,
@@ -1176,13 +1187,10 @@ fn operand_type(
             ));
         }
     }
-    charge_storage(
-        work,
-        application,
-        type_id,
-        super::native_join_storage::value_type(value),
-    )?;
-    Ok(value.clone())
+
+    value
+        .checked_copy(work.bounds(), work.storage())
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))
 }
 
 fn operand(
@@ -1190,7 +1198,7 @@ fn operand(
     application: &CheckedNodeId,
     application_row: &SelectedEqualityApplicationRow,
     decision: &super::CheckedEqualityDecision,
-    rows: &[SelectedEqualityFactRow],
+    rows: EqualityRows<'_, SelectedEqualityFactRow>,
     selected: &super::CheckedEqualityOperandDecision,
     position: usize,
     work: &mut NativeJoinBudget,
@@ -1229,23 +1237,6 @@ fn operand(
     }
 }
 
-#[implements("FR-353-AC-4")]
-fn exact_meter(work_limit: u64) -> Meter {
-    Meter::new(ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: work_limit,
-        result_units: u64::MAX,
-        projection_bytes: 0,
-    })
-}
-
 fn materialization_refusal(
     budget: &mut NativeJoinBudget,
     application: &CheckedNodeId,
@@ -1254,56 +1245,26 @@ fn materialization_refusal(
     let materialization_code = cause.code();
     let materialization_locus = match &cause {
         EqualityMaterializationError::IdentityForm { locus }
-        | EqualityMaterializationError::Resource { locus, .. }
-        | EqualityMaterializationError::Arithmetic { locus, .. }
-        | EqualityMaterializationError::Allocation { locus, .. }
-        | EqualityMaterializationError::Capacity { locus, .. } => *locus,
+        | EqualityMaterializationError::Stopped { locus, .. } => *locus,
     };
-    let (code, attempted_work) = match &cause {
-        EqualityMaterializationError::Resource { cause, .. } => (
-            if cause.limit_kind == LimitKind::WorkUnits {
-                AdmittedEqualityReadErrorCode::WorkLimit
-            } else {
-                AdmittedEqualityReadErrorCode::Resource
-            },
-            // The nested FSV Incomplete retains the mathematical integer if
-            // a denied charge cannot be represented by this u64 summary.
-            cause.next_charge.to_u64().unwrap_or(u64::MAX),
-        ),
-        _ => (AdmittedEqualityReadErrorCode::Materialization, 0),
-    };
-    if code == AdmittedEqualityReadErrorCode::WorkLimit {
-        budget.charge(NativeJoinChargeKind::Work, u128::from(attempted_work));
+    if let EqualityMaterializationError::Stopped { stop, .. } = cause {
+        let mut error = AdmittedEqualityReadError::stopped(budget, stop);
+        error.materialization_code = Some(materialization_code);
+        error.materialization_locus = Some(materialization_locus);
+        return error;
     }
-    let cause_storage = match &cause {
-        EqualityMaterializationError::Resource { cause, .. } => {
-            Some(u128::from(cause.next_charge.magnitude_bits().div_ceil(8)).saturating_add(4))
-        }
-        // Stop can own nested domain payloads; retain its fixed code and locus.
-        EqualityMaterializationError::Arithmetic { .. } => None,
-        EqualityMaterializationError::IdentityForm { .. }
-        | EqualityMaterializationError::Allocation { .. }
-        | EqualityMaterializationError::Capacity { .. } => Some(2),
-    };
-    if let Some(cause_storage) = cause_storage {
-        let full_floor = diagnostic_floor(application, application).saturating_add(cause_storage);
-        if budget.charge(NativeJoinChargeKind::Storage, full_floor) {
-            return AdmittedEqualityReadError {
-                code,
-                application: Some(Box::new(application.clone())),
-                at: Some(Box::new(application.clone())),
-                witness: None,
-                consumed_work: budget.consumed().work,
-                attempted_work,
-                materialization_code: Some(materialization_code),
-                materialization_locus: Some(materialization_locus),
-                materialization: Some(Box::new(cause)),
-            };
-        }
-    }
-    let mut error = read_error(budget, code, application, application, attempted_work);
+    let mut error = read_error(
+        budget,
+        AdmittedEqualityReadErrorCode::Materialization,
+        application,
+        application,
+        0,
+    );
     error.materialization_code = Some(materialization_code);
     error.materialization_locus = Some(materialization_locus);
+    if error.stop.is_none() {
+        error.materialization = Some(cause);
+    }
     error
 }
 
@@ -1312,7 +1273,7 @@ fn join_source_unit(
     application: &CheckedNodeId,
     unit_node: &CheckedNodeId,
     expected_id: &UnitId,
-    rows: &[SelectedSourceUnitRow],
+    rows: EqualityRows<'_, SelectedSourceUnitRow>,
     work: &mut NativeJoinBudget,
 ) -> Result<(), AdmittedEqualityReadError> {
     charge_work(work, application, unit_node)?;
@@ -1384,12 +1345,8 @@ fn join_source_unit(
         }
     }
     for segment in &row.qualified_declaration {
-        charge_work_amount(
-            work,
-            application,
-            unit_node,
-            u64::try_from(segment.len()).unwrap_or(u64::MAX),
-        )?;
+        check_text(work, segment)?;
+        charge_work(work, application, unit_node)?;
     }
     if package.node_kind(unit_node) != Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Unit))
         || &row.source_authority != authority
@@ -1418,23 +1375,20 @@ fn join_compound_root(
     application: &CheckedNodeId,
     root: &CheckedNodeId,
     key: &NodeKey,
-    source_rows: &[SelectedSourceUnitRow],
+    source_rows: EqualityRows<'_, SelectedSourceUnitRow>,
     work: &mut NativeJoinBudget,
 ) -> Result<(), AdmittedEqualityReadError> {
     charge_work(work, application, root)?;
     let owner = package.node(root).and_then(|node| node.owner.as_ref());
     match owner {
-        Some(CheckedNodeOwner::Source { .. }) => {
-            charge_storage(work, application, root, 1)?;
-            join_source_unit(
-                package,
-                application,
-                root,
-                &UnitId::declared(key.clone()),
-                source_rows,
-                work,
-            )
-        }
+        Some(CheckedNodeOwner::Source { .. }) => join_source_unit(
+            package,
+            application,
+            root,
+            &UnitId::Declared(key.clone()),
+            source_rows,
+            work,
+        ),
         Some(CheckedNodeOwner::Model { identity, node }) => {
             let mut selected = false;
             for model in package.models.selected_models() {
@@ -1471,53 +1425,15 @@ fn checked_rational(
     at: &CheckedNodeId,
     work: &mut NativeJoinBudget,
 ) -> Result<Rational, AdmittedEqualityReadError> {
-    charge_work_amount(
-        work,
-        application,
-        at,
-        u64::try_from(
-            value
-                .numerator
-                .len()
-                .saturating_add(value.denominator.len()),
-        )
-        .unwrap_or(u64::MAX),
-    )?;
-    charge_storage(
-        work,
-        application,
-        at,
-        (value.numerator.len() as u128)
-            .saturating_add(value.denominator.len() as u128)
-            .saturating_add(3),
-    )?;
-    let numerator: Integer = value.numerator.parse().map_err(|_| {
-        read_error(
-            work,
-            AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
-            application,
-            at,
-            0,
-        )
-    })?;
-    let denominator: Integer = value.denominator.parse().map_err(|_| {
-        read_error(
-            work,
-            AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
-            application,
-            at,
-            0,
-        )
-    })?;
-    Rational::new(numerator, denominator).map_err(|_| {
-        read_error(
-            work,
-            AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
-            application,
-            at,
-            0,
-        )
-    })
+    charge_work(work, application, at)?;
+    check_text(work, &value.numerator)?;
+    check_text(work, &value.denominator)?;
+    let numerator = Integer::parse_canonical(&value.numerator, work.bounds(), work.storage())
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    let denominator = Integer::parse_canonical(&value.denominator, work.bounds(), work.storage())
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    Rational::from_parts(&numerator, &denominator, work.bounds(), work.storage())
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))
 }
 
 fn validate_dimension_terms(
@@ -1526,28 +1442,23 @@ fn validate_dimension_terms(
     application_row: &SelectedEqualityApplicationRow,
     unit_id: &UnitId,
     operand_position: usize,
-    rows: &[SelectedEqualityFactRow],
+    rows: EqualityRows<'_, SelectedEqualityFactRow>,
     work: &mut NativeJoinBudget,
 ) -> Result<(), AdmittedEqualityReadError> {
-    charge_storage(work, application, application, 1)?;
-    let mut seen = BTreeSet::new();
+    let mut seen = LeasedVec::<&CheckedNodeId>::with_capacity(work.storage(), 0)
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
     for declaration in rows {
         charge_work(work, application, &declaration.structural_node)?;
         if declaration.checked_application != *application
             || !matches!(&declaration.fact,
                 EqualityFactWitness::DimensionDeclaration { unit_id: id, operand_position: position, .. }
                 if id == unit_id && *position == operand_position)
-            || seen.contains(&declaration.structural_node)
+            || seen.binary_search(&&declaration.structural_node).is_ok()
         {
             continue;
         }
-        charge_storage(
-            work,
-            application,
-            &declaration.structural_node,
-            super::native_join_storage::node(&declaration.structural_node).saturating_add(1),
-        )?;
-        seen.insert(declaration.structural_node.clone());
+        seen.insert_unique(&declaration.structural_node)
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         let body = match package.term(&declaration.structural_node) {
             Some(CheckedTerm::NominalBody(body)) => body,
             Some(_)
@@ -1581,12 +1492,7 @@ fn validate_dimension_terms(
         };
         for (ordinal, term) in terms.iter().enumerate() {
             charge_work(work, application, &term.dimension_node_id)?;
-            charge_work_amount(
-                work,
-                application,
-                &declaration.structural_node,
-                u64::try_from(term.exponent.len()).unwrap_or(u64::MAX),
-            )?;
+            check_text(work, &term.exponent)?;
             let fact = selected_fact(
                 package,
                 application,
@@ -1662,10 +1568,10 @@ fn quantity_unit(
     application_row: &SelectedEqualityApplicationRow,
     decision: &super::CheckedEqualityDecision,
     unit: &super::CheckedResolvedEqualityUnit,
-    rows: &[SelectedEqualityFactRow],
-    source_rows: &[SelectedSourceUnitRow],
+    rows: EqualityRows<'_, SelectedEqualityFactRow>,
+    source_rows: EqualityRows<'_, SelectedSourceUnitRow>,
     work: &mut NativeJoinBudget,
-) -> Result<EqualityUnitDescriptor, AdmittedEqualityReadError> {
+) -> Result<(EqualityUnitDescriptor, StorageLease), AdmittedEqualityReadError> {
     let roles = [
         (0, EqualityUnitRole::Source, &decision.left.source_type),
         (1, EqualityUnitRole::Source, &decision.right.source_type),
@@ -1742,25 +1648,33 @@ fn quantity_unit(
     }
     let dimensions = |terms: &[super::CheckedUnitDimensionTerm],
                       role,
-                      work: &mut NativeJoinBudget| {
-        charge_storage(work, application, &unit.unit, 1)?;
-        terms.iter().map(|term| {
-            let fact = selected_fact(package, application, application_row, rows,
-                &term.dimension, EqualityWitnessKind::BaseDimensionTerm,
-                |fact| matches!(fact, EqualityFactWitness::DimensionDeclaration { unit_id: id, operand_position, role: r, .. }
-                    if id == unit_id && *operand_position == binding.0 && *r == role), work)?;
-            charge_work_amount(work, application, &term.dimension,
-                u64::try_from(term.exponent.len()).unwrap_or(u64::MAX))?;
-            charge_storage(work, application, &term.dimension,
-                (term.exponent.len() as u128).saturating_add(3))?;
-            let exponent = term.exponent.parse::<Integer>().map_err(|_| read_error(
-                work, AdmittedEqualityReadErrorCode::MismatchedEqualityWitness, application,
-                &term.dimension, 0))?;
-            charge_storage(work, application, &term.dimension, 1)?;
-            Ok((fact.structural_key.clone(), exponent))
-        }).collect::<Result<Vec<_>, AdmittedEqualityReadError>>()
+                      work: &mut NativeJoinBudget|
+     -> Result<LeasedVec<(NodeKey, Integer)>, AdmittedEqualityReadError> {
+        let mut result = LeasedVec::with_capacity(work.storage(), terms.len())
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+        for term in terms {
+            let fact = selected_fact(
+                package,
+                application,
+                application_row,
+                rows,
+                &term.dimension,
+                EqualityWitnessKind::BaseDimensionTerm,
+                |fact| {
+                    matches!(fact, EqualityFactWitness::DimensionDeclaration { unit_id: id, operand_position, role: r, .. }
+                    if id == unit_id && *operand_position == binding.0 && *r == role)
+                },
+                work,
+            )?;
+            let exponent = Integer::parse_canonical(&term.exponent, work.bounds(), work.storage())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            result
+                .push((fact.structural_key.clone(), exponent))
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+        }
+        Ok(result)
     };
-    let form = match &unit.form {
+    let (form, storage) = match &unit.form {
         CheckedResolvedEqualityUnitForm::Declared {
             dimension_node,
             dimension_terms,
@@ -1789,26 +1703,22 @@ fn quantity_unit(
                 },
                 work,
             )?;
-            charge_storage(work, application, dimension_node, 1)?;
+
             let dimension_key = dimension.structural_key.clone();
             let dimension_terms =
                 dimensions(dimension_terms, EqualityDimensionRole::BaseDimension, work)?;
-            charge_storage(work, application, &unit.unit, 1)?;
-            let mut edges = Vec::new();
-            charge_storage(
-                work,
-                application,
-                &unit.unit,
-                super::native_join_storage::node(&unit.unit),
-            )?;
-            let mut source = unit.unit.clone();
+
+            let mut edges = LeasedVec::with_capacity(work.storage(), path.len())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+
+            let mut source = &unit.unit;
             for (ordinal, edge) in path.iter().enumerate() {
                 let fact = selected_fact(
                     package,
                     application,
                     application_row,
                     rows,
-                    &source,
+                    source,
                     EqualityWitnessKind::ConversionEdgeTarget,
                     |fact| {
                         matches!(fact, EqualityFactWitness::ConversionEdge { unit_id: id, operand_position, ordinal: n, .. }
@@ -1833,18 +1743,8 @@ fn quantity_unit(
                     ));
                 };
                 for rational in [&edge.scale, &edge.offset] {
-                    charge_work_amount(
-                        work,
-                        application,
-                        &fact.structural_node,
-                        u64::try_from(
-                            rational
-                                .numerator
-                                .len()
-                                .saturating_add(rational.denominator.len()),
-                        )
-                        .unwrap_or(u64::MAX),
-                    )?;
+                    check_text(work, &rational.numerator)?;
+                    check_text(work, &rational.denominator)?;
                 }
                 if target_node != &edge.target || scale != &edge.scale || offset != &edge.offset {
                     return Err(read_error(
@@ -1856,15 +1756,15 @@ fn quantity_unit(
                     ));
                 }
                 if matches!(
-                    package.node(&source).and_then(|node| node.owner.as_ref()),
+                    package.node(source).and_then(|node| node.owner.as_ref()),
                     Some(CheckedNodeOwner::Source { .. })
                 ) {
-                    let Some(CheckedTerm::NominalBody(body)) = package.term(&source) else {
+                    let Some(CheckedTerm::NominalBody(body)) = package.term(source) else {
                         return Err(read_error(
                             work,
                             AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
                             application,
-                            &source,
+                            source,
                             0,
                         ));
                     };
@@ -1875,7 +1775,7 @@ fn quantity_unit(
                             work,
                             AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
                             application,
-                            &source,
+                            source,
                             0,
                         ));
                     };
@@ -1887,7 +1787,7 @@ fn quantity_unit(
                             work,
                             AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
                             application,
-                            &source,
+                            source,
                             0,
                         ));
                     }
@@ -1931,21 +1831,18 @@ fn quantity_unit(
                         work,
                     )?;
                 }
-                charge_storage(work, application, &fact.structural_node, 2)?;
-                edges.push(EqualityUnitEdgeDescriptor {
-                    target: target.clone(),
-                    scale: checked_rational(scale, application, &fact.structural_node, work)?,
-                    offset: checked_rational(offset, application, &fact.structural_node, work)?,
-                });
-                charge_storage(
-                    work,
-                    application,
-                    &edge.target,
-                    super::native_join_storage::node(&edge.target),
-                )?;
-                source = edge.target.clone();
+
+                edges
+                    .push(EqualityUnitEdgeDescriptor {
+                        target: target.clone(),
+                        scale: checked_rational(scale, application, &fact.structural_node, work)?,
+                        offset: checked_rational(offset, application, &fact.structural_node, work)?,
+                    })
+                    .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+
+                source = &edge.target;
             }
-            if source != *root_unit {
+            if source != root_unit {
                 return Err(read_error(
                     work,
                     AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
@@ -1954,11 +1851,19 @@ fn quantity_unit(
                     0,
                 ));
             }
-            EqualityUnitForm::Declared {
-                dimension_node: dimension_key,
-                dimension_terms,
-                path: edges,
-            }
+            let (dimension_terms, mut storage) = dimension_terms.into_parts();
+            let (edges, edge_storage) = edges.into_parts();
+            storage
+                .merge(edge_storage)
+                .expect("unit descriptor uses one owner");
+            (
+                EqualityUnitForm::Declared {
+                    dimension_node: dimension_key,
+                    dimension_terms,
+                    path: edges,
+                },
+                storage,
+            )
         }
         CheckedResolvedEqualityUnitForm::Compound {
             dimension_terms,
@@ -1991,27 +1896,11 @@ fn quantity_unit(
                     source_rows,
                     work,
                 )?;
-                charge_work_amount(
-                    work,
-                    application,
-                    &term.root_unit,
-                    u64::try_from(term.exponent.len()).unwrap_or(u64::MAX),
-                )?;
-                charge_storage(
-                    work,
-                    application,
-                    &term.root_unit,
-                    (term.exponent.len() as u128).saturating_add(1),
-                )?;
-                if &term.exponent.parse::<Integer>().map_err(|_| {
-                    read_error(
-                        work,
-                        AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
-                        application,
-                        &term.root_unit,
-                        0,
-                    )
-                })? != exponent
+                check_text(work, &term.exponent)?;
+
+                if &Integer::parse_canonical(&term.exponent, work.bounds(), work.storage())
+                    .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?
+                    != exponent
                 {
                     return Err(read_error(
                         work,
@@ -2022,13 +1911,10 @@ fn quantity_unit(
                     ));
                 }
             }
-            EqualityUnitForm::Compound {
-                dimension_terms: dimensions(
-                    dimension_terms,
-                    EqualityDimensionRole::CompoundBase,
-                    work,
-                )?,
-            }
+            let (dimension_terms, storage) =
+                dimensions(dimension_terms, EqualityDimensionRole::CompoundBase, work)?
+                    .into_parts();
+            (EqualityUnitForm::Compound { dimension_terms }, storage)
         }
     };
     validate_dimension_terms(
@@ -2040,16 +1926,14 @@ fn quantity_unit(
         rows,
         work,
     )?;
-    charge_storage(
-        work,
-        application,
-        &unit.unit,
-        super::native_join_storage::unit(unit_id).saturating_add(1),
-    )?;
-    Ok(EqualityUnitDescriptor {
-        id: unit_id.clone(),
-        form,
-    })
+
+    Ok((
+        EqualityUnitDescriptor {
+            id: unit_id.clone(),
+            form,
+        },
+        storage,
+    ))
 }
 
 fn enum_descriptors(
@@ -2058,18 +1942,24 @@ fn enum_descriptors(
     application_row: &SelectedEqualityApplicationRow,
     decision: &super::CheckedEqualityDecision,
     compared_type: &ValueType,
-    rows: &[SelectedEqualityFactRow],
+    rows: EqualityRows<'_, SelectedEqualityFactRow>,
     work: &mut NativeJoinBudget,
 ) -> Result<
     (
-        Vec<EqualityEnumDeclarationDescriptor>,
-        Vec<EqualityEnumMemberDescriptor>,
+        LeasedVec<EqualityEnumDeclarationDescriptor>,
+        LeasedVec<EqualityEnumMemberDescriptor>,
     ),
     AdmittedEqualityReadError,
 > {
-    charge_storage(work, application, application, 3)?;
-    let mut declarations: Vec<EqualityEnumDeclarationDescriptor> = Vec::new();
-    let mut members = Vec::new();
+    struct EnumDraft {
+        key: NodeKey,
+        ordered: bool,
+        members: LeasedVec<String>,
+    }
+    let mut declarations = LeasedVec::<EnumDraft>::with_capacity(work.storage(), 0)
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    let mut members = LeasedVec::with_capacity(work.storage(), decision.enum_members.len())
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
     let ValueType::Enum(expected_shape) = compared_type else {
         return Err(missing_witness(
             application,
@@ -2078,11 +1968,14 @@ fn enum_descriptors(
             work,
         ));
     };
-    let mut expected_variants = Vec::new();
+    let mut expected_variants = LeasedVec::with_capacity(work.storage(), 0)
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
     for variant in expected_shape.variants() {
         charge_work(work, application, &decision.left.source_type)?;
-        charge_storage(work, application, &decision.left.source_type, 1)?;
-        expected_variants.push(variant);
+
+        expected_variants
+            .push(variant)
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
     }
     if decision.enum_members.len() != expected_variants.len() {
         return Err(missing_witness(
@@ -2131,12 +2024,7 @@ fn enum_descriptors(
                 0,
             ));
         };
-        charge_work_amount(
-            work,
-            application,
-            &wire.member,
-            u64::try_from(case.len()).unwrap_or(u64::MAX),
-        )?;
+        check_text(work, case)?;
         if &wire.enum_type != compared_node
             || source_declaration_node != &wire.enum_type
             || member_node != &wire.member
@@ -2171,7 +2059,7 @@ fn enum_descriptors(
                 0,
             ));
         }
-        let Some(ValueType::Enum(shape)) = row.value_type.as_ref() else {
+        let Some(ValueType::Enum(shape)) = row.value_type.as_deref() else {
             return Err(missing_witness(
                 application,
                 &wire.member,
@@ -2179,22 +2067,16 @@ fn enum_descriptors(
                 work,
             ));
         };
-        charge_storage(
-            work,
-            application,
-            &wire.member,
-            (case.len() as u128).saturating_add(2),
-        )?;
-        let variant =
-            VariantId::new(source_declaration.clone(), case.to_string()).map_err(|_| {
-                read_error(
-                    work,
-                    AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
-                    application,
-                    &wire.member,
-                    0,
-                )
-            })?;
+
+        let Some(variant) = expected_variants.get(*ordinal).copied() else {
+            return Err(read_error(
+                work,
+                AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
+                application,
+                &wire.member,
+                0,
+            ));
+        };
         charge_work_amount(
             work,
             application,
@@ -2203,9 +2085,8 @@ fn enum_descriptors(
         )?;
         if shape != expected_shape
             || shape.is_ordered() != *ordered
-            || expected_variants
-                .get(*ordinal)
-                .is_none_or(|expected| *expected != &variant)
+            || variant.owner() != source_declaration
+            || variant.case() != &**case
         {
             return Err(read_error(
                 work,
@@ -2223,7 +2104,7 @@ fn enum_descriptors(
         )?;
         let declaration_index = declarations.iter().position(|row| row.key == *declaration);
         if let Some(index) = declaration_index {
-            let declaration_row = &mut declarations[index];
+            let declaration_row = declarations.get_mut(index).expect("selected enum row");
             if declaration_row.ordered != *ordered || declaration_row.members.len() != *ordinal {
                 return Err(read_error(
                     work,
@@ -2233,13 +2114,14 @@ fn enum_descriptors(
                     0,
                 ));
             }
-            charge_storage(
-                work,
-                application,
-                &wire.member,
-                (case.len() as u128).saturating_add(2),
-            )?;
-            declaration_row.members.push(case.to_string());
+
+            let (case, lease) = native_join_storage::copy_text(case, work.storage())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            declaration_row
+                .members
+                .push(case.into_string())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            declaration_row.members.retain_payload(lease);
         } else {
             if *ordinal != 0 {
                 return Err(read_error(
@@ -2250,34 +2132,87 @@ fn enum_descriptors(
                     0,
                 ));
             }
-            charge_storage(
-                work,
-                application,
-                &wire.member,
-                (case.len() as u128).saturating_add(4),
-            )?;
-            declarations.push(EqualityEnumDeclarationDescriptor {
-                key: declaration.clone(),
-                ordered: *ordered,
-                members: vec![case.to_string()],
-            });
+
+            let mut names = LeasedVec::with_capacity(work.storage(), 0)
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            let (case, lease) = native_join_storage::copy_text(case, work.storage())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            names
+                .push(case.into_string())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            names.retain_payload(lease);
+            declarations
+                .push(EnumDraft {
+                    key: declaration.clone(),
+                    ordered: *ordered,
+                    members: names,
+                })
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         }
-        charge_storage(
-            work,
-            application,
-            &wire.member,
-            (case.len() as u128).saturating_add(4),
-        )?;
-        members.push(EqualityEnumMemberDescriptor {
-            variant,
-            declaration: declaration.clone(),
-            member: member.clone(),
-            ordered: *ordered,
-            position: *ordinal,
-            case: case.clone(),
-        });
+
+        let (case, lease) = native_join_storage::copy_text(case, work.storage())
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+        members
+            .push(EqualityEnumMemberDescriptor {
+                variant: variant.clone(),
+                declaration: declaration.clone(),
+                member: member.clone(),
+                ordered: *ordered,
+                position: *ordinal,
+                case,
+            })
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+        members.retain_payload(lease);
     }
-    Ok((declarations, members))
+    let mut output = LeasedVec::with_capacity(work.storage(), declarations.len())
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    let (declarations, _draft_storage) = declarations.into_parts();
+    for declaration in declarations {
+        let (names, lease) = declaration.members.into_parts();
+        output
+            .push(EqualityEnumDeclarationDescriptor {
+                key: declaration.key,
+                ordered: declaration.ordered,
+                members: names,
+            })
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+        output.retain_payload(lease);
+    }
+    Ok((output, members))
+}
+
+/// An admitted equality decision held together with the storage leases of
+/// the unit, enum-declaration and enum-member buffers it retains.
+///
+/// The decision is shared: clones refer to one allocation, and the leases are
+/// released when the last handle drops.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LeasedEqualityDecision(StorageBox<RetainedDecision>);
+
+#[derive(Debug)]
+struct RetainedDecision {
+    decision: AdmittedEqualityDecision,
+    _storage: StorageLease,
+}
+
+impl PartialEq for RetainedDecision {
+    fn eq(&self, other: &Self) -> bool {
+        self.decision == other.decision
+    }
+}
+impl Eq for RetainedDecision {}
+
+impl std::ops::Deref for LeasedEqualityDecision {
+    type Target = AdmittedEqualityDecision;
+    fn deref(&self) -> &AdmittedEqualityDecision {
+        &self.0.decision
+    }
+}
+
+impl AsRef<AdmittedEqualityDecision> for LeasedEqualityDecision {
+    fn as_ref(&self) -> &AdmittedEqualityDecision {
+        &self.0.decision
+    }
 }
 
 impl CheckedPackageV2 {
@@ -2286,7 +2221,7 @@ impl CheckedPackageV2 {
     /// Types requiring further FSL-stage identities refuse with their missing
     /// structural witness. The read never projects a type from an unrelated
     /// declaration row, reconstructs an Exact key, or selects a schedule.
-    /// All work and logical storage charges use the caller's shared budget.
+    /// Visits and live storage use the caller's shared context.
     pub fn admitted_equality(
         &self,
         application: &CheckedNodeId,
@@ -2295,28 +2230,28 @@ impl CheckedPackageV2 {
         fact_rows: &[SelectedEqualityFactRow],
         source_unit_rows: &[SelectedSourceUnitRow],
         budget: &mut NativeJoinBudget,
-    ) -> Result<AdmittedEqualityDecision, AdmittedEqualityReadError> {
-        self.admitted_equality_metered(
+    ) -> Result<LeasedEqualityDecision, AdmittedEqualityReadError> {
+        self.admitted_equality_in(
             application,
             occurrence,
-            application_rows,
-            fact_rows,
-            source_unit_rows,
+            EqualityRows::All(application_rows),
+            EqualityRows::All(fact_rows),
+            EqualityRows::All(source_unit_rows),
             budget,
         )
     }
 
     #[implements("FR-353-AC-4")]
-    pub(super) fn admitted_equality_metered(
+    pub(super) fn admitted_equality_in(
         &self,
         application: &CheckedNodeId,
         occurrence: &CheckedOccurrence,
-        application_rows: &[SelectedEqualityApplicationRow],
-        fact_rows: &[SelectedEqualityFactRow],
-        source_unit_rows: &[SelectedSourceUnitRow],
+        application_rows: EqualityRows<'_, SelectedEqualityApplicationRow>,
+        fact_rows: EqualityRows<'_, SelectedEqualityFactRow>,
+        source_unit_rows: EqualityRows<'_, SelectedSourceUnitRow>,
         work: &mut NativeJoinBudget,
-    ) -> Result<AdmittedEqualityDecision, AdmittedEqualityReadError> {
-        let before = work.begin();
+    ) -> Result<LeasedEqualityDecision, AdmittedEqualityReadError> {
+        work.begin();
         charge_work(work, application, application)?;
         if application.package.as_ref() != self.wire.name.as_ref() {
             return Err(read_error(
@@ -2354,12 +2289,7 @@ impl CheckedPackageV2 {
                 0,
             ));
         }
-        charge_storage(
-            work,
-            application,
-            application,
-            super::native_join_storage::node(application),
-        )?;
+
         let source_position =
             self.source_position(application, &occurrence.role, occurrence.ordinal);
         if !self.wire.semantic_graph.nodes[position]
@@ -2453,9 +2383,10 @@ impl CheckedPackageV2 {
                 0,
             ));
         }
-        charge_storage(work, application, application, 1)?;
+
         let mut row = None;
-        let mut seen_rows = BTreeSet::new();
+        let mut seen_rows = LeasedVec::with_capacity(work.storage(), 0)
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         for candidate in application_rows {
             charge_work(work, application, &candidate.application)?;
             if candidate.application.package.as_ref() != self.wire.name.as_ref() {
@@ -2467,7 +2398,10 @@ impl CheckedPackageV2 {
                     0,
                 ));
             }
-            if seen_rows.contains(&(&candidate.application, &candidate.occurrence)) {
+            if seen_rows
+                .binary_search(&(&candidate.application, &candidate.occurrence))
+                .is_ok()
+            {
                 return Err(read_error(
                     work,
                     AdmittedEqualityReadErrorCode::DuplicateEqualityWitness,
@@ -2476,14 +2410,11 @@ impl CheckedPackageV2 {
                     0,
                 ));
             }
-            charge_storage(work, application, &candidate.application, 1)?;
-            seen_rows.insert((&candidate.application, &candidate.occurrence));
-            charge_storage(
-                work,
-                application,
-                &candidate.application,
-                super::native_join_storage::node(&candidate.application),
-            )?;
+
+            seen_rows
+                .insert_unique((&candidate.application, &candidate.occurrence))
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+
             let candidate_source = self.source_position(
                 &candidate.application,
                 &candidate.occurrence.role,
@@ -2551,10 +2482,11 @@ impl CheckedPackageV2 {
                 work,
             ));
         };
-        charge_storage(work, application, application, 1)?;
-        let mut units = Vec::new();
+
+        let mut units = LeasedVec::with_capacity(work.storage(), decision.units.len())
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         for unit in &decision.units {
-            let projected = quantity_unit(
+            let (projected, storage) = quantity_unit(
                 self,
                 application,
                 row,
@@ -2564,8 +2496,11 @@ impl CheckedPackageV2 {
                 source_unit_rows,
                 work,
             )?;
-            charge_storage(work, application, &unit.unit, 1)?;
-            units.push(projected);
+
+            units
+                .push(projected)
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            units.retain_payload(storage);
         }
         charge_work(work, application, &decision.left.source_type)?;
         let left = operand(
@@ -2636,9 +2571,23 @@ impl CheckedPackageV2 {
             }
             enum_descriptors(self, application, row, decision, compared, fact_rows, work)?
         } else {
-            (Vec::new(), Vec::new())
+            (
+                LeasedVec::with_capacity(work.storage(), 0)
+                    .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?,
+                LeasedVec::with_capacity(work.storage(), 0)
+                    .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?,
+            )
         };
-        charge_storage(work, application, application, 3)?;
+
+        let (units, mut retained_storage) = units.into_parts();
+        let (enum_members, member_storage) = enum_members.into_parts();
+        retained_storage
+            .merge(member_storage)
+            .expect("equality descriptor uses one owner");
+        let (enum_declarations, declaration_storage) = enum_declarations.into_parts();
+        retained_storage
+            .merge(declaration_storage)
+            .expect("equality descriptor uses one owner");
         let descriptor = EqualityDecisionDescriptor {
             location: row.location.clone(),
             operator: match decision.operator {
@@ -2652,117 +2601,123 @@ impl CheckedPackageV2 {
             enum_declarations,
             enum_members,
         };
-        charge_storage(work, application, application, 1)?;
-        let mut meter = exact_meter(work.remaining_work());
-        let result = mint_admitted_equality_decision(ReaderSeal, descriptor, &mut meter);
-        let qsv_work = u128::from(meter.consumed(LimitKind::WorkUnits));
-        if !work.charge(NativeJoinChargeKind::Work, qsv_work) {
-            return Err(read_error(
-                work,
-                AdmittedEqualityReadErrorCode::WorkLimit,
-                application,
-                application,
-                u64::try_from(qsv_work).unwrap_or(u64::MAX),
-            ));
-        }
-        let decision = result.map_err(|cause| materialization_refusal(work, application, cause))?;
-        work.finish(before);
-        Ok(decision)
+
+        // The minted decision keeps the descriptor's buffers, so their leases
+        // move into the result with it; a refused mint releases them here.
+        let decision =
+            mint_admitted_equality_decision(ReaderSeal, descriptor, work.bounds(), work.storage())
+                .map_err(|cause| materialization_refusal(work, application, cause))?;
+        let retained = RetainedDecision {
+            decision,
+            _storage: retained_storage,
+        };
+        StorageBox::admitted(retained, work.bounds(), work.storage())
+            .map(LeasedEqualityDecision)
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filament_exact::{ChargePoint, Incomplete};
-    use filament_semantic_value::reader_admission::EqualityMaterializationLocus;
+    use filament_exact::{CancelCause, LimitKind, Needed, PhysicalStop, StorageClass};
+    use ix_trace_rs::trace;
 
-    /// Trace: FR-353-AC-4.
-    /// Provenance: IR-1209 FSV resource translation at the admitted boundary.
+    /// A witness refusal owns its loci while they fit the storage bound. A
+    /// bound one byte short of them, or cancellation observed while copying
+    /// them, returns that original stop with no partial refusal: no locus,
+    /// witness kind or descriptor, and no live storage.
     #[test]
-    fn qsv_work_denial_keeps_exact_charge_and_locus() {
+    #[trace("TC-467", "FR-353-AC-7", "FR-038-AC-517", "FR-358-AC-8")]
+    fn a_witness_refusal_that_cannot_hold_its_loci_returns_the_original_stop() {
         let application = super::super::test_support::node_id('a');
-        let cause = EqualityMaterializationError::Resource {
-            locus: EqualityMaterializationLocus::Unit { row: 0 },
-            cause: Incomplete {
-                limit_kind: LimitKind::WorkUnits,
-                limit: 3,
-                consumed: 3,
-                next_charge: Integer::from(2_u64),
-                charge_point: ChargePoint::UnitIdentityRead,
-            },
+        let at = super::super::test_support::node_id('b');
+        let refuse = |budget: &mut NativeJoinBudget| {
+            missing_witness(&application, &at, EqualityWitnessKind::TextType, budget)
         };
-        let mut budget = NativeJoinBudget::new(8, u64::MAX);
-        assert!(budget.charge(NativeJoinChargeKind::Work, 8));
-        let refused = materialization_refusal(&mut budget, &application, cause.clone());
-        assert_eq!(refused.code, AdmittedEqualityReadErrorCode::WorkLimit);
-        assert_eq!(refused.consumed_work, 8);
-        assert_eq!(refused.attempted_work, 2);
-        assert_eq!(refused.materialization.as_deref(), Some(&cause));
-        assert_eq!(
-            budget.first_unpaid().expect("FSV denial").kind,
-            NativeJoinChargeKind::Work
-        );
 
-        let resource = EqualityMaterializationError::Resource {
-            locus: EqualityMaterializationLocus::EnumMember { row: 1 },
-            cause: Incomplete {
-                limit_kind: LimitKind::TextInputBytes,
-                limit: 4,
-                consumed: 4,
-                next_charge: Integer::from(7_u64),
-                charge_point: ChargePoint::EnumIdentityRead,
-            },
-        };
-        let mut budget = NativeJoinBudget::new(100, u64::MAX);
-        assert!(budget.charge(NativeJoinChargeKind::Work, 7));
-        let refused = materialization_refusal(&mut budget, &application, resource.clone());
-        assert_eq!(refused.code, AdmittedEqualityReadErrorCode::Resource);
-        assert_eq!(refused.consumed_work, 7);
-        assert_eq!(refused.attempted_work, 7);
-        assert_eq!(refused.materialization.as_deref(), Some(&resource));
+        let mut ample = NativeJoinBudget::new(8, u64::MAX);
+        let refused = refuse(&mut ample);
+        assert_eq!(
+            refused.code,
+            AdmittedEqualityReadErrorCode::UnavailableEqualityWitness
+        );
+        assert_eq!(refused.witness, Some(EqualityWitnessKind::TextType));
+        assert!(refused.application.is_some() && refused.at.is_some());
+        assert_eq!(refused.stop, None);
+        let needed = ample.storage().live();
+        assert!(needed > 0, "the refusal owns its loci");
+        drop(refused);
+        assert_eq!(ample.storage().live(), 0);
+
+        let mut short = NativeJoinBudget::new(8, needed - 1);
+        let stopped = refuse(&mut short);
+        assert_eq!(stopped.code, AdmittedEqualityReadErrorCode::Stopped);
+        assert!(matches!(
+            stopped.stop,
+            Some(Stop::Physical(PhysicalStop::WorkspaceLimit { bound, .. })) if bound == needed - 1
+        ));
+        assert!(stopped.application.is_none() && stopped.at.is_none());
+        assert_eq!(stopped.witness, None);
+        assert!(stopped.materialization.is_none());
+        assert_eq!(short.storage().live(), 0);
+
+        let bounds = super::super::native_join_budget::JoinExecution::for_reader(
+            super::super::CheckedPackageReadLimits::bounded(),
+        )
+        .bounds;
+        bounds.cancel().cancel(CancelCause::Deadline);
+        let storage = filament_exact::StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let mut cancelled = NativeJoinBudget::new(8, u64::MAX).with_execution(&bounds, &storage);
+        let stopped = refuse(&mut cancelled);
+        assert_eq!(stopped.code, AdmittedEqualityReadErrorCode::Stopped);
+        assert!(matches!(stopped.stop, Some(Stop::Cancelled { .. })));
+        assert_eq!(stopped.witness, None);
+        assert_eq!(storage.live(), 0);
     }
 
-    /// Trace: FR-358-AC-7, FR-353-AC-4.
     #[test]
-    fn equality_qsv_owned_refusal_requires_dynamic_storage_before_boxing() {
+    #[trace("FR-353-AC-4", "FR-358-AC-7")]
+    fn materialization_stops_keep_the_exact_cause_and_locus_without_work_debit() {
         let application = super::super::test_support::node_id('a');
-        let amount: Integer = "9".repeat(160).parse().expect("large exact charge");
-        let locus = EqualityMaterializationLocus::Unit { row: 3 };
-        let cause = EqualityMaterializationError::Resource {
-            locus,
-            cause: Incomplete {
-                limit_kind: LimitKind::TextInputBytes,
-                limit: 0,
-                consumed: 0,
-                next_charge: amount.clone(),
-                charge_point: ChargePoint::UnitIdentityRead,
+        let locus = EqualityMaterializationLocus::EnumMember { row: 1 };
+        for stop in [
+            Stop::Cancelled {
+                cause: CancelCause::Deadline,
             },
-        };
-        let floor = diagnostic_floor(&application, &application);
-        let owned = u128::from(amount.magnitude_bits().div_ceil(8)).saturating_add(4);
-        let full = floor.saturating_add(owned);
-        assert!(owned > 1);
-        let mut exact = NativeJoinBudget::new(10, u64::try_from(full).expect("finite fixture"));
-        let complete = materialization_refusal(&mut exact, &application, cause.clone());
-        assert_eq!(complete.materialization.as_deref(), Some(&cause));
-        assert_eq!(complete.materialization_locus, Some(locus));
-        assert_eq!(u128::from(exact.consumed().storage), full);
-
-        let mut short = NativeJoinBudget::new(10, u64::try_from(full - 1).expect("finite fixture"));
-        let compact = materialization_refusal(&mut short, &application, cause);
-        assert_eq!(compact.code, AdmittedEqualityReadErrorCode::Resource);
-        assert_eq!(compact.materialization, None);
-        assert_eq!(
-            compact.materialization_code,
-            Some(EqualityMaterializationCode::Resource)
-        );
-        assert_eq!(compact.materialization_locus, Some(locus));
-        assert_eq!(compact.at.as_deref(), Some(&application));
-        assert_eq!(u128::from(short.consumed().storage), floor);
-        assert_eq!(
-            short.first_unpaid().expect("full cause denied").amount,
-            full
-        );
+            Stop::ValueLimit {
+                limit: LimitKind::TextInputBytes,
+                bound: 4,
+                needed: Needed::Exact(7),
+            },
+            Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Workspace,
+                bound: 8,
+                requested: Needed::Exact(9),
+            }),
+            Stop::Physical(PhysicalStop::Allocation { requested_bytes: 9 }),
+        ] {
+            let mut budget = NativeJoinBudget::new(8, 0);
+            assert!(budget.visit(8));
+            let refused = materialization_refusal(
+                &mut budget,
+                &application,
+                EqualityMaterializationError::Stopped {
+                    locus,
+                    stop: stop.clone(),
+                },
+            );
+            assert_eq!(refused.code, AdmittedEqualityReadErrorCode::Stopped);
+            assert_eq!(refused.stop, Some(stop));
+            assert_eq!(
+                refused.materialization_code,
+                Some(EqualityMaterializationCode::Stopped)
+            );
+            assert_eq!(refused.materialization_locus, Some(locus));
+            assert_eq!(refused.consumed_work, 8);
+            assert_eq!(refused.attempted_work, 0);
+            assert!(refused.application.is_none());
+            assert!(budget.visit_denial().is_none());
+        }
     }
 }

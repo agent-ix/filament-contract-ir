@@ -8,14 +8,15 @@ use super::frame::StepGraph;
 use super::graph_storage::GraphIndex;
 use super::model_members::DeclarationForm;
 use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
+use super::stage_storage::ScratchVec;
 use super::structural::{reference_type_target_ref, typed_parameter_binding};
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2,
     CheckedSemanticNodeV2 as AdmittedSemanticNodeV2, CheckedTerm, ClaimForm, CompositeTypeForm,
-    LiteralKind, ModelForm, RawSemanticNodeV2 as CheckedSemanticNodeV2, ScalarTypeForm,
-    TemporalForm, ValueForm, WorkMeter,
+    LiteralKind, ModelForm, RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext,
+    ScalarTypeForm, TemporalForm, ValueForm,
 };
-use crate::checked_package::common::{ValidationFailure, node_pointer};
+use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::{
     CheckedOccurrenceRole, CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
     JsonPointer,
@@ -138,7 +139,7 @@ fn boolean_type(node: &CheckedSemanticNodeV2, graph: &StepGraph<'_, '_>) -> bool
 fn self_object_key(
     graph: &StepGraph<'_, '_>,
     model: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     position: usize,
 ) -> Result<Option<CheckedNodeId>, ValidationFailure> {
     let Some((model_node, kind)) = graph.node(model) else {
@@ -155,9 +156,9 @@ fn self_object_key(
             let mut only: Option<&str> = None;
             let mut count = 0;
             for members in package.population_members.values() {
-                meter.charge(1, || binding_path(position, 2))?;
+                cx.charge(1, || binding_path(position, 2))?;
                 for object in members {
-                    meter.charge(1, || binding_path(position, 2))?;
+                    cx.charge(1, || binding_path(position, 2))?;
                     count += 1;
                     only = Some(object.as_ref());
                 }
@@ -181,20 +182,20 @@ fn self_reads<'g>(
     condition: &'g CheckedNodeId,
     graph: &'g StepGraph<'_, '_>,
     terms: &[Option<CheckedTerm>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     position: usize,
 ) -> Result<Vec<&'g CheckedNodeId>, ValidationFailure> {
     // Wire IDs are flat, so ordering them never allocates; the tables are
     // charged sorted slices of borrowed IDs.
-    let mut seen: Vec<&CheckedNodeId> = Vec::new();
-    let mut pending: Vec<&CheckedNodeId> = Vec::new();
-    meter.push(&mut pending, condition)?;
-    let mut reads: Vec<&CheckedNodeId> = Vec::new();
+    let mut seen: ScratchVec<&CheckedNodeId> = ScratchVec::default();
+    let mut pending: ScratchVec<&CheckedNodeId> = ScratchVec::default();
+    cx.push(&mut pending, condition)?;
+    let mut reads: ScratchVec<&CheckedNodeId> = ScratchVec::default();
     while let Some(key) = pending.pop() {
-        if !meter.insert_sorted(&mut seen, key)? {
+        if !cx.insert_sorted(&mut seen, key)? {
             continue;
         }
-        meter.charge(1, || binding_path(position, 3))?;
+        cx.charge(1, || binding_path(position, 3))?;
         let Some((node, kind)) = graph.node(key) else {
             continue;
         };
@@ -208,14 +209,14 @@ fn self_reads<'g>(
                     typed_parameter_binding(body, &|id| graph.node(id).map(|(_, kind)| kind))
                 });
             if declaration == Some(("self", "0")) {
-                meter.insert_sorted(&mut reads, key)?;
+                cx.insert_sorted(&mut reads, key)?;
             }
         } else {
-            meter.room(&mut pending, node.dependencies.len())?;
+            cx.room(&mut pending, node.dependencies.len())?;
             pending.extend(node.dependencies.iter());
         }
     }
-    Ok(reads)
+    Ok(cx.retained(reads))
 }
 
 fn claim_occurrences(
@@ -362,7 +363,7 @@ pub(super) fn validate_terminal(
     terms: &[Option<CheckedTerm>],
     index: &GraphIndex<'_>,
     owners: &super::model_members::ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = graph_nodes(nodes, kinds, index, owners);
     for (position, node) in graph.each(CheckedNodeKind::Temporal(TemporalForm::Terminal)) {
@@ -467,7 +468,7 @@ pub(super) fn validate_terminal(
                 .and_then(reference_type_target_ref)
                 .cloned();
             let expected = if name_level == Some(("self", "0")) && reference_target.is_some() {
-                self_object_key(&graph, model, meter, position)?
+                self_object_key(&graph, model, cx, position)?
             } else {
                 None
             };
@@ -519,7 +520,7 @@ pub(super) fn validate_terminal(
                     condition,
                 ));
             }
-            let reads = self_reads(condition, &graph, terms, meter, position)?;
+            let reads = self_reads(condition, &graph, terms, cx, position)?;
             if reads.len() != usize::from(parameter.is_some())
                 || parameter.is_some_and(|parameter| reads.binary_search(&parameter).is_err())
             {
@@ -567,7 +568,7 @@ pub(super) fn retain_rows(
     let terminal_kind = CheckedNodeKind::Temporal(TemporalForm::Terminal);
     let count = kinds.iter().filter(|kind| **kind == terminal_kind).count();
     let mut rows = super::read_charge::with_capacity(budget, site, count)?;
-    let mut meter = WorkMeter::over(budget);
+    let mut cx = ReadContext::over(budget);
     for (position, (node, kind)) in nodes.iter().zip(kinds).enumerate() {
         if *kind != terminal_kind {
             continue;
@@ -586,12 +587,12 @@ pub(super) fn retain_rows(
         let node_key = structural_keys
             .get(position)
             .expect("admitted terminal has a structural key");
-        super::read_charge::charge_node_id_clone(&mut meter, site, node_key)?;
+        super::read_charge::charge_node_id_clone(&mut cx, site, node_key)?;
         let node_key = node_key.as_ref().clone();
         let model = resolve_target(
             reference(model).expect("admitted terminal model is a reference"),
             structural_keys,
-            &mut meter,
+            &mut cx,
         )?;
         let declaration = match mode.as_str() {
             Some("any") => TerminalDeclaration::Any,
@@ -604,14 +605,14 @@ pub(super) fn retain_rows(
                         resolve_target(
                             reference(parameter).expect("admitted self parameter is a reference"),
                             structural_keys,
-                            &mut meter,
+                            &mut cx,
                         )
                     })
                     .transpose()?;
                 let condition = resolve_target(
                     reference(condition).expect("admitted terminal condition is a reference"),
                     structural_keys,
-                    &mut meter,
+                    &mut cx,
                 )?;
                 TerminalDeclaration::When {
                     parameter,
@@ -643,18 +644,19 @@ pub(super) fn retain_rows(
         };
         rows[at].ordinal = ordinal;
     }
+    let rows = super::read_charge::keep(budget, rows);
     super::read_charge::new_arc(budget, site, rows)
 }
 
 fn resolve_target(
     target: &CheckedNodeId,
     structural_keys: &[Arc<CheckedNodeId>],
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
 ) -> Result<CheckedNodeId, ValidationFailure> {
     // The reader has already checked each target's presence and semantic
     // family; resolution now replaces graph-local indices with shared keys.
     Ok(
-        super::node_index::resolve_id_charged(target, structural_keys, meter)?
+        super::node_index::resolve_id_charged(target, structural_keys, cx)?
             .expect("admitted terminal target resolves in the checked graph"),
     )
 }

@@ -193,25 +193,26 @@ the authored-contract interchange.
   owner language inside Contract IR; preserve typed non-values at every join.
 - Use FSL's `fsl-replay` types for every replay, witness, envelope,
   terminal-record and obligation-identity concept; define none locally.
-- Make the budget-charged strict V2 read (FR-038 "Budget-charged strict
-  read") the single V2 read. It takes the caller's `NativeJoinBudget`
-  (FR-358): its work counter is the one meter for the read's work, and a
-  separate read-storage counter, used only by this read, receives the full
-  size of every heap allocation or reallocation request the read makes, before
-  the request, cumulatively and without refund. The existing logical storage
-  counter and its charges are unchanged, so each counter has one unit. The
-  budgeted entry `read_with_budget` is the one implementation; the existing
-  `read` and `read_checked_package` keep their signatures and results and call
-  it with `NativeJoinBudget::new(limits.work, u64::MAX)
-  .with_read_storage_limit(u64::MAX)`, so no existing caller or outcome
-  changes, including today's work-limit outcome.
-  There is no private work meter or second read implementation. Structural read limits
-  stay validation caps.
+- Make the bounded strict V2 read (FR-038 "Bounded strict read") the single
+  V2 read. It takes the caller's `NativeJoinBudget` (FR-358): one Exact
+  `Bounds` (value limits and cancellation), one live `StorageBudget`, and a
+  discrete visit limit for the semantic-term validation visits. Every heap
+  request reserves bytes from the storage owner before the allocation;
+  temporary allocations release their lease when dropped, and retained
+  package, index and diagnostic data carry their lease until the last handle
+  drops. The budgeted entry `read_with_budget` is the one implementation; the
+  existing `read` and `read_checked_package` keep their signatures and call it
+  with a context of their own. Their results replace the host-allocation
+  outcome with `Stopped(Stop)`, so a caller that matched the old outcome
+  matches `Stopped` instead. A storage,
+  value or cancellation stop is returned as the typed `Stop` and is never a
+  verdict. There is no second read implementation. Structural read limits
+  stay validation caps, checked while decoding.
 - Read the package bytes and every selected model document with the one
   shared strict JSON reader owned by `agent-ix/quire-canonical`, and compare
-  canonical bytes with its writer, both through their caller-reservation
+  canonical bytes with its writer, both through their lease-reserving
   entries; run the read's term walks on filament-walk and its exact numeric
-  checks on filament-exact, also through caller-reservation entries. Decode the
+  checks on filament-exact, also through lease-reserving entries. Decode the
   typed wire from the reader's arena document with containers whose request
   size is computed before the request, and retain JSON payloads as
   `CheckedJson` handles into that document. `serde_json` and `num-bigint` are
@@ -229,9 +230,10 @@ the authored-contract interchange.
   constructor-private inputs and strict re-derivation.
 - Native/TL semantic disagreement: retained as a typed conflict rather than
   repaired, coerced, or hidden behind either owner's result vocabulary.
-- Uncharged allocation in the strict read: controlled by a counting-allocator
-  test binary that requires the read-storage charge of every read to equal the
-  bytes it requested, over genuine and adverse packages.
+- Unreserved allocation in the strict read: controlled by a counting-allocator
+  test binary that requires every allocation request of a read to be covered
+  by a live lease and every lease to be released once the read's results are
+  dropped, over genuine and adverse packages.
 - Self-model authority confusion: controlled by constructor-private checked
   views, absent acceptance fields, and no conversion from model/proposal output
   into executable owner inputs.

@@ -4,8 +4,8 @@
 //! Work and order of the requirement-record structural-key orderings.
 
 use super::{
-    GraphIndex, RowKey, WorkMeter, key_order, named_record_order, row_key_order,
-    sort_by_structural_key, sort_charged,
+    key_order, named_record_order, row_key_order, sort_by_structural_key, sort_charged, GraphIndex,
+    ReadContext, RowKey,
 };
 use crate::checked_package::shared::checked_node_comparisons;
 use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment as Segment};
@@ -121,9 +121,9 @@ struct Work {
 
 fn chain_work(length: usize, with_retired: bool) -> Work {
     let chain = chain(length);
-    let mut meter = WorkMeter::new(u64::MAX);
-    let index = GraphIndex::build(chain.wire.iter(), &mut meter)
-        .and_then(|index| index.with_ranks(&chain.keys, &mut meter))
+    let mut cx = ReadContext::new(u64::MAX);
+    let index = GraphIndex::build(chain.wire.iter(), &mut cx)
+        .and_then(|index| index.with_ranks(&chain.keys, &mut cx))
         .unwrap_or_else(|_| panic!("chain graph indexes"));
     assert!(
         (0..chain.keys.len()).all(|position| index.rank_at(position).is_some()),
@@ -135,14 +135,14 @@ fn chain_work(length: usize, with_retired: bool) -> Work {
     let mut ranked = input.clone();
     let mut calls = 0_u64;
     checked_node_comparisons::reset();
-    sort_charged(&mut ranked, &mut meter, |left, right, meter| {
+    sort_charged(&mut ranked, &mut cx, |left, right, cx| {
         calls += 1;
-        Ok(key_order(&index, &chain.keys, left, right, meter)?.then(left.cmp(&right)))
+        Ok(key_order(&index, &chain.keys, left, right, cx)?.then(left.cmp(&right)))
     })
     .unwrap_or_else(|_| panic!("ranked sort admits"));
     let mut ranked_work = calls + checked_node_comparisons::count();
     let mut production = input.clone();
-    sort_by_structural_key(&mut production, &index, &chain.keys, &mut meter)
+    sort_by_structural_key(&mut production, &index, &chain.keys, &mut cx)
         .unwrap_or_else(|_| panic!("production sort admits"));
     assert_eq!(production, ranked);
 
@@ -154,7 +154,7 @@ fn chain_work(length: usize, with_retired: bool) -> Work {
         let order = row_key_order(
             &row_key(&index, &chain.keys, pair[0], 0),
             &row_key(&index, &chain.keys, pair[1], 0),
-            &mut meter,
+            &mut cx,
         )
         .unwrap_or_else(|_| panic!("ranked row comparison admits"));
         assert_eq!(order, Ordering::Less);
@@ -320,9 +320,9 @@ fn ranked_record_order_equals_the_structural_id_order_on_random_graphs() {
             keys.push(Arc::new(key));
         }
         let wire: Vec<CheckedNodeId> = (0..size).map(wire_id).collect();
-        let mut meter = WorkMeter::new(u64::MAX);
-        let index = GraphIndex::build(wire.iter(), &mut meter)
-            .and_then(|index| index.with_ranks(&keys, &mut meter))
+        let mut cx = ReadContext::new(u64::MAX);
+        let index = GraphIndex::build(wire.iter(), &mut cx)
+            .and_then(|index| index.with_ranks(&keys, &mut cx))
             .unwrap_or_else(|_| panic!("random graph indexes"));
         if index.rank_at(0).is_some() {
             ranked_graphs += 1;
@@ -332,7 +332,7 @@ fn ranked_record_order_equals_the_structural_id_order_on_random_graphs() {
 
         for left in 0..size {
             for right in 0..size {
-                let order = key_order(&index, &keys, left, right, &mut meter)
+                let order = key_order(&index, &keys, left, right, &mut cx)
                     .unwrap_or_else(|_| panic!("key order admits"));
                 assert_eq!(
                     order,
@@ -344,7 +344,7 @@ fn ranked_record_order_equals_the_structural_id_order_on_random_graphs() {
                 let order = row_key_order(
                     &row_key(&index, &keys, left, left_ordinal),
                     &row_key(&index, &keys, right, right_ordinal),
-                    &mut meter,
+                    &mut cx,
                 )
                 .unwrap_or_else(|_| panic!("row order admits"));
                 let retired = (
@@ -372,7 +372,7 @@ fn ranked_record_order_equals_the_structural_id_order_on_random_graphs() {
         let mut tie_broken = records.clone();
         tie_broken
             .sort_unstable_by(|left, right| keys[*left].cmp(&keys[*right]).then(left.cmp(right)));
-        sort_by_structural_key(&mut records, &index, &keys, &mut meter)
+        sort_by_structural_key(&mut records, &index, &keys, &mut cx)
             .unwrap_or_else(|_| panic!("record sort admits"));
         // Random graphs, unlike admitted ones, can hold equal keys at two
         // positions; the key sequence is the retired one either way.
@@ -407,7 +407,7 @@ fn ranked_record_order_equals_the_structural_id_order_on_random_graphs() {
                     .then_with(|| keys[*left].cmp(&keys[*right]))
             },
         );
-        let order = named_record_order(&named, &index, &keys, &mut meter)
+        let order = named_record_order(&named, &index, &keys, &mut cx)
             .unwrap_or_else(|_| panic!("named-record order admits"));
         let ordered: Vec<(usize, usize, CheckedNodeId)> =
             order.iter().map(|&at| named[at].clone()).collect();
@@ -417,15 +417,15 @@ fn ranked_record_order_equals_the_structural_id_order_on_random_graphs() {
 }
 
 /// IR-1588: on an unranked graph the record sort compares through the
-/// meter. A read budget that runs out at any point of the sort, the scratch
-/// block or any comparison's frame list, returns the typed read-storage
-/// stop, which the budgeted entry reports as `incomplete`; the sort never
-/// panics and never answers a comparison after a refusal.
+/// read context. A storage bound that runs out at any point of the sort, the scratch
+/// block or any comparison's frame list, returns the typed storage stop,
+/// which the budgeted entry reports as stopped; the sort never panics and
+/// never answers a comparison after a refusal, and leaves nothing live.
 #[trace("TC-488", "FR-376-AC-3")]
 #[test]
 fn record_sort_on_an_unranked_graph_stops_typed_wherever_the_budget_runs_out() {
-    use super::super::{BudgetStop, NativeJoinBudget, PackageReadResource};
-    use crate::checked_package::common::ValidationFailure;
+    use super::super::NativeJoinBudget;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
 
     // Records nest copies of their applications, which are not themselves
     // listed keys, so the graph is unranked and comparisons walk chains.
@@ -455,7 +455,7 @@ fn record_sort_on_an_unranked_graph_stops_typed_wherever_the_budget_runs_out() {
         }));
     }
     let wire: Vec<CheckedNodeId> = (0..keys.len()).map(wire_id).collect();
-    let mut own = WorkMeter::new(u64::MAX);
+    let mut own = ReadContext::new(u64::MAX);
     let index = GraphIndex::build(wire.iter(), &mut own)
         .and_then(|index| index.with_ranks(&keys, &mut own))
         .unwrap_or_else(|_| panic!("unranked graph indexes"));
@@ -463,40 +463,35 @@ fn record_sort_on_an_unranked_graph_stops_typed_wherever_the_budget_runs_out() {
     let input = scrambled(&(0..keys.len()).collect::<Vec<_>>());
 
     let sort = |limit: u64| {
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+        let mut budget = NativeJoinBudget::new(u64::MAX, limit);
         let mut records = input.clone();
         let result = {
-            let mut meter = WorkMeter::over(&mut budget);
-            sort_by_structural_key(&mut records, &index, &keys, &mut meter)
+            let mut cx = ReadContext::over(&mut budget);
+            sort_by_structural_key(&mut records, &index, &keys, &mut cx)
         };
-        (result, records, budget.read_storage_consumed())
+        let storage = budget.storage().clone();
+        drop(budget);
+        (result, records, storage.live())
     };
-    let (admitted, sorted, required) = sort(u64::MAX);
+    let (admitted, sorted, live_after) = sort(u64::MAX);
     assert!(admitted.is_ok());
+    assert_eq!(live_after, 0, "the sort's blocks are scratch");
     let mut retired = input.clone();
     retired.sort_unstable_by(|left, right| keys[*left].cmp(&keys[*right]));
     assert_eq!(sorted, retired);
+    let needed = smallest_unstopped(|limit| sort(limit).0.as_ref().is_err_and(is_storage_failure));
     let scratch = (keys.len() * std::mem::size_of::<usize>()) as u64;
     assert!(
-        required > 2 * scratch,
-        "comparisons charge frame lists beyond the scratch block: {required}"
+        needed > scratch,
+        "comparisons reserve frame lists beyond the scratch block: {needed}"
     );
-    let cuts = [
-        0,
-        scratch - 1,
-        scratch,
-        scratch + 1,
-        required / 2,
-        required - 1,
-    ];
+    let cuts = [0, scratch - 1, scratch, scratch + 1, needed / 2, needed - 1];
     for limit in cuts {
-        let (result, _, _) = sort(limit);
-        match result {
-            Err(ValidationFailure::Budget(BudgetStop {
-                resource: PackageReadResource::ReadStorage,
-                ..
-            })) => {}
-            other => panic!("budget {limit} of {required}: {other:?}"),
-        }
+        let (result, _, live_after) = sort(limit);
+        assert!(
+            result.as_ref().is_err_and(is_storage_failure),
+            "bound {limit} of {needed}: {result:?}"
+        );
+        assert_eq!(live_after, 0, "bound {limit}");
     }
 }

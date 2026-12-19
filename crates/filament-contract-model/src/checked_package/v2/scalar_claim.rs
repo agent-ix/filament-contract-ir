@@ -1,9 +1,9 @@
 //! Lossless, occurrence-bound views of admitted scalar claim rows.
 
 use super::{
-    CheckedOperationRead, CheckedPackageV2, CheckedTerm, CheckedTraversalBudget,
-    CheckedTraversalCharge::Work, NativeJoinLocus, NativeJoinLocusSource, PathConditionView,
-    RequirementItemRow, RequirementRecord, ValueValidityRecord,
+    CheckedOperationRead, CheckedPackageV2, CheckedTerm, CheckedTraversalBudget, NativeJoinLocus,
+    NativeJoinLocusSource, PathConditionView, RequirementItemRow, RequirementRecord,
+    ValueValidityRecord,
 };
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence};
 use ix_trace_rs::implements;
@@ -58,8 +58,8 @@ pub enum CheckedScalarClaimError<E> {
         /// First stable refusal.
         code: CheckedScalarClaimErrorCode,
     },
-    /// The original work or cancellation result from the caller's budget.
-    #[error("scalar claim read was not admitted by the caller's budget")]
+    /// The original storage, value-bound or cancellation stop from the caller.
+    #[error("scalar claim read was stopped by the caller's bounds")]
     Budget(E),
 }
 
@@ -97,10 +97,10 @@ pub struct CheckedScalarClaimView<'a> {
 impl CheckedPackageV2 {
     /// Select one scalar claim by its original request index and exact identity.
     ///
-    /// Each inspection is charged to the supplied original-owner budget before
-    /// it occurs. The result borrows admitted storage, so this projection does
-    /// not allocate and cannot return a partial view. The generic budget keeps
-    /// exhaustion, cancellation and any owner-specific error distinct.
+    /// Each inspection polls the supplied original caller's cancellation and
+    /// value bounds before it occurs. The result borrows admitted storage, so
+    /// this projection retains no allocation and cannot return a partial view.
+    /// The caller's own error type carries every stop unchanged.
     #[implements("FR-380-AC-1", "FR-380-AC-2")]
     pub fn scalar_claim<'a, B>(
         &'a self,
@@ -119,13 +119,30 @@ impl CheckedPackageV2 {
             form: "scalar_claim_selection",
         };
         budget
-            .charge(Work { units: 1, locus })
-            .map_err(CheckedScalarClaimError::Budget)?;
+            .bounds()
+            .poll()
+            .map_err(|stop| CheckedScalarClaimError::Budget(stop.into()))?;
         let item = self
             .requirement_items()
             .get(selection.request_index)
             .ok_or_else(|| fail(CheckedScalarClaimErrorCode::MissingRequest))?;
-        if &item.claim != selection.claim {
+        let comparison_error = |error| match error {
+            super::traversal_budget::CheckedNodeComparisonError::Budget(error) => {
+                CheckedScalarClaimError::Budget(error)
+            }
+            super::traversal_budget::CheckedNodeComparisonError::Allocation {
+                requested, ..
+            } => CheckedScalarClaimError::Budget(
+                filament_exact::Stop::Physical(filament_exact::PhysicalStop::Allocation {
+                    requested_bytes: requested,
+                })
+                .into(),
+            ),
+        };
+        if super::traversal_budget::compare_ids(&item.claim, selection.claim, budget, locus)
+            .map_err(comparison_error)?
+            .is_ne()
+        {
             return Err(fail(CheckedScalarClaimErrorCode::ClaimMismatch));
         }
         if &item.occurrence != selection.occurrence {
@@ -141,21 +158,17 @@ impl CheckedPackageV2 {
             }
             None => return Err(fail(CheckedScalarClaimErrorCode::MissingRecord)),
         };
-        if record.application != item.claim {
+        if super::traversal_budget::compare_ids(&record.application, &item.claim, budget, locus)
+            .map_err(comparison_error)?
+            .is_ne()
+        {
             return Err(fail(CheckedScalarClaimErrorCode::RecordMismatch));
         }
-        budget
-            .charge(Work {
-                units: 1,
-                locus: NativeJoinLocus {
-                    source: NativeJoinLocusSource::ReachedRow(selection.request_index),
-                    form: "scalar_claim_correspondence",
-                },
-            })
-            .map_err(CheckedScalarClaimError::Budget)?;
-        let application = self
-            .term(&record.application)
-            .ok_or_else(|| fail(CheckedScalarClaimErrorCode::InvalidApplication))?;
+        let application =
+            super::traversal_budget::node_position(self, &record.application, budget, locus)
+                .map_err(comparison_error)?
+                .and_then(|position| self.term_at(position))
+                .ok_or_else(|| fail(CheckedScalarClaimErrorCode::InvalidApplication))?;
         let (operation, result_type) = match application {
             CheckedTerm::Application {
                 operation,
@@ -167,18 +180,15 @@ impl CheckedPackageV2 {
         let operation = operation
             .read()
             .map_err(|_| fail(CheckedScalarClaimErrorCode::InvalidOperation))?;
-        let result_bound_term = self
-            .term(&record.result_bound)
-            .ok_or_else(|| fail(CheckedScalarClaimErrorCode::MissingResultBound))?;
+        let result_bound_term =
+            super::traversal_budget::node_position(self, &record.result_bound, budget, locus)
+                .map_err(comparison_error)?
+                .and_then(|position| self.term_at(position))
+                .ok_or_else(|| fail(CheckedScalarClaimErrorCode::MissingResultBound))?;
         budget
-            .charge(Work {
-                units: 1 + self.path_condition_frames().len() as u128,
-                locus: NativeJoinLocus {
-                    source: NativeJoinLocusSource::ReachedRow(selection.request_index),
-                    form: "scalar_claim_result_context",
-                },
-            })
-            .map_err(CheckedScalarClaimError::Budget)?;
+            .bounds()
+            .poll()
+            .map_err(|stop| CheckedScalarClaimError::Budget(stop.into()))?;
         Ok(CheckedScalarClaimView {
             request_index: selection.request_index,
             item,

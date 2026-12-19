@@ -10,7 +10,7 @@ use super::dispatch_projection::{data_site, fail, invalid};
 use super::stage_storage::{self, Path};
 use super::{
     CheckedNodeKind, CheckedPackageV2, CheckedPackageWireV2, CheckedSemanticNodeV2, CheckedTerm,
-    ExpressionForm, WorkMeter,
+    ExpressionForm, ReadContext,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -20,7 +20,7 @@ use crate::checked_package::shared::{
 use ix_trace_rs::implements;
 
 /// Sorted borrowed node identities, shared with the body walk.
-pub(super) type NodeIndex<'a> = Vec<(&'a CheckedNodeId, usize)>;
+pub(super) type NodeIndex<'a> = stage_storage::ScratchVec<(&'a CheckedNodeId, usize)>;
 
 const MAX_SAFE: u64 = 9_007_199_254_740_991;
 
@@ -50,7 +50,7 @@ pub(super) trait LocationRow {
         &self,
         array: &'static str,
         index: usize,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<(), ValidationFailure>;
 }
 
@@ -74,9 +74,9 @@ impl LocationRow for CheckedProtocolSemanticLocation {
         &self,
         array: &'static str,
         index: usize,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<(), ValidationFailure> {
-        intake_protocol_origin(&self.location.origin, array, index, meter)
+        intake_protocol_origin(&self.location.origin, array, index, cx)
     }
 }
 
@@ -103,21 +103,21 @@ impl LocationRow for CheckedBodySemanticLocation {
         &self,
         array: &'static str,
         index: usize,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<(), ValidationFailure> {
         let up = at(array, index).key("location").key("up");
-        work(meter, index, up, 1)?;
+        work(cx, index, up, 1)?;
         if self.location.up > MAX_SAFE {
-            return Err(malformed(meter, index, at(array, index).key("location")));
+            return Err(malformed(cx, index, at(array, index).key("location")));
         }
-        intake_body_origin(&self.location.origin, array, index, meter)
+        intake_body_origin(&self.location.origin, array, index, cx)
     }
 }
 
 /// A malformed-wire refusal at `path`, its diagnostic charged before it is built.
-fn malformed(meter: &mut WorkMeter, row: usize, path: Path<'static>) -> ValidationFailure {
+fn malformed(cx: &mut ReadContext, row: usize, path: Path<'static>) -> ValidationFailure {
     fail(
-        meter,
+        cx,
         row,
         CheckedPackageRefusalCode::MalformedWire,
         Some(CheckedPackageRefusalCause::InvalidValue),
@@ -125,14 +125,14 @@ fn malformed(meter: &mut WorkMeter, row: usize, path: Path<'static>) -> Validati
     )
 }
 
-/// One unit of work for the value at `path` in row `row`.
+/// One visit for the value at `path` in row `row`.
 fn work(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     row: usize,
     path: Path<'static>,
     amount: u64,
 ) -> Result<(), ValidationFailure> {
-    stage_storage::work(meter, &data_site(row, path), amount)
+    stage_storage::work(cx, &data_site(row, path), amount)
 }
 
 /// Validate retained row keys, canonical ordinal shapes and local graph joins.
@@ -142,7 +142,7 @@ pub(super) fn validate<Body>(
     wire: &CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],
     terms: &[CheckedTerm],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let Some(data) = wire.checked_term_data.as_ref() else {
         return Ok(());
@@ -155,9 +155,9 @@ pub(super) fn validate<Body>(
         terms,
         &wire.source_map,
         &data.protocol_locations,
-        meter,
+        cx,
     )?;
-    refuse_missing_predecessor("protocol_locations", gap, meter)
+    refuse_missing_predecessor("protocol_locations", gap, cx)
 }
 
 /// A retained successor witnesses a gap; a final row cannot witness an absent
@@ -166,11 +166,11 @@ pub(super) fn validate<Body>(
 pub(super) fn refuse_missing_predecessor(
     array: &'static str,
     gap: bool,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     if gap {
         return Err(invalid(
-            meter,
+            cx,
             0,
             Path::root().key("checked_term_data").key(array),
         ));
@@ -190,22 +190,22 @@ pub(super) fn validate_rows<'a, Body, Row: LocationRow>(
     terms: &[CheckedTerm],
     source_map: &[CheckedSourceMapEntry],
     rows: &[Row],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(bool, NodeIndex<'a>), ValidationFailure> {
     if rows.is_empty() {
-        return Ok((false, Vec::new()));
+        return Ok((false, NodeIndex::default()));
     }
     let site = data_site(0, Path::root().key("checked_term_data").key(array));
-    stage_storage::work(meter, &site, u64::try_from(nodes.len()).unwrap_or(u64::MAX))?;
-    let mut node_index = stage_storage::vec(meter, &site, nodes.len())?;
+    stage_storage::work(cx, &site, u64::try_from(nodes.len()).unwrap_or(u64::MAX))?;
+    let mut node_index = stage_storage::scratch_vec(cx, &site, nodes.len())?;
     node_index.extend(nodes.iter().enumerate().map(|(i, node)| (&node.node_id, i)));
     node_index.sort_unstable();
     stage_storage::work(
-        meter,
+        cx,
         &site,
         u64::try_from(source_map.len()).unwrap_or(u64::MAX),
     )?;
-    let mut sources = stage_storage::vec(meter, &site, source_map.len())?;
+    let mut sources = stage_storage::scratch_vec(cx, &site, source_map.len())?;
     sources.extend(
         source_map
             .iter()
@@ -216,11 +216,11 @@ pub(super) fn validate_rows<'a, Body, Row: LocationRow>(
         total.saturating_add(node.occurrences.len())
     });
     stage_storage::work(
-        meter,
+        cx,
         &site,
         u64::try_from(occurrence_count).unwrap_or(u64::MAX),
     )?;
-    let mut occurrences = stage_storage::vec(meter, &site, occurrence_count)?;
+    let mut occurrences = stage_storage::scratch_vec(cx, &site, occurrence_count)?;
     occurrences.extend(nodes.iter().enumerate().flat_map(|(i, node)| {
         node.occurrences
             .iter()
@@ -228,25 +228,25 @@ pub(super) fn validate_rows<'a, Body, Row: LocationRow>(
     }));
     occurrences.sort_unstable();
     let repeated_key = stage_storage::first_repeat(
-        meter,
+        cx,
         &site,
         rows.iter()
             .map(|row| (row.application(), row.occurrence(), row.term_ordinal())),
     )?;
     let mut previous: Option<&Row> = None;
-    let mut ordinal_rows = stage_storage::vec(meter, &site, rows.len())?;
+    let mut ordinal_rows = stage_storage::scratch_vec(cx, &site, rows.len())?;
     let mut missing_predecessor = false;
     for (index, row) in rows.iter().enumerate() {
         let here = at(array, index);
-        work(meter, index, here, 1)?;
+        work(cx, index, here, 1)?;
         if !row.allows_foreign_application() && row.application().package.as_ref() != name {
-            return Err(invalid(meter, index, here.key("application")));
+            return Err(invalid(cx, index, here.key("application")));
         }
-        let term_ordinal = intake_term_ordinal(row.term_ordinal(), array, index, meter)?;
-        work(meter, index, here, 1)?;
+        let term_ordinal = intake_term_ordinal(row.term_ordinal(), array, index, cx)?;
+        work(cx, index, here, 1)?;
         if repeated_key == Some(index) {
             return Err(fail(
-                meter,
+                cx,
                 index,
                 CheckedPackageRefusalCode::InvalidPackage,
                 Some(CheckedPackageRefusalCause::ConflictingDefinition),
@@ -261,17 +261,17 @@ pub(super) fn validate_rows<'a, Body, Row: LocationRow>(
                 before.term_ordinal(),
             );
             if key < prior {
-                return Err(invalid(meter, index, here));
+                return Err(invalid(cx, index, here));
             }
         }
         previous = Some(row);
-        work(meter, index, here.key("application"), 1)?;
+        work(cx, index, here.key("application"), 1)?;
         let found = node_index.partition_point(|(id, _)| *id < row.application());
         let Some((_, position)) = node_index
             .get(found)
             .filter(|(id, _)| *id == row.application())
         else {
-            return Err(invalid(meter, index, here.key("application")));
+            return Err(invalid(cx, index, here.key("application")));
         };
         let position = *position;
         // A leaf owns its location on its graph node. Its occurrence and a
@@ -279,14 +279,14 @@ pub(super) fn validate_rows<'a, Body, Row: LocationRow>(
         match (kinds.get(position), terms.get(position)) {
             (Some(CheckedNodeKind::Expression(form)), Some(CheckedTerm::Application { .. }))
                 if *form != ExpressionForm::Reference => {}
-            _ => return Err(invalid(meter, index, here.key("application"))),
+            _ => return Err(invalid(cx, index, here.key("application"))),
         }
-        work(meter, index, here.key("occurrence"), 1)?;
+        work(cx, index, here.key("occurrence"), 1)?;
         if occurrences
             .binary_search(&(position, row.occurrence()))
             .is_err()
         {
-            return Err(invalid(meter, index, here.key("occurrence")));
+            return Err(invalid(cx, index, here.key("occurrence")));
         }
         if sources
             .binary_search(&(
@@ -296,13 +296,13 @@ pub(super) fn validate_rows<'a, Body, Row: LocationRow>(
             ))
             .is_err()
         {
-            return Err(invalid(meter, index, here.key("occurrence")));
+            return Err(invalid(cx, index, here.key("occurrence")));
         }
-        intake_location_value(row, array, index, meter)?;
+        intake_location_value(row, array, index, cx)?;
         ordinal_rows.push((row.application(), row.occurrence(), term_ordinal));
     }
     stage_storage::work(
-        meter,
+        cx,
         &site,
         u64::try_from(ordinal_rows.len()).unwrap_or(u64::MAX),
     )?;
@@ -328,14 +328,10 @@ fn intake_term_ordinal(
     wire: u64,
     array: &'static str,
     index: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<u64, ValidationFailure> {
     if wire > MAX_SAFE {
-        return Err(malformed(
-            meter,
-            index,
-            at(array, index).key("term_ordinal"),
-        ));
+        return Err(malformed(cx, index, at(array, index).key("term_ordinal")));
     }
     Ok(wire)
 }
@@ -349,31 +345,25 @@ fn intake_location_value<Row: LocationRow>(
     row: &Row,
     array: &'static str,
     index: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    row.check_origin(array, index, meter)?;
+    row.check_origin(array, index, cx)?;
     for (position, ordinal) in row.path().iter().enumerate() {
         let locus = at(array, index)
             .key("location")
             .key(row.path_member())
             .index(position);
-        work(meter, index, locus, 1)?;
+        work(cx, index, locus, 1)?;
         match ordinal {
             CheckedKeyOrdinal::Safe(value) if *value <= MAX_SAFE => {}
             CheckedKeyOrdinal::BeyondSafe(text) => {
-                work(
-                    meter,
-                    index,
-                    locus,
-                    u64::try_from(text.len()).unwrap_or(u64::MAX),
-                )?;
                 let beyond =
                     text.len() > 16 || (text.len() == 16 && text.as_ref() > "9007199254740991");
                 if !beyond || text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err(malformed(meter, index, locus));
+                    return Err(malformed(cx, index, locus));
                 }
             }
-            CheckedKeyOrdinal::Safe(_) => return Err(malformed(meter, index, locus)),
+            CheckedKeyOrdinal::Safe(_) => return Err(malformed(cx, index, locus)),
         }
     }
     Ok(())
@@ -385,38 +375,38 @@ fn intake_protocol_origin(
     origin_value: &CheckedProtocolLocationOrigin,
     array: &'static str,
     index: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let origin = at(array, index).key("location").key("origin");
     match origin_value {
         CheckedProtocolLocationOrigin::TypeDeclaration { name } => {
             work(
-                meter,
+                cx,
                 index,
                 origin,
                 u64::try_from(name.len()).unwrap_or(u64::MAX),
             )?;
             if name.is_empty() {
-                return Err(malformed(meter, index, origin));
+                return Err(malformed(cx, index, origin));
             }
         }
         CheckedProtocolLocationOrigin::ProtocolAttempt { protocol, attempt } => {
             if *protocol > MAX_SAFE || *attempt > MAX_SAFE {
-                return Err(malformed(meter, index, origin));
+                return Err(malformed(cx, index, origin));
             }
         }
     }
     Ok(())
 }
 
-/// Check the body origin wire grammar: a non-empty name, charged by length, and
-/// a safe function index.
+/// Check the body origin wire grammar: a non-empty name, read as one visit,
+/// and a safe function index.
 #[ix_trace_rs::string_edge]
 fn intake_body_origin(
     origin_value: &CheckedBodyLocationOrigin,
     array: &'static str,
     index: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let CheckedBodyLocationOrigin::FunctionBody {
         name,
@@ -424,17 +414,12 @@ fn intake_body_origin(
         ..
     } = origin_value;
     let origin = at(array, index).key("location").key("origin");
-    work(
-        meter,
-        index,
-        origin.key("name"),
-        u64::try_from(name.len()).unwrap_or(u64::MAX),
-    )?;
+    work(cx, index, origin.key("name"), 1)?;
     if name.is_empty() {
-        return Err(malformed(meter, index, origin.key("name")));
+        return Err(malformed(cx, index, origin.key("name")));
     }
     if *function_index > MAX_SAFE {
-        return Err(malformed(meter, index, origin.key("index")));
+        return Err(malformed(cx, index, origin.key("index")));
     }
     Ok(())
 }
@@ -525,7 +510,7 @@ mod tests {
     #[test]
     #[trace("TC-491", "FR-038-AC-597")]
     fn empty_location_rows_build_no_join_indexes_or_work() {
-        let mut meter = WorkMeter::new(0);
+        let mut cx = ReadContext::new(0);
         let node: CheckedSemanticNodeV2 = serde_json::from_value(json!({
             "node_id":{"package":"example","path":["leaf"],"ordinal":0},
             "schema_version":"filament.checked-semantic-graph/v2",
@@ -544,12 +529,12 @@ mod tests {
             &[],
             &[],
             &[],
-            &mut meter,
+            &mut cx,
         )
         .unwrap();
         assert!(!gap);
         assert!(index.is_empty());
-        assert_eq!(meter.consumed(), 0);
+        assert_eq!(cx.consumed(), 0);
     }
 
     #[test]
@@ -586,7 +571,7 @@ mod tests {
                 std::slice::from_ref(&term),
                 &[],
                 std::slice::from_ref(&row),
-                &mut WorkMeter::new(u64::MAX),
+                &mut ReadContext::new(u64::MAX),
             );
             let Err(ValidationFailure::Refused(refusal)) = result else {
                 panic!("{kind:?} must refuse its location row: {result:?}");

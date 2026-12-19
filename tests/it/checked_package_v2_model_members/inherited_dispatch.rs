@@ -811,8 +811,10 @@ fn package_wire_additions_selected_guard_retains_its_walk_and_independent_name()
         package["checked_term_data"]["selected_function_names"][2]["function"].clone(),
     )
     .unwrap();
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = filament_contract_model::exact_fixture::storage();
     let mut cursor = admitted
-        .body_locations(&function, 100_000)
+        .body_locations_with_native_budget(&function, &bounds, &storage)
         .expect("selected guard");
     let mut depths = Vec::new();
     while let Some(location) = cursor.next_location().expect("complete guard walk") {
@@ -1021,6 +1023,8 @@ fn package_wire_additions_shared_foreign_body_visits_keep_each_cursor_rank_and_p
         .contains(&checked(&excluded)));
     let first = CheckedKeyOrdinal::Safe(0);
     let second = CheckedKeyOrdinal::Safe(1);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = filament_contract_model::exact_fixture::storage();
     for (function, name, index, paths) in [
         (
             &base,
@@ -1040,7 +1044,9 @@ fn package_wire_additions_shared_foreign_body_visits_keep_each_cursor_rank_and_p
         ),
     ] {
         let function = checked(function);
-        let mut cursor = admitted.body_locations(&function, 100_000).unwrap();
+        let mut cursor = admitted
+            .body_locations_with_native_budget(&function, &bounds, &storage)
+            .unwrap();
         for (application, rank, path) in paths {
             let visit = cursor
                 .next_location()
@@ -1063,7 +1069,7 @@ fn package_wire_additions_shared_foreign_body_visits_keep_each_cursor_rank_and_p
         assert!(cursor.next_location().unwrap().is_none());
     }
     assert!(admitted
-        .body_locations(&checked(&term_free), 100_000)
+        .body_locations_with_native_budget(&checked(&term_free), &bounds, &storage)
         .unwrap()
         .next_location()
         .unwrap()

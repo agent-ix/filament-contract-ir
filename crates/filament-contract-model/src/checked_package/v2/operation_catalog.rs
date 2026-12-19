@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 #[cfg(test)]
 use super::operation_catalog_index::OperationCatalogWire;
-pub(super) use super::operation_catalog_index::{OperationCatalog, read_catalog};
+pub(super) use super::operation_catalog_index::{read_catalog, OperationCatalog};
 
 /// The catalog, read from its home rather than copied here.
 ///
@@ -595,12 +595,13 @@ mod tests {
     }
 
     /// FR-038-AC-515: on the budgeted entry an unreadable catalog returns
-    /// `CatalogUnavailable` before any charge, leaving every counter as it was.
+    /// `CatalogUnavailable` before any visit or reservation, leaving the
+    /// context as it was.
     // This injects an already-produced catalog error to check outcome dispatch.
-    // Fresh catalog allocation accounting is exercised by operation_catalog_index.
+    // Fresh catalog storage reservation is exercised by operation_catalog_index.
     #[trace("TC-472", "FR-038-AC-515")]
     #[test]
-    fn tc_472_an_unreadable_catalog_leaves_the_budgeted_entrys_counters_unchanged() {
+    fn tc_472_an_unreadable_catalog_leaves_the_budgeted_entrys_context_unchanged() {
         use super::super::{
             CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
             CheckedPackageV2BudgetedReadResult, NativeJoinBudget,
@@ -616,7 +617,7 @@ mod tests {
         edited["operations"][index]["constraints"][1]["kind"] = serde_json::json!("not_carried");
         let unreadable: &'static Result<OperationCatalog, CatalogReadError> =
             Box::leak(Box::new(read_catalog(&edited.to_string())));
-        let mut budget = NativeJoinBudget::new(5, 6).with_read_storage_limit(7);
+        let mut budget = NativeJoinBudget::new(5, 7);
         let result = CheckedPackageV2::read_with_budget_against(
             super::super::budgeted_read::ReadWithBudgetAgainst {
                 catalog: unreadable,
@@ -630,12 +631,11 @@ mod tests {
             result,
             CheckedPackageV2BudgetedReadResult::CatalogUnavailable(_)
         ));
-        assert_eq!(budget.consumed(), NativeJoinBudget::new(5, 6).consumed());
-        assert_eq!(budget.read_storage_consumed(), 0);
-        assert_eq!(budget.first_unpaid(), None);
-        assert_eq!(budget.first_unpaid_read_storage(), None);
-        assert_eq!(budget.last_success_delta(), None);
-        assert_eq!(budget.last_success_read_storage_delta(), None);
+        assert_eq!(budget.visits(), 0);
+        assert_eq!(budget.visit_limit(), 5);
+        assert_eq!(budget.storage().live(), 0);
+        assert_eq!(budget.visit_denial(), None);
+        assert_eq!(budget.denial_locus(), None);
     }
 
     /// FR-035-AC-36, FR-038-AC-519: the FR-330 contract-package read gates on
@@ -643,8 +643,8 @@ mod tests {
     /// offending path before it judges any byte, never a refusal.
     #[trace("TC-048", "FR-035-AC-36")]
     #[test]
-    fn tc_048_unreadable_production_catalog_bytes_make_the_contract_package_read_catalog_unavailable()
-     {
+    fn tc_048_unreadable_production_catalog_bytes_make_the_contract_package_read_catalog_unavailable(
+    ) {
         use super::super::contract_package::{ContractPackageReadResult, ContractPackageWireV1};
         use super::super::{CheckedPackageReadLimits, ContractDependencies};
         let mut edited: serde_json::Value =

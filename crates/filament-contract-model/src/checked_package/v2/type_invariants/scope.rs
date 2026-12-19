@@ -9,12 +9,13 @@ use super::super::stage_storage::{self, Path};
 use super::super::structural::typed_aggregate;
 use super::super::ApplicationOperator;
 use super::super::{
-    CheckedNodeId, CheckedNodeKind, CheckedPackageWireV2, CheckedTerm, ValueForm, WorkMeter,
+    CheckedNodeId, CheckedNodeKind, CheckedPackageWireV2, CheckedTerm, ReadContext, ValueForm,
 };
 use super::{
-    at, id_work, malformed, parameter_binding, position, site, work, TypeInvariantFormRow,
+    at, id_visits, malformed, parameter_binding, position, site, work, TypeInvariantFormRow,
 };
 use crate::checked_package::common::ValidationFailure;
+use crate::checked_package::v2::stage_storage::ScratchVec;
 use ix_trace_rs::implements;
 
 /// Original admission views; no expression graph is rebuilt for scope checks.
@@ -27,15 +28,19 @@ pub(super) struct Graph<'a, 'g, Body> {
 }
 
 struct Cost<'m, 'b> {
-    meter: &'m mut WorkMeter<'b>,
+    cx: &'m mut ReadContext<'b>,
     row: usize,
     path: Path<'static>,
 }
 
 impl Cost<'_, '_> {
     #[implements("FR-379-AC-4")]
-    fn work(&mut self, amount: usize) -> Result<(), ValidationFailure> {
-        work(self.meter, self.row, self.path, amount)
+    fn visits(&mut self, visits: usize) -> Result<(), ValidationFailure> {
+        work(self.cx, self.row, self.path, visits)
+    }
+
+    fn visit(&mut self) -> Result<(), ValidationFailure> {
+        self.visits(1)
     }
 
     /// Fund the owner's whole growth request, then retain the original handle.
@@ -43,21 +48,21 @@ impl Cost<'_, '_> {
     fn push<T>(&mut self, values: &mut Vec<T>, value: T) -> Result<(), ValidationFailure> {
         if values.len() == values.capacity() {
             let capacity = values.capacity().saturating_mul(2).max(1);
-            stage_storage::reserve_items::<T>(self.meter, &site(self.row, self.path), capacity)?;
+            stage_storage::reserve_items::<T>(self.cx, &site(self.row, self.path), capacity)?;
             values
                 .try_reserve_exact(capacity - values.len())
                 .map_err(|_| {
                     stage_storage::unavailable(capacity.saturating_mul(std::mem::size_of::<T>()))
                 })?;
         }
-        self.work(1)?;
+        self.visit()?;
         values.push(value);
         Ok(())
     }
 
     #[implements("FR-379-AC-3")]
     fn invalid(&mut self) -> ValidationFailure {
-        malformed(self.meter, self.row, self.path)
+        malformed(self.cx, self.row, self.path)
     }
 }
 
@@ -82,7 +87,7 @@ impl<'a, Body> Graph<'a, '_, Body> {
         id: &CheckedNodeId,
         cost: &mut Cost<'_, '_>,
     ) -> Result<usize, ValidationFailure> {
-        position(self.index, id, &mut |amount| cost.work(amount))?.ok_or_else(|| cost.invalid())
+        position(self.index, id, &mut || cost.visit())?.ok_or_else(|| cost.invalid())
     }
 
     #[implements("FR-379-AC-3", "FR-379-AC-4")]
@@ -103,11 +108,7 @@ impl<'a, Body> Graph<'a, '_, Body> {
             let Some((held_name, held_level)) = parameter_binding(&self.terms[position]) else {
                 return Err(cost.invalid());
             };
-            cost.work(
-                name.len()
-                    .saturating_add(held_name.len())
-                    .saturating_add(held_level.len()),
-            )?;
+            cost.visit()?;
             if self.kinds[position] != CheckedNodeKind::Value(ValueForm::Parameter)
                 || held_name != name
                 || held_level.parse::<usize>().ok() != Some(level)
@@ -139,24 +140,24 @@ impl<'a, Body> Graph<'a, '_, Body> {
         let Some((name, level)) = parameter_binding(&self.terms[position]) else {
             return Err(cost.invalid());
         };
-        cost.work(name.len().saturating_add(level.len()))?;
+        cost.visit()?;
         let level = level.parse::<usize>().map_err(|_| cost.invalid())?;
         if level == 0 {
             scope = 0;
         }
         loop {
-            cost.work(1)?;
+            cost.visit()?;
             let frame = &frames[scope];
             if frame.level == level {
-                cost.work(name.len().saturating_add(frame.name.len()))?;
+                cost.visit()?;
                 if frame.name != name {
                     return Err(cost.invalid());
                 }
                 if let Some(id) = frame.exact {
-                    id_work(id, &mut |amount| cost.work(amount))?;
-                    id_work(
+                    id_visits(id, &mut || cost.visit())?;
+                    id_visits(
                         &self.wire.semantic_graph.nodes[position].node_id,
-                        &mut |amount| cost.work(amount),
+                        &mut || cost.visit(),
                     )?;
                     if *id != self.wire.semantic_graph.nodes[position].node_id {
                         return Err(cost.invalid());
@@ -193,7 +194,7 @@ impl<'a, Body> Graph<'a, '_, Body> {
             return Ok(());
         };
         let identity = operation.identity().unwrap_or("");
-        cost.work(1_usize.saturating_add(identity.len()))?;
+        cost.visit()?;
         let entry = self.catalog.entry(identity);
         let is_let = *operator == ApplicationOperator::Let;
         let is_fold = matches!(
@@ -202,7 +203,7 @@ impl<'a, Body> Graph<'a, '_, Body> {
         );
         let mut body_scope = scope;
         for (position, argument) in arguments.iter().enumerate() {
-            cost.work(1)?;
+            cost.visit()?;
             if is_let && position == 0 {
                 let CheckedTerm::Binding {
                     name,
@@ -277,11 +278,11 @@ pub(super) fn validate<'a, Body>(
     graph: Graph<'a, '_, Body>,
     form: &'a TypeInvariantFormRow,
     root: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     row: usize,
 ) -> Result<(), ValidationFailure> {
     let mut cost = Cost {
-        meter,
+        cx,
         row,
         path: at().index(row).key("self_parameter"),
     };
@@ -297,12 +298,12 @@ pub(super) fn validate<'a, Body>(
     )?;
     let mut pending = Vec::new();
     cost.push(&mut pending, Pending::Node(root, 0))?;
-    let mut seen: Vec<usize> =
-        stage_storage::vec(cost.meter, &site(row, cost.path), graph.terms.len())?;
-    cost.work(graph.terms.len())?;
+    let mut seen: ScratchVec<usize> =
+        stage_storage::vec(cost.cx, &site(row, cost.path), graph.terms.len())?;
+    cost.visits(graph.terms.len())?;
     seen.resize(graph.terms.len(), usize::MAX);
     while let Some(next) = pending.pop() {
-        cost.work(1)?;
+        cost.visit()?;
         match next {
             Pending::Node(position, scope) => {
                 if seen[position] == scope {

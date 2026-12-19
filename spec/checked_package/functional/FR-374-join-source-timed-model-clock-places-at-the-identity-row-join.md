@@ -128,7 +128,7 @@ failure (the row, the constraint's `/body/members/2`, the reset's
 `/body/members/1/value/target`); `SelectedSourceObjectError` gains that
 `locus`, `None` for every earlier reason, whose locus stays `Package`. The
 first failing row in visit order is reported, with no partial view and no
-meter charge.
+visit counted.
 
 ## Acceptance Criteria
 

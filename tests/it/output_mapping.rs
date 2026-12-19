@@ -1950,7 +1950,7 @@ fn long_condition_record(
 
 #[trace("TC-043", "FR-033-AC-6", "FR-034-AC-6")]
 #[test]
-fn tc_043_record_material_is_metered_by_the_request_byte_limit() {
+fn tc_043_record_material_is_bounded_by_the_request_byte_limit() {
     let package = bound_package();
     let exact = smallest_passing_request_limit(|limit| long_condition_record(&package, limit));
     assert!(long_condition_record(&package, exact).is_ok());
@@ -1991,7 +1991,7 @@ fn long_generator_package(
 
 #[trace("TC-043", "FR-034-AC-6")]
 #[test]
-fn tc_043_package_material_is_metered_by_the_request_byte_limit() {
+fn tc_043_package_material_is_bounded_by_the_request_byte_limit() {
     let package = bound_package();
     let exact = smallest_passing_request_limit(|limit| long_generator_package(&package, limit));
     let refusal = long_generator_package(&package, exact - 1)
@@ -2009,7 +2009,7 @@ fn tc_043_package_material_is_metered_by_the_request_byte_limit() {
 
 #[trace("TC-043", "FR-032-AC-6", "FR-034-AC-6", "FR-034-AC-9")]
 #[test]
-fn tc_043_request_material_is_metered_and_admits_a_two_to_the_64_limit() {
+fn tc_043_request_material_is_bounded_and_admits_a_two_to_the_64_limit() {
     let package = bound_package();
     let obligations = requested(&package);
     let measured = admit(

@@ -6,15 +6,19 @@
 //! place's row, a parameter constraint or reset, and the `operation_bodies`
 //! carrier that only the producer's identity rows show.
 
+// Refusals carry the kernel `Stop` and their diagnostics inline, so a
+// caller receives the original stop without a further allocation.
+#![allow(clippy::result_large_err)]
+
 use std::collections::BTreeMap;
 
 use super::exact_projection::{
     SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow,
 };
 use super::source_object::{
-    NATIVE_CLOCK, SelectedClockCollectionLayer, SelectedSourceObjectError,
+    is_source_declared_object_type, SelectedClockCollectionLayer, SelectedSourceObjectError,
     SelectedSourceObjectErrorCode, SelectedSourceObjectMember, SelectedSourceObjectRow,
-    is_source_declared_object_type,
+    NATIVE_CLOCK,
 };
 use super::source_rendering::{self as rendering, Rendered, TypeGraph};
 use super::{
@@ -85,6 +89,7 @@ fn refuse(code: SelectedSourceObjectErrorCode, pointer: JsonPointer) -> Failure 
             path: Some(pointer),
             source_region: None,
         }),
+        stop: None,
     }
 }
 

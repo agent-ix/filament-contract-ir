@@ -51,9 +51,9 @@ through the strict reader with its selected identity rows.
   `peer` returns `Reference(EffectiveId)` of `Call`. No clock-reference member
   returns `Reference(EffectiveId)`, `UnavailableIdentityWitness` or
   `UnsupportedExactType`, and none consults an identity row.
-- Step 2: the clone gives equal views; the exact allowance succeeds and one
-  unit less refuses with typed work exhaustion, charged work and the first
-  uncharged member locus.
+- Step 2: the clone gives equal views; the exact bounds succeed and one
+  unit less refuses with the typed storage stop or the visit denial and the first
+  refused member locus.
 - Step 3: `x` returns `UnsupportedExactType` at the record node (form
   `model/record_value_type`); the tuple `mixed` refuses `UnsupportedExactType`
   at the tuple node, form `tuple_position`, because a tuple projects whole or

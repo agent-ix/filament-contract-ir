@@ -2,14 +2,12 @@
 //! Charging helpers of the strict V2 read's wire-check stages: every heap
 //! block is charged to the caller's budget, at the stage locus, before it is
 //! requested.
-//!
-//! Implements: FR-038 "Budget-charged strict read".
 
 use super::budgeted_read::denial;
 use super::native_join_budget::{
-    NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
-    PackageReadStage,
+    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
 };
+use super::stage_storage::ScratchVec;
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::JsonPointer;
@@ -56,7 +54,7 @@ impl Site {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::checked_package) struct Denied;
 
-/// Where a read's heap requests are charged: the caller's budget, or a meter
+/// Where a read's heap requests are charged: the caller's budget, or a read context
 /// with a limit of its own. A request is charged before it is made.
 pub(in crate::checked_package) trait ReadStorage {
     /// Optional original-caller admission for standalone node-ID inspections.
@@ -64,16 +62,29 @@ pub(in crate::checked_package) trait ReadStorage {
         Ok(())
     }
 
-    /// Optional standalone admission before initializing owned node-ID payload.
-    fn node_id_own(&mut self, _logical: u128, _bytes: u128) -> Result<(), Denied> {
+    /// Check a borrowed path spelling against the caller's value limits.
+    fn node_id_text(&mut self, _text: &str) -> Result<(), Denied> {
         Ok(())
     }
 
-    /// The read-storage bytes admitted so far, including temporary blocks.
-    fn read_storage_consumed(&self) -> u64;
-
     /// Admits `bytes` of heap about to be requested at `site`, or refuses.
     fn reserve(&mut self, bytes: u128, site: Site) -> Result<(), Denied>;
+
+    /// Release an earlier allocation after its backing block is freed.
+    fn release(&mut self, _bytes: u64) {}
+
+    /// Bytes this sink holds for the read so far, when it keeps them in the
+    /// read's retained group.
+    fn held(&self) -> u64 {
+        0
+    }
+
+    /// Moves `bytes` this sink holds in the read's retained group into a lease
+    /// of their own, released when it drops. `None` when the sink keeps no
+    /// such group.
+    fn take(&mut self, _bytes: u64) -> Option<filament_exact::StorageLease> {
+        None
+    }
 
     /// Charges validation work before processing a wire row. The pointer is
     /// built only when the charge fails.
@@ -83,17 +94,6 @@ pub(in crate::checked_package) trait ReadStorage {
         site: Site,
         at: &mut dyn FnMut() -> JsonPointer,
     ) -> Result<(), ValidationFailure>;
-
-    /// Pays an owned outcome before construction. Unmetered sinks need only
-    /// reserve; actual native budgets also retain its paid/pending identity.
-    fn reserve_diagnostic(
-        &mut self,
-        bytes: u128,
-        site: Site,
-        _pending: super::CheckedPackagePendingOutcome,
-    ) -> Result<(), Denied> {
-        self.reserve(bytes, site)
-    }
 
     /// The stop that ends the read after this sink refused a request.
     fn denial(&self) -> ValidationFailure;
@@ -121,9 +121,27 @@ pub(super) fn shared_text<S: ReadStorage + ?Sized>(
 }
 
 impl ReadStorage for NativeJoinBudget {
-    #[implements("FSpec-FR-330-AC-17")]
-    fn read_storage_consumed(&self) -> u64 {
-        NativeJoinBudget::read_storage_consumed(self)
+    fn node_id_work(&mut self, _units: u128) -> Result<(), Denied> {
+        if self.poll_read() {
+            Ok(())
+        } else {
+            Err(Denied)
+        }
+    }
+
+    fn held(&self) -> u64 {
+        self.read_allocation_mark()
+    }
+
+    fn take(&mut self, bytes: u64) -> Option<filament_exact::StorageLease> {
+        Some(self.take_read_allocation(bytes))
+    }
+
+    fn node_id_text(&mut self, text: &str) -> Result<(), Denied> {
+        super::native_join_storage::check_text_bytes(self.bounds(), text.len()).map_err(|stop| {
+            self.record_read_stop(stop);
+            Denied
+        })
     }
 
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
@@ -132,11 +150,15 @@ impl ReadStorage for NativeJoinBudget {
 
     fn reserve(&mut self, bytes: u128, site: Site) -> Result<(), Denied> {
         self.set_active_locus(Some(site.locus()));
-        if self.charge_read_storage(bytes) {
+        if self.reserve_read(bytes) {
             Ok(())
         } else {
             Err(Denied)
         }
+    }
+
+    fn release(&mut self, bytes: u64) {
+        self.release_read_allocation(bytes);
     }
 
     fn charge_work(
@@ -145,36 +167,15 @@ impl ReadStorage for NativeJoinBudget {
         site: Site,
         at: &mut dyn FnMut() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
+        self.bounds().poll().map_err(ValidationFailure::Stopped)?;
         let previous = self.active_locus();
         self.set_active_locus(Some(site.locus()));
-        let admitted = self.charge(NativeJoinChargeKind::Work, u128::from(work));
+        let admitted = self.visit(u128::from(work));
         self.set_active_locus(previous);
         if admitted {
             Ok(())
         } else {
-            Err(ValidationFailure::Budget(super::BudgetStop {
-                resource: super::PackageReadResource::Work,
-                amount: u128::from(work),
-                path: Some(at()),
-            }))
-        }
-    }
-
-    fn reserve_diagnostic(
-        &mut self,
-        bytes: u128,
-        site: Site,
-        pending: super::CheckedPackagePendingOutcome,
-    ) -> Result<(), Denied> {
-        match self.reserve(bytes, site.form("diagnostic")) {
-            Ok(()) => {
-                self.set_paid(pending);
-                Ok(())
-            }
-            Err(stop) => {
-                self.set_pending(Some(pending));
-                Err(stop)
-            }
+            Err(visit_denial(self, at()))
         }
     }
 
@@ -183,9 +184,8 @@ impl ReadStorage for NativeJoinBudget {
     }
 }
 
-/// Pays a bare term refusal's complete payload before building its pointer,
-/// boxed record or single location. The caller's sink retains the final
-/// pending/paid outcome through the existing diagnostic reservation contract.
+/// Reserves a bare term refusal's complete payload before building its
+/// pointer, boxed record or single location.
 pub(in crate::checked_package) fn refuse_at(
     sink: &mut dyn ReadStorage,
     site: Site,
@@ -197,24 +197,31 @@ pub(in crate::checked_package) fn refuse_at(
     let bytes = (std::mem::size_of::<CheckedPackageRefusal>() as u128)
         .saturating_add(std::mem::size_of::<CheckedPackageRefusalLocation>() as u128)
         .saturating_add(at.pointer_len() as u128);
-    match sink.reserve_diagnostic(
-        bytes,
-        site,
-        super::CheckedPackagePendingOutcome::Refused(code),
-    ) {
+    match sink.reserve(bytes, site.form("diagnostic")) {
         Ok(()) => ValidationFailure::refused(code, at.build()),
         Err(_) => sink.denial(),
     }
 }
 
-/// Charges `bytes` of read storage at `site`.
+/// The visit limit's `incomplete` at the value `at`.
+pub(super) fn visit_denial(budget: &NativeJoinBudget, at: JsonPointer) -> ValidationFailure {
+    match denial(budget) {
+        ValidationFailure::Incomplete(mut incomplete) => {
+            incomplete.path = Some(at);
+            ValidationFailure::Incomplete(incomplete)
+        }
+        other => other,
+    }
+}
+
+/// Reserves `bytes` of the read's live storage at `site`.
 pub(super) fn charge(
     budget: &mut NativeJoinBudget,
     site: Site,
     bytes: u128,
 ) -> Result<(), ValidationFailure> {
     budget.set_active_locus(Some(site.locus()));
-    if budget.charge_read_storage(bytes) {
+    if budget.reserve_read(bytes) {
         Ok(())
     } else {
         Err(denial(budget))
@@ -234,14 +241,22 @@ pub(super) fn charge_items<T>(
     )
 }
 
-/// A vector of exactly `count` items of capacity, charged first.
+/// A vector of exactly `count` items of capacity, charged first. Its block
+/// holds its own lease, released when the vector drops; [`keep`] moves it to
+/// the read's retained storage.
 pub(super) fn with_capacity<T>(
     budget: &mut NativeJoinBudget,
     site: Site,
     count: usize,
-) -> Result<Vec<T>, ValidationFailure> {
+) -> Result<ScratchVec<T>, ValidationFailure> {
+    let bytes = allocation_size::<T>(count)?;
     charge_items::<T>(budget, site, count)?;
-    Ok(Vec::with_capacity(count))
+    let lease = budget.take_read_allocation(bytes as u64);
+    let mut list = Vec::new();
+    if list.try_reserve_exact(count).is_err() {
+        return Err(allocation_failed(bytes));
+    }
+    Ok(ScratchVec::leased(list, lease))
 }
 
 /// A vector of `count` clones of `item`, charged first.
@@ -250,9 +265,10 @@ pub(super) fn filled<T: Clone>(
     site: Site,
     count: usize,
     item: T,
-) -> Result<Vec<T>, ValidationFailure> {
-    charge_items::<T>(budget, site, count)?;
-    Ok(vec![item; count])
+) -> Result<ScratchVec<T>, ValidationFailure> {
+    let mut list = with_capacity(budget, site, count)?;
+    list.resize(count, item);
+    Ok(list)
 }
 
 /// Pushes `item`, charging the full new capacity first when the list grows
@@ -260,12 +276,22 @@ pub(super) fn filled<T: Clone>(
 pub(super) fn push<T>(
     budget: &mut NativeJoinBudget,
     site: Site,
-    list: &mut Vec<T>,
+    list: &mut ScratchVec<T>,
     item: T,
 ) -> Result<(), ValidationFailure> {
     reserve(budget, site, list, 1)?;
     list.push(item);
     Ok(())
+}
+
+/// Moves `list` into a structure the read retains: its block's lease joins
+/// the read's retained storage.
+pub(super) fn keep<T>(budget: &mut NativeJoinBudget, list: ScratchVec<T>) -> Vec<T> {
+    let (items, lease) = list.into_parts();
+    if let Some(lease) = lease {
+        budget.keep_read_allocation(lease);
+    }
+    items
 }
 
 /// Pushes one item after charging the full capacity requested by a growth.
@@ -277,16 +303,18 @@ pub(super) fn push_charged<T>(
 ) -> Result<(), ValidationFailure> {
     let needed = list.len().saturating_add(1);
     if needed > list.capacity() {
+        let old_bytes = allocation_size::<T>(list.capacity())?;
         let capacity = needed
             .max(list.capacity().saturating_mul(2))
             .max(MINIMUM_CAPACITY);
-        sink.reserve(
-            (capacity as u128).saturating_mul(std::mem::size_of::<T>() as u128),
-            site,
-        )
-        .map_err(|_| sink.denial())?;
-        list.try_reserve_exact(capacity - list.len())
+        let new_bytes = allocation_size::<T>(capacity)?;
+        sink.reserve(new_bytes as u128, site)
             .map_err(|_| sink.denial())?;
+        if list.try_reserve_exact(capacity - list.len()).is_err() {
+            sink.release(new_bytes as u64);
+            return Err(allocation_failed(new_bytes));
+        }
+        sink.release(old_bytes as u64);
     }
     list.push(item);
     Ok(())
@@ -305,22 +333,51 @@ pub(super) fn charge_node_id_clone(
 }
 
 /// Makes room for `additional` more items, charging the full new capacity
-/// first when the list grows.
+/// first when the list grows. The new block's lease replaces the old one,
+/// so the old block's storage is released with it.
 pub(super) fn reserve<T>(
     budget: &mut NativeJoinBudget,
     site: Site,
-    list: &mut Vec<T>,
+    list: &mut ScratchVec<T>,
     additional: usize,
 ) -> Result<(), ValidationFailure> {
-    let needed = list.len().saturating_add(additional);
-    let capacity = list.capacity();
+    let (items, lease) = list.parts_mut();
+    let needed = items.len().saturating_add(additional);
+    let capacity = items.capacity();
     if needed <= capacity {
         return Ok(());
     }
     let target = needed.max(capacity.saturating_mul(2)).max(MINIMUM_CAPACITY);
+    let new_bytes = allocation_size::<T>(target)?;
     charge_items::<T>(budget, site, target)?;
-    list.try_reserve_exact(target - list.len())
-        .map_err(|_| denial(budget))
+    let grown = budget.take_read_allocation(new_bytes as u64);
+    if items.try_reserve_exact(target - items.len()).is_err() {
+        return Err(allocation_failed(new_bytes));
+    }
+    *lease = Some(grown);
+    Ok(())
+}
+
+pub(super) fn allocation_size<T>(count: usize) -> Result<usize, ValidationFailure> {
+    std::alloc::Layout::array::<T>(count)
+        .map(|layout| layout.size())
+        .map_err(|_| {
+            ValidationFailure::Stopped(filament_exact::Stop::Physical(
+                filament_exact::PhysicalStop::Capacity {
+                    requested: filament_exact::Needed::from_size(
+                        (count as u128).saturating_mul(std::mem::size_of::<T>() as u128),
+                    ),
+                },
+            ))
+        })
+}
+
+pub(super) fn allocation_failed(bytes: usize) -> ValidationFailure {
+    ValidationFailure::Stopped(filament_exact::Stop::Physical(
+        filament_exact::PhysicalStop::Allocation {
+            requested_bytes: bytes,
+        },
+    ))
 }
 
 /// The bytes of the block `Arc::new` requests for a `T`: the strong and weak
@@ -340,19 +397,36 @@ pub(super) fn new_arc<T>(
     Ok(Arc::new(value))
 }
 
+/// Publish a retained vector's existing allocation and acquire the shared
+/// owner allocation under the same caller's storage budget.
+pub(super) fn retain_vec<T>(
+    budget: &mut NativeJoinBudget,
+    site: Site,
+    items: impl Into<ScratchVec<T>>,
+) -> Result<filament_exact::StorageBox<super::native_join_storage::Leased<Vec<T>>>, ValidationFailure>
+{
+    let items = keep(budget, items.into());
+    budget.set_active_locus(Some(site.locus()));
+    let bytes = allocation_size::<T>(items.capacity())?;
+    let lease = budget.take_read_allocation(bytes as u64);
+    let payload = super::native_join_storage::Leased::new((items, lease));
+    filament_exact::StorageBox::admitted(payload, budget.bounds(), budget.storage())
+        .map_err(ValidationFailure::Stopped)
+}
+
 /// Sets no active locus: the stage is over.
 pub(super) fn end_stage(budget: &mut NativeJoinBudget) {
     budget.set_active_locus(None);
 }
 
-/// The caller's budget, shared by the parts of one metered walk: the walker's
+/// The caller's budget, shared by the parts of one bounded walk: the walker's
 /// own stacks and the code that walks (a cursor's steps), each charged before
 /// it grows.
-pub(super) struct Meter<'b> {
+pub(super) struct WalkBudget<'b> {
     budget: RefCell<&'b mut NativeJoinBudget>,
 }
 
-impl<'b> Meter<'b> {
+impl<'b> WalkBudget<'b> {
     pub(super) fn new(budget: &'b mut NativeJoinBudget) -> Self {
         Self {
             budget: RefCell::new(budget),
@@ -372,42 +446,33 @@ impl<'b> Meter<'b> {
     /// A reservation for a walk of the check at `check`; the walker's own
     /// growths are charged with the form `"walk"`.
     pub(super) fn reservation(&self, check: Site) -> WalkReservation<'_> {
-        WalkReservation { meter: self, check }
+        WalkReservation {
+            cx: self,
+            check,
+            scratch_bytes: 0,
+        }
     }
 }
 
-/// What a metered walk charges: the read's budget through a [`Meter`], or any
+/// What a bounded walk charges: the read's budget through a [`WalkBudget`], or any
 /// [`ReadStorage`] sink through a [`SinkCell`].
 pub(super) trait ChargeAt {
     /// Charges `bytes` at `site`.
     fn charge(&self, site: Site, bytes: u128) -> Result<(), ValidationFailure>;
 
-    /// Pays an owned outcome through the same caller-owned diagnostic sink.
-    fn reserve_diagnostic(
-        &self,
-        site: Site,
-        bytes: u128,
-        pending: super::CheckedPackagePendingOutcome,
-    ) -> Result<(), Denied>;
+    fn release(&self, bytes: u64);
 
     /// The stop that ends the read after a refused charge.
     fn denial(&self) -> ValidationFailure;
 }
 
-impl ChargeAt for Meter<'_> {
+impl ChargeAt for WalkBudget<'_> {
     fn charge(&self, site: Site, bytes: u128) -> Result<(), ValidationFailure> {
-        Meter::charge(self, site, bytes)
+        WalkBudget::charge(self, site, bytes)
     }
 
-    fn reserve_diagnostic(
-        &self,
-        site: Site,
-        bytes: u128,
-        pending: super::CheckedPackagePendingOutcome,
-    ) -> Result<(), Denied> {
-        self.budget
-            .borrow_mut()
-            .reserve_diagnostic(bytes, site, pending)
+    fn release(&self, bytes: u64) {
+        self.budget.borrow_mut().release_read_allocation(bytes);
     }
 
     fn denial(&self) -> ValidationFailure {
@@ -415,7 +480,7 @@ impl ChargeAt for Meter<'_> {
     }
 }
 
-/// A [`ReadStorage`] sink shared by the parts of one metered walk.
+/// A [`ReadStorage`] sink shared by the parts of one bounded walk.
 pub(super) struct SinkCell<'s> {
     sink: RefCell<&'s mut dyn ReadStorage>,
 }
@@ -429,7 +494,11 @@ impl<'s> SinkCell<'s> {
 
     /// A reservation for a walk of the check at `check`.
     pub(super) fn reservation(&self, check: Site) -> WalkReservation<'_> {
-        WalkReservation { meter: self, check }
+        WalkReservation {
+            cx: self,
+            check,
+            scratch_bytes: 0,
+        }
     }
 }
 
@@ -439,15 +508,8 @@ impl ChargeAt for SinkCell<'_> {
         sink.reserve(bytes, site).map_err(|_| sink.denial())
     }
 
-    fn reserve_diagnostic(
-        &self,
-        site: Site,
-        bytes: u128,
-        pending: super::CheckedPackagePendingOutcome,
-    ) -> Result<(), Denied> {
-        self.sink
-            .borrow_mut()
-            .reserve_diagnostic(bytes, site, pending)
+    fn release(&self, bytes: u64) {
+        self.sink.borrow_mut().release(bytes);
     }
 
     fn denial(&self) -> ValidationFailure {
@@ -458,18 +520,63 @@ impl ChargeAt for SinkCell<'_> {
 /// A reservation for the walker: its growths charge the budget at the calling
 /// check's stage and index with the form `"walk"`.
 pub(super) struct WalkReservation<'m> {
-    pub(super) meter: &'m dyn ChargeAt,
+    pub(super) cx: &'m dyn ChargeAt,
     /// The calling check's site: its form names the check's own temporaries.
     pub(super) check: Site,
+    scratch_bytes: u64,
 }
 
 impl filament_walk::Reservation for WalkReservation<'_> {
     fn reserve(&mut self, bytes: usize) -> Result<(), filament_walk::Denied> {
-        super::observe_allocation_class("walker_growth", || {
-            self.meter
-                .charge(self.check.form("walk"), bytes as u128)
-                .map_err(|_| filament_walk::Denied)
-        })
+        self.cx
+            .charge(self.check.form("walk"), bytes as u128)
+            .map_err(|_| filament_walk::Denied)?;
+        self.scratch_bytes = self.scratch_bytes.saturating_add(bytes as u64);
+        Ok(())
+    }
+}
+
+impl Drop for WalkReservation<'_> {
+    fn drop(&mut self) {
+        self.cx.release(self.scratch_bytes);
+    }
+}
+
+/// The scratch of one bounded walk over one body: its cursor's steps and its
+/// walker's stack. Each charge admitted through it is counted, and every
+/// counted byte is released when it drops, on success, refusal or stop alike,
+/// so a walk run once per node holds one walk's scratch at a time and leaves
+/// none of it in the read's storage.
+pub(in crate::checked_package) struct WalkScratch<'r> {
+    release: &'r dyn Fn(u64),
+    bytes: std::cell::Cell<u64>,
+}
+
+impl<'r> WalkScratch<'r> {
+    /// Scratch whose bytes `release` returns to the read's storage.
+    pub(in crate::checked_package) fn new(release: &'r dyn Fn(u64)) -> Self {
+        Self {
+            release,
+            bytes: std::cell::Cell::new(0),
+        }
+    }
+
+    /// Runs the charge `admit` of `bytes` and counts them when it admits.
+    pub(in crate::checked_package) fn charged<E>(
+        &self,
+        bytes: usize,
+        admit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
+        admit()?;
+        self.bytes
+            .set(self.bytes.get().saturating_add(bytes as u64));
+        Ok(())
+    }
+}
+
+impl Drop for WalkScratch<'_> {
+    fn drop(&mut self) {
+        (self.release)(self.bytes.take());
     }
 }
 
@@ -481,17 +588,23 @@ pub(super) fn walk<W: filament_walk::Walk + ?Sized>(
     root: W::Node,
     reservation: &mut WalkReservation<'_>,
 ) -> Result<std::ops::ControlFlow<W::Stop>, ValidationFailure> {
-    let meter = reservation.meter;
-    filament_walk::walk_reserved(walker, root, reservation).map_err(|_| meter.denial())
+    let result = filament_walk::walk_reserved(walker, root, reservation);
+    let scratch = std::mem::take(&mut reservation.scratch_bytes);
+    reservation.cx.release(scratch);
+    result.map_err(|error| match error {
+        filament_walk::Refusal::Denied { .. } => reservation.cx.denial(),
+        filament_walk::Refusal::Allocation { requested } => allocation_failed(requested),
+    })
 }
 
 /// Runs a test-only term oracle with an unlimited reservation.
 #[cfg(test)]
 pub(super) fn with_unmetered_walk<R>(walk: impl FnOnce(&mut WalkReservation<'_>) -> R) -> R {
     let mut budget = NativeJoinBudget::unlimited();
-    let meter = Meter::new(&mut budget);
+    let cx = WalkBudget::new(&mut budget);
     let site = Site::new(PackageReadStage::Graph, 0, "walk");
-    walk(&mut meter.reservation(site))
+    let mut reservation = cx.reservation(site);
+    walk(&mut reservation)
 }
 
 /// An [`Ids`](crate::checked_package::common::Ids) charging `sink` at the
@@ -519,7 +632,7 @@ mod term_fault_storage_tests {
 
     #[trace("TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn bare_term_diagnostic_retains_paid_and_pending_codes() {
+    fn a_bare_term_diagnostic_reserves_its_bytes_or_stops() {
         let steps = [
             Step::Key("semantic_graph"),
             Step::Key("nodes"),
@@ -528,43 +641,186 @@ mod term_fault_storage_tests {
         ];
         let at = Trail::Base(&steps);
         for code in [Code::InvalidSemanticGraph, Code::MalformedWire] {
-            let run = |budget: &mut NativeJoinBudget| {
-                let mut outcome = None;
-                let allocated = allocation_counter::measure(|| {
-                    outcome = Some(refuse_at(
-                        budget,
-                        Site::new(PackageReadStage::Graph, 0, "scalar_type"),
-                        code,
-                        &at,
-                    ))
-                })
-                .bytes_total;
-                (outcome.unwrap(), allocated)
+            let run = |bound: u64| {
+                let mut budget = NativeJoinBudget::new(u64::MAX, bound);
+                budget.begin_read_storage();
+                let result = refuse_at(
+                    &mut budget,
+                    Site::new(PackageReadStage::Graph, 0, "scalar_type"),
+                    code,
+                    &at,
+                );
+                let held = budget.read_allocation_mark();
+                (result, held, budget)
             };
-            let mut ample = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-            let (result, allocated) = run(&mut ample);
-            assert!(matches!(result,ValidationFailure::Refused(ref refusal) if refusal.code==code));
-            let required = ample.read_storage_consumed();
-            assert_eq!(allocated, required);
-            assert_eq!(
-                ample.take_paid(),
-                Some(super::super::CheckedPackagePendingOutcome::Refused(code))
+            let (result, required, ample) = run(u64::MAX);
+            assert!(
+                matches!(result, ValidationFailure::Refused(ref refusal) if refusal.code == code)
             );
-            for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-                let (result, allocated) = run(&mut short);
-                assert!(matches!(result, ValidationFailure::Budget(_)));
-                assert_eq!(allocated, 0);
-                assert_eq!(short.read_storage_consumed(), 0);
-                assert_eq!(
-                    short.first_unpaid_read_storage(),
-                    Some(u128::from(required))
-                );
-                assert_eq!(
-                    short.take_pending(),
-                    Some(super::super::CheckedPackagePendingOutcome::Refused(code))
-                );
+            assert!(required > 0);
+            assert_eq!(ample.storage().live(), required);
+            drop(ample);
+            for bound in [0, required - 1] {
+                let (result, held, short) = run(bound);
+                assert_eq!(held, 0);
+                assert_eq!(short.storage().live(), 0);
+                assert!(matches!(
+                    short.read_stop(),
+                    Some(filament_exact::Stop::Physical(
+                        filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                    ))
+                ));
+                assert!(!matches!(result, ValidationFailure::Refused(_)));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod scratch_lease_tests {
+    use super::*;
+    use filament_exact::{PhysicalStop, Stop};
+    use ix_trace_rs::trace;
+
+    fn site() -> Site {
+        Site::new(PackageReadStage::Graph, 3, "per_node")
+    }
+
+    /// The per-node temporaries of `nodes` nodes, each a list grown item by
+    /// item and a filled table, dropped before the next node.
+    fn per_node_temporaries(
+        budget: &mut NativeJoinBudget,
+        nodes: usize,
+    ) -> Result<(), ValidationFailure> {
+        for node in 0..nodes {
+            let mut list = with_capacity::<u64>(budget, site(), 1)?;
+            for item in 0..100 {
+                push(budget, site(), &mut list, item + node as u64)?;
+            }
+            let table = filled(budget, site(), 50, 0_u64)?;
+            drop((list, table));
+        }
+        Ok(())
+    }
+
+    /// The least storage bound under which `nodes` nodes' temporaries pass.
+    fn least_bound(nodes: usize) -> u64 {
+        let passes = |bound: u64| {
+            let mut budget = NativeJoinBudget::new(u64::MAX, bound);
+            per_node_temporaries(&mut budget, nodes).is_ok()
+        };
+        let (mut low, mut high) = (0_u64, 1 << 24);
+        assert!(passes(high));
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if passes(middle) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        low
+    }
+
+    /// Each node's temporaries release their storage when they drop, so many
+    /// nodes need only the bound one node needs: the peak, not the sum.
+    #[trace("TC-472", "FR-038-AC-496", "FR-038-AC-679")]
+    #[test]
+    fn per_node_temporaries_need_the_peak_not_the_sum() {
+        let one = least_bound(1);
+        assert!(one > 0);
+        assert_eq!(least_bound(64), one);
+
+        let mut budget = NativeJoinBudget::new(u64::MAX, one);
+        per_node_temporaries(&mut budget, 64).expect("the peak bound admits every node");
+        assert_eq!(
+            budget.storage().live(),
+            0,
+            "every temporary released its lease"
+        );
+
+        let mut short = NativeJoinBudget::new(u64::MAX, one - 1);
+        let failure = per_node_temporaries(&mut short, 64).expect_err("one byte short stops");
+        assert!(matches!(
+            failure,
+            ValidationFailure::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+        ));
+        assert_eq!(short.denial_locus(), Some(site().locus()));
+        assert_eq!(short.storage().live(), 0);
+    }
+
+    /// A list grown by doubling holds only its current block: each larger
+    /// block's lease replaces the previous one.
+    #[trace("TC-472", "FR-038-AC-496", "FR-038-AC-679")]
+    #[test]
+    fn a_grown_list_holds_only_its_current_block() {
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut list = with_capacity::<u64>(&mut budget, site(), 0).unwrap();
+        for item in 0..1000 {
+            push(&mut budget, site(), &mut list, item).unwrap();
+            let block = allocation_size::<u64>(list.capacity()).unwrap() as u64;
+            assert_eq!(budget.storage().live(), block);
+        }
+        drop(list);
+        assert_eq!(budget.storage().live(), 0);
+    }
+
+    /// A kept list's lease joins the read's retained storage: it stays live
+    /// after the list moves into a retained structure, and is released with
+    /// the owner of that storage.
+    #[trace("TC-472", "FR-038-AC-496", "FR-038-AC-679")]
+    #[test]
+    fn a_kept_list_stays_live_with_the_read_retained_storage() {
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let storage = budget.storage().clone();
+        let mut retained = Vec::new();
+        for node in 0..64 {
+            let mut list = with_capacity::<u64>(&mut budget, site(), 2).unwrap();
+            push(&mut budget, site(), &mut list, node).unwrap();
+            let scratch = filled(&mut budget, site(), 10, 0_u64).unwrap();
+            drop(scratch);
+            retained.push(keep(&mut budget, list));
+        }
+        let held = retained
+            .iter()
+            .map(|list| allocation_size::<u64>(list.capacity()).unwrap() as u64)
+            .sum::<u64>();
+        assert_eq!(storage.live(), held);
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        drop(retained);
+    }
+
+    /// Checking the identities of many nodes, each with a nested operand
+    /// identity, needs only one identity's worklist.
+    #[trace("TC-472", "FR-038-AC-496")]
+    #[test]
+    fn node_identity_worklists_need_the_peak_not_the_sum() {
+        use crate::checked_package::shared::CheckedNodePathSegment as Segment;
+        let leaf = CheckedNodeId {
+            package: "test/p".into(),
+            path: vec![Segment::Name("leaf".into())],
+            ordinal: 0,
+        };
+        let operand = || Segment::Node(Arc::new(leaf.clone()));
+        let id = CheckedNodeId {
+            package: "test/p".into(),
+            path: vec![Segment::Name("map".into()), operand(), operand(), operand()],
+            ordinal: 0,
+        };
+        let check = |bound: u64, nodes: usize| {
+            let mut budget = NativeJoinBudget::new(u64::MAX, bound);
+            let passed = (0..nodes).all(|_| {
+                super::super::node_id_is_valid(&id, &mut budget, site()).is_ok_and(|valid| valid)
+            });
+            (passed, budget.storage().live())
+        };
+        let mut one = 0;
+        while !check(one, 1).0 {
+            one += 1;
+        }
+        assert!(one > 0, "the operand worklist reserves storage");
+        assert_eq!(check(one, 256), (true, 0));
+        assert!(!check(one - 1, 256).0);
     }
 }

@@ -737,34 +737,133 @@ fn authenticated_views_preserve_exact_premises_and_shared_occurrences() {
                 CheckedTaskCriticality::Lo
             }
         );
-        let unit = task.period().type_id;
+        let unit = task
+            .period(
+                &filament_contract_model::exact_fixture::bounds(),
+                &filament_contract_model::exact_fixture::storage(),
+            )
+            .unwrap()
+            .type_id;
         for (value, numerator, denominator) in [
-            (task.period(), 19, 2),
-            (task.deadline(), 17, 2),
-            (task.bcet(), 3, 2),
-            (task.wcet(), 5, 2),
-            (task.jitter(), 0, 1),
-            (task.blocking(), 0, 1),
+            (
+                task.period(
+                    &filament_contract_model::exact_fixture::bounds(),
+                    &filament_contract_model::exact_fixture::storage(),
+                )
+                .unwrap(),
+                19,
+                2,
+            ),
+            (
+                task.deadline(
+                    &filament_contract_model::exact_fixture::bounds(),
+                    &filament_contract_model::exact_fixture::storage(),
+                )
+                .unwrap(),
+                17,
+                2,
+            ),
+            (
+                task.bcet(
+                    &filament_contract_model::exact_fixture::bounds(),
+                    &filament_contract_model::exact_fixture::storage(),
+                )
+                .unwrap(),
+                3,
+                2,
+            ),
+            (
+                task.wcet(
+                    &filament_contract_model::exact_fixture::bounds(),
+                    &filament_contract_model::exact_fixture::storage(),
+                )
+                .unwrap(),
+                5,
+                2,
+            ),
+            (
+                task.jitter(
+                    &filament_contract_model::exact_fixture::bounds(),
+                    &filament_contract_model::exact_fixture::storage(),
+                )
+                .unwrap(),
+                0,
+                1,
+            ),
+            (
+                task.blocking(
+                    &filament_contract_model::exact_fixture::bounds(),
+                    &filament_contract_model::exact_fixture::storage(),
+                )
+                .unwrap(),
+                0,
+                1,
+            ),
         ] {
             exact(value, unit, numerator, denominator);
         }
         if high {
-            exact(task.wcet_hi().expect("high work"), unit, 7, 2);
+            exact(
+                task.wcet_hi(
+                    &filament_contract_model::exact_fixture::bounds(),
+                    &filament_contract_model::exact_fixture::storage(),
+                )
+                .unwrap()
+                .expect("high work"),
+                unit,
+                7,
+                2,
+            );
         } else {
-            assert!(task.wcet_hi().is_none());
+            assert!(task
+                .wcet_hi(
+                    &filament_contract_model::exact_fixture::bounds(),
+                    &filament_contract_model::exact_fixture::storage()
+                )
+                .unwrap()
+                .is_none());
         }
         if policy == "edf" {
-            assert!(task.priority().is_none());
+            assert!(task
+                .priority(
+                    &filament_contract_model::exact_fixture::bounds(),
+                    &filament_contract_model::exact_fixture::storage()
+                )
+                .unwrap()
+                .is_none());
         } else {
             assert_eq!(
-                task.priority().expect("priority").value,
+                task.priority(
+                    &filament_contract_model::exact_fixture::bounds(),
+                    &filament_contract_model::exact_fixture::storage()
+                )
+                .unwrap()
+                .expect("priority")
+                .value,
                 CheckedLiteralValue::Integer(7_i64.into())
             );
         }
         if response {
-            exact(first.response_bound().expect("response bound"), unit, 17, 2);
+            exact(
+                first
+                    .response_bound(
+                        &filament_contract_model::exact_fixture::bounds(),
+                        &filament_contract_model::exact_fixture::storage(),
+                    )
+                    .unwrap()
+                    .expect("response bound"),
+                unit,
+                17,
+                2,
+            );
         } else {
-            assert!(first.response_bound().is_none());
+            assert!(first
+                .response_bound(
+                    &filament_contract_model::exact_fixture::bounds(),
+                    &filament_contract_model::exact_fixture::storage()
+                )
+                .unwrap()
+                .is_none());
         }
         let bytes = encode(&read);
         let encoded: Value = serde_json::from_slice(&bytes).unwrap();

@@ -7,9 +7,7 @@ use super::selected_closure_walk::RuntimeWalkError;
 use super::CheckedMonitorPlanRef;
 use crate::checked_package::v2::model_enum_witness::RuntimeEnumError;
 use crate::checked_package::v2::model_members::{DeclarationForm, MemberType};
-use crate::checked_package::v2::native_join_budget::{
-    read_charge, read_node_storage, read_node_work, NativeReadDenied,
-};
+use crate::checked_package::v2::native_join_budget::{read_node_work, NativeReadDenied};
 use crate::checked_package::v2::native_join_storage as storage;
 use crate::checked_package::v2::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedTerm, ExactTypeProjectionError,
@@ -18,8 +16,8 @@ use crate::checked_package::v2::{
     SelectedModelEnumMemberRow, SelectedModelEnumShapeRow, SelectedSourceUnitRow,
     SelectedTupleDeclarationRow, SelectedTypeDeclarations, SelectedTypeDeclarationsError,
 };
-use crate::checked_package::v2::{NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource};
-use std::collections::BTreeSet;
+use crate::checked_package::v2::{NativeJoinLocus, NativeJoinLocusSource};
+use filament_exact::Stop;
 
 pub(super) struct ReachedProducerRows<'a> {
     pub(super) declarations: &'a [SelectedExactDeclarationRow],
@@ -35,29 +33,25 @@ pub(super) struct ReachedProducerRows<'a> {
 #[derive(Debug)]
 pub(super) struct ReachedModelRead {
     pub(super) types: SelectedTypeDeclarations,
-    pub(super) enums: Vec<SelectedModelEnumShapeRow>,
+    pub(super) enums: storage::LeasedVec<SelectedModelEnumShapeRow>,
     pub(super) identities: SelectedExactIdentities,
-    pub(super) reached: BTreeSet<CheckedNodeId>,
-    pub(super) work: u64,
+    pub(super) reached: storage::LeasedVec<CheckedNodeId>,
 }
 
 #[derive(Debug)]
 pub(super) enum ReachedModelError {
     Walk(RuntimeWalkError),
-    Exact {
-        prior_work: u64,
-        error: ExactTypeProjectionError,
-    },
+    Exact { error: ExactTypeProjectionError },
     Types(SelectedTypeDeclarationsError),
-    Enum {
-        prior_work: u64,
-        error: SelectedModelEnumError,
-    },
+    Enum { error: SelectedModelEnumError },
     Native(NativeReadDenied),
-    UnresolvedDependency {
-        at: CheckedNodeId,
-        work: u64,
-    },
+    Stopped(Stop),
+    UnresolvedDependency { at: super::super::DiagnosticNode },
+}
+impl From<Stop> for ReachedModelError {
+    fn from(stop: Stop) -> Self {
+        Self::Stopped(stop)
+    }
 }
 
 impl From<NativeReadDenied> for ReachedModelError {
@@ -65,40 +59,37 @@ impl From<NativeReadDenied> for ReachedModelError {
         Self::Native(error)
     }
 }
-fn charge(
-    work: &mut u64,
-    budget: &mut NativeJoinBudget,
-    at: &CheckedNodeId,
-) -> Result<(), ReachedModelError> {
+
+impl From<super::super::model_members::RuntimeTypeBudgetDenied> for ReachedModelError {
+    fn from(error: super::super::model_members::RuntimeTypeBudgetDenied) -> Self {
+        use super::super::model_members::RuntimeTypeBudgetDenied;
+        match error {
+            RuntimeTypeBudgetDenied::Visits => Self::Native(NativeReadDenied),
+            RuntimeTypeBudgetDenied::Stopped(stop) => Self::Stopped(stop),
+        }
+    }
+}
+fn charge(budget: &mut NativeJoinBudget, at: &CheckedNodeId) -> Result<(), ReachedModelError> {
     read_node_work(budget, at)?;
-    *work += 1;
     Ok(())
 }
-fn retain(budget: &mut NativeJoinBudget, amount: u128) -> Result<(), ReachedModelError> {
-    read_charge(budget, NativeJoinChargeKind::Storage, amount)?;
-    Ok(())
+fn unresolved(budget: &mut NativeJoinBudget, at: &CheckedNodeId) -> ReachedModelError {
+    let at = match super::super::DiagnosticNode::copy(at, budget.bounds(), budget.storage()) {
+        Ok(at) => at,
+        Err(stop) => return stop.into(),
+    };
+    ReachedModelError::UnresolvedDependency { at }
 }
-fn unresolved(budget: &mut NativeJoinBudget, at: &CheckedNodeId, work: u64) -> ReachedModelError {
-    if let Err(error) = read_node_storage(budget, at) {
-        return error.into();
-    }
-    ReachedModelError::UnresolvedDependency {
-        at: at.clone(),
-        work,
-    }
-}
-fn enum_error(error: RuntimeEnumError, work: u64) -> ReachedModelError {
+fn enum_error(error: RuntimeEnumError) -> ReachedModelError {
     match error {
-        RuntimeEnumError::Semantic(error) => ReachedModelError::Enum {
-            prior_work: work,
-            error,
-        },
+        RuntimeEnumError::Semantic(error) => ReachedModelError::Enum { error },
         RuntimeEnumError::Native(error) => error.into(),
+        RuntimeEnumError::Stopped(stop) => stop.into(),
     }
 }
 
 fn text_work(budget: &mut NativeJoinBudget, value: &str) -> Result<(), ReachedModelError> {
-    read_charge(budget, NativeJoinChargeKind::Work, value.len() as u128)?;
+    storage::check_text_bytes(budget.bounds(), value.len())?;
     Ok(())
 }
 fn preflight_declarations(
@@ -116,12 +107,8 @@ fn preflight_declarations(
             }
         }
         crate::checked_package::v2::SelectedExactIdentity::DeclaredUnit(id) => {
-            storage::preflight_unit(id, budget, &row.structural_node).map_err(|error| {
-                ReachedModelError::Exact {
-                    prior_work: 0,
-                    error,
-                }
-            })?;
+            storage::preflight_unit(id, budget, &row.structural_node)
+                .map_err(|error| ReachedModelError::Exact { error })?;
         }
         _ => {}
     }
@@ -201,16 +188,13 @@ fn preflight_enum_shapes(
 impl CheckedMonitorPlanRef<'_> {
     fn follow_member_type(
         &self,
-        member: &MemberType,
-        pending: &mut Vec<(CheckedNodeId, NativeJoinLocusSource)>,
-        work: &mut u64,
+        mut member: &MemberType,
+        pending: &mut storage::LeasedVec<(storage::Leased<CheckedNodeId>, NativeJoinLocusSource)>,
         budget: &mut NativeJoinBudget,
         at: &CheckedNodeId,
     ) -> Result<(), ReachedModelError> {
-        retain(budget, 2)?;
-        let mut types = vec![member];
-        while let Some(member) = types.pop() {
-            charge(work, budget, at)?;
+        loop {
+            charge(budget, at)?;
             match member {
                 MemberType::Reference(id)
                 | MemberType::Record(id)
@@ -218,25 +202,18 @@ impl CheckedMonitorPlanRef<'_> {
                 | MemberType::Variant(id)
                 | MemberType::Quantity(id)
                 | MemberType::CarriedRational(_, id) => {
-                    read_node_storage(budget, id)?;
-                    retain(budget, 1)?;
                     pending.push((
-                        id.clone(),
+                        storage::Leased::new(storage::copy_node(id, budget.storage())?),
                         budget
                             .active_locus()
                             .expect("reached parent context")
                             .source,
-                    ));
+                    ))?;
+                    break;
                 }
-                MemberType::Option(inner) => {
-                    retain(budget, 1)?;
-                    types.push(inner);
-                }
-                MemberType::Collection { element, .. } => {
-                    retain(budget, 1)?;
-                    types.push(element);
-                }
-                _ => {}
+                MemberType::Option(inner) => member = inner,
+                MemberType::Collection { element, .. } => member = element,
+                _ => break,
             }
         }
         Ok(())
@@ -247,19 +224,18 @@ impl CheckedMonitorPlanRef<'_> {
         mut fields: impl Iterator<
             Item = crate::checked_package::v2::model_fields::SelectedRecordField<'a>,
         >,
-        pending: &mut Vec<(CheckedNodeId, NativeJoinLocusSource)>,
-        work: &mut u64,
+        pending: &mut storage::LeasedVec<(storage::Leased<CheckedNodeId>, NativeJoinLocusSource)>,
         budget: &mut NativeJoinBudget,
         at: &CheckedNodeId,
     ) -> Result<(), ReachedModelError> {
         loop {
             budget.set_locus_form("reached_field");
-            charge(work, budget, at)?;
+            charge(budget, at)?;
             let Some(field) = fields.next() else {
                 break;
             };
             if let Some(member) = field.member_type {
-                self.follow_member_type(member, pending, work, budget, at)?;
+                self.follow_member_type(member, pending, budget, at)?;
             }
         }
         Ok(())
@@ -267,88 +243,89 @@ impl CheckedMonitorPlanRef<'_> {
 
     fn followed_model_nodes(
         &self,
-        reached: &mut BTreeSet<CheckedNodeId>,
-        work: &mut u64,
+        reached: &mut storage::LeasedVec<CheckedNodeId>,
         budget: &mut NativeJoinBudget,
     ) -> Result<(), ReachedModelError> {
-        retain(budget, 2)?;
-        let mut pending = Vec::new();
+        let mut pending = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
         for (index, id) in reached.iter().enumerate() {
             let source = NativeJoinLocusSource::ReachedRow(index);
             budget.set_active_locus(Some(NativeJoinLocus {
                 source,
                 form: "reached_pending",
             }));
-            read_node_storage(budget, id)?;
-            retain(budget, 1)?;
-            pending.push((id.clone(), source));
+
+            pending.push((
+                storage::Leased::new(storage::copy_node(id, budget.storage())?),
+                source,
+            ))?;
         }
-        let mut visited = BTreeSet::new();
+        let mut visited = storage::LeasedVec::<&CheckedNodeId>::with_capacity(budget.storage(), 0)?;
         while let Some((id, source)) = pending.pop() {
             budget.set_active_locus(Some(NativeJoinLocus {
                 source,
                 form: "reached_model_node",
             }));
-            charge(work, budget, &id)?;
-            let graph_position = self
+            charge(budget, &id)?;
+            let (graph_position, canonical) = self
                 .package
                 .node_with_position(&id)
-                .map(|(position, _)| position)
-                .ok_or_else(|| unresolved(budget, &id, *work))?;
+                .ok_or_else(|| unresolved(budget, &id))?;
             budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-            read_node_storage(budget, &id)?;
-            retain(budget, 1)?;
-            if !visited.insert(id.clone()) {
+
+            if !visited.insert_unique(&canonical.node_id)? {
                 continue;
             }
             budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-            charge(work, budget, &id)?;
+            charge(budget, &id)?;
             self.package
                 .node(&id)
-                .ok_or_else(|| unresolved(budget, &id, *work))?;
-            read_node_storage(budget, &id)?;
-            retain(budget, 1)?;
-            reached.insert(id.clone());
+                .ok_or_else(|| unresolved(budget, &id))?;
+
+            if reached.binary_search(&id).is_err() {
+                let (node, lease) = storage::copy_node(&id, budget.storage())?;
+                reached.insert_unique(node)?;
+                reached.retain_payload(lease);
+            }
             if let Some(CheckedTerm::NominalBody(body)) = self.package.term(&id) {
                 if let Some((dimension, target, _, _)) = body.unit_details() {
                     budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-                    charge(work, budget, &id)?;
-                    read_node_storage(budget, dimension)?;
-                    retain(budget, 1)?;
+                    charge(budget, &id)?;
+
                     pending.push((
-                        dimension.clone(),
+                        storage::Leased::new(storage::copy_node(dimension, budget.storage())?),
                         budget
                             .active_locus()
                             .expect("reached parent context")
                             .source,
-                    ));
+                    ))?;
                     if let Some(target) = target {
                         budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-                        charge(work, budget, &id)?;
-                        read_node_storage(budget, target)?;
-                        retain(budget, 1)?;
+                        charge(budget, &id)?;
+
                         pending.push((
-                            target.clone(),
+                            storage::Leased::new(storage::copy_node(target, budget.storage())?),
                             budget
                                 .active_locus()
                                 .expect("reached parent context")
                                 .source,
-                        ));
+                        ))?;
                     }
                 }
                 if let Some(terms) = body.dimension_details() {
                     for term in terms {
                         budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-                        charge(work, budget, &id)?;
-                        read_node_storage(budget, &term.dimension_node_id)?;
-                        retain(budget, 1)?;
+                        charge(budget, &id)?;
+
                         pending.push((
-                            term.dimension_node_id.clone(),
+                            storage::Leased::new(storage::copy_node(
+                                &term.dimension_node_id,
+                                budget.storage(),
+                            )?),
                             budget
                                 .active_locus()
                                 .expect("reached parent context")
                                 .source,
-                        ));
+                        ))?;
                     }
                 }
             }
@@ -360,36 +337,34 @@ impl CheckedMonitorPlanRef<'_> {
                 .models
                 .selected_models()
                 .get(declaration.selection)
-                .ok_or_else(|| unresolved(budget, &id, *work))?;
+                .ok_or_else(|| unresolved(budget, &id))?;
             if declaration.form == DeclarationForm::TupleValueType {
                 let positions = model
                     .tuple_types
                     .get(&declaration.node)
-                    .ok_or_else(|| unresolved(budget, &id, *work))?;
+                    .ok_or_else(|| unresolved(budget, &id))?;
                 for position in positions {
                     budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-                    charge(work, budget, &id)?;
+                    charge(budget, &id)?;
                     let member = model
-                        .element_type_runtime(position, budget)
-                        .map_err(|_| ReachedModelError::Native(NativeReadDenied))?
-                        .ok_or_else(|| unresolved(budget, &id, *work))?;
-                    self.follow_member_type(&member, &mut pending, work, budget, &id)?;
+                        .element_type_runtime(position, budget)?
+                        .ok_or_else(|| unresolved(budget, &id))?;
+                    self.follow_member_type(&member, &mut pending, budget, &id)?;
                 }
             }
             if declaration.form == DeclarationForm::VariantType {
                 let cases = model
                     .variant_types
                     .get(&declaration.node)
-                    .ok_or_else(|| unresolved(budget, &id, *work))?;
+                    .ok_or_else(|| unresolved(budget, &id))?;
                 for case in cases.values() {
                     budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-                    charge(work, budget, &id)?;
+                    charge(budget, &id)?;
                     if let Some(payload) = &case.payload {
                         let member = model
-                            .element_type_runtime(payload, budget)
-                            .map_err(|_| ReachedModelError::Native(NativeReadDenied))?
-                            .ok_or_else(|| unresolved(budget, &id, *work))?;
-                        self.follow_member_type(&member, &mut pending, work, budget, &id)?;
+                            .element_type_runtime(payload, budget)?
+                            .ok_or_else(|| unresolved(budget, &id))?;
+                        self.follow_member_type(&member, &mut pending, budget, &id)?;
                     }
                 }
             }
@@ -401,23 +376,22 @@ impl CheckedMonitorPlanRef<'_> {
             if let Some(bearing) = bearing {
                 for original in &bearing.supertypes {
                     budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-                    charge(work, budget, &id)?;
+                    charge(budget, &id)?;
                     text_work(budget, original)?;
-                    retain(budget, storage::text_parts(&[original]))?;
+
                     let target = self
                         .package
                         .models
                         .selected_declaration_by_original(declaration.selection, original)
-                        .ok_or_else(|| unresolved(budget, &id, *work))?;
-                    read_node_storage(budget, target)?;
-                    retain(budget, 1)?;
+                        .ok_or_else(|| unresolved(budget, &id))?;
+
                     pending.push((
-                        target.clone(),
+                        storage::Leased::new(storage::copy_node(target, budget.storage())?),
                         budget
                             .active_locus()
                             .expect("reached parent context")
                             .source,
-                    ));
+                    ))?;
                 }
                 budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
                 if declaration.form == DeclarationForm::RecordValueType {
@@ -425,34 +399,28 @@ impl CheckedMonitorPlanRef<'_> {
                         .package
                         .models
                         .selected_record_fields(&id)
-                        .ok_or_else(|| unresolved(budget, &id, *work))?;
-                    self.follow_fields(fields, &mut pending, work, budget, &id)?;
+                        .ok_or_else(|| unresolved(budget, &id))?;
+                    self.follow_fields(fields, &mut pending, budget, &id)?;
                 } else {
                     let (_, fields) = self
                         .package
                         .models
                         .selected_object_fields(&id)
-                        .ok_or_else(|| unresolved(budget, &id, *work))?;
-                    self.follow_fields(fields, &mut pending, work, budget, &id)?;
+                        .ok_or_else(|| unresolved(budget, &id))?;
+                    self.follow_fields(fields, &mut pending, budget, &id)?;
                 }
                 if declaration.form == DeclarationForm::ObjectType {
                     for operation in &bearing.operations {
                         budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-                        charge(work, budget, &id)?;
+                        charge(budget, &id)?;
                         for parameter in &operation.parameters {
-                            if let Some(member) = model
-                                .slot_type_runtime(parameter, budget)
-                                .map_err(|_| ReachedModelError::Native(NativeReadDenied))?
-                            {
-                                self.follow_member_type(&member, &mut pending, work, budget, &id)?;
+                            if let Some(member) = model.slot_type_runtime(parameter, budget)? {
+                                self.follow_member_type(&member, &mut pending, budget, &id)?;
                             }
                         }
                         if let Some(result) = &operation.result {
-                            if let Some(member) = model
-                                .slot_type_runtime(result, budget)
-                                .map_err(|_| ReachedModelError::Native(NativeReadDenied))?
-                            {
-                                self.follow_member_type(&member, &mut pending, work, budget, &id)?;
+                            if let Some(member) = model.slot_type_runtime(result, budget)? {
+                                self.follow_member_type(&member, &mut pending, budget, &id)?;
                             }
                         }
                     }
@@ -468,10 +436,8 @@ impl CheckedMonitorPlanRef<'_> {
         rows: ReachedProducerRows<'_>,
         budget: &mut NativeJoinBudget,
     ) -> Result<ReachedModelRead, ReachedModelError> {
-        let before = budget.begin();
+        budget.begin();
         let previous_locus = budget.active_locus();
-        let previous_mode = budget.exact_diagnostics();
-        budget.set_exact_diagnostics(true);
         budget.set_active_locus(Some(NativeJoinLocus {
             source: NativeJoinLocusSource::MonitorSeed(0),
             form: "reached_model",
@@ -480,30 +446,28 @@ impl CheckedMonitorPlanRef<'_> {
             let graph = self
                 .selected_graph_walk(budget)
                 .map_err(ReachedModelError::Walk)?;
-            retain(budget, 1)?;
-            let mut reached = BTreeSet::new();
-            for (index, id) in graph.nodes.into_iter().enumerate() {
+            let mut reached = graph.nodes;
+            for (index, id) in reached.iter().enumerate() {
                 budget.set_active_locus(Some(NativeJoinLocus {
                     source: NativeJoinLocusSource::ReachedRow(index),
                     form: "reached_graph_set",
                 }));
-                charge(&mut 0, budget, &id)?;
-                retain(budget, 1)?;
-                reached.insert(id);
+                charge(budget, id)?;
             }
-            let mut work = graph.work;
-            self.followed_model_nodes(&mut reached, &mut work, budget)?;
-            retain(budget, 4)?;
-            let mut model_declarations = BTreeSet::new();
-            let mut model_records = BTreeSet::new();
-            let mut model_enums = BTreeSet::new();
-            let mut source_unit_declarations = BTreeSet::new();
+            reached.sort_by(Ord::cmp);
+            self.followed_model_nodes(&mut reached, budget)?;
+
+            let mut model_declarations = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
+            let mut model_records = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
+            let mut model_enums = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
+            let mut source_unit_declarations =
+                storage::LeasedVec::with_capacity(budget.storage(), 0)?;
             for (reached_index, id) in reached.iter().enumerate() {
                 budget.set_active_locus(Some(NativeJoinLocus {
                     source: NativeJoinLocusSource::ReachedRow(reached_index),
                     form: "reached_selection",
                 }));
-                charge(&mut work, budget, id)?;
+                charge(budget, id)?;
                 if let Some((position, _)) = self.package.node_with_position(id) {
                     budget.set_locus_source(NativeJoinLocusSource::GraphNode(position));
                 }
@@ -511,15 +475,13 @@ impl CheckedMonitorPlanRef<'_> {
                     self.package.models.selected_declaration(id)
                 {
                     let identity = (document, original);
-                    retain(budget, 1)?;
-                    model_declarations.insert(identity);
+
+                    model_declarations.insert_unique(identity)?;
                     if form == DeclarationForm::RecordValueType {
-                        retain(budget, 1)?;
-                        model_records.insert(identity);
+                        model_records.insert_unique(identity)?;
                     }
                     if form == DeclarationForm::VariantType {
-                        retain(budget, 1)?;
-                        model_enums.insert(identity);
+                        model_enums.insert_unique(identity)?;
                     }
                 }
                 let Some(node) = self.package.node(id) else {
@@ -530,40 +492,38 @@ impl CheckedMonitorPlanRef<'_> {
                 {
                     match node.owner.as_ref() {
                         Some(CheckedNodeOwner::Model { identity, node }) => {
-                            retain(budget, 1)?;
-                            model_declarations.insert((identity.as_ref(), node.as_ref()));
+                            model_declarations.insert_unique((identity.as_ref(), node.as_ref()))?;
                         }
                         Some(CheckedNodeOwner::Source {
                             authority,
                             identity,
                         }) => {
                             if let Some(declaration) = &node.declaration {
-                                retain(budget, 1)?;
-                                source_unit_declarations.insert((
+                                source_unit_declarations.insert_unique((
                                     authority.as_ref(),
                                     identity.as_ref(),
                                     declaration.qualified_name.as_slice(),
-                                ));
+                                ))?;
                             }
                         }
                         _ => {}
                     }
                 }
             }
-            retain(budget, 7)?;
-            let mut declarations = Vec::new();
-            let mut fields = Vec::new();
-            let mut tuples = Vec::new();
-            let mut source_units = Vec::new();
-            let mut enum_declarations = Vec::new();
-            let mut enum_members = Vec::new();
-            let mut enum_shapes = Vec::new();
+
+            let mut declarations = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
+            let mut fields = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
+            let mut tuples = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
+            let mut source_units = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
+            let mut enum_declarations = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
+            let mut enum_members = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
+            let mut enum_shapes = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
             for (index, row) in rows.declarations.iter().enumerate() {
                 budget.set_active_locus(Some(NativeJoinLocus {
                     source: NativeJoinLocusSource::ReachedRow(index),
                     form: "reached_declarations",
                 }));
-                charge(&mut work, budget, &row.structural_node)?;
+                charge(budget, &row.structural_node)?;
                 preflight_declarations(row, budget)?;
                 if reached.contains(&row.structural_node)
                     || model_declarations.contains(&(
@@ -571,8 +531,8 @@ impl CheckedMonitorPlanRef<'_> {
                         row.original_identity.as_ref(),
                     ))
                 {
-                    retain(budget, storage::stage_declaration(row).saturating_add(1))?;
-                    declarations.push(row.clone());
+                    let (row, lease) = storage::copy_declaration_row(row, budget.storage())?;
+                    declarations.push((row, Some(lease)))?;
                 }
             }
             for (index, row) in rows.fields.iter().enumerate() {
@@ -580,7 +540,7 @@ impl CheckedMonitorPlanRef<'_> {
                     source: NativeJoinLocusSource::ReachedRow(index),
                     form: "reached_fields",
                 }));
-                charge(&mut work, budget, &row.record_node)?;
+                charge(budget, &row.record_node)?;
                 preflight_fields(row, budget)?;
                 if reached.contains(&row.record_node)
                     || model_records.contains(&(
@@ -588,8 +548,8 @@ impl CheckedMonitorPlanRef<'_> {
                         row.record_original_identity.as_ref(),
                     ))
                 {
-                    retain(budget, storage::stage_field(row).saturating_add(1))?;
-                    fields.push(row.clone());
+                    let (row, lease) = storage::copy_field_row(row, budget.storage())?;
+                    fields.push((row, Some(lease)))?;
                 }
             }
             for (index, row) in rows.tuples.iter().enumerate() {
@@ -597,11 +557,12 @@ impl CheckedMonitorPlanRef<'_> {
                     source: NativeJoinLocusSource::ReachedRow(index),
                     form: "reached_tuples",
                 }));
-                charge(&mut work, budget, &row.structural_node)?;
+                charge(budget, &row.structural_node)?;
                 preflight_tuples(row, budget)?;
                 if reached.contains(&row.structural_node) {
-                    retain(budget, storage::runtime_tuple(row).saturating_add(1))?;
-                    tuples.push(row.clone());
+                    let (row, lease) = storage::RowCopy::new(budget.storage())?.tuple(row)?;
+                    tuples.push(row)?;
+                    tuples.retain_payload(lease);
                 }
             }
             for (index, row) in rows.source_units.iter().enumerate() {
@@ -609,7 +570,7 @@ impl CheckedMonitorPlanRef<'_> {
                     source: NativeJoinLocusSource::ReachedRow(index),
                     form: "reached_source_units",
                 }));
-                charge(&mut work, budget, &row.structural_node)?;
+                charge(budget, &row.structural_node)?;
                 preflight_source_units(row, budget)?;
                 if reached.contains(&row.structural_node)
                     || source_unit_declarations.contains(&(
@@ -618,8 +579,9 @@ impl CheckedMonitorPlanRef<'_> {
                         row.qualified_declaration.as_slice(),
                     ))
                 {
-                    retain(budget, storage::runtime_source_unit(row).saturating_add(1))?;
-                    source_units.push(row.clone());
+                    let (row, lease) = storage::RowCopy::new(budget.storage())?.unit(row)?;
+                    source_units.push(row)?;
+                    source_units.retain_payload(lease);
                 }
             }
             for (index, row) in rows.enum_declarations.iter().enumerate() {
@@ -627,7 +589,7 @@ impl CheckedMonitorPlanRef<'_> {
                     source: NativeJoinLocusSource::ReachedRow(index),
                     form: "reached_enum_declarations",
                 }));
-                charge(&mut work, budget, &row.structural_node)?;
+                charge(budget, &row.structural_node)?;
                 preflight_enum_declarations(row, budget)?;
                 if reached.contains(&row.structural_node)
                     || model_enums.contains(&(
@@ -635,11 +597,10 @@ impl CheckedMonitorPlanRef<'_> {
                         row.original_identity.as_ref(),
                     ))
                 {
-                    retain(
-                        budget,
-                        storage::model_enum_declaration(row).saturating_add(1),
-                    )?;
-                    enum_declarations.push(row.clone());
+                    let (row, lease) =
+                        storage::RowCopy::new(budget.storage())?.enum_declaration(row)?;
+                    enum_declarations.push(row)?;
+                    enum_declarations.retain_payload(lease);
                 }
             }
             for (index, row) in rows.enum_members.iter().enumerate() {
@@ -647,7 +608,7 @@ impl CheckedMonitorPlanRef<'_> {
                     source: NativeJoinLocusSource::ReachedRow(index),
                     form: "reached_enum_members",
                 }));
-                charge(&mut work, budget, &row.declaration_node)?;
+                charge(budget, &row.declaration_node)?;
                 preflight_enum_members(row, budget)?;
                 if reached.contains(&row.declaration_node)
                     || model_enums.contains(&(
@@ -655,8 +616,9 @@ impl CheckedMonitorPlanRef<'_> {
                         row.enum_original_identity.as_ref(),
                     ))
                 {
-                    retain(budget, storage::model_enum_member(row).saturating_add(1))?;
-                    enum_members.push(row.clone());
+                    let (row, lease) = storage::RowCopy::new(budget.storage())?.enum_member(row)?;
+                    enum_members.push(row)?;
+                    enum_members.retain_payload(lease);
                 }
             }
             for (index, row) in rows.enum_shapes.iter().enumerate() {
@@ -664,7 +626,7 @@ impl CheckedMonitorPlanRef<'_> {
                     source: NativeJoinLocusSource::ReachedRow(index),
                     form: "reached_enum_shapes",
                 }));
-                charge(&mut work, budget, &row.structural_node)?;
+                charge(budget, &row.structural_node)?;
                 preflight_enum_shapes(row, budget)?;
                 if reached.contains(&row.structural_node)
                     || model_enums.contains(&(
@@ -672,21 +634,22 @@ impl CheckedMonitorPlanRef<'_> {
                         row.original_identity.as_ref(),
                     ))
                 {
-                    retain(budget, storage::model_enum_shape(row).saturating_add(1))?;
-                    enum_shapes.push(row.clone());
+                    let (row, lease) = storage::RowCopy::new(budget.storage())?.model_enum(row)?;
+                    enum_shapes.push(row)?;
+                    enum_shapes.retain_payload(lease);
                 }
             }
-            let identities = SelectedExactIdentities::from_stage_rows(
-                self.package,
-                declarations,
-                fields,
-                budget,
-            )
-            .map_err(|error| ReachedModelError::Exact {
-                prior_work: work,
-                error,
-            })?;
-            work = budget.consumed().work - before.work;
+            let identities = {
+                let (declarations, _declaration_storage) = declarations.into_parts();
+                let (fields, _field_storage) = fields.into_parts();
+                SelectedExactIdentities::admit_stage_rows(
+                    self.package,
+                    declarations,
+                    fields,
+                    budget,
+                )
+                .map_err(|error| ReachedModelError::Exact { error })?
+            };
             let selected_enums =
                 crate::checked_package::v2::model_enum_witness::join_shapes_runtime(
                     self.package,
@@ -698,13 +661,10 @@ impl CheckedMonitorPlanRef<'_> {
                     &reached,
                     budget,
                 )
-                .map_err(|error| enum_error(error, work))?;
+                .map_err(enum_error)?;
             let identities = identities
                 .with_model_enum_shapes(&selected_enums, budget)
-                .map_err(|error| ReachedModelError::Exact {
-                    prior_work: work,
-                    error,
-                })?;
+                .map_err(|error| ReachedModelError::Exact { error })?;
             let identities = identities
                 .with_model_union_rows_over(
                     self.package,
@@ -713,11 +673,7 @@ impl CheckedMonitorPlanRef<'_> {
                     &reached,
                     budget,
                 )
-                .map_err(|error| ReachedModelError::Exact {
-                    prior_work: work,
-                    error,
-                })?;
-            let prior_projection_work = budget.consumed().work - before.work;
+                .map_err(|error| ReachedModelError::Exact { error })?;
             let types = self
                 .package
                 .project_type_declarations_for_nodes(
@@ -726,25 +682,16 @@ impl CheckedMonitorPlanRef<'_> {
                     &source_units,
                     budget,
                     Some(&reached),
-                    prior_projection_work,
                 )
                 .map_err(ReachedModelError::Types)?;
-            work = budget.consumed().work - before.work;
             Ok(ReachedModelRead {
                 types,
                 enums: selected_enums,
                 identities,
                 reached,
-                work,
             })
         })();
         budget.set_active_locus(previous_locus);
-        budget.set_exact_diagnostics(previous_mode);
-        if result.is_ok() {
-            budget.finish(before);
-        } else {
-            budget.abort();
-        }
         result
     }
 }
@@ -813,13 +760,11 @@ mod tests {
         ExactTypeProjectionErrorCode, SelectedExactDeclarationForm, SelectedExactIdentity,
     };
     use crate::{
-        NativeJoinChargeKind, SelectedModelEnumErrorCode, SelectedModelUnionPayload,
-        SelectedMonitorClosureRows, SelectedMonitorTypeClosureError,
-        SelectedMonitorTypeClosureErrorCode,
+        SelectedModelEnumErrorCode, SelectedModelUnionPayload, SelectedMonitorClosureRows,
+        SelectedMonitorTypeClosureError, SelectedMonitorTypeClosureErrorCode,
     };
     use filament_exact::{
-        CollectionKind, CollectionType, EffectiveId, Location, MemberId, MemberOwner, NodeKey,
-        Origin, OriginalDeclarationKey, PathSegment, Presence, Role, UnionMember, UnitId,
+        CollectionKind, CollectionType, MemberOwner, NodeKey, PathSegment, Presence, UnitId,
         ValueType,
     };
     use filament_semantic_value::declaration::{EqualityOperator, EqualitySchedule};
@@ -1394,7 +1339,7 @@ mod tests {
             role: source_map_entry.role.clone(),
             ordinal: source_map_entry.ordinal,
         };
-        let key = NodeKey::new(
+        let key = crate::exact_fixture::node_key(
             package.name(),
             vec![PathSegment::Text("monitor-equality".into())],
             0,
@@ -1405,7 +1350,10 @@ mod tests {
             occurrence,
             source_map_entry,
             key.clone(),
-            Location::new(key, Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(
+                key,
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         )]
     }
 
@@ -1459,7 +1407,7 @@ mod tests {
             closure
                 .exact_types()
                 .iter()
-                .map(|projection| projection.value_type().clone())
+                .map(|projection| crate::exact_fixture::copy_value(projection.value_type()))
                 .collect(),
         ))
     }
@@ -1525,11 +1473,12 @@ mod tests {
             base_node: base.clone(),
             element_node: element,
             key_node: None,
-            value_type: ValueType::collection(CollectionType::new(
+            value_type: crate::exact_fixture::collection(CollectionType::new(
                 CollectionKind::Sequence,
                 ValueType::Integer,
                 Some(filament_exact::CardinalityBound::new(0, 3).unwrap()),
-            )),
+            ))
+            .into(),
         };
         let bounded = row.value_type.clone();
         let (_, projected) = project_closure(&package, vec![row]).expect("wrapper row alone");
@@ -1607,6 +1556,8 @@ mod tests {
             let closure = plan
                 .project_selected_type_closure(rows, &mut measured)
                 .unwrap_or_else(|error| panic!("model={model}: {error:?}"));
+            let retained = measured.storage().live();
+            assert!(retained > 0, "the closure holds live storage");
             assert_eq!(closure.tick_unit_dimension(), &dimension, "model={model}");
             let types = closure.model_types();
             if model {
@@ -1635,11 +1586,10 @@ mod tests {
                 .project_selected_type_closure(rows, &mut NativeJoinBudget::new(u64::MAX, u64::MAX))
                 .unwrap();
             assert_eq!(closure.tick_unit_dimension(), &dimension);
-            // The seed charge is the first unpaid charge at some small allowance.
-            let spent = measured.consumed();
-            // Some work allowance makes the tick-unit seed the first unpaid
-            // charge: its own charge is denied at the seed's locus, and the walk
-            // stops without overspending.
+            let spent = measured.visits();
+            // Some visit limit makes the tick-unit seed the first refused
+            // visit: it is denied at the seed's locus, and the walk stops
+            // without exceeding the limit.
             let tick_index = 8 + [
                 plan.init(),
                 plan.on_event(),
@@ -1651,37 +1601,86 @@ mod tests {
             .sum::<usize>();
             let tick_seed = crate::NativeJoinLocusSource::MonitorSeed(tick_index);
             let mut first = None;
-            for work in 0..spent.work {
+            for work in 0..spent {
                 let mut walk = NativeJoinBudget::new(work, u64::MAX);
                 assert!(plan.selected_graph_walk(&mut walk).is_err());
-                if walk.first_unpaid_locus().map(|locus| locus.source) == Some(tick_seed) {
-                    first = Some((work, walk.first_unpaid()));
+                if walk.denial_locus().map(|locus| locus.source) == Some(tick_seed) {
+                    first = Some((work, walk.visit_denial()));
                     break;
                 }
             }
-            let (work, denied) = first.expect("the tick-unit seed is charged");
-            assert_eq!(denied.map(|d| d.kind), Some(NativeJoinChargeKind::Work));
+            let (work, denied) = first.expect("the tick-unit seed is visited");
+            assert!(denied.is_some(), "the seed's visit is the refused one");
             let mut below = NativeJoinBudget::new(work, u64::MAX);
             assert!(plan.selected_graph_walk(&mut below).is_err());
-            assert_eq!(below.consumed().work, work, "refused before overspending");
-            // Exact allowance succeeds; one unit below either resource refuses.
+            assert_eq!(below.visits(), work, "refused before exceeding the limit");
+            // The measured visits succeed; one visit fewer refuses with the
+            // visit-limit code, and a storage bound below the retained bytes
+            // stops with the workspace limit.
             let rows = parts.view(&authority);
             plan_for(&package)
+                .project_selected_type_closure(rows, &mut NativeJoinBudget::new(spent, u64::MAX))
+                .expect("the measured visits suffice");
+            let rows = parts.view(&authority);
+            let error = plan_for(&package)
                 .project_selected_type_closure(
                     rows,
-                    &mut NativeJoinBudget::new(spent.work, spent.storage),
+                    &mut NativeJoinBudget::new(spent - 1, u64::MAX),
                 )
-                .expect("exact allowance");
-            for (w, s) in [
-                (spent.work - 1, spent.storage),
-                (spent.work, spent.storage - 1),
-            ] {
-                let rows = parts.view(&authority);
-                assert!(plan_for(&package)
-                    .project_selected_type_closure(rows, &mut NativeJoinBudget::new(w, s))
-                    .is_err());
+                .expect_err("one visit fewer");
+            assert!(is_visit_limit(error.code), "{error:?}");
+            let rows = parts.view(&authority);
+            let mut short = NativeJoinBudget::new(u64::MAX, retained - 1);
+            let error = plan_for(&package)
+                .project_selected_type_closure(rows, &mut short)
+                .expect_err("storage below the retained bytes");
+            assert!(is_workspace_limit(&error), "{error:?}");
+            drop(error);
+            assert_eq!(short.storage().live(), 0, "a stopped read holds nothing");
+        }
+    }
+
+    /// The closure code is a visit-limit refusal of the closure or of the
+    /// stage that ran out of visits.
+    fn is_visit_limit(code: SelectedMonitorTypeClosureErrorCode) -> bool {
+        use SelectedMonitorTypeClosureErrorCode as Code;
+        matches!(
+            code,
+            Code::WorkLimit
+                | Code::Exact(ExactTypeProjectionErrorCode::ExhaustedWork)
+                | Code::TypeDeclaration(ExactTypeProjectionErrorCode::ExhaustedWork)
+                | Code::ModelEnum(SelectedModelEnumErrorCode::WorkLimit)
+                | Code::Clock(crate::CheckedMonitorClockReadErrorCode::WorkLimit)
+                | Code::Equality(crate::AdmittedEqualityReadErrorCode::WorkLimit)
+        )
+    }
+
+    /// The least storage bound at which `completes` holds, by bisection. A
+    /// read's live peak is fixed by its inputs, so every larger bound also
+    /// completes and every smaller one stops.
+    fn least_storage_bound(completes: impl Fn(u64) -> bool) -> u64 {
+        assert!(completes(u64::MAX), "an unbounded owner completes");
+        let (mut low, mut high) = (0_u64, u64::MAX);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if completes(middle) {
+                high = middle;
+            } else {
+                low = middle + 1;
             }
         }
+        low
+    }
+
+    /// The closure error is the storage owner's workspace-limit stop.
+    fn is_workspace_limit(error: &SelectedMonitorTypeClosureError) -> bool {
+        error.code == SelectedMonitorTypeClosureErrorCode::Stopped
+            && matches!(
+                error.stop,
+                Some(Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                ))
+            )
     }
 
     fn dense_closure() -> (serde_json::Value, CheckedPackageV2) {
@@ -1760,7 +1759,7 @@ mod tests {
         );
         assert_eq!(layout.profile(), PROFILE);
         assert_eq!(layout.subject(), OBJECT_SUBJECT);
-        let unit = serde_json::to_string(&key("Second").to_string()).unwrap();
+        let unit = serde_json::to_string(&crate::exact_fixture::node_text(&key("Second"))).unwrap();
         let expected = format!(
             r#"{{"binding_kind":"model-time","selected_profile_identity":{PROFILE},"sequence_authority":"step-order","time_source":{{"kind":"dense","model":"ix://test/families/Account"}},"unit":{unit}}}"#
         );
@@ -1823,7 +1822,7 @@ mod tests {
         let (_, package) = dense_closure();
         assert_eq!(
             subject_text(&package, SelectedExactIdentity::Record(key("Subject"))),
-            key("Subject").to_string()
+            crate::exact_fixture::node_text(&key("Subject"))
         );
     }
 
@@ -1831,13 +1830,13 @@ mod tests {
     #[test]
     fn a_two_level_object_subject_is_the_fr150_text_root_innermost() {
         let (_, package) = dense_closure();
-        let root = EffectiveId::new(
+        let root = crate::exact_fixture::effective(
             None,
-            OriginalDeclarationKey::new("pkg/root", "ix://root/Outer"),
+            crate::exact_fixture::original("pkg/root", "ix://root/Outer"),
         );
-        let leaf = EffectiveId::new(
+        let leaf = crate::exact_fixture::effective(
             Some(root),
-            OriginalDeclarationKey::new("pkg/leaf", "ix://leaf/Inner"),
+            crate::exact_fixture::original("pkg/leaf", "ix://leaf/Inner"),
         );
         let text = subject_text(&package, SelectedExactIdentity::Object(leaf));
         // The member's own declaration is outermost; the root type is the
@@ -1867,56 +1866,60 @@ mod tests {
         );
     }
 
-    /// Every charge of `read`, found by walking the allowance: the charge that
-    /// refuses at allowance `a` started after `consumed` units and asked for
-    /// `amount`; allowance `consumed + amount - 1` is the exact one-below, and
-    /// must refuse that same charge at that same locus. Allowance
-    /// `consumed + amount` pays it, so the walk moves to the next charge.
-    fn each_charge_refuses_exactly_one_below<T: std::fmt::Debug>(
-        kind: NativeJoinChargeKind,
+    /// Every visit step of `read`, found by walking the visit limit: the step
+    /// refused at limit `a` started after `visits()` visits and needed
+    /// `denied.visits`; limit `visits() + needed - 1` is the exact one-below
+    /// and must refuse that same step at that same locus. Limit
+    /// `visits() + needed` admits it, so the walk moves to the next step.
+    fn each_visit_refuses_exactly_one_below<T: std::fmt::Debug>(
         read: impl Fn(&mut NativeJoinBudget) -> Result<T, SelectedMonitorTypeClosureError>,
     ) -> Vec<(crate::NativeJoinLocus, u128)> {
-        let budget_for = |allowance: u64| match kind {
-            NativeJoinChargeKind::Work => NativeJoinBudget::new(allowance, u64::MAX),
-            NativeJoinChargeKind::Storage => NativeJoinBudget::new(u64::MAX, allowance),
-        };
-        let consumed = |budget: &NativeJoinBudget| match kind {
-            NativeJoinChargeKind::Work => budget.consumed().work,
-            NativeJoinChargeKind::Storage => budget.consumed().storage,
-        };
-        let mut charges = Vec::new();
-        let mut allowance = 0_u64;
+        let mut steps = Vec::new();
+        let mut limit = 0_u64;
         loop {
-            let mut budget = budget_for(allowance);
+            let mut budget = NativeJoinBudget::new(limit, u64::MAX);
             let Err(error) = read(&mut budget) else {
-                return charges;
+                return steps;
             };
-            let denied = budget.first_unpaid().expect("a refusal names its charge");
-            assert_eq!(denied.kind, kind, "allowance {allowance}");
-            let before = consumed(&budget);
+            assert!(is_visit_limit(error.code), "limit {limit}: {error:?}");
+            let denied = budget.visit_denial().expect("a refusal names its visit");
+            let before = budget.visits();
+            assert!(before <= budget.visit_limit());
             let locus = error.denied_locus.expect("a refusal names its locus");
-            let amount = u64::try_from(denied.amount).expect("a small charge");
+            let needed = u64::try_from(denied.visits).expect("a small step");
             assert!(
-                before <= allowance && allowance < before + amount,
-                "allowance {allowance}: {before} + {amount}"
+                before <= limit && limit < before + needed,
+                "limit {limit}: {before} + {needed}"
             );
-            let below = before + amount - 1;
-            let mut budget = budget_for(below);
+            let below = before + needed - 1;
+            let mut budget = NativeJoinBudget::new(below, u64::MAX);
             let again = read(&mut budget).expect_err("one below refuses");
-            let repeated = budget.first_unpaid().expect("the same charge");
+            let repeated = budget.visit_denial().expect("the same visit");
             assert_eq!(
-                (repeated.kind, repeated.amount, consumed(&budget)),
-                (kind, denied.amount, before),
-                "one below {before} + {amount}"
+                (repeated.visits, budget.visits()),
+                (denied.visits, before),
+                "one below {before} + {needed}"
             );
             assert_eq!(
                 again.denied_locus,
                 Some(locus),
-                "one below {before} + {amount}"
+                "one below {before} + {needed}"
             );
-            charges.push((locus, denied.amount));
-            allowance = before + amount;
+            steps.push((locus, denied.visits));
+            limit = before + needed;
         }
+    }
+
+    /// A storage bound of zero stops `read` with the workspace limit and
+    /// leaves nothing live once the refusal drops.
+    fn zero_storage_stops<T: std::fmt::Debug>(
+        read: impl Fn(&mut NativeJoinBudget) -> Result<T, SelectedMonitorTypeClosureError>,
+    ) {
+        let mut budget = NativeJoinBudget::new(u64::MAX, 0);
+        let error = read(&mut budget).expect_err("no storage");
+        assert!(is_workspace_limit(&error), "{error:?}");
+        drop(error);
+        assert_eq!(budget.storage().live(), 0);
     }
 
     #[trace("TC-471", "FR-361-AC-4")]
@@ -1930,45 +1933,52 @@ mod tests {
         let closure = plan
             .project_selected_type_closure(parts.view(&authority), &mut measured)
             .unwrap();
-        let spent = measured.consumed();
+        let spent = measured.visits();
+        let retained = measured.storage().live();
         let again = package.clone();
-        let mut clone_budget = NativeJoinBudget::new(spent.work, spent.storage);
+        let mut clone_budget = NativeJoinBudget::new(spent, u64::MAX);
         let cloned = plan_for(&again)
             .project_selected_type_closure(parts.view(&authority), &mut clone_budget)
-            .expect("exact allowance on a clone");
+            .expect("the measured visits on a clone");
         assert_eq!(cloned.layout_context(), closure.layout_context());
-        assert_eq!(clone_budget.consumed(), spent);
-        // The layout read itself, charge by charge, on both resources.
+        assert_eq!(clone_budget.visits(), spent);
+        assert!(
+            clone_budget.storage().live() > 0,
+            "the clone's closure holds storage"
+        );
+        // The layout read itself, visit step by visit step.
         let clock = claim_clock(&plan, &package);
         let rows = parts.view(&authority);
         let read = |budget: &mut NativeJoinBudget| plan.layout_context(&rows, &clock, 0, budget);
-        for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
-            let charges = each_charge_refuses_exactly_one_below(kind, read);
-            let forms: std::collections::BTreeSet<_> = charges
-                .iter()
-                .map(|(locus, _)| {
-                    assert_eq!(locus.source, crate::NativeJoinLocusSource::MonitorSeed(0));
-                    locus.form
-                })
-                .collect();
-            assert_eq!(
-                forms,
-                ["selected_clock_binding", "selected_layout_context"].into(),
-                "{kind:?}"
-            );
-        }
-        // Whole closure: one below on either resource still refuses.
-        for (work, storage) in [
-            (spent.work - 1, spent.storage),
-            (spent.work, spent.storage - 1),
-        ] {
-            assert!(plan
-                .project_selected_type_closure(
-                    parts.view(&authority),
-                    &mut NativeJoinBudget::new(work, storage)
-                )
-                .is_err());
-        }
+        let steps = each_visit_refuses_exactly_one_below(read);
+        let forms: std::collections::BTreeSet<_> = steps
+            .iter()
+            .map(|(locus, _)| {
+                assert_eq!(locus.source, crate::NativeJoinLocusSource::MonitorSeed(0));
+                locus.form
+            })
+            .collect();
+        assert_eq!(
+            forms,
+            ["selected_clock_binding", "selected_layout_context"].into()
+        );
+        zero_storage_stops(read);
+        // Whole closure: one visit fewer, or storage below the retained
+        // bytes, still refuses.
+        let error = plan
+            .project_selected_type_closure(
+                parts.view(&authority),
+                &mut NativeJoinBudget::new(spent - 1, u64::MAX),
+            )
+            .expect_err("one visit fewer");
+        assert!(is_visit_limit(error.code), "{error:?}");
+        let error = plan
+            .project_selected_type_closure(
+                parts.view(&authority),
+                &mut NativeJoinBudget::new(u64::MAX, retained - 1),
+            )
+            .expect_err("storage below the retained bytes");
+        assert!(is_workspace_limit(&error), "{error:?}");
     }
 
     #[trace("TC-471", "FR-361-AC-3")]
@@ -1991,9 +2001,8 @@ mod tests {
             let rows = parts.view(&authority);
             let read =
                 |budget: &mut NativeJoinBudget| plan.layout_context(&rows, &clock, 0, budget);
-            for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
-                each_charge_refuses_exactly_one_below(kind, read);
-            }
+            each_visit_refuses_exactly_one_below(read);
+            zero_storage_stops(read);
             (
                 std::str::from_utf8(layout.clock_binding())
                     .unwrap()
@@ -2001,7 +2010,7 @@ mod tests {
                 layout.subject().to_owned(),
             )
         };
-        let unit = serde_json::to_string(&key("Second").to_string()).unwrap();
+        let unit = serde_json::to_string(&crate::exact_fixture::node_text(&key("Second"))).unwrap();
         let binding = |model: &str, numerator: &str, denominator: &str| {
             format!(
                 r#"{{"binding_kind":"model-time","period":{{"denominator":"{denominator}","numerator":"{numerator}"}},"selected_profile_identity":{PROFILE},"sequence_authority":"step-order","time_source":{{"kind":"tick","model":"{model}","operation":"deposit"}},"unit":{unit}}}"#
@@ -2019,53 +2028,37 @@ mod tests {
         assert_eq!(ratio, binding("ix://test/families/Account", "3", "4"));
     }
 
-    /// An identity whose `Display` is not 64 bytes is paid for exactly, and one
-    /// that changes length between its two renderings is refused unbuilt.
+    /// Bounded identity rendering retains its output lease and releases it
+    /// with the last owner. A denied reservation returns the original stop.
     #[trace("TC-471", "FR-361-AC-4")]
     #[test]
-    fn an_identity_text_is_paid_at_its_measured_length() {
-        use super::super::layout_context::hex_text;
-        struct Shown(&'static str);
-        impl std::fmt::Display for Shown {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str(self.0)
-            }
-        }
-        struct Growing(std::cell::Cell<bool>);
-        impl std::fmt::Display for Growing {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str(if self.0.replace(true) {
-                    "much longer"
-                } else {
-                    "short"
-                })
-            }
-        }
-        let (_, package) = dense_closure();
-        let at = plan_for(&package).clause().clone();
-        for text in [
-            "",
-            "ab",
-            "a text much longer than sixty-four bytes: 0123456789012345678901234567890123456789",
-        ] {
-            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-            assert_eq!(hex_text(&Shown(text), &at, &mut budget).unwrap(), text);
-            assert_eq!(budget.consumed().storage, text.len() as u64 + 1, "{text:?}");
-            let mut below = NativeJoinBudget::new(u64::MAX, text.len() as u64);
-            let error = hex_text(&Shown(text), &at, &mut below).expect_err("one below");
-            assert_eq!(
-                error.code,
-                SelectedMonitorTypeClosureErrorCode::StorageLimit
-            );
-        }
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let error = hex_text(&Growing(false.into()), &at, &mut budget).expect_err("unstable");
-        assert_eq!(
-            error.code,
-            SelectedMonitorTypeClosureErrorCode::Authority(
-                crate::SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable
-            )
+    fn identity_text_keeps_the_original_live_storage_owner() {
+        use super::super::layout_context::node_identity_text;
+        use filament_exact::{PhysicalStop, Stop, StorageBudget, StorageClass};
+        let key = key(
+            "identity much longer than sixty-four bytes: 0123456789012345678901234567890123456789",
         );
+        let bounds = crate::exact_fixture::bounds();
+        let owner = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+        let budget = NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &owner);
+        let rendered = node_identity_text(&key, &budget).unwrap();
+        assert_eq!(rendered.as_str(), crate::exact_fixture::node_text(&key));
+        assert!(owner.live() > 0);
+        drop(rendered);
+        assert_eq!(owner.live(), 0);
+
+        let denied_owner = StorageBudget::new(StorageClass::Workspace, 0);
+        let denied =
+            NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &denied_owner);
+        let error = node_identity_text(&key, &denied).unwrap_err();
+        assert!(matches!(
+            error.stop,
+            Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                bound: 0,
+                ..
+            }))
+        ));
+        assert_eq!(denied_owner.live(), 0);
     }
 
     #[trace("TC-471", "FR-361-AC-3")]
@@ -2086,22 +2079,32 @@ mod tests {
             &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
         )
         .expect("declared");
-        assert_eq!(name, "Example.Timed");
-        // One-below on its storage refuses at its own charge.
-        let mut exact = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        super::super::layout_context::declared_name(&package, timed_root, &mut exact).unwrap();
-        let spent = exact.consumed();
-        for (work, storage) in [
-            (spent.work - 1, spent.storage),
-            (spent.work, spent.storage - 1),
-        ] {
-            assert!(super::super::layout_context::declared_name(
-                &package,
-                timed_root,
-                &mut NativeJoinBudget::new(work, storage)
-            )
-            .is_err());
-        }
+        assert_eq!(name.as_ref(), "Example.Timed");
+        let bounds = crate::exact_fixture::bounds();
+        let owner = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            "Example.Timed".len() as u64,
+        );
+        let mut exact = NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &owner);
+        let measured =
+            super::super::layout_context::declared_name(&package, timed_root, &mut exact).unwrap();
+        assert_eq!(owner.live(), "Example.Timed".len() as u64);
+        drop(measured);
+        assert_eq!(owner.live(), 0);
+        let short = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            "Example.Timed".len() as u64 - 1,
+        );
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &short);
+        let error = super::super::layout_context::declared_name(&package, timed_root, &mut budget)
+            .unwrap_err();
+        assert!(matches!(
+            error.stop,
+            Some(filament_exact::Stop::Physical(
+                filament_exact::PhysicalStop::WorkspaceLimit { .. }
+            ))
+        ));
+        assert_eq!(short.live(), 0);
     }
 
     /// The layout read on rows that the preceding reached-model steps would
@@ -2166,7 +2169,7 @@ mod tests {
         cases.push(("ambiguous unit", ambiguous_unit, unit));
         let mut compound_unit = TickRows::new(&package);
         let at = unit_row(&compound_unit);
-        compound_unit.units[at].unit_id = UnitId::Compound(Box::new([]));
+        compound_unit.units[at].unit_id = crate::exact_fixture::compound(vec![]);
         cases.push(("compound unit", compound_unit, unit));
         let mut missing_subject = TickRows::new(&package);
         let at = subject_row(&missing_subject);
@@ -2264,7 +2267,20 @@ mod tests {
         units: &'a [SelectedSourceUnitRow],
         limit: u64,
     ) -> Result<ReachedModelRead, ReachedModelError> {
-        package
+        read_measured(package, declarations, fields, units, limit).0
+    }
+
+    /// The reached read under a visit limit of `limit`, with the visits it
+    /// admitted.
+    fn read_measured<'a>(
+        package: &'a CheckedPackageV2,
+        declarations: &'a [SelectedExactDeclarationRow],
+        fields: &'a [SelectedExactFieldRow],
+        units: &'a [SelectedSourceUnitRow],
+        limit: u64,
+    ) -> (Result<ReachedModelRead, ReachedModelError>, u64) {
+        let mut budget = NativeJoinBudget::new(limit, u64::MAX);
+        let result = package
             .monitor_plans()
             .next()
             .unwrap()
@@ -2279,12 +2295,14 @@ mod tests {
                     enum_shapes: &[],
                     model_unions: &[],
                 },
-                &mut NativeJoinBudget::new(limit, u64::MAX),
-            )
+                &mut budget,
+            );
+        (result, budget.visits())
     }
 
     fn key(name: &str) -> NodeKey {
-        NodeKey::new("producer-stage", vec![PathSegment::Text(name.into())], 0).unwrap()
+        crate::exact_fixture::node_key("producer-stage", vec![PathSegment::Text(name.into())], 0)
+            .unwrap()
     }
 
     fn selected_node(package: &CheckedPackageV2, original: &str) -> CheckedNodeId {
@@ -2362,9 +2380,9 @@ mod tests {
                 model,
                 SelectedExactDeclarationForm::ObjectType,
                 object_original,
-                SelectedExactIdentity::Object(EffectiveId::new(
+                SelectedExactIdentity::Object(crate::exact_fixture::effective(
                     None,
-                    OriginalDeclarationKey::new(model, object_original),
+                    crate::exact_fixture::original(model, object_original),
                 )),
             ),
             SelectedExactDeclarationRow::new(
@@ -2389,7 +2407,7 @@ mod tests {
                     model,
                     owner,
                     format!("{owner}/{name}"),
-                    MemberId::new(MemberOwner::Node(key), name).unwrap(),
+                    crate::exact_fixture::member(MemberOwner::Node(key), name).unwrap(),
                 )
             })
             .collect();
@@ -2461,7 +2479,7 @@ mod tests {
                                 admitted_name: name.to_string().into(),
                                 presence,
                                 type_node: Some(target),
-                                value_type: Some(ValueType::Integer),
+                                value_type: Some(ValueType::Integer.into()),
                                 member_type: None,
                                 collections: Vec::new(),
                             }
@@ -2490,7 +2508,7 @@ mod tests {
                             SelectedTuplePositionRow {
                                 ordinal: ordinal as u64,
                                 type_node: Some(target.clone()),
-                                value_type: Some(ValueType::Integer),
+                                value_type: Some(ValueType::Integer.into()),
                                 member_type: None,
                                 collections: Vec::new(),
                             }
@@ -2529,9 +2547,12 @@ mod tests {
                                 })
                                 .collect::<Vec<_>>();
                             SelectedUnionMemberRow::new(
-                                UnionMember::from_admitted(settled.clone(), name.as_ref()).unwrap(),
+                                crate::exact_fixture::union_member(settled.clone(), name.as_ref())
+                                    .unwrap(),
                                 payload_nodes.clone(),
-                                vec![ValueType::Integer; payload_nodes.len()],
+                                (0..payload_nodes.len())
+                                    .map(|_| ValueType::Integer)
+                                    .collect(),
                             )
                         })
                         .collect();
@@ -2557,11 +2578,12 @@ mod tests {
                         base_node: node.node_id.clone(),
                         key_node: None,
                         element_node: target.clone(),
-                        value_type: ValueType::collection(CollectionType::new(
+                        value_type: crate::exact_fixture::collection(CollectionType::new(
                             CollectionKind::Sequence,
                             ValueType::Integer,
                             None,
-                        )),
+                        ))
+                        .into(),
                     });
                 }
                 (
@@ -2585,14 +2607,15 @@ mod tests {
                         base_node: node.node_id.clone(),
                         key_node: Some(key.clone()),
                         element_node: value.clone(),
-                        value_type: ValueType::map(
+                        value_type: crate::exact_fixture::map(
                             filament_exact::MapType::new(
                                 filament_exact::ValueType::String,
                                 ValueType::Integer,
                                 None,
                             )
                             .expect("a string map key is a leaf"),
-                        ),
+                        )
+                        .into(),
                     });
                 }
                 _ => {}
@@ -2626,13 +2649,18 @@ mod tests {
                     }
                 });
             row.value_type = if row.key_node.is_some() {
-                ValueType::map(
+                crate::exact_fixture::map(
                     filament_exact::MapType::new(filament_exact::ValueType::String, value, None)
                         .expect("a string map key is a leaf"),
                 )
             } else {
-                ValueType::collection(CollectionType::new(CollectionKind::Sequence, value, None))
-            };
+                crate::exact_fixture::collection(CollectionType::new(
+                    CollectionKind::Sequence,
+                    value,
+                    None,
+                ))
+            }
+            .into();
         }
         for record in &mut records {
             for member in &mut record.members {
@@ -2649,7 +2677,7 @@ mod tests {
 
     #[trace("TC-470", "FR-357-AC-1", "FR-357-AC-3")]
     #[test]
-    fn selected_monitor_closure_reuses_one_meter_for_reached_model_facts() {
+    fn selected_monitor_closure_reuses_one_context_for_reached_model_facts() {
         let package = admitted_monitor_for_closure();
         let authority = test_authority(&package);
         let equality_apps = equality_rows(&package);
@@ -2728,9 +2756,13 @@ mod tests {
         assert_eq!(record.members.len(), 2);
         assert_eq!(record.members[0].admitted_name.as_ref(), "instance");
         assert_eq!(record.members[1].admitted_name.as_ref(), "outcome");
-        assert_eq!(record.members[1].value_type, Some(ValueType::Integer));
-        let used = budget.consumed();
-        assert_eq!(closure.work(), used.work);
+        assert_eq!(
+            record.members[1].value_type.as_deref(),
+            Some(&ValueType::Integer)
+        );
+        let used = budget.visits();
+        let retained = budget.storage().live();
+        assert!(retained > 0, "the closure holds live storage");
         let mut model_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         plan.read_reached_model_facts(
             ReachedProducerRows {
@@ -2763,19 +2795,16 @@ mod tests {
             .expect("individually affordable equality read");
         assert_eq!(native_equality, equality.decision);
         let combined_short = model_budget
-            .consumed()
-            .work
-            .max(source_budget.consumed().work)
-            .max(equality_budget.consumed().work);
-        assert!(combined_short < used.work);
-        let mut combined_budget = NativeJoinBudget::new(combined_short, used.storage);
-        assert_eq!(
-            plan.project_selected_type_closure(rows, &mut combined_budget)
-                .expect_err("combined charge refuses")
-                .code,
-            super::super::selected_type_closure::SelectedMonitorTypeClosureErrorCode::WorkLimit
-        );
-        let mut exact = NativeJoinBudget::new(used.work, used.storage);
+            .visits()
+            .max(source_budget.visits())
+            .max(equality_budget.visits());
+        assert!(combined_short < used);
+        let mut combined_budget = NativeJoinBudget::new(combined_short, u64::MAX);
+        let error = plan
+            .project_selected_type_closure(rows, &mut combined_budget)
+            .expect_err("the shared visit limit refuses");
+        assert!(is_visit_limit(error.code), "{error:?}");
+        let mut exact = NativeJoinBudget::new(used, u64::MAX);
         assert_eq!(
             plan.project_selected_type_closure(rows, &mut exact)
                 .unwrap()
@@ -2783,45 +2812,45 @@ mod tests {
                 .len(),
             closure.exact_types().len()
         );
-        let mut short = NativeJoinBudget::new(used.work - 1, used.storage);
-        assert_eq!(
-            plan.project_selected_type_closure(rows, &mut short)
-                .expect_err("work refusal")
-                .code,
-            super::super::selected_type_closure::SelectedMonitorTypeClosureErrorCode::WorkLimit
-        );
-        assert!(short.first_unpaid_locus().is_some());
-        let mut short_storage = NativeJoinBudget::new(used.work, used.storage - 1);
-        assert_eq!(
-            plan.project_selected_type_closure(rows, &mut short_storage)
-                .expect_err("storage refusal")
-                .code,
-            super::super::selected_type_closure::SelectedMonitorTypeClosureErrorCode::StorageLimit
-        );
-        assert!(short_storage.first_unpaid_locus().is_some());
-        let mut zero_storage = NativeJoinBudget::new(used.work, 0);
+        let mut short = NativeJoinBudget::new(used - 1, u64::MAX);
+        let error = plan
+            .project_selected_type_closure(rows, &mut short)
+            .expect_err("visit refusal");
+        assert!(is_visit_limit(error.code), "{error:?}");
+        assert!(short.denial_locus().is_some());
+        assert!(short.visits() <= short.visit_limit());
+        let mut short_storage = NativeJoinBudget::new(u64::MAX, retained - 1);
+        let error = plan
+            .project_selected_type_closure(rows, &mut short_storage)
+            .expect_err("storage refusal");
+        assert!(is_workspace_limit(&error), "{error:?}");
+        drop(error);
+        assert_eq!(short_storage.storage().live(), 0);
+        let mut zero_storage = NativeJoinBudget::new(u64::MAX, 0);
         let compact = plan
             .project_selected_type_closure(rows, &mut zero_storage)
             .expect_err("zero storage refusal");
-        assert_eq!(
-            compact.code,
-            super::super::selected_type_closure::SelectedMonitorTypeClosureErrorCode::StorageLimit
-        );
+        assert!(is_workspace_limit(&compact), "{compact:?}");
         assert_eq!(compact.at, None);
-        assert_eq!(compact.denied.unwrap().kind, NativeJoinChargeKind::Storage);
         let cloned = package.clone();
-        let mut cloned_budget = NativeJoinBudget::new(used.work, used.storage);
+        let mut cloned_budget = NativeJoinBudget::new(used, u64::MAX);
         let cloned_closure = cloned
             .monitor_plans()
             .next()
             .unwrap()
             .project_selected_type_closure(rows, &mut cloned_budget)
             .unwrap();
-        assert_eq!(cloned_budget.consumed(), used);
+        assert_eq!(cloned_budget.visits(), used);
         assert_eq!(cloned_closure.model_types(), closure.model_types());
         assert_eq!(cloned_closure.identities(), closure.identities());
         assert_eq!(cloned_closure.exact_types(), closure.exact_types());
         assert_eq!(cloned_closure.equalities(), closure.equalities());
+        drop((closure, cloned_closure));
+        assert_eq!(
+            budget.storage().live(),
+            0,
+            "dropping the closure releases its storage"
+        );
     }
 
     #[trace("TC-470", "FR-357-AC-3")]
@@ -2859,13 +2888,13 @@ mod tests {
                 },
                 budget,
             )
-            .map(|closure| closure.equalities().to_vec())
+            .map(|closure| closure.into_equalities())
         };
         let mut short_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        read(&applications, &mut short_budget).expect("short key closure");
-        let short_charge = short_budget.consumed();
-        let width = usize::try_from(short_charge.storage).unwrap() + 1024;
-        let long_key = NodeKey::new(
+        let short = read(&applications, &mut short_budget).expect("short key closure");
+        let short_retained = short_budget.storage().live();
+        let width = usize::try_from(short_retained).unwrap() + 1024;
+        let long_key = crate::exact_fixture::node_key(
             package.name(),
             vec![PathSegment::Text("x".repeat(width))],
             0,
@@ -2873,46 +2902,62 @@ mod tests {
         .unwrap();
         let mut long_applications = applications.clone();
         long_applications[0].node_key = long_key.clone();
-        long_applications[0].location =
-            Location::new(long_key.clone(), Origin::new(Role::from("expression"), 0));
+        long_applications[0].location = crate::exact_fixture::location(
+            long_key.clone(),
+            crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+        );
         let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let closure = read(&long_applications, &mut ample).expect("long key closure");
-        let exact_charge = ample.consumed();
+        let needed = ample.visits();
         assert_eq!(closure[0].decision.application(), &long_key);
-        assert!(exact_charge.storage >= short_charge.storage + (width as u64 - 16) * 2);
-        assert!(exact_charge.work > short_charge.work);
-        let mut exact = NativeJoinBudget::new(exact_charge.work, exact_charge.storage);
+        // The decision shares the caller's key rather than copying it, so the
+        // key's width holds no reader storage.
+        assert_eq!(ample.storage().live(), short_retained);
+        drop(short);
+        assert_eq!(short_budget.storage().live(), 0);
+        let mut exact = NativeJoinBudget::new(needed, u64::MAX);
         assert_eq!(read(&long_applications, &mut exact).unwrap(), closure);
+        let mut one_fewer = NativeJoinBudget::new(needed - 1, u64::MAX);
+        let refusal = read(&long_applications, &mut one_fewer).expect_err("one visit fewer");
+        assert!(is_visit_limit(refusal.code), "{refusal:?}");
 
-        let mut probe = NativeJoinBudget::new(exact_charge.work, short_charge.storage);
+        // The long key's read needs exactly the short key's live peak.
+        let peak = |apps: &[crate::SelectedEqualityApplicationRow]| {
+            least_storage_bound(|bound| {
+                read(apps, &mut NativeJoinBudget::new(u64::MAX, bound)).is_ok()
+            })
+        };
+        let needed_storage = peak(&applications);
+        assert_eq!(peak(&long_applications), needed_storage);
+        let mut probe = NativeJoinBudget::new(u64::MAX, needed_storage - 1);
         let refusal =
-            read(&long_applications, &mut probe).expect_err("long key exceeds short allowance");
-        assert_eq!(
-            refusal.code,
-            super::super::selected_type_closure::SelectedMonitorTypeClosureErrorCode::StorageLimit
-        );
-        let denied = refusal.denied.expect("first unpaid key bytes");
-        assert_eq!(denied.kind, NativeJoinChargeKind::Storage);
-        assert_eq!(denied.amount, width as u128 + 1);
-        assert_eq!(
-            refusal.denied_locus.unwrap().source,
-            NativeJoinLocusSource::ReachedRow(0)
-        );
-        assert_eq!(
-            refusal.denied_locus.unwrap().form,
-            "equality_application_selection"
-        );
+            read(&long_applications, &mut probe).expect_err("one byte below the live need");
+        assert!(is_workspace_limit(&refusal), "{refusal:?}");
         assert_eq!(refusal.at, None);
-        let one_below = probe.consumed().storage + u64::try_from(denied.amount).unwrap() - 1;
-        let mut one_below_budget = NativeJoinBudget::new(exact_charge.work, one_below);
-        let one_below_refusal = read(&long_applications, &mut one_below_budget)
-            .expect_err("one below key charge stops before selected-row clone");
-        assert_eq!(one_below_refusal.denied, Some(denied));
-        assert_eq!(one_below_refusal.denied_locus, refusal.denied_locus);
-        assert_eq!(
-            one_below_budget.consumed().storage,
-            probe.consumed().storage
-        );
+        drop(refusal);
+        assert_eq!(probe.storage().live(), 0, "a stopped read holds nothing");
+
+        // The key's text is admitted against the value bound before the
+        // selected row is copied.
+        let mut limits = *crate::exact_fixture::bounds().limits();
+        limits.text_input_bytes = u64::try_from(width).unwrap() - 1;
+        let bounds = filament_exact::Bounds::new(limits, filament_exact::Cancel::new());
+        let owner =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut narrow = NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &owner);
+        let refusal =
+            read(&long_applications, &mut narrow).expect_err("key text exceeds the value bound");
+        assert_eq!(refusal.code, SelectedMonitorTypeClosureErrorCode::Stopped);
+        assert!(matches!(
+            refusal.stop,
+            Some(Stop::ValueLimit {
+                limit: filament_exact::LimitKind::TextInputBytes,
+                ..
+            })
+        ));
+        assert_eq!(refusal.at, None);
+        drop(refusal);
+        assert_eq!(owner.live(), 0);
     }
 
     #[trace("TC-470", "FR-357-AC-2", "FR-357-AC-3")]
@@ -2947,8 +2992,9 @@ mod tests {
                 equality_facts: &[],
                 authority: &authority,
             };
-            plan.project_selected_type_closure(rows, &mut NativeJoinBudget::new(u64::MAX, u64::MAX))
-                .map(|closure| (closure.work(), closure.identities().clone()))
+            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            plan.project_selected_type_closure(rows, &mut budget)
+                .map(|closure| (budget.visits(), closure.identities().clone()))
         };
         let (baseline_work, baseline) = read(&source_records).expect("complete fixture");
         let read_equalities = |applications: &[crate::SelectedEqualityApplicationRow]| {
@@ -2970,8 +3016,9 @@ mod tests {
                 equality_facts: &[],
                 authority: &authority,
             };
-            plan.project_selected_type_closure(rows, &mut NativeJoinBudget::new(u64::MAX, u64::MAX))
-                .map(|closure| (closure.work(), closure.equalities().to_vec()))
+            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            plan.project_selected_type_closure(rows, &mut budget)
+                .map(|closure| (budget.visits(), closure.into_equalities()))
         };
         let (equality_work, equality_values) =
             read_equalities(&equality_apps).expect("reached equality");
@@ -2990,7 +3037,7 @@ mod tests {
             Some(equality_apps[0].occurrence.clone())
         );
         let mut stale_equality = equality_apps.clone();
-        stale_equality[0].node_key = NodeKey::new(
+        stale_equality[0].node_key = crate::exact_fixture::node_key(
             package.name(),
             vec![PathSegment::Text("stale-equality".into())],
             0,
@@ -3047,17 +3094,28 @@ mod tests {
             semantic.code,
             Code::Exact(ExactTypeProjectionErrorCode::UnavailableIdentityWitness)
         );
-        let mut short_diagnostic =
-            NativeJoinBudget::new(u64::MAX, diagnostic_budget.consumed().storage - 1);
+        // The least storage bound that yields the typed refusal; one byte
+        // below it the read stops with the workspace limit instead.
+        let needed = least_storage_bound(|bound| {
+            let mut budget = NativeJoinBudget::new(u64::MAX, bound);
+            match plan.project_selected_type_closure(missing_rows, &mut budget) {
+                Err(error) if error.code == Code::Stopped => false,
+                Err(error) => {
+                    assert_eq!(error.code, semantic.code, "bound {bound}");
+                    true
+                }
+                Ok(_) => panic!("bound {bound}: the missing row admitted"),
+            }
+        });
+        assert!(needed > 0);
+        let mut short_diagnostic = NativeJoinBudget::new(u64::MAX, needed - 1);
         let compact = plan
             .project_selected_type_closure(missing_rows, &mut short_diagnostic)
             .expect_err("diagnostic storage refusal");
-        assert_eq!(
-            compact.code,
-            Code::Exact(ExactTypeProjectionErrorCode::ExhaustedStorage)
-        );
+        assert!(is_workspace_limit(&compact), "{compact:?}");
         assert_eq!(compact.at, None);
-        assert!(compact.denied_locus.is_some());
+        drop(compact);
+        assert_eq!(short_diagnostic.storage().live(), 0);
         let mut foreign = source_records.clone();
         foreign[0].source_identity = "other/source".into();
         let error = read(&foreign).expect_err("foreign selected source refuses");
@@ -3141,8 +3199,9 @@ mod tests {
         let package = admitted_monitor();
         assert_eq!(package.monitor_plans().len(), 1);
         let (declarations, fields, source_units) = producer_rows(&package);
-        let result = read(&package, &declarations, &fields, &source_units, u64::MAX)
-            .expect("reached model read");
+        let (result, needed) =
+            read_measured(&package, &declarations, &fields, &source_units, u64::MAX);
+        let result = result.expect("reached model read");
         assert_eq!(result.types.records().len(), 1);
         assert_eq!(
             result.types.records()[0].original_identity(),
@@ -3233,36 +3292,30 @@ mod tests {
         assert_eq!(metre.offset.numerator.as_ref(), "0");
         assert_eq!(result.types.model_units()[0].offset.numerator.as_ref(), "0");
         assert!(result.enums.is_empty());
-        assert_eq!(result.work, result.types.work());
         let mut with_unrelated = declarations.clone();
         with_unrelated.push(SelectedExactDeclarationRow::new(
             selected_node(&package, "ix://test/families/Flow"),
             "test/families",
             SelectedExactDeclarationForm::ObjectType,
             "ix://test/families/Flow",
-            SelectedExactIdentity::Object(EffectiveId::new(
+            SelectedExactIdentity::Object(crate::exact_fixture::effective(
                 None,
-                OriginalDeclarationKey::new("test/families", "ix://test/families/Flow"),
+                crate::exact_fixture::original("test/families", "ix://test/families/Flow"),
             )),
         ));
-        let unrelated = read(&package, &with_unrelated, &fields, &source_units, u64::MAX)
-            .expect("unreached selected declaration is not projected");
+        let (unrelated, unrelated_visits) =
+            read_measured(&package, &with_unrelated, &fields, &source_units, u64::MAX);
+        let unrelated = unrelated.expect("unreached selected declaration is not projected");
         assert_eq!(unrelated.types.records(), result.types.records());
         assert_eq!(unrelated.types.objects(), result.types.objects());
-        assert!(unrelated.work > result.work);
+        assert!(unrelated_visits > needed);
         assert_eq!(
-            read(&package, &declarations, &fields, &source_units, result.work)
+            read(&package, &declarations, &fields, &source_units, needed)
                 .unwrap()
                 .types,
             result.types
         );
-        match read(
-            &package,
-            &declarations,
-            &fields,
-            &source_units,
-            result.work - 1,
-        ) {
+        match read(&package, &declarations, &fields, &source_units, needed - 1) {
             Err(ReachedModelError::Native(_))
             | Err(ReachedModelError::Walk(RuntimeWalkError::Native(_))) => {}
             Err(ReachedModelError::Exact { error, .. }) => assert_eq!(
@@ -3273,11 +3326,11 @@ mod tests {
                 error.code,
                 crate::ExactTypeProjectionErrorCode::ExhaustedWork
             ),
-            other => panic!("one below shared work limit refuses: {other:?}"),
+            other => panic!("one below shared visit limit refuses: {other:?}"),
         }
         let cloned = package.clone();
         assert_eq!(
-            read(&cloned, &declarations, &fields, &source_units, result.work)
+            read(&cloned, &declarations, &fields, &source_units, needed)
                 .unwrap()
                 .types,
             result.types
@@ -3290,17 +3343,12 @@ mod tests {
         let baseline = admitted_monitor();
         let with_unrelated = admitted_monitor_with_selected_model(false, true);
         let (declarations, fields, units) = producer_rows(&baseline);
-        let expected = read(&baseline, &declarations, &fields, &units, u64::MAX)
-            .expect("baseline reached facts");
-        let actual = read(
-            &with_unrelated,
-            &declarations,
-            &fields,
-            &units,
-            expected.work,
-        )
-        .expect("unrelated selected model uses the same exact allowance");
-        assert_eq!(actual.work, expected.work);
+        let (expected, needed) = read_measured(&baseline, &declarations, &fields, &units, u64::MAX);
+        let expected = expected.expect("baseline reached facts");
+        let (actual, visits) =
+            read_measured(&with_unrelated, &declarations, &fields, &units, needed);
+        let actual = actual.expect("unrelated selected model uses the same visits");
+        assert_eq!(visits, needed);
         assert_eq!(actual.types, expected.types);
     }
 
@@ -3440,7 +3488,7 @@ mod tests {
         let field_error = read(&field_package, &decl, &fields, &units, u64::MAX).unwrap_err();
         assert!(
             matches!(field_error,ReachedModelError::UnresolvedDependency {ref at,..}
-            if at == &missing_record()),
+            if **at == missing_record()),
             "{field_error:?}"
         );
 
@@ -3460,7 +3508,7 @@ mod tests {
             read(&operation_package, &decl, &fields, &units, u64::MAX).unwrap_err();
         assert!(
             matches!(operation_error,ReachedModelError::UnresolvedDependency {ref at,..}
-            if at == &missing_record()),
+            if **at == missing_record()),
             "{operation_error:?}"
         );
 
@@ -3487,7 +3535,7 @@ mod tests {
         let ancestry_error = read(&ancestry_package, &decl, &fields, &units, u64::MAX).unwrap_err();
         assert!(
             matches!(ancestry_error,ReachedModelError::UnresolvedDependency {ref at,..}
-            if at == &account),
+            if **at == account),
             "{ancestry_error:?}"
         );
 
@@ -3535,7 +3583,7 @@ mod tests {
         let error = read(&package, &declarations, &fields, &units, u64::MAX).unwrap_err();
         assert!(
             matches!(error,ReachedModelError::Enum {ref error,..}
-            if error.code == SelectedModelEnumErrorCode::UnavailableWitness && error.node == variant),
+            if error.code == SelectedModelEnumErrorCode::UnavailableWitness && error.node.as_deref() == Some(&variant)),
             "{error:?}"
         );
     }
@@ -3568,61 +3616,103 @@ mod tests {
         let mut generous = NativeJoinBudget::new(u64::MAX, u64::MAX);
         generous.set_active_locus(caller);
         let complete = read(&mut generous).unwrap();
-        let used = generous.consumed();
-        assert_eq!(complete.work, used.work);
-        assert_eq!(generous.last_success_delta(), Some(used));
+        let used = generous.visits();
+        let retained = generous.storage().live();
+        assert!(retained > 0, "the reached read holds live storage");
+        assert_eq!(generous.visit_denial(), None);
         assert_eq!(generous.active_locus(), caller);
-        assert!(!generous.exact_diagnostics());
-        let mut exact = NativeJoinBudget::new(used.work, used.storage);
+        let mut exact = NativeJoinBudget::new(used, u64::MAX);
         assert_eq!(read(&mut exact).unwrap().types, complete.types);
-        assert_eq!(exact.consumed(), used);
-        for (work, storage, kind) in [
-            (0, u64::MAX, NativeJoinChargeKind::Work),
-            (u64::MAX, 0, NativeJoinChargeKind::Storage),
-            (used.work - 1, u64::MAX, NativeJoinChargeKind::Work),
-            (u64::MAX, used.storage - 1, NativeJoinChargeKind::Storage),
-        ] {
-            let mut budget = NativeJoinBudget::new(work, storage);
+        assert_eq!(exact.visits(), used);
+        drop(complete);
+        assert_eq!(
+            generous.storage().live(),
+            0,
+            "dropping the read releases its storage"
+        );
+        for limit in [0, used - 1] {
+            let mut budget = NativeJoinBudget::new(limit, u64::MAX);
             budget.set_active_locus(caller);
-            assert!(read(&mut budget).is_err());
-            assert_eq!(budget.first_unpaid().unwrap().kind, kind);
-            assert!(budget.first_unpaid_locus().is_some());
+            let error = read(&mut budget).expect_err("the visit limit refuses");
+            assert!(reached_visit_limit(&error), "{error:?}");
+            assert!(budget.visit_denial().is_some());
+            assert!(budget.denial_locus().is_some());
+            assert!(budget.visits() <= limit);
             assert_eq!(budget.active_locus(), caller);
-            assert!(!budget.exact_diagnostics());
-            assert_eq!(budget.last_success_delta(), None);
-            if work == 0 || storage == 0 {
-                assert_eq!(budget.consumed().work, 0);
+            if limit == 0 {
+                assert_eq!(budget.visits(), 0);
                 assert_eq!(
-                    budget.first_unpaid_locus().unwrap().source,
-                    NativeJoinLocusSource::MonitorSeed(0)
-                );
-                assert_eq!(
-                    budget.first_unpaid_locus().unwrap().form,
-                    if work == 0 {
-                        "monitor_graph_inspection"
-                    } else {
-                        "monitor_graph_storage"
-                    }
+                    budget.denial_locus(),
+                    Some(NativeJoinLocus {
+                        source: NativeJoinLocusSource::MonitorSeed(0),
+                        form: "monitor_graph_inspection",
+                    })
                 );
             }
         }
-        let mut shared = NativeJoinBudget::new(used.work * 2 - 1, u64::MAX);
-        read(&mut shared).unwrap();
-        let first = shared.consumed();
-        assert!(read(&mut shared).is_err());
-        assert!(shared.consumed().work >= first.work);
-        assert_eq!(
-            shared.first_unpaid().unwrap().kind,
-            NativeJoinChargeKind::Work
-        );
-        assert_eq!(shared.last_success_delta(), None);
+        for bound in [0, retained - 1] {
+            let mut budget = NativeJoinBudget::new(u64::MAX, bound);
+            budget.set_active_locus(caller);
+            let error = read(&mut budget).expect_err("the storage bound stops");
+            assert!(reached_workspace_limit(&error), "{error:?}");
+            assert_eq!(budget.visit_denial(), None);
+            assert_eq!(budget.active_locus(), caller);
+            drop(error);
+            assert_eq!(budget.storage().live(), 0, "a stopped read holds nothing");
+        }
+        let mut shared = NativeJoinBudget::new(used * 2 - 1, u64::MAX);
+        let first = read(&mut shared).unwrap();
+        assert_eq!(shared.visits(), used);
+        let error = read(&mut shared).expect_err("the second read shares the visit limit");
+        assert!(reached_visit_limit(&error), "{error:?}");
+        assert!(shared.visits() >= used);
+        assert!(shared.visits() <= shared.visit_limit());
+        assert!(shared.visit_denial().is_some());
+        drop((first, error));
+        assert_eq!(shared.storage().live(), 0);
+    }
+
+    /// The reached read's own or a stage's visit-limit refusal.
+    fn reached_visit_limit(error: &ReachedModelError) -> bool {
+        match error {
+            ReachedModelError::Native(_) | ReachedModelError::Walk(RuntimeWalkError::Native(_)) => {
+                true
+            }
+            ReachedModelError::Exact { error } => {
+                error.stop.is_none() && error.code == ExactTypeProjectionErrorCode::ExhaustedWork
+            }
+            ReachedModelError::Types(error) => {
+                error.stop.is_none() && error.code == ExactTypeProjectionErrorCode::ExhaustedWork
+            }
+            ReachedModelError::Enum { error } => {
+                error.stop.is_none() && error.code == SelectedModelEnumErrorCode::WorkLimit
+            }
+            _ => false,
+        }
+    }
+
+    /// The reached read stopped with the storage owner's workspace limit.
+    fn reached_workspace_limit(error: &ReachedModelError) -> bool {
+        let stop = match error {
+            ReachedModelError::Stopped(stop)
+            | ReachedModelError::Walk(RuntimeWalkError::Stopped(stop)) => Some(stop),
+            ReachedModelError::Exact { error } => error.stop.as_ref(),
+            ReachedModelError::Types(error) => error.stop.as_ref(),
+            ReachedModelError::Enum { error } => error.stop.as_ref(),
+            _ => None,
+        };
+        matches!(
+            stop,
+            Some(Stop::Physical(
+                filament_exact::PhysicalStop::WorkspaceLimit { .. }
+            ))
+        )
     }
 
     #[trace("TC-470", "FR-360-AC-2", "FR-360-AC-3", "FR-360-AC-5", "FR-352-AC-30")]
     #[test]
     fn reached_enum_shape_uses_the_same_budget_as_model_and_unit_reads() {
         use crate::SelectedModelEnumShapeCaseRow;
-        use filament_exact::{EnumShape, VariantId};
         let package = admitted_monitor_with_variant(true);
         let (declarations, fields, source_units) = producer_rows(&package);
         let original = "ix://test/families/Tier";
@@ -3652,13 +3742,13 @@ mod tests {
             "Gold",
             key("Gold"),
         );
-        let variant = VariantId::new(declaration.node_key.clone(), "Gold").unwrap();
+        let variant = crate::exact_fixture::variant(declaration.node_key.clone(), "Gold").unwrap();
         let shape = SelectedModelEnumShapeRow {
             structural_node: enum_node,
             node_key: declaration.node_key.clone(),
             selected_document: declaration.selected_document.clone(),
             original_identity: declaration.original_identity.clone(),
-            shape: EnumShape::new(false, [variant.clone()]),
+            shape: crate::exact_fixture::enum_shape(false, [variant.clone()]),
             cases: vec![SelectedModelEnumShapeCaseRow {
                 structural_node: member_node,
                 case: member.case.clone(),
@@ -3688,19 +3778,19 @@ mod tests {
         };
         let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let complete = read(&mut budget).unwrap();
-        assert_eq!(complete.enums, enum_shapes);
+        assert_eq!(&*complete.enums, enum_shapes.as_slice());
         assert!(!complete.types.objects().is_empty());
         assert!(!complete.types.model_units().is_empty());
-        let used = budget.consumed();
-        let mut exact = NativeJoinBudget::new(used.work, used.storage);
+        let used = budget.visits();
+        let retained = budget.storage().live();
+        assert!(retained > 0, "the reached read holds live storage");
+        let mut exact = NativeJoinBudget::new(used, u64::MAX);
         assert_eq!(read(&mut exact).unwrap().types, complete.types);
-        let mut exhausted = NativeJoinBudget::new(used.work, used.storage - 1);
-        assert!(read(&mut exhausted).is_err());
-        assert_eq!(
-            exhausted.first_unpaid().unwrap().kind,
-            NativeJoinChargeKind::Storage
-        );
-        assert!(exhausted.first_unpaid_locus().is_some());
+        let mut exhausted = NativeJoinBudget::new(u64::MAX, retained - 1);
+        let error = read(&mut exhausted).expect_err("storage below the retained bytes");
+        assert!(reached_workspace_limit(&error), "{error:?}");
+        drop(error);
+        assert_eq!(exhausted.storage().live(), 0);
 
         // These are authored IR fixture identities, not FSL producer evidence.
         let requested = &enum_shapes[0].structural_node;
@@ -3712,15 +3802,15 @@ mod tests {
             &ValueType::Enum(enum_shapes[0].shape.clone())
         );
         assert_eq!(projected.type_node(), requested);
-        let total = budget.consumed();
-        assert!(total.work > used.work && total.storage > used.storage);
-        let mut exact = NativeJoinBudget::new(total.work, total.storage);
-        let exact_rows = read(&mut exact).expect("reached read fits cumulative budget");
+        let total = budget.visits();
+        assert!(total > used);
+        let mut exact = NativeJoinBudget::new(total, u64::MAX);
+        let exact_rows = read(&mut exact).expect("reached read fits the shared visit limit");
         assert_eq!(
             package.project_exact_type(requested, &exact_rows.identities, &mut exact),
             Ok(projected.clone())
         );
-        assert_eq!(exact.consumed(), total);
+        assert_eq!(exact.visits(), total);
         assert_eq!(
             package.clone().project_exact_type(
                 requested,
@@ -3729,28 +3819,43 @@ mod tests {
             ),
             Ok(projected)
         );
-        for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
-            let (work, storage) = match kind {
-                NativeJoinChargeKind::Work => (total.work - 1, u64::MAX),
-                NativeJoinChargeKind::Storage => (u64::MAX, total.storage - 1),
-            };
-            let mut short = NativeJoinBudget::new(work, storage);
-            let reached = read(&mut short).expect("prefix is affordable");
-            let error = package
-                .project_exact_type(requested, &reached.identities, &mut short)
-                .expect_err("projection cannot reset the shared allowance");
-            assert_eq!(error.denied, short.first_unpaid());
-            assert_eq!(error.denied.unwrap().kind, kind);
-            assert_eq!(
-                error.configured_bound,
-                Some(match kind {
-                    NativeJoinChargeKind::Work => work,
-                    NativeJoinChargeKind::Storage => storage,
-                })
-            );
-            assert!(short.first_unpaid_locus().is_some());
-            assert_eq!(short.last_success_delta(), None);
+        // One visit fewer: the read fits, and the projection on the same
+        // context refuses instead of resetting the shared visit limit.
+        let mut short = NativeJoinBudget::new(total - 1, u64::MAX);
+        let reached = read(&mut short).expect("prefix is affordable");
+        let error = package
+            .project_exact_type(requested, &reached.identities, &mut short)
+            .expect_err("projection cannot reset the shared visit limit");
+        assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
+        assert_eq!(error.stop, None);
+        assert!(short.visit_denial().is_some());
+        assert!(short.denial_locus().is_some());
+        assert!(short.visits() <= short.visit_limit());
+        // Below the least storage bound of read and projection together, one
+        // of them stops with the workspace limit of the one shared owner.
+        let read_and_project = |bound: u64| {
+            let mut budget = NativeJoinBudget::new(u64::MAX, bound);
+            let outcome = read(&mut budget).map(|reached| {
+                package.project_exact_type(requested, &reached.identities, &mut budget)
+            });
+            (outcome, budget)
+        };
+        let needed = least_storage_bound(|bound| matches!(read_and_project(bound).0, Ok(Ok(_))));
+        let (outcome, short_storage) = read_and_project(needed - 1);
+        match outcome {
+            Err(error) => assert!(reached_workspace_limit(&error), "{error:?}"),
+            Ok(Err(error)) => {
+                assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
+                assert!(matches!(
+                    error.stop,
+                    Some(Stop::Physical(
+                        filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                    ))
+                ));
+            }
+            Ok(Ok(_)) => panic!("one byte below the least bound completed"),
         }
+        assert_eq!(short_storage.storage().live(), 0);
         let missing = package
             .project_exact_type(
                 requested,
@@ -3821,13 +3926,14 @@ mod tests {
         };
         let mut generous = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let expected = read(&baseline, &mut generous).unwrap();
-        let used = generous.consumed();
-        let mut exact = NativeJoinBudget::new(used.work, used.storage);
+        let used = generous.visits();
+        let mut exact = NativeJoinBudget::new(used, u64::MAX);
         let actual = read(&extra, &mut exact).expect(
-            "an emitted unreachable declaration must not enter reached lookup or its allowance",
+            "an emitted unreachable declaration must not enter reached lookup or its visits",
         );
         assert_eq!(actual.types, expected.types);
-        assert_eq!(exact.consumed(), used);
+        assert_eq!(exact.visits(), used);
+        assert_eq!(exact.storage().live(), generous.storage().live());
     }
     #[trace("TC-470", "FR-360-AC-2", "FR-360-AC-3")]
     #[test]
@@ -3845,26 +3951,20 @@ mod tests {
             source: NativeJoinLocusSource::GraphNode(position),
             form: "parent",
         }));
-        let mut pending = Vec::new();
+        let mut pending = storage::LeasedVec::with_capacity(budget.storage(), 0).unwrap();
         let result = package.monitor_plans().next().unwrap().follow_fields(
             fields,
             &mut pending,
-            &mut 0,
             &mut budget,
             &record,
         );
         assert!(matches!(result, Err(ReachedModelError::Native(_))));
         assert_eq!(inspected.get(), 0);
         assert!(pending.is_empty());
+        assert_eq!(budget.visits(), 0);
+        assert_eq!(budget.storage().live(), 0);
         assert_eq!(
-            budget.consumed(),
-            crate::NativeJoinCharge {
-                work: 0,
-                storage: 0
-            }
-        );
-        assert_eq!(
-            budget.first_unpaid_locus(),
+            budget.denial_locus(),
             Some(NativeJoinLocus {
                 source: NativeJoinLocusSource::GraphNode(position),
                 form: "reached_field"
@@ -3907,19 +4007,18 @@ mod tests {
             .unwrap();
         assert_eq!(twice.nodes, once.nodes);
         assert_eq!(
-            twice.work,
-            once.work + 1,
-            "only the additional term inspection is work; the edge is already admitted"
+            twice_budget.visits(),
+            once_budget.visits() + 1,
+            "only the additional term inspection is a visit; the edge is already admitted"
         );
         assert_eq!(
-            twice_budget.consumed().work,
-            once_budget.consumed().work + 1
+            twice_budget.storage().live(),
+            once_budget.storage().live(),
+            "the repeated edge retains no copy"
         );
-        assert_eq!(
-            twice_budget.consumed().storage,
-            once_budget.consumed().storage + 2,
-            "only the extra borrowed visitor continuation and child frames are retained"
-        );
+        drop((once, twice));
+        assert_eq!(once_budget.storage().live(), 0);
+        assert_eq!(twice_budget.storage().live(), 0);
     }
     mod reached_map_rows {
         use super::super::super::selected_type_closure::{
@@ -3950,8 +4049,8 @@ mod tests {
                     .iter()
                     .position(|row| {
                         row.key_node.is_some()
-                            && row.value_type
-                                == ValueType::map(
+                            && row.value_type.as_ref()
+                                == &crate::exact_fixture::map(
                                     filament_exact::MapType::new(
                                         filament_exact::ValueType::String,
                                         ValueType::Boolean,
@@ -3964,7 +4063,7 @@ mod tests {
                 let unrelated = collections.remove(unrelated);
                 collections.insert(0, unrelated);
                 let selected_map = collections.iter().position(|row| row.key_node.is_some()
-                    && matches!(&row.value_type, ValueType::Map(map) if matches!(map.values(), ValueType::Composite(_))))
+                    && matches!(row.value_type.as_ref(), ValueType::Map(map) if matches!(map.values(), ValueType::Composite(_))))
                     .expect("selected map");
                 let selected_map = collections.remove(selected_map);
                 collections.insert(1, selected_map);
@@ -4002,7 +4101,7 @@ mod tests {
             }
             fn reached_map(&self) -> &SelectedSourceCollectionRow {
                 self.collections.iter().find(|row| row.key_node.is_some()
-                    && matches!(&row.value_type, ValueType::Map(map) if matches!(map.values(), ValueType::Composite(_))))
+                    && matches!(row.value_type.as_ref(), ValueType::Map(map) if matches!(map.values(), ValueType::Composite(_))))
                     .expect("map of authentic source record")
             }
         }
@@ -4044,8 +4143,8 @@ mod tests {
                 .find(|record| record.structural_node == row.element_node)
                 .expect("map value record reached");
             assert_eq!(
-                row.value_type,
-                ValueType::map(
+                row.value_type.as_ref(),
+                &crate::exact_fixture::map(
                     filament_exact::MapType::new(
                         filament_exact::ValueType::String,
                         ValueType::Composite(record.record_key.clone()),
@@ -4059,32 +4158,32 @@ mod tests {
                 .iter()
                 .find(|projection| projection.type_node() == &row.structural_node)
                 .expect("map exact projection");
-            assert_eq!(projected.value_type(), &row.value_type);
-            let used = ample.consumed();
-            let mut exact = NativeJoinBudget::new(used.work, used.storage);
+            assert_eq!(projected.value_type(), row.value_type.as_ref());
+            let used = ample.visits();
+            let retained = ample.storage().live();
+            let mut exact = NativeJoinBudget::new(used, u64::MAX);
             let exact_closure = plan
                 .project_selected_type_closure(rows.view(), &mut exact)
                 .expect("exact map closure");
             assert_eq!(exact_closure.identities(), closure.identities());
             assert_eq!(exact_closure.exact_types(), closure.exact_types());
-            assert_eq!(exact.consumed(), used);
-            for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
-                let limits = match kind {
-                    NativeJoinChargeKind::Work => (used.work - 1, used.storage),
-                    NativeJoinChargeKind::Storage => (used.work, used.storage - 1),
-                };
-                let mut short = NativeJoinBudget::new(limits.0, limits.1);
-                let error = plan
-                    .project_selected_type_closure(rows.view(), &mut short)
-                    .expect_err("one under map closure");
-                let denied = short.first_unpaid().expect("first unpaid");
-                assert_eq!(denied.kind, kind);
-                assert_eq!(error.denied, Some(denied));
-                assert_eq!(error.denied_locus, short.first_unpaid_locus());
-                assert!(short.consumed().work > 0 && short.consumed().storage > 0);
-                assert_eq!(short.last_success_delta(), None);
-                assert_eq!((short.work_limit(), short.storage_limit()), limits);
-            }
+            assert_eq!(exact.visits(), used);
+            let mut short = NativeJoinBudget::new(used - 1, u64::MAX);
+            let error = plan
+                .project_selected_type_closure(rows.view(), &mut short)
+                .expect_err("one visit under the map closure");
+            assert!(is_visit_limit(error.code), "{error:?}");
+            assert!(short.visit_denial().is_some());
+            assert_eq!(error.denied_locus, short.denial_locus());
+            assert!(short.visits() > 0 && short.visits() <= short.visit_limit());
+            let mut short = NativeJoinBudget::new(u64::MAX, retained - 1);
+            let error = plan
+                .project_selected_type_closure(rows.view(), &mut short)
+                .expect_err("storage under the map closure's retained bytes");
+            assert!(is_workspace_limit(&error), "{error:?}");
+            assert_eq!(short.visit_denial(), None);
+            drop(error);
+            assert_eq!(short.storage().live(), 0);
         }
 
         #[trace("TC-473", "FR-357-AC-19")]
@@ -4110,9 +4209,9 @@ mod tests {
                     SelectedMonitorTypeClosureErrorCode::CollectionKey
                 );
                 assert_eq!(error.at.as_deref(), Some(&row));
-                assert!(error.work > 0);
-                assert_eq!(error.denied, None);
-                assert_eq!(budget.last_success_delta(), None);
+                assert!(budget.visits() > 0);
+                assert_eq!(error.stop, None);
+                assert_eq!(budget.visit_denial(), None);
             }
             let mut rows = Rows::new(&package);
             rows.collections[0].key_node = None;
@@ -4170,53 +4269,37 @@ mod tests {
                 error.code,
                 SelectedMonitorTypeClosureErrorCode::CollectionKey
             );
-            let mut diagnostic_short =
-                NativeJoinBudget::new(u64::MAX, diagnostic.consumed().storage - 1);
-            plan.project_selected_type_closure(malformed.view(), &mut diagnostic_short)
-                .unwrap_err();
-            let prefix = diagnostic_short.consumed().storage;
-            let mut at_copy = NativeJoinBudget::new(u64::MAX, prefix);
-            plan.project_selected_type_closure(rows.view(), &mut at_copy)
-                .unwrap_err();
-            let copy_charge = at_copy.first_unpaid().expect("map row retention charge");
-            assert_eq!(copy_charge.kind, NativeJoinChargeKind::Storage);
-            assert_eq!(
-                at_copy.first_unpaid_locus(),
-                Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::ReachedRow(index),
-                    form: "source_collection_selection",
-                })
-            );
-            let exact_copy = prefix + u64::try_from(copy_charge.amount).unwrap();
-            let mut short = NativeJoinBudget::new(u64::MAX, exact_copy - 1);
-            let mut result = None;
-            let unpaid = allocation_counter::measure(|| {
-                result = Some(plan.project_selected_type_closure(rows.view(), &mut short));
+            let locus = Some(NativeJoinLocus {
+                source: NativeJoinLocusSource::ReachedRow(index),
+                form: "source_collection_selection",
             });
-            let error = result.unwrap().expect_err("one below selected map copy");
-            assert_eq!(error.denied, Some(copy_charge));
-            assert_eq!(
-                error.denied_locus,
-                Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::ReachedRow(index),
-                    form: "source_collection_selection",
-                })
-            );
-            assert_eq!(short.consumed().storage, prefix);
-            assert_eq!(short.storage_limit(), exact_copy - 1);
-            assert_eq!(short.last_success_delta(), None);
-            let mut paid = NativeJoinBudget::new(u64::MAX, exact_copy);
-            let mut paid_result = None;
-            let admitted = allocation_counter::measure(|| {
-                paid_result = Some(plan.project_selected_type_closure(rows.view(), &mut paid));
-            });
-            paid_result.unwrap().expect_err("later join remains unpaid");
-            assert!(
-                admitted.count_total > unpaid.count_total,
-                "the selected map row is actually cloned only after its storage admission"
-            );
-            assert!(unpaid.count_total > 0, "earlier paid work allocated");
-            assert_eq!(paid.consumed().storage, exact_copy);
+            let mut measured = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let complete = plan
+                .project_selected_type_closure(rows.view(), &mut measured)
+                .expect("complete rows");
+            let needed = measured.visits();
+            drop(complete);
+            // Some visit limit stops at the selected map row, named by its
+            // original index among the caller's rows.
+            let mut found = None;
+            for limit in 0..needed {
+                let mut budget = NativeJoinBudget::new(limit, u64::MAX);
+                let error = plan
+                    .project_selected_type_closure(rows.view(), &mut budget)
+                    .expect_err("below the measured visits");
+                if budget.denial_locus() == locus {
+                    found = Some((budget, error));
+                    break;
+                }
+            }
+            let (budget, error) = found.expect("the selected map row is visited");
+            assert!(is_visit_limit(error.code), "{error:?}");
+            assert_eq!(error.denied_locus, locus);
+            assert!(budget.visits() <= budget.visit_limit());
+            drop(error);
+            assert_eq!(budget.storage().live(), 0);
+            // Storage is reserved before memory is requested: a zero bound
+            // stops before any allocation.
             let mut zero = NativeJoinBudget::new(u64::MAX, 0);
             let mut zero_result = None;
             let zero_allocations = allocation_counter::measure(|| {
@@ -4224,12 +4307,10 @@ mod tests {
             });
             let error = zero_result.unwrap().expect_err("zero storage");
             assert_eq!(zero_allocations.count_total, 0);
-            assert_eq!(
-                error.code,
-                SelectedMonitorTypeClosureErrorCode::StorageLimit
-            );
+            assert!(is_workspace_limit(&error), "{error:?}");
             assert_eq!(error.at, None);
-            assert_eq!(zero.consumed().storage, 0);
+            drop(error);
+            assert_eq!(zero.storage().live(), 0);
         }
     }
 
@@ -4330,8 +4411,11 @@ mod tests {
             rank,
             position,
             name: name.into(),
-            original_case: OriginalDeclarationKey::new("test/families", format!("{CHOICE}/{name}")),
-            member: UnionMember::from_admitted(settled.clone(), name).unwrap(),
+            original_case: crate::exact_fixture::original(
+                "test/families",
+                format!("{CHOICE}/{name}"),
+            ),
+            member: crate::exact_fixture::union_member(settled.clone(), name).unwrap(),
             payload,
         };
         SelectedModelUnionRow {
@@ -4347,7 +4431,7 @@ mod tests {
                     "Num",
                     SelectedModelUnionPayload::Data {
                         node: integer,
-                        original_type: ValueType::Integer,
+                        original_type: ValueType::Integer.into(),
                     },
                 ),
             ],
@@ -4370,7 +4454,7 @@ mod tests {
                 model,
                 "ix://test/families/Receipt",
                 format!("ix://test/families/Receipt/{name}"),
-                MemberId::new(MemberOwner::Node(key("Receipt")), name).unwrap(),
+                crate::exact_fixture::member(MemberOwner::Node(key("Receipt")), name).unwrap(),
             ));
         }
         (declarations, fields, units)
@@ -4418,30 +4502,33 @@ mod tests {
                 .find(|field| field.name() == name)
                 .unwrap_or_else(|| panic!("{name}"))
                 .value_type()
-                .clone()
         };
-        assert_eq!(by_name("choice"), handle, "a direct record field");
+        assert_eq!(by_name("choice"), &handle, "a direct record field");
         assert_eq!(
             by_name("maybe"),
-            handle.clone(),
+            &handle,
             "an optional record field keeps the union handle; presence is not a wrapper"
         );
-        // The shared budget: the exact allowance reproduces, one below exhausts.
-        let used = budget.consumed();
-        let mut exact = NativeJoinBudget::new(used.work, used.storage);
+        // The shared context: the measured visits reproduce the read; one
+        // visit fewer refuses, and storage below the retained bytes stops.
+        let used = budget.visits();
+        let retained = budget.storage().live();
+        let mut exact = NativeJoinBudget::new(used, u64::MAX);
         assert_eq!(
             read(&mut exact, std::slice::from_ref(&row)).unwrap().types,
             complete.types
         );
-        assert_eq!(exact.consumed(), used);
-        for (work, storage, kind) in [
-            (used.work - 1, u64::MAX, NativeJoinChargeKind::Work),
-            (u64::MAX, used.storage - 1, NativeJoinChargeKind::Storage),
-        ] {
-            let mut short = NativeJoinBudget::new(work, storage);
-            assert!(read(&mut short, std::slice::from_ref(&row)).is_err());
-            assert_eq!(short.first_unpaid().unwrap().kind, kind);
-        }
+        assert_eq!(exact.visits(), used);
+        let mut short = NativeJoinBudget::new(used - 1, u64::MAX);
+        let error = read(&mut short, std::slice::from_ref(&row)).expect_err("one visit fewer");
+        assert!(reached_visit_limit(&error), "{error:?}");
+        assert!(short.visit_denial().is_some());
+        let mut short = NativeJoinBudget::new(u64::MAX, retained - 1);
+        let error =
+            read(&mut short, std::slice::from_ref(&row)).expect_err("storage below retained");
+        assert!(reached_workspace_limit(&error), "{error:?}");
+        drop(error);
+        assert_eq!(short.storage().live(), 0);
         // Without the row the closure is unavailable, at the union node.
         let refused = read(&mut NativeJoinBudget::new(u64::MAX, u64::MAX), &[])
             .expect_err("a reached union without its row");
@@ -4485,7 +4572,7 @@ mod tests {
         else {
             panic!("Num carries data");
         };
-        *original_type = ValueType::String;
+        *original_type = ValueType::String.into();
         let tampered = complete
             .identities
             .unbound_with_model_union_row_for_tests(wrong);

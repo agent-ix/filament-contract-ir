@@ -61,7 +61,7 @@ and [FR-365](./FR-365-read-source-declared-operation-effects.md), which apply to
 a `SourceOwner`-owned population node and to a source-origin effects row as
 they state. Where a package has none of the source constructs, the reader SHALL
 NOT evaluate any rule of FR-363 through FR-368 and SHALL NOT introduce a new
-code, cause, locus, work charge or ordering.
+code, cause, locus, visit count or ordering.
 
 A package that has a source population node or a source-origin effects row but
 no source-declared object type is outside that guarantee, and behaves as
@@ -83,7 +83,7 @@ wire member and no wire shape.
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-362-AC-1 | The existing suites of TC-048, TC-228, TC-229, TC-463 and TC-472, FR-064's protocol-owner tests and the published FSpec checked-package fixtures pass with no edit to any expectation, including every exact work-charge assertion, and none of those packages declares a source construct; and a package that declares none of the source constructs holds no source-declared node and re-encodes stably. | Test |
+| FR-362-AC-1 | The existing suites of TC-048, TC-228, TC-229, TC-463 and TC-472, FR-064's protocol-owner tests and the published FSpec checked-package fixtures pass with no edit to any expectation, including every visit-count assertion, and none of those packages declares a source construct; and a package that declares none of the source constructs holds no source-declared node and re-encodes stably. | Test |
 | FR-362-AC-2 | A checked package that declares one source object type with one field and one operation, with every other source-object construct absent, admits through the public reader and exposes the type as a source-declared node with its `SourceOwner`. | Test |
 | FR-362-AC-3 | A source-declared type is never resolved against a selected domain document: a package whose lock selects no domain document admits the type, and a package with a source type and a selected model of the same name keeps two distinct nodes with distinct owners. | Test |
 

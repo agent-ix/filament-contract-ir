@@ -5,7 +5,7 @@ use super::stage_storage::{self, Path, Refusal, Site};
 use super::use_location_walk::{self as walk, Charge, CheckedUseLocationLocus as Locus};
 use super::{
     CheckedNodeKind, CheckedOccurrenceRole, CheckedPackageRefusalCode, CheckedPackageWireV2,
-    CheckedTerm, OperationMemberKind, TemporalForm, WorkMeter,
+    CheckedTerm, OperationMemberKind, ReadContext, TemporalForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedSourceRegion;
@@ -17,9 +17,9 @@ pub(super) fn source_site(index: usize, at: Path<'static>) -> Site<'static> {
 }
 
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-665", "FSpec-FR-322-AC-666")]
-pub(super) fn invalid(meter: &mut WorkMeter, index: usize, at: Path<'static>) -> ValidationFailure {
+pub(super) fn invalid(cx: &mut ReadContext, index: usize, at: Path<'static>) -> ValidationFailure {
     stage_storage::refuse(
-        meter,
+        cx,
         &source_site(index, at),
         Refusal::new(CheckedPackageRefusalCode::InvalidPackage, at)
             .because(super::CheckedPackageRefusalCause::InvalidValue),
@@ -27,9 +27,9 @@ pub(super) fn invalid(meter: &mut WorkMeter, index: usize, at: Path<'static>) ->
 }
 
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-665", "FSpec-FR-322-AC-666")]
-fn conflicting(meter: &mut WorkMeter, index: usize, at: Path<'static>) -> ValidationFailure {
+fn conflicting(cx: &mut ReadContext, index: usize, at: Path<'static>) -> ValidationFailure {
     stage_storage::refuse(
-        meter,
+        cx,
         &source_site(index, at),
         Refusal::new(CheckedPackageRefusalCode::InvalidPackage, at)
             .because(super::CheckedPackageRefusalCause::ConflictingDefinition),
@@ -39,7 +39,7 @@ fn conflicting(meter: &mut WorkMeter, index: usize, at: Path<'static>) -> Valida
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-665", "FSpec-FR-322-AC-666")]
 pub(super) fn check_shape<Body>(
     wire: &CheckedPackageWireV2<Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     for (j, entry) in wire.source_map.iter().enumerate() {
         let Some(pairs) = &entry.temporal_intervals else {
@@ -49,42 +49,36 @@ pub(super) fn check_shape<Body>(
             .key("source_map")
             .index(j)
             .key("temporal_intervals");
-        stage_storage::work(meter, &source_site(j, at), 1)?;
-        let malformed = |meter: &mut WorkMeter, at| {
+        stage_storage::work(cx, &source_site(j, at), 1)?;
+        let malformed = |cx: &mut ReadContext, at| {
             stage_storage::refuse(
-                meter,
+                cx,
                 &source_site(j, at),
                 Refusal::new(CheckedPackageRefusalCode::MalformedWire, at),
             )
         };
         if pairs.is_empty() {
-            return Err(malformed(meter, at));
+            return Err(malformed(cx, at));
         }
         for (k, pair) in pairs.iter().enumerate() {
             let at = at.index(k);
-            stage_storage::work(meter, &source_site(j, at), 1)?;
+            stage_storage::work(cx, &source_site(j, at), 1)?;
             if pair.source_ordinal > super::use_locations::MAX_SAFE {
-                return Err(malformed(meter, at.key("source_ordinal")));
+                return Err(malformed(cx, at.key("source_ordinal")));
             }
             for (field, region) in [
                 ("operator_region", &pair.operator_region),
                 ("region", &pair.region),
             ] {
-                stage_storage::work(meter, &source_site(j, at), 3)?;
+                stage_storage::work(cx, &source_site(j, at), 3)?;
                 if region.end == 0 {
-                    return Err(malformed(meter, at.key(field).key("end")));
+                    return Err(malformed(cx, at.key(field).key("end")));
                 }
                 if region.source.authority.is_empty() {
-                    return Err(malformed(
-                        meter,
-                        at.key(field).key("source").key("authority"),
-                    ));
+                    return Err(malformed(cx, at.key(field).key("source").key("authority")));
                 }
                 if region.source.identity.is_empty() {
-                    return Err(malformed(
-                        meter,
-                        at.key(field).key("source").key("identity"),
-                    ));
+                    return Err(malformed(cx, at.key(field).key("source").key("identity")));
                 }
             }
         }
@@ -114,14 +108,7 @@ pub(super) fn same<C: Charge>(
     at: Locus,
     cost: &mut C,
 ) -> Result<bool, C::Error> {
-    cost.work(
-        at,
-        3_u64
-            .saturating_add(walk::count(a.source.authority.len()))
-            .saturating_add(walk::count(a.source.identity.len()))
-            .saturating_add(walk::count(b.source.authority.len()))
-            .saturating_add(walk::count(b.source.identity.len())),
-    )?;
+    cost.visit(at, 1)?;
     Ok(a == b)
 }
 
@@ -131,11 +118,11 @@ pub(super) fn validate_maps<Body>(
     kinds: &[CheckedNodeKind],
     terms: &[CheckedTerm],
     index: &super::graph_storage::GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let mut cost = super::use_locations::Admission { meter };
+    let mut cost = super::use_locations::Admission { cx };
     for (j, entry) in wire.source_map.iter().enumerate() {
-        cost.work(Locus::Source(j), 1)?;
+        cost.visit(Locus::Source(j), 1)?;
         let Some(pairs) = &entry.temporal_intervals else {
             continue;
         };
@@ -146,19 +133,19 @@ pub(super) fn validate_maps<Body>(
         let position = index.find_using(&entry.node_id, |_, a, b| {
             walk::cmp_ids(a, b, Locus::Source(j), &mut cost)
         })?;
-        cost.work(Locus::Source(j), 3)?;
+        cost.visit(Locus::Source(j), 3)?;
         if entry.role != CheckedOccurrenceRole::Expression
             || !position.is_some_and(|at| {
                 kinds[at] == CheckedNodeKind::Temporal(TemporalForm::Formula)
                     && interval(&terms[at]).is_some()
             })
         {
-            return Err(invalid(cost.meter, j, root));
+            return Err(invalid(cost.cx, j, root));
         }
         let mut previous = None;
         for (k, pair) in pairs.iter().enumerate() {
             let at = root.index(k);
-            cost.work(Locus::Source(j), 1)?;
+            cost.visit(Locus::Source(j), 1)?;
             let mut selected = None;
             for (r, region) in entry.regions.iter().enumerate() {
                 if same(region, &pair.operator_region, Locus::Source(j), &mut cost)? {
@@ -167,7 +154,7 @@ pub(super) fn validate_maps<Body>(
                 }
             }
             let Some(selected) = selected else {
-                return Err(invalid(cost.meter, j, at.key("operator_region")));
+                return Err(invalid(cost.cx, j, at.key("operator_region")));
             };
             for earlier in &pairs[..k] {
                 if same(
@@ -176,21 +163,14 @@ pub(super) fn validate_maps<Body>(
                     Locus::Source(j),
                     &mut cost,
                 )? {
-                    return Err(conflicting(cost.meter, j, at));
+                    return Err(conflicting(cost.cx, j, at));
                 }
             }
             if previous.is_some_and(|previous| selected < previous) {
-                return Err(invalid(cost.meter, j, at));
+                return Err(invalid(cost.cx, j, at));
             }
             previous = Some(selected);
-            // Equality work pays source comparison as well as the scalar bounds below.
-            let _ = same(
-                &pair.region,
-                &pair.operator_region,
-                Locus::Source(j),
-                &mut cost,
-            )?;
-            cost.work(Locus::Source(j), 5)?;
+            cost.visit(Locus::Source(j), 1)?;
             if pair.region.source != pair.operator_region.source
                 || pair.region.start >= pair.region.end
                 || pair.region.start < pair.operator_region.start
@@ -198,7 +178,7 @@ pub(super) fn validate_maps<Body>(
                 || (pair.region.start == pair.operator_region.start
                     && pair.region.end == pair.operator_region.end)
             {
-                return Err(invalid(cost.meter, j, at.key("region")));
+                return Err(invalid(cost.cx, j, at.key("region")));
             }
         }
     }
@@ -208,8 +188,7 @@ pub(super) fn validate_maps<Body>(
 #[cfg(test)]
 mod tests {
     use super::super::{
-        NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
-        PackageReadStage,
+        NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
     };
     use super::*;
     use ix_trace_rs::trace;
@@ -217,7 +196,7 @@ mod tests {
 
     #[test]
     #[trace("FR-038-AC-678", "FSpec-FR-322-AC-666")]
-    fn interval_shape_native_denials_keep_the_nonzero_source_site_and_paid_prefix() {
+    fn interval_shape_native_denials_keep_the_nonzero_source_site_and_admitted_prefix() {
         let source = json!({"authority":"test","identity":"original"});
         let region = json!({"source":source,"start":10,"end":30});
         let entry = json!({"node_id":{"package":"test","path":["formula"],"ordinal":0},"role":"expression","ordinal":0,"regions":[region]});
@@ -230,33 +209,23 @@ mod tests {
             "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2","nodes":[],"operand_rows":[]},"source_map":entries,"capability_report":[],"diagnostics":{"catalog":definition,"entries":[]}
         })).unwrap();
         for allowance in 0..=8 {
-            let mut budget =
-                NativeJoinBudget::new(11 + allowance, 0).with_read_storage_limit(u64::MAX);
-            budget
-                .accounted_charge(
-                    NativeJoinChargeKind::Work,
-                    11,
-                    NativeJoinLocus {
-                        source: NativeJoinLocusSource::Package,
-                        form: "caller prefix",
-                    },
-                )
-                .unwrap();
-            assert!(budget.charge_read_storage(7));
-            let result = check_shape(&wire, &mut WorkMeter::over(&mut budget));
+            let mut budget = NativeJoinBudget::new(11 + allowance, u64::MAX);
+            assert!(budget.visit(11));
+            assert!(budget.reserve_read(7));
+            let result = check_shape(&wire, &mut ReadContext::over(&mut budget));
             assert_eq!(result.is_ok(), allowance == 8);
             if allowance < 8 {
                 assert_eq!(
-                    budget.first_unpaid_locus(),
+                    budget.denial_locus(),
                     Some(NativeJoinLocus {
                         source: NativeJoinLocusSource::PackageRead(PackageReadStage::SourceMap, 7),
                         form: "source_map"
                     })
                 );
-                assert!(budget.consumed().work >= 11);
-                assert!(budget.read_storage_consumed() >= 7);
+                assert!(budget.visits() >= 11);
+                assert!(budget.read_allocation_mark() >= 7);
             } else {
-                assert_eq!(budget.consumed().work, 19);
+                assert_eq!(budget.visits(), 19);
             }
         }
     }

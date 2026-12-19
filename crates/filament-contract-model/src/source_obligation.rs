@@ -218,7 +218,7 @@ pub struct SourceTypeExhaustion {
     pub observed: Option<u128>,
     /// Successfully charged usage or prior depth, when reported.
     pub prior: Option<u128>,
-    /// Unpaid increment or requested depth, when reported.
+    /// Denied increment or requested depth, when reported.
     pub requested: Option<u128>,
     /// Native site and source region where work stopped, when known.
     pub site: SourceTypeExhaustionSite,
@@ -747,10 +747,9 @@ pub enum SourceIrV2InventoryError {
     /// The IR V2 reader's operation catalog is unreadable; no inventory was issued.
     #[error("the IR V2 reader's operation catalog is unreadable: {0}")]
     CatalogUnavailable(crate::CatalogReadError),
-    /// The host refused an allocation the IR V2 read needed; the package was
-    /// not judged and no inventory was issued.
-    #[error("the host refused an allocation of the IR V2 read")]
-    HostAllocationFailed(crate::CheckedPackageHostAllocationFailed),
+    /// The reader stopped before issuing a checked package or inventory.
+    #[error("the selected IR V2 read stopped: {0:?}")]
+    Stopped(filament_exact::Stop),
 }
 
 /// Enumerate the complete selected IR V2 graph from the owner's reader result.
@@ -774,8 +773,8 @@ pub fn source_inventory_from_ir_v2(
         CheckedPackageV2ReadResult::CatalogUnavailable(error) => {
             return Err(SourceIrV2InventoryError::CatalogUnavailable(error))
         }
-        CheckedPackageV2ReadResult::HostAllocationFailed(failure) => {
-            return Err(SourceIrV2InventoryError::HostAllocationFailed(failure))
+        CheckedPackageV2ReadResult::Stopped(stop) => {
+            return Err(SourceIrV2InventoryError::Stopped(stop))
         }
     };
     SourceInventoryOutcome::from_enumerator(IrV2InventoryEnumerator {

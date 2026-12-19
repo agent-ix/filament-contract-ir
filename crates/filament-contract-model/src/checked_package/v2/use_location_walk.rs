@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! One prepaid root extractor and multiplicity-preserving walk for use locations.
+//! One root extractor and multiplicity-preserving walk for use locations.
 
 use super::body_locations::is_term;
 use super::{
@@ -9,7 +9,7 @@ use super::{
 use ix_trace_rs::implements;
 use std::cmp::Ordering;
 
-/// Borrowed first-unpaid position in the consuming-use operation.
+/// Borrowed position in the consuming-use operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckedUseLocationLocus {
     /// Root lookup or setup storage.
@@ -24,22 +24,44 @@ pub enum CheckedUseLocationLocus {
     Path(usize),
 }
 
+/// The admission a use-location traversal runs under: discrete visits, the
+/// caller's cancellation, and live scratch storage that stays reserved until
+/// it is released.
 pub(super) trait Charge {
     type Error;
-    fn work(&mut self, at: CheckedUseLocationLocus, amount: u64) -> Result<(), Self::Error>;
+    /// Admits `visits` discrete visits at `at` before they are made.
+    fn visit(&mut self, at: CheckedUseLocationLocus, visits: u64) -> Result<(), Self::Error>;
+    /// Reserves `bytes` of live storage at `at` before it is allocated.
     fn storage(&mut self, at: CheckedUseLocationLocus, bytes: usize) -> Result<(), Self::Error>;
-    // Additive original-owner clients distinguish initialized LEN from the
-    // historical reader's original reservation policy.
-    fn store(&mut self, _: CheckedUseLocationLocus, _: usize, _: usize) -> Result<(), Self::Error> {
-        Ok(())
-    }
-    fn clear(&mut self, _: CheckedUseLocationLocus, _: usize) -> Result<(), Self::Error> {
-        Ok(())
+    /// Returns `bytes` of an earlier reservation whose block was freed.
+    fn release(&mut self, bytes: usize);
+    /// The failure of an allocation of `bytes` the allocator could not provide.
+    fn unavailable(&mut self, bytes: usize) -> Self::Error;
+    /// Observes cancellation at `at` without admitting a visit.
+    fn poll(&mut self, at: CheckedUseLocationLocus) -> Result<(), Self::Error> {
+        self.visit(at, 0)
     }
 }
 
 pub(super) fn count(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+/// An empty vector with room for exactly `capacity` items, reserved first.
+#[implements("FR-038-AC-659")]
+pub(super) fn reserved<T, C: Charge>(
+    capacity: usize,
+    at: CheckedUseLocationLocus,
+    cost: &mut C,
+) -> Result<Vec<T>, C::Error> {
+    let bytes = capacity.saturating_mul(std::mem::size_of::<T>());
+    cost.storage(at, bytes)?;
+    let mut values = Vec::new();
+    if values.try_reserve_exact(capacity).is_err() {
+        cost.release(bytes);
+        return Err(cost.unavailable(bytes));
+    }
+    Ok(values)
 }
 
 #[implements("FR-038-AC-659")]
@@ -49,13 +71,34 @@ pub(super) fn push<T, C: Charge>(
     at: CheckedUseLocationLocus,
     cost: &mut C,
 ) -> Result<(), C::Error> {
-    cost.work(at, 1)?;
-    if values.len() == values.capacity() {
-        let capacity = values.capacity().saturating_mul(2).max(4);
-        cost.storage(at, capacity.saturating_mul(std::mem::size_of::<T>()))?;
-        values.reserve_exact(capacity - values.len());
-    }
+    cost.visit(at, 1)?;
+    grow(values, 1, at, cost)?;
     values.push(value);
+    Ok(())
+}
+
+/// Makes room for `additional` items, reserving the new block before the
+/// allocator is asked and returning the former block's reservation after.
+#[implements("FR-038-AC-659")]
+pub(super) fn grow<T, C: Charge>(
+    values: &mut Vec<T>,
+    additional: usize,
+    at: CheckedUseLocationLocus,
+    cost: &mut C,
+) -> Result<(), C::Error> {
+    let required = values.len().saturating_add(additional);
+    if required <= values.capacity() {
+        return Ok(());
+    }
+    let capacity = values.capacity().saturating_mul(2).max(4).max(required);
+    let bytes = capacity.saturating_mul(std::mem::size_of::<T>());
+    let former = values.capacity().saturating_mul(std::mem::size_of::<T>());
+    cost.storage(at, bytes)?;
+    if values.try_reserve_exact(capacity - values.len()).is_err() {
+        cost.release(bytes);
+        return Err(cost.unavailable(bytes));
+    }
+    cost.release(former);
     Ok(())
 }
 
@@ -68,9 +111,8 @@ pub(super) fn cmp_ids<C: Charge>(
     cost: &mut C,
 ) -> Result<Ordering, C::Error> {
     use crate::checked_package::shared::NodeComparisonEvent;
-    a.cmp_metered(b, &mut |event| match event {
-        NodeComparisonEvent::Work(units) => cost.work(at, u64::try_from(units).unwrap_or(u64::MAX)),
-        NodeComparisonEvent::Store(bytes) => cost.store(at, 1, bytes),
+    a.cmp_bounded(b, &mut |event| match event {
+        NodeComparisonEvent::Step => cost.poll(at),
         NodeComparisonEvent::Reserve(bytes) => cost.storage(at, bytes),
     })
 }
@@ -96,13 +138,15 @@ impl<'a> Graph<'a> {
         index: &'a super::graph_storage::GraphIndex<'a>,
         cost: &mut C,
     ) -> Result<Self, C::Error> {
-        cost.work(CheckedUseLocationLocus::Root, count(nodes.len()))?;
-        cost.storage(
-            CheckedUseLocationLocus::Root,
-            nodes.len().saturating_mul(std::mem::size_of::<Node<'_>>()),
-        )?;
-        let nodes: Vec<_> = nodes.collect();
-        Ok(Self { nodes, index, name })
+        let at = CheckedUseLocationLocus::Root;
+        cost.visit(at, count(nodes.len()))?;
+        let mut held = reserved(nodes.len(), at, cost)?;
+        held.extend(nodes);
+        Ok(Self {
+            nodes: held,
+            index,
+            name,
+        })
     }
 
     #[implements("FR-038-AC-659")]
@@ -112,10 +156,7 @@ impl<'a> Graph<'a> {
         at: CheckedUseLocationLocus,
         cost: &mut C,
     ) -> Result<bool, C::Error> {
-        cost.work(
-            at,
-            count(id.package.len()).saturating_add(count(self.name.len())),
-        )?;
+        cost.visit(at, 1)?;
         Ok(id.package.as_ref() == self.name)
     }
 
@@ -137,7 +178,7 @@ impl<'a> Graph<'a> {
         right: usize,
         cost: &mut C,
     ) -> Result<Ordering, C::Error> {
-        cost.work(CheckedUseLocationLocus::Root, 3)?;
+        cost.visit(CheckedUseLocationLocus::Root, 1)?;
         match (self.index.rank_at(left), self.index.rank_at(right)) {
             (Some(left), Some(right)) => Ok(left.cmp(&right)),
             _ => cmp_ids(
@@ -157,12 +198,12 @@ pub(super) fn binding<'a, C: Charge>(
     wanted: &str,
     cost: &mut C,
 ) -> Result<Option<&'a CheckedTerm>, C::Error> {
-    cost.work(CheckedUseLocationLocus::Root, 1)?;
+    cost.visit(CheckedUseLocationLocus::Root, 1)?;
     let CheckedTerm::Aggregate { members, .. } = term else {
         return Ok(None);
     };
     for member in members {
-        cost.work(CheckedUseLocationLocus::Root, 1)?;
+        cost.visit(CheckedUseLocationLocus::Root, 1)?;
         if let CheckedTerm::Binding { name, value, .. } = member {
             let text = match name.kind() {
                 CheckedBindingNameKind::Body => "body",
@@ -171,10 +212,6 @@ pub(super) fn binding<'a, C: Charge>(
                 CheckedBindingNameKind::Clause => "clause",
                 CheckedBindingNameKind::Other(text) => text,
             };
-            cost.work(
-                CheckedUseLocationLocus::Root,
-                count(text.len()).saturating_add(count(wanted.len())),
-            )?;
             if text == wanted {
                 return Ok(Some(value));
             }
@@ -214,21 +251,15 @@ fn operation<C: Charge>(
     identity: &str,
     cost: &mut C,
 ) -> Result<bool, C::Error> {
-    cost.work(CheckedUseLocationLocus::Root, 1)?;
+    cost.visit(CheckedUseLocationLocus::Root, 1)?;
     let held = match term {
         CheckedTerm::Application { operation, .. } => operation.identity(),
         _ => None,
     };
-    if let Some(held) = held {
-        cost.work(
-            CheckedUseLocationLocus::Root,
-            count(held.len()).saturating_add(count(identity.len())),
-        )?;
-    }
     Ok(held == Some(identity))
 }
 
-/// Prepay control-operation comparisons before using the shared body term set.
+/// Admits the visit of a node before testing it against the shared body term set.
 #[implements("FR-038-AC-658")]
 #[implements("FR-038-AC-659")]
 pub(super) fn expression_term<C: Charge>(
@@ -237,14 +268,7 @@ pub(super) fn expression_term<C: Charge>(
     at: CheckedUseLocationLocus,
     cost: &mut C,
 ) -> Result<bool, C::Error> {
-    cost.work(at, 1)?;
-    if let (CheckedNodeKind::Expression(_), CheckedTerm::Application { operation, .. }) =
-        (kind, term)
-    {
-        if let Some(identity) = operation.identity() {
-            cost.work(at, count(identity.len()).saturating_mul(3))?;
-        }
-    }
+    cost.visit(at, 1)?;
     Ok(is_term(kind, term))
 }
 
@@ -293,14 +317,13 @@ impl<'a> Walk<'a> {
 
     #[implements("FR-038-AC-663")]
     pub(super) fn empty<C: Charge>(graph: &Graph<'a>, cost: &mut C) -> Result<Self, C::Error> {
-        cost.work(CheckedUseLocationLocus::Root, count(graph.nodes.len()))?;
-        cost.storage(
-            CheckedUseLocationLocus::Root,
-            graph.nodes.len().saturating_mul(std::mem::size_of::<u64>()),
-        )?;
+        let at = CheckedUseLocationLocus::Root;
+        cost.visit(at, count(graph.nodes.len()))?;
+        let mut active = reserved(graph.nodes.len(), at, cost)?;
+        active.resize(graph.nodes.len(), 0);
         Ok(Self {
             pending: Vec::new(),
-            active: vec![0; graph.nodes.len()],
+            active,
             epoch: 1,
             mode: Mode::Expression,
         })
@@ -317,12 +340,12 @@ impl<'a> Walk<'a> {
         cost: &mut C,
     ) -> Result<(), C::Error> {
         let at = CheckedUseLocationLocus::Root;
-        cost.work(at, count(self.pending.len()).saturating_add(1))?;
+        cost.visit(at, count(self.pending.len()).saturating_add(1))?;
         self.pending.clear();
         if let Some(epoch) = self.epoch.checked_add(1) {
             self.epoch = epoch;
         } else {
-            cost.work(at, count(self.active.len()))?;
+            cost.visit(at, count(self.active.len()))?;
             self.active.fill(0);
             self.epoch = 1;
         }
@@ -343,7 +366,7 @@ impl<'a> Walk<'a> {
         cost: &mut C,
     ) -> Result<Step, C::Error> {
         while !self.pending.is_empty() {
-            cost.work(CheckedUseLocationLocus::Root, 1)?;
+            cost.visit(CheckedUseLocationLocus::Root, 1)?;
             let Some(task) = self.pending.pop() else {
                 return Ok(Step::End);
             };
@@ -351,7 +374,7 @@ impl<'a> Walk<'a> {
                 Task::Exit(position) => self.active[position] = 0,
                 Task::Enter(position) => {
                     let at = CheckedUseLocationLocus::Node(position);
-                    cost.work(at, 1)?;
+                    cost.visit(at, 1)?;
                     if self.active[position] == self.epoch {
                         return Ok(Step::Cycle(position));
                     }
@@ -377,7 +400,7 @@ impl<'a> Walk<'a> {
                     }
                 }
                 Task::Term(term) => {
-                    cost.work(CheckedUseLocationLocus::Root, 1)?;
+                    cost.visit(CheckedUseLocationLocus::Root, 1)?;
                     match term {
                         CheckedTerm::Reference { target } => {
                             if !graph.local(target, CheckedUseLocationLocus::Root, cost)? {
@@ -457,7 +480,7 @@ impl Root<'_> {
         graph: &Graph<'_>,
         cost: &mut C,
     ) -> Result<Ordering, C::Error> {
-        cost.work(CheckedUseLocationLocus::Root, 2)?;
+        cost.visit(CheckedUseLocationLocus::Root, 1)?;
         Ok(graph
             .compare(self.position, other.position, cost)?
             .then(self.occurrence.cmp(&other.occurrence))
@@ -494,7 +517,7 @@ pub(super) fn roots<'a, C: Charge>(
 ) -> Result<Vec<Root<'a>>, RootsError<C::Error>> {
     let mut owners = Vec::new();
     for (declaration, occurrence, region, position) in names {
-        cost.work(CheckedUseLocationLocus::Root, 1)?;
+        cost.visit(CheckedUseLocationLocus::Root, 1)?;
         push(
             &mut owners,
             (declaration, occurrence, region, position),
@@ -503,7 +526,7 @@ pub(super) fn roots<'a, C: Charge>(
         )?;
     }
     let order = sort_indices(owners.len(), cost, |a, b, cost| {
-        cost.work(CheckedUseLocationLocus::Root, 1)?;
+        cost.visit(CheckedUseLocationLocus::Root, 1)?;
         Ok(graph
             .compare(owners[a].3, owners[b].3, cost)?
             .then(owners[a].1.cmp(&owners[b].1)))
@@ -761,14 +784,13 @@ pub(super) fn roots<'a, C: Charge>(
     let order = sort_indices(roots.len(), cost, |a, b, cost| {
         roots[a].compare(&roots[b], graph, cost)
     })?;
-    cost.storage(
-        CheckedUseLocationLocus::Root,
-        roots.len().saturating_mul(std::mem::size_of::<Root<'_>>()),
-    )?;
-    Ok(order.into_iter().map(|at| roots[at]).collect())
+    let at = CheckedUseLocationLocus::Root;
+    let mut ordered = reserved(roots.len(), at, cost)?;
+    ordered.extend(order.into_iter().map(|at| roots[at]));
+    Ok(ordered)
 }
 
-/// Stable natural merge sort with prepaid storage and fallible comparisons.
+/// Stable natural merge sort with leased storage and fallible comparisons.
 #[implements("FR-038-AC-659", "FR-358-AC-12")]
 pub(super) fn sort_indices<C: Charge>(
     len: usize,
@@ -776,17 +798,15 @@ pub(super) fn sort_indices<C: Charge>(
     compare: impl FnMut(usize, usize, &mut C) -> Result<Ordering, C::Error>,
 ) -> Result<Vec<usize>, C::Error> {
     let at = CheckedUseLocationLocus::Root;
-    cost.work(at, count(len))?;
-    let bytes = len.saturating_mul(std::mem::size_of::<usize>());
-    cost.storage(at, bytes)?;
-    let order: Vec<_> = (0..len).collect();
-    cost.storage(at, bytes)?;
-    let buffer = Vec::with_capacity(len);
+    cost.visit(at, count(len))?;
+    let mut order = reserved(len, at, cost)?;
+    order.extend(0..len);
+    let buffer = reserved(len, at, cost)?;
     sort_prepared_indices(order, buffer, cost, compare)
 }
 
 /// The existing merge owner over caller-prepared scalar buffers. Historical
-/// admission and funded SDK preparation share every ordering step.
+/// admission and bounded SDK preparation share every ordering step.
 #[implements("FR-038-AC-666", "FR-038-AC-669")]
 pub(super) fn sort_prepared_indices<C: Charge>(
     order: Vec<usize>,
@@ -817,7 +837,6 @@ pub(super) fn sort_prepared_values<T: Copy, C: Charge>(
         if mid == len {
             return Ok(order);
         }
-        cost.clear(at, buffer.len())?;
         buffer.clear();
         let mut base = 0;
         let mut merged_runs = 0;
@@ -826,16 +845,14 @@ pub(super) fn sort_prepared_values<T: Copy, C: Charge>(
             let mut left = base;
             let mut right = mid;
             while left < mid || right < end {
-                cost.work(at, 1)?;
+                cost.visit(at, 1)?;
                 if right == end
                     || (left < mid
                         && compare(order[left], order[right], cost)? != Ordering::Greater)
                 {
-                    cost.store(at, 1, std::mem::size_of::<T>())?;
                     buffer.push(order[left]);
                     left += 1;
                 } else {
-                    cost.store(at, 1, std::mem::size_of::<T>())?;
                     buffer.push(order[right]);
                     right += 1;
                 }
@@ -853,7 +870,7 @@ pub(super) fn sort_prepared_values<T: Copy, C: Charge>(
     }
 }
 
-/// Prepare an ascending run, reversing only a fully funded strict descent.
+/// Prepare an ascending run, reversing only a strict descent.
 #[implements("FR-038-AC-597", "FR-038-AC-663", "FR-038-AC-669")]
 fn ordered_run_end<T: Copy, C: Charge>(
     order: &mut [T],
@@ -866,11 +883,11 @@ fn ordered_run_end<T: Copy, C: Charge>(
         return Ok(end);
     }
     let at = CheckedUseLocationLocus::Root;
-    cost.work(at, 1)?;
+    cost.visit(at, 1)?;
     let descending = compare(order[start], order[end], cost)?.is_gt();
     end += 1;
     while end < order.len() {
-        cost.work(at, 1)?;
+        cost.visit(at, 1)?;
         let next = compare(order[end - 1], order[end], cost)?;
         if (descending && !next.is_gt()) || (!descending && next.is_gt()) {
             break;
@@ -879,11 +896,10 @@ fn ordered_run_end<T: Copy, C: Charge>(
     }
     if descending {
         // Only strict descents can reverse: equal keys must keep their
-        // original order. Fund both scalar writes before each swap.
+        // original order.
         let (mut left, mut right) = (start, end - 1);
         while left < right {
-            cost.work(at, 2)?;
-            cost.store(at, 2, std::mem::size_of::<T>().saturating_mul(2))?;
+            cost.visit(at, 1)?;
             order.swap(left, right);
             left += 1;
             right -= 1;
@@ -894,61 +910,72 @@ fn ordered_run_end<T: Copy, C: Charge>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ExpressionForm, WorkMeter};
+    use super::super::{ExpressionForm, ReadContext};
     use super::*;
     use ix_trace_rs::trace;
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     enum ComparisonEvent {
-        Work(u64),
+        Visit(u64),
         Reserve(usize),
-        Store(usize, usize),
     }
 
+    /// Records every admission event of a comparison and refuses the event at
+    /// position `deny_at`, when set.
     struct ComparisonCharge {
-        paid: u64,
-        limit: u64,
         events: Vec<(CheckedUseLocationLocus, ComparisonEvent)>,
+        deny_at: Option<usize>,
         denied: Option<(CheckedUseLocationLocus, ComparisonEvent)>,
-        deny_reserve: bool,
-        deny_store: bool,
     }
     impl ComparisonCharge {
-        fn new(limit: u64) -> Self {
+        fn new() -> Self {
             Self {
-                paid: 7,
-                limit,
                 events: Vec::new(),
+                deny_at: None,
                 denied: None,
-                deny_reserve: false,
-                deny_store: false,
             }
+        }
+        fn denying_at(position: usize) -> Self {
+            Self {
+                deny_at: Some(position),
+                ..Self::new()
+            }
+        }
+        fn visits(&self) -> u64 {
+            self.events
+                .iter()
+                .map(|(_, event)| match event {
+                    ComparisonEvent::Visit(visits) => *visits,
+                    ComparisonEvent::Reserve(_) => 0,
+                })
+                .sum()
+        }
+        fn reserved(&self) -> usize {
+            self.events
+                .iter()
+                .map(|(_, event)| match event {
+                    ComparisonEvent::Reserve(bytes) => *bytes,
+                    ComparisonEvent::Visit(_) => 0,
+                })
+                .sum()
         }
         fn event(
             &mut self,
             at: CheckedUseLocationLocus,
             event: ComparisonEvent,
         ) -> Result<(), &'static str> {
-            let work = match event {
-                ComparisonEvent::Work(units) => units,
-                _ => 0,
-            };
-            if work > self.limit - self.paid
-                || (self.deny_reserve && matches!(event, ComparisonEvent::Reserve(_)))
-                || (self.deny_store && matches!(event, ComparisonEvent::Store(_, _)))
-            {
+            if self.deny_at == Some(self.events.len()) {
                 self.denied.get_or_insert((at, event));
                 return Err("original comparison denial");
             }
-            self.paid += work;
             self.events.push((at, event));
             Ok(())
         }
     }
     impl Charge for ComparisonCharge {
         type Error = &'static str;
-        fn work(&mut self, at: CheckedUseLocationLocus, units: u64) -> Result<(), Self::Error> {
-            self.event(at, ComparisonEvent::Work(units))
+        fn visit(&mut self, at: CheckedUseLocationLocus, visits: u64) -> Result<(), Self::Error> {
+            self.event(at, ComparisonEvent::Visit(visits))
         }
         fn storage(
             &mut self,
@@ -957,13 +984,9 @@ mod tests {
         ) -> Result<(), Self::Error> {
             self.event(at, ComparisonEvent::Reserve(bytes))
         }
-        fn store(
-            &mut self,
-            at: CheckedUseLocationLocus,
-            entries: usize,
-            bytes: usize,
-        ) -> Result<(), Self::Error> {
-            self.event(at, ComparisonEvent::Store(entries, bytes))
+        fn release(&mut self, _: usize) {}
+        fn unavailable(&mut self, _: usize) -> Self::Error {
+            "allocation unavailable"
         }
     }
 
@@ -999,8 +1022,8 @@ mod tests {
                 .push(Segment::Node(std::sync::Arc::new(nested.clone())));
             key
         });
-        let mut first = ComparisonCharge::new(u64::MAX);
-        let mut second = ComparisonCharge::new(u64::MAX);
+        let mut first = ComparisonCharge::new();
+        let mut second = ComparisonCharge::new();
         assert_eq!(
             cmp_ids(&shallow[0], &shallow[1], at, &mut first),
             Ok(Ordering::Less)
@@ -1011,13 +1034,13 @@ mod tests {
         );
         assert_eq!(
             first.events, second.events,
-            "unvisited tails cause no work or allocation"
+            "unvisited tails cause no admission event or allocation"
         );
-        assert_eq!(first.paid, second.paid);
+        assert_eq!(first.visits(), second.visits());
         assert!(first
             .events
             .iter()
-            .all(|(locus, event)| *locus == at && matches!(event, ComparisonEvent::Work(_))));
+            .all(|(locus, event)| *locus == at && matches!(event, ComparisonEvent::Visit(_))));
     }
 
     #[test]
@@ -1043,7 +1066,7 @@ mod tests {
                         a,
                         b,
                         CheckedUseLocationLocus::Root,
-                        &mut ComparisonCharge::new(u64::MAX)
+                        &mut ComparisonCharge::new()
                     ),
                     Ok(left.cmp(&right))
                 );
@@ -1054,7 +1077,7 @@ mod tests {
                 &comparison_chain(32),
                 &comparison_chain(32),
                 CheckedUseLocationLocus::Root,
-                &mut ComparisonCharge::new(u64::MAX)
+                &mut ComparisonCharge::new()
             ),
             Ok(Ordering::Equal)
         );
@@ -1062,111 +1085,118 @@ mod tests {
 
     #[test]
     #[trace("FR-038-AC-659", "FR-038-AC-663", "FR-038-AC-669")]
-    fn consuming_comparison_exact_short_and_growth_denials_keep_original_prefix() {
+    fn consuming_comparison_denials_keep_the_original_prefix_and_typed_stops() {
         let left = comparison_chain(12);
         let right = comparison_chain(12);
         let at = CheckedUseLocationLocus::Node(19);
-        let mut measured = ComparisonCharge::new(u64::MAX);
+        let mut measured = ComparisonCharge::new();
         assert_eq!(
             cmp_ids(&left, &right, at, &mut measured),
             Ok(Ordering::Equal)
         );
-        let mut exact = ComparisonCharge::new(measured.paid);
-        assert_eq!(cmp_ids(&left, &right, at, &mut exact), Ok(Ordering::Equal));
-        assert_eq!(exact.events, measured.events);
-        let mut short = ComparisonCharge::new(measured.paid - 1);
-        assert_eq!(
-            cmp_ids(&left, &right, at, &mut short),
-            Err("original comparison denial")
+        assert!(
+            measured.reserved() > 0,
+            "a nested comparison reserves its stack"
         );
-        assert_eq!(short.events, measured.events[..short.events.len()]);
-        let (locus, ComparisonEvent::Work(amount)) = short.denied.unwrap() else {
-            panic!("one-short must retain its first work denial");
-        };
-        assert_eq!(locus, at);
-        assert_eq!(short.paid + amount, measured.paid);
-        for store in [false, true] {
-            let mut denied = ComparisonCharge::new(u64::MAX);
-            denied.deny_reserve = !store;
-            denied.deny_store = store;
+        assert_eq!(
+            measured.visits(),
+            0,
+            "a comparison only observes cancellation"
+        );
+
+        // An event refused at any position returns the caller's own error
+        // after exactly the events that preceded it.
+        for cut in 0..measured.events.len() {
+            let mut denied = ComparisonCharge::denying_at(cut);
             assert_eq!(
                 cmp_ids(&left, &right, at, &mut denied),
                 Err("original comparison denial")
             );
-            assert_eq!(denied.events, measured.events[..denied.events.len()]);
-            let first = denied.denied.unwrap();
-            assert_eq!(first, measured.events[denied.events.len()]);
-            assert_eq!(first.0, at);
+            assert_eq!(denied.events, measured.events[..cut]);
+            assert_eq!(denied.denied, Some(measured.events[cut]));
+            assert_eq!(measured.events[cut].0, at);
         }
+        let mut beyond = ComparisonCharge::denying_at(measured.events.len());
+        assert_eq!(cmp_ids(&left, &right, at, &mut beyond), Ok(Ordering::Equal));
+        assert_eq!(beyond.events, measured.events);
 
         use super::super::{
-            NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocusSource, PackageReadStage,
+            NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
         };
-        for limit in [measured.paid, measured.paid - 1] {
-            let mut budget = NativeJoinBudget::new(limit, 31).with_read_storage_limit(1 << 20);
-            assert!(budget.charge(NativeJoinChargeKind::Work, 7));
-            let result = {
-                let mut meter = WorkMeter::over(&mut budget);
-                let mut admission = super::super::use_locations::Admission { meter: &mut meter };
-                cmp_ids(&left, &right, at, &mut admission)
-            };
-            assert_eq!(budget.work_limit(), limit);
-            assert_eq!(budget.storage_limit(), 31);
-            assert_eq!(budget.consumed().storage, 0);
-            if limit == measured.paid {
-                assert_eq!(result.unwrap(), Ordering::Equal);
-                assert_eq!(budget.consumed().work, measured.paid);
-                assert_eq!(budget.first_unpaid(), None);
-            } else {
-                let crate::checked_package::common::ValidationFailure::Budget(stop) =
-                    result.unwrap_err()
-                else {
-                    panic!("the original native work denial must propagate");
-                };
-                assert_eq!(stop.resource, super::super::PackageReadResource::Work);
-                assert_eq!(stop.amount, u128::from(amount));
-                assert_eq!(stop.path.unwrap().as_str(), "/semantic_graph/nodes/19");
-                assert_eq!(budget.consumed().work, short.paid);
-                let unpaid = budget.first_unpaid().unwrap();
-                assert_eq!(unpaid.kind, NativeJoinChargeKind::Work);
-                assert_eq!(unpaid.amount, u128::from(amount));
-                let unpaid_at = budget.first_unpaid_locus().unwrap();
-                assert_eq!(
-                    unpaid_at.source,
-                    NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 19)
-                );
-                assert_eq!(unpaid_at.form, "use_locations");
-            }
-        }
+        use crate::checked_package::common::ValidationFailure;
+        use filament_exact::{CancelCause, PhysicalStop, Stop};
+        let compare = |budget: &mut NativeJoinBudget| {
+            let mut cx = ReadContext::over(budget);
+            let mut admission = super::super::use_locations::Admission { cx: &mut cx };
+            cmp_ids(&left, &right, at, &mut admission)
+        };
+        let needed = measured.reserved() as u64;
+
+        let mut budget = NativeJoinBudget::new(0, needed);
+        assert_eq!(compare(&mut budget).unwrap(), Ordering::Equal);
+        assert_eq!(budget.visits(), 0);
+        assert_eq!(budget.visit_denial(), None);
+        assert_eq!(
+            budget.storage().live(),
+            needed,
+            "the comparison's scratch stays leased until the read ends"
+        );
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+
+        let mut budget = NativeJoinBudget::new(0, needed - 1);
+        let Err(ValidationFailure::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
+            bound,
+            ..
+        }))) = compare(&mut budget)
+        else {
+            panic!("a storage bound below the need is a typed workspace stop");
+        };
+        assert_eq!(bound, needed - 1);
+        assert_eq!(
+            budget.denial_locus(),
+            Some(NativeJoinLocus {
+                source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 19),
+                form: "use_locations",
+            })
+        );
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+
+        let mut budget = NativeJoinBudget::new(0, needed);
+        budget.bounds().cancel().cancel(CancelCause::Deadline);
+        assert!(matches!(
+            compare(&mut budget),
+            Err(ValidationFailure::Stopped(Stop::Cancelled {
+                cause: CancelCause::Deadline
+            }))
+        ));
+        assert_eq!(budget.storage().live(), 0);
     }
 
     #[derive(Default)]
     struct SortCharge {
-        work: u64,
+        visits: u64,
         limit: u64,
-        stores: usize,
     }
 
     impl Charge for SortCharge {
         type Error = &'static str;
-        fn work(&mut self, _: CheckedUseLocationLocus, amount: u64) -> Result<(), Self::Error> {
-            if amount > self.limit - self.work {
-                return Err("original work denial");
+        fn visit(&mut self, _: CheckedUseLocationLocus, visits: u64) -> Result<(), Self::Error> {
+            if visits > self.limit - self.visits {
+                return Err("original visit denial");
             }
-            self.work += amount;
+            self.visits += visits;
             Ok(())
         }
         fn storage(&mut self, _: CheckedUseLocationLocus, _: usize) -> Result<(), Self::Error> {
             Ok(())
         }
-        fn store(
-            &mut self,
-            _: CheckedUseLocationLocus,
-            len: usize,
-            _: usize,
-        ) -> Result<(), Self::Error> {
-            self.stores += len;
-            Ok(())
+        fn release(&mut self, _: usize) {}
+        fn unavailable(&mut self, _: usize) -> Self::Error {
+            "allocation unavailable"
         }
     }
 
@@ -1195,7 +1225,7 @@ mod tests {
             };
             let buffer = Vec::with_capacity(input.len());
             let sorted = sort_prepared_values(input, buffer, &mut cost, |a, b, cost| {
-                cost.work(CheckedUseLocationLocus::Root, 1)?;
+                cost.visit(CheckedUseLocationLocus::Root, 1)?;
                 Ok(a.0.cmp(&b.0))
             })
             .unwrap();
@@ -1208,7 +1238,7 @@ mod tests {
 
     #[test]
     #[trace("FR-038-AC-663", "FR-038-AC-669")]
-    fn natural_sort_returns_original_comparison_and_first_work_errors_before_store() {
+    fn natural_sort_returns_original_comparison_and_first_visit_errors() {
         let mut cost = SortCharge {
             limit: 1000,
             ..SortCharge::default()
@@ -1220,10 +1250,9 @@ mod tests {
             |_, _, _| Err("original cancellation"),
         );
         assert_eq!(result, Err("original cancellation"));
-        assert_eq!(cost.stores, 0);
 
-        // The caller can pay the initial inspection but not the comparator's
-        // next event. Keep that paid prefix and original denial before store.
+        // The caller can admit the initial inspection but not the comparator's
+        // next visit. The admitted prefix and the original denial are kept.
         let mut cost = SortCharge {
             limit: 1,
             ..SortCharge::default()
@@ -1233,13 +1262,12 @@ mod tests {
             Vec::with_capacity(3),
             &mut cost,
             |a, b, cost| {
-                cost.work(CheckedUseLocationLocus::Root, 1)?;
+                cost.visit(CheckedUseLocationLocus::Root, 1)?;
                 Ok(a.cmp(&b))
             },
         );
-        assert_eq!(result, Err("original work denial"));
-        assert_eq!(cost.work, 1);
-        assert_eq!(cost.stores, 0);
+        assert_eq!(result, Err("original visit denial"));
+        assert_eq!(cost.visits, 1);
     }
 
     #[test]
@@ -1259,11 +1287,10 @@ mod tests {
         let term = CheckedTerm::Reference {
             target: ids[0].clone(),
         };
-        let mut budget =
-            super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-        let mut meter = WorkMeter::over(&mut budget);
-        let index = super::super::graph_storage::GraphIndex::build(ids.iter(), &mut meter).unwrap();
-        let mut cost = super::super::use_locations::Admission { meter: &mut meter };
+        let mut budget = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut cx = ReadContext::over(&mut budget);
+        let index = super::super::graph_storage::GraphIndex::build(ids.iter(), &mut cx).unwrap();
+        let mut cost = super::super::use_locations::Admission { cx: &mut cx };
         let graph = Graph::new(
             "local",
             ids.iter().map(|id| Node {
@@ -1284,8 +1311,8 @@ mod tests {
             walk.next(&graph, &mut cost).unwrap(),
             Step::Cycle(0)
         ));
-        let stored = cost.meter.budget_mut().unwrap().read_storage_consumed();
-        let paid = cost.meter.consumed();
+        let stored = cost.cx.budget_mut().read_allocation_mark();
+        let before = cost.cx.consumed();
         for _ in 0..256 {
             walk.reset(&term, Mode::Expression, &mut cost).unwrap();
             assert!(
@@ -1298,20 +1325,20 @@ mod tests {
             ));
         }
         assert_eq!(
-            cost.meter.budget_mut().unwrap().read_storage_consumed(),
+            cost.cx.budget_mut().read_allocation_mark(),
             stored,
-            "one original caller pays the workspace once; reset requests no new graph block"
+            "one live workspace block serves every reset; none reserves another graph block"
         );
-        assert!(cost.meter.consumed() > paid);
-        assert!(cost.meter.consumed() - paid < 256 * 1024,
+        assert!(cost.cx.consumed() > before);
+        assert!(cost.cx.consumed() - before < 256 * 1024,
             "each real reset/walk pays scalar lookup/traversal work, not 1001 stamp initializations");
         // Epoch wrap is the only full stamp clear, and pays that whole scan
         // before making an old generation current again.
         walk.epoch = u64::MAX;
         walk.active[0] = 1;
-        let paid = cost.meter.consumed();
+        let before = cost.cx.consumed();
         walk.reset(&term, Mode::Expression, &mut cost).unwrap();
-        assert!(cost.meter.consumed() - paid >= graph.nodes.len() as u64);
+        assert!(cost.cx.consumed() - before >= graph.nodes.len() as u64);
         assert!(matches!(
             walk.next(&graph, &mut cost).unwrap(),
             Step::Node(0)
@@ -1357,9 +1384,9 @@ mod tests {
             TemporalForm::TemporalClause,
             TemporalForm::Formula,
         ];
-        let mut meter = WorkMeter::new(u64::MAX);
-        let index = super::super::graph_storage::GraphIndex::build(ids.iter(), &mut meter).unwrap();
-        let mut cost = super::super::use_locations::Admission { meter: &mut meter };
+        let mut cx = ReadContext::new(u64::MAX);
+        let index = super::super::graph_storage::GraphIndex::build(ids.iter(), &mut cx).unwrap();
+        let mut cost = super::super::use_locations::Admission { cx: &mut cx };
         let graph = Graph::new(
             "local",
             ids.iter()
@@ -1390,8 +1417,8 @@ mod tests {
     #[trace("TC-495", "FR-038-AC-659")]
     fn tc495_a_hundred_thousand_deltas_retain_one_current_path() {
         use super::super::{CheckedKeyOrdinal, CheckedUseLocation};
-        let mut meter = WorkMeter::new(u64::MAX);
-        let mut cost = super::super::use_locations::Admission { meter: &mut meter };
+        let mut cx = ReadContext::new(u64::MAX);
+        let mut cost = super::super::use_locations::Admission { cx: &mut cx };
         let empty = CheckedUseLocation {
             up: 0,
             down: Vec::new(),

@@ -4,11 +4,12 @@
 //! Typed clock configuration rows for temporal and compensation declarations.
 
 use super::graph_storage::GraphIndex;
+use super::stage_storage::ScratchVec;
 use super::term_view::TermNode;
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole, CheckedPackageLockV2,
-    CheckedSelectionRole, CheckedSemanticNodeV2, LawRole, ProtocolForm, TemporalForm,
-    TemporalProfile, WorkMeter,
+    CheckedSelectionRole, CheckedSemanticNodeV2, LawRole, ProtocolForm, ReadContext, TemporalForm,
+    TemporalProfile,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedPackageRefusalCause, CheckedPackageRefusalCode};
@@ -128,28 +129,28 @@ fn row_path(index: usize) -> super::stage_storage::Path<'static> {
 }
 
 fn binding_work(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     path: super::stage_storage::Path<'_>,
 ) -> Result<(), ValidationFailure> {
-    let site = super::natural::site(meter, path);
-    super::natural::work_at(meter, site, 1)
+    let site = super::natural::site(cx, path);
+    super::natural::work_at(cx, site, 1)
 }
 
-fn malformed(meter: &mut WorkMeter, at: super::stage_storage::Path<'_>) -> ValidationFailure {
+fn malformed(cx: &mut ReadContext, at: super::stage_storage::Path<'_>) -> ValidationFailure {
     super::stage_storage::refuse(
-        meter,
-        &super::natural::site(meter, at),
+        cx,
+        &super::natural::site(cx, at),
         super::stage_storage::Refusal::new(CheckedPackageRefusalCode::MalformedWire, at),
     )
 }
 
 fn invalid(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: super::stage_storage::Path<'_>,
     declaration: &CheckedNodeId,
 ) -> ValidationFailure {
     binding_refusal(
-        meter,
+        cx,
         at,
         declaration,
         CheckedPackageRefusalCause::TimedNodeReference,
@@ -157,14 +158,14 @@ fn invalid(
 }
 
 fn binding_refusal(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: super::stage_storage::Path<'_>,
     declaration: &CheckedNodeId,
     cause: CheckedPackageRefusalCause,
 ) -> ValidationFailure {
     super::stage_storage::refuse(
-        meter,
-        &super::natural::site(meter, at),
+        cx,
+        &super::natural::site(cx, at),
         super::stage_storage::Refusal::new(CheckedPackageRefusalCode::InvalidPackage, at)
             .because(cause)
             .at_node(declaration),
@@ -189,15 +190,15 @@ fn validate_number(
     number: &ClockExactNumber,
     positive: bool,
     at: super::stage_storage::Path<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     match number {
         ClockExactNumber::Integer { decimal } => {
             let Some((_, zero)) = decimal_magnitude(decimal) else {
-                return Err(malformed(meter, at.key("decimal")));
+                return Err(malformed(cx, at.key("decimal")));
             };
             if positive && (zero || decimal.starts_with('-')) {
-                return Err(malformed(meter, at.key("decimal")));
+                return Err(malformed(cx, at.key("decimal")));
             }
         }
         ClockExactNumber::Rational {
@@ -205,7 +206,7 @@ fn validate_number(
             denominator,
         } => {
             let Some((digits, zero)) = decimal_magnitude(numerator) else {
-                return Err(malformed(meter, at.key("numerator")));
+                return Err(malformed(cx, at.key("numerator")));
             };
             let valid_denominator = denominator
                 .bytes()
@@ -216,18 +217,13 @@ fn validate_number(
                     .skip(1)
                     .all(|byte| byte.is_ascii_digit());
             if !valid_denominator {
-                return Err(malformed(meter, at.key("denominator")));
+                return Err(malformed(cx, at.key("denominator")));
             }
             if positive && (zero || numerator.starts_with('-')) {
-                return Err(malformed(meter, at.key("numerator")));
+                return Err(malformed(cx, at.key("numerator")));
             }
-            if !super::natural::coprime(
-                digits,
-                denominator,
-                meter,
-                super::natural::site(meter, at),
-            )? {
-                return Err(malformed(meter, at));
+            if !super::natural::coprime(digits, denominator, cx, super::natural::site(cx, at))? {
+                return Err(malformed(cx, at));
             }
         }
     }
@@ -238,12 +234,12 @@ fn validate_number(
 pub(super) fn validate_clock_configuration(
     clock: &ClockConfiguration,
     clock_at: super::stage_storage::Path<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     match clock {
         ClockConfiguration::EventPosition { sequence_authority } => {
             if sequence_authority.is_empty() {
-                return Err(malformed(meter, clock_at.key("sequence_authority")));
+                return Err(malformed(cx, clock_at.key("sequence_authority")));
             }
         }
         ClockConfiguration::FixedSample {
@@ -252,45 +248,42 @@ pub(super) fn validate_clock_configuration(
             unit,
         } => {
             if unit.is_empty() {
-                return Err(malformed(meter, clock_at.key("unit")));
+                return Err(malformed(cx, clock_at.key("unit")));
             }
-            validate_number(epoch, false, clock_at.key("epoch"), meter)?;
-            validate_number(period, true, clock_at.key("period"), meter)?;
+            validate_number(epoch, false, clock_at.key("epoch"), cx)?;
+            validate_number(period, true, clock_at.key("period"), cx)?;
         }
         ClockConfiguration::TimestampedEvent { timestamp_unit } => {
             if timestamp_unit.is_empty() {
-                return Err(malformed(meter, clock_at.key("timestamp_unit")));
+                return Err(malformed(cx, clock_at.key("timestamp_unit")));
             }
         }
         ClockConfiguration::Timed { unit } => {
             if unit.is_empty() {
-                return Err(malformed(meter, clock_at.key("unit")));
+                return Err(malformed(cx, clock_at.key("unit")));
             }
         }
     }
     Ok(())
 }
 
-fn validate_shape(
-    rows: &[TemporalBinding],
-    meter: &mut WorkMeter,
-) -> Result<(), ValidationFailure> {
+fn validate_shape(rows: &[TemporalBinding], cx: &mut ReadContext) -> Result<(), ValidationFailure> {
     for (index, row) in rows.iter().enumerate() {
-        meter.at_row("temporal_bindings", index);
+        cx.at_row("temporal_bindings", index);
         let at = || row_path(index);
         binding_work(
-            meter,
+            cx,
             super::stage_storage::Path::root()
                 .key("temporal_bindings")
                 .index(index),
         )?;
         if row.clock_name.is_empty() {
-            return Err(malformed(meter, at().key("clock_name")));
+            return Err(malformed(cx, at().key("clock_name")));
         }
         if row.trace.as_deref().is_some_and(str::is_empty) {
-            return Err(malformed(meter, at().key("trace")));
+            return Err(malformed(cx, at().key("trace")));
         }
-        validate_clock_configuration(&row.clock, at().key("clock"), meter)?;
+        validate_clock_configuration(&row.clock, at().key("clock"), cx)?;
     }
     Ok(())
 }
@@ -374,9 +367,9 @@ fn is_operation_wire(operation: TermNode<'_>) -> bool {
 /// carry exactly one such law.
 pub(super) fn profile_law(
     position: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<super::CheckedArtifactRef>, ValidationFailure> {
-    let Some((body, _)) = meter.body(position) else {
+    let Some((body, _)) = cx.body(position) else {
         return Ok(None);
     };
     let Some(operation) = body.get("operation").filter(|op| is_operation_wire(*op)) else {
@@ -395,7 +388,7 @@ pub(super) fn profile_law(
     let Some(definition) = law.get("definition") else {
         return Ok(None);
     };
-    definition_ref(definition, position, meter)
+    definition_ref(definition, position, cx)
 }
 
 /// The exact `{authority, identity}` texts of `definition`, charged before
@@ -403,7 +396,7 @@ pub(super) fn profile_law(
 fn definition_ref(
     definition: TermNode<'_>,
     position: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<super::CheckedArtifactRef>, ValidationFailure> {
     let (Some(authority), Some(identity)) = (
         definition.get("authority").and_then(TermNode::as_str),
@@ -411,9 +404,9 @@ fn definition_ref(
     ) else {
         return Ok(None);
     };
-    meter.at_node(position, "profile_law");
-    let authority = meter.boxed_str(authority)?;
-    let identity = meter.boxed_str(identity)?;
+    cx.at_node(position, "profile_law");
+    let authority = cx.boxed_str(authority)?;
+    let identity = cx.boxed_str(identity)?;
     Ok(Some(super::CheckedArtifactRef {
         authority,
         identity,
@@ -436,9 +429,9 @@ fn clock_configured(profile: TemporalProfile) -> Option<TemporalProfile> {
 fn configured_profile(
     position: usize,
     model_subject: bool,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<TemporalProfile>, ValidationFailure> {
-    Ok(profile_law(position, meter)?
+    Ok(profile_law(position, cx)?
         .and_then(|law| TemporalProfile::from_wire(&law.identity))
         .and_then(|profile| {
             if profile == TemporalProfile::Timed {
@@ -455,7 +448,7 @@ fn control_profile(
     term: Option<&super::CheckedTerm>,
     lock: &CheckedPackageLockV2,
     declaration: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<TemporalProfile>, ValidationFailure> {
     let node = super::stage_storage::Path::root()
         .key("semantic_graph")
@@ -471,7 +464,7 @@ fn control_profile(
     let mut selected = false;
     let mut matches = 0_usize;
     for selection in &lock.profile_selections {
-        binding_work(meter, at)?;
+        binding_work(cx, at)?;
         if selection.role != CheckedSelectionRole::TemporalProfile {
             continue;
         }
@@ -483,8 +476,8 @@ fn control_profile(
                 .saturating_add(named.identity.len())
                 .saturating_add(selection.definition.authority.len())
                 .saturating_add(selection.definition.identity.len());
-            let site = super::natural::site(meter, at);
-            super::natural::work_at(meter, site, work as u64)?;
+            let site = super::natural::site(cx, at);
+            super::natural::work_at(cx, site, work as u64)?;
             if selection.definition == *named {
                 matches += 1;
             }
@@ -492,8 +485,8 @@ fn control_profile(
     }
     if !selected {
         return Err(super::stage_storage::refuse(
-            meter,
-            &super::natural::site(meter, node),
+            cx,
+            &super::natural::site(cx, node),
             super::stage_storage::Refusal::new(CheckedPackageRefusalCode::MissingDeclaration, node)
                 .because(CheckedPackageRefusalCause::MissingSelection)
                 .at_node(declaration),
@@ -501,7 +494,7 @@ fn control_profile(
     }
     let (Some(named), 1) = (named, matches) else {
         return Err(binding_refusal(
-            meter,
+            cx,
             at,
             declaration,
             CheckedPackageRefusalCause::OperationLawUnselected,
@@ -509,8 +502,8 @@ fn control_profile(
     };
     let Some(profile) = TemporalProfile::from_wire(&named.identity) else {
         return Err(super::stage_storage::refuse(
-            meter,
-            &super::natural::site(meter, at),
+            cx,
+            &super::natural::site(cx, at),
             super::stage_storage::Refusal::new(CheckedPackageRefusalCode::UnknownProfile, at)
                 .because(CheckedPackageRefusalCause::UnsupportedSelection)
                 .at_node(declaration),
@@ -529,7 +522,7 @@ fn finite_profile(
     terms: &[Option<super::CheckedTerm>],
     lock: &CheckedPackageLockV2,
     declaration: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<TemporalProfile>, ValidationFailure> {
     let at = || {
         super::stage_storage::Path::root()
@@ -548,7 +541,7 @@ fn finite_profile(
     let mut matches = 0_usize;
     if let Some(named) = named {
         for selection in &lock.profile_selections {
-            binding_work(meter, at())?;
+            binding_work(cx, at())?;
             if selection.role == CheckedSelectionRole::TemporalProfile
                 && selection.definition == *named
             {
@@ -558,7 +551,7 @@ fn finite_profile(
     }
     let (Some(named), 1) = (named, matches) else {
         let cause = CheckedPackageRefusalCause::OperationLawUnselected;
-        return Err(binding_refusal(meter, at(), declaration, cause));
+        return Err(binding_refusal(cx, at(), declaration, cause));
     };
     Ok(TemporalProfile::from_wire(&named.identity).and_then(clock_configured))
 }
@@ -567,11 +560,11 @@ fn finite_profile(
 /// text or a binding of one, borrowed from the retained document.
 #[ix_trace_rs::string_edge]
 pub(super) fn clock_name<'b>(
-    meter: &WorkMeter<'b>,
+    cx: &ReadContext<'b>,
     position: usize,
     argument: usize,
 ) -> Option<&'b str> {
-    let (body, _) = meter.body(position)?;
+    let (body, _) = cx.body(position)?;
     let term = body.get("arguments")?.items()?.nth(argument)?;
     let term = if term.get("term")?.as_str()? == "binding" {
         term.get("value")?
@@ -628,7 +621,7 @@ fn is_await_node(
 /// that shape lists no variables; the hyperproperty step owns its refusal.
 struct HyperNode<'t> {
     position: usize,
-    variables: Vec<&'t str>,
+    variables: ScratchVec<&'t str>,
     finite: bool,
     wrapper: Option<usize>,
 }
@@ -638,15 +631,15 @@ fn hyper_nodes<'t>(
     kinds: &[CheckedNodeKind],
     terms: &'t [Option<super::CheckedTerm>],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<HyperNode<'t>>, ValidationFailure> {
     use super::{CheckedTerm, LiteralKind};
-    let mut hypers: Vec<HyperNode<'t>> = meter.vec(0)?;
+    let mut hypers: ScratchVec<HyperNode<'t>> = cx.vec(0)?;
     for (position, kind) in kinds.iter().enumerate() {
         if *kind != CheckedNodeKind::Claim(super::ClaimForm::Hyperproperty) {
             continue;
         }
-        let mut variables = meter.vec(0)?;
+        let mut variables = cx.vec(0)?;
         let mut finite = false;
         let mut wrapper = None;
         if let Some(Some(CheckedTerm::Aggregate { members, .. })) = terms.get(position) {
@@ -693,12 +686,12 @@ fn hyper_nodes<'t>(
                         _ => None,
                     });
                     if let Some(variable) = variable {
-                        meter.push(&mut variables, variable)?;
+                        cx.push(&mut variables, variable)?;
                     }
                 }
             }
         }
-        meter.push(
+        cx.push(
             &mut hypers,
             HyperNode {
                 position,
@@ -708,7 +701,7 @@ fn hyper_nodes<'t>(
             },
         )?;
     }
-    Ok(hypers)
+    Ok(cx.retained(hypers))
 }
 
 /// Validate row coverage before per-node joins and compare names before kinds.
@@ -726,12 +719,12 @@ pub(super) fn validate<B>(
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     lock: &CheckedPackageLockV2,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let rows = rows.unwrap_or_default();
-    validate_shape(rows, meter)?;
-    let mut control_profiles = meter.filled(nodes.len(), None)?;
-    let hypers = hyper_nodes(kinds, terms, index, meter)?;
+    validate_shape(rows, cx)?;
+    let mut control_profiles = cx.filled(nodes.len(), None)?;
+    let hypers = hyper_nodes(kinds, terms, index, cx)?;
     for hyper in hypers.iter().filter(|hyper| !hyper.finite) {
         // A behaviours-domain hyperproperty keeps its law on its wrapper.
         if matches!(
@@ -749,7 +742,7 @@ pub(super) fn validate<B>(
                 .key("temporal_profile");
             let cause = CheckedPackageRefusalCause::InvalidValue;
             return Err(binding_refusal(
-                meter,
+                cx,
                 at,
                 &nodes[hyper.position].node_id,
                 cause,
@@ -758,16 +751,16 @@ pub(super) fn validate<B>(
     }
     // A finite-domain hyperproperty joins its body profile to the lock before any
     // row is read.
-    let mut finite_profiles: Vec<(usize, Option<TemporalProfile>)> = meter.vec(hypers.len())?;
+    let mut finite_profiles: ScratchVec<(usize, Option<TemporalProfile>)> = cx.vec(hypers.len())?;
     for hyper in hypers.iter().filter(|hyper| hyper.finite) {
         let profile = finite_profile(
             hyper.position,
             terms,
             lock,
             &nodes[hyper.position].node_id,
-            meter,
+            cx,
         )?;
-        meter.push(&mut finite_profiles, (hyper.position, profile))?;
+        cx.push(&mut finite_profiles, (hyper.position, profile))?;
     }
     // `hypers` ascends by graph position, so a node is found by bisection; the
     // wrappers are listed once and sorted.
@@ -777,32 +770,32 @@ pub(super) fn validate<B>(
             .ok()
             .map(|at| &hypers[at])
     };
-    let mut wrappers: Vec<usize> = meter.vec(hypers.len())?;
+    let mut wrappers: ScratchVec<usize> = cx.vec(hypers.len())?;
     for hyper in &hypers {
         if let Some(wrapper) = hyper.wrapper {
-            meter.push(&mut wrappers, wrapper)?;
+            cx.push(&mut wrappers, wrapper)?;
         }
     }
     wrappers.sort_unstable();
     let is_wrapper = |position: usize| wrappers.binary_search(&position).is_ok();
     let traces_of = |position: usize| hyper_of(position).map(|hyper| hyper.variables.as_slice());
-    let mut seen: Vec<(usize, u64, usize)> = meter.vec(rows.len())?;
+    let mut seen: ScratchVec<(usize, u64, usize)> = cx.vec(rows.len())?;
     let mut previous: Option<(super::graph_storage::ResolvedKey<'_>, u64, usize)> = None;
-    let mut resolved = meter.vec(rows.len())?;
+    let mut resolved = cx.vec(rows.len())?;
     // Coverage is in node order, whereas rows are in structural-key order.
     // Retain each original first row index without rescanning the row table.
-    let row_index_site = super::natural::site(meter, super::stage_storage::Path::root());
-    super::natural::work_at(meter, row_index_site, super::count(nodes.len()))?;
-    let mut first_rows: Vec<Option<usize>> = meter.filled(nodes.len(), None)?;
+    let row_index_site = super::natural::site(cx, super::stage_storage::Path::root());
+    super::natural::work_at(cx, row_index_site, super::count(nodes.len()))?;
+    let mut first_rows: ScratchVec<Option<usize>> = cx.filled(nodes.len(), None)?;
     // The first row's `source_unit` of each clause node, by node position.
-    let mut clause_units: Vec<(
+    let mut clause_units: ScratchVec<(
         usize,
         &Option<crate::checked_package::shared::CheckedSourceRef>,
-    )> = meter.vec(rows.len())?;
+    )> = cx.vec(rows.len())?;
     for (row_index, row) in rows.iter().enumerate() {
         let at = || row_path(row_index);
         let Some(&position) = index.get(&row.declaration) else {
-            return Err(invalid(meter, at().key("declaration"), &row.declaration));
+            return Err(invalid(cx, at().key("declaration"), &row.declaration));
         };
         if !matches!(
             kinds[position],
@@ -812,16 +805,16 @@ pub(super) fn validate<B>(
         ) && !is_await_node(position, kinds, terms)
             || is_wrapper(position)
         {
-            return Err(invalid(meter, at().key("declaration"), &row.declaration));
+            return Err(invalid(cx, at().key("declaration"), &row.declaration));
         }
         if kinds[position] == CheckedNodeKind::Temporal(TemporalForm::TemporalClause)
-            && profile_law(position, meter)?
+            && profile_law(position, cx)?
                 .as_ref()
                 .and_then(|law| TemporalProfile::from_wire(&law.identity))
                 == Some(TemporalProfile::Timed)
             && super::timed_model::is_model_subject_clause(nodes, kinds, terms, index, position)
         {
-            return Err(invalid(meter, at(), &row.declaration));
+            return Err(invalid(cx, at(), &row.declaration));
         }
         let role = if kinds[position] == CheckedNodeKind::Protocol(ProtocolForm::Compensation)
             || is_await_node(position, kinds, terms)
@@ -833,7 +826,7 @@ pub(super) fn validate<B>(
         let mut owned = false;
         for occurrence in &nodes[position].occurrences {
             binding_work(
-                meter,
+                cx,
                 super::stage_storage::Path::root()
                     .key("temporal_bindings")
                     .index(row_index)
@@ -845,7 +838,7 @@ pub(super) fn validate<B>(
             }
         }
         if !owned {
-            return Err(invalid(meter, at().key("occurrence"), &row.declaration));
+            return Err(invalid(cx, at().key("occurrence"), &row.declaration));
         }
         // FR-322 "Clause source unit": a clause row names a locked source unit,
         // and no other row names one.
@@ -854,7 +847,7 @@ pub(super) fn validate<B>(
             (Some(unit), true) => {
                 let mut locked = false;
                 for source in &lock.sources {
-                    binding_work(meter, at().key("source_unit"))?;
+                    binding_work(cx, at().key("source_unit"))?;
                     if source == unit {
                         locked = true;
                         break;
@@ -862,7 +855,7 @@ pub(super) fn validate<B>(
                 }
                 if !locked {
                     return Err(binding_refusal(
-                        meter,
+                        cx,
                         at().key("source_unit"),
                         &row.declaration,
                         CheckedPackageRefusalCause::InvalidValue,
@@ -870,14 +863,14 @@ pub(super) fn validate<B>(
                 }
             }
             (None, false) => {}
-            _ => return Err(invalid(meter, at(), &row.declaration)),
+            _ => return Err(invalid(cx, at(), &row.declaration)),
         }
         // A clause is declared in one unit: every row of one clause node names
         // the unit its first row names.
         if is_clause {
             let mut first = None;
             for (clause, unit) in &clause_units {
-                binding_work(meter, at())?;
+                binding_work(cx, at())?;
                 if *clause == position {
                     first = Some(*unit);
                     break;
@@ -885,7 +878,7 @@ pub(super) fn validate<B>(
             }
             match first {
                 Some(unit) if unit != &row.source_unit => {
-                    return Err(invalid(meter, at(), &row.declaration));
+                    return Err(invalid(cx, at(), &row.declaration));
                 }
                 Some(_) => {}
                 None => clause_units.push((position, &row.source_unit)),
@@ -897,17 +890,17 @@ pub(super) fn validate<B>(
             (None, None) => 0,
             (Some(variables), Some(trace)) => {
                 let Some(trace_at) = variables.iter().position(|name| *name == trace) else {
-                    return Err(invalid(meter, at().key("trace"), &row.declaration));
+                    return Err(invalid(cx, at().key("trace"), &row.declaration));
                 };
                 trace_at
             }
-            _ => return Err(invalid(meter, at().key("trace"), &row.declaration)),
+            _ => return Err(invalid(cx, at().key("trace"), &row.declaration)),
         };
         let key = (position, row.occurrence, trace_at);
         let insertion = seen.binary_search(&key);
         if insertion.is_ok() {
             return Err(binding_refusal(
-                meter,
+                cx,
                 at(),
                 &row.declaration,
                 CheckedPackageRefusalCause::ConflictingDefinition,
@@ -917,30 +910,30 @@ pub(super) fn validate<B>(
         let structural = index.resolved_at(position, structural_keys);
         if let Some((previous_id, previous_occurrence, previous_trace)) = previous {
             if previous_id > structural {
-                return Err(invalid(meter, at().key("declaration"), &row.declaration));
+                return Err(invalid(cx, at().key("declaration"), &row.declaration));
             }
             if previous_id == structural && previous_occurrence > row.occurrence {
-                return Err(invalid(meter, at().key("occurrence"), &row.declaration));
+                return Err(invalid(cx, at().key("occurrence"), &row.declaration));
             }
             if previous_id == structural
                 && previous_occurrence == row.occurrence
                 && previous_trace > trace_at
             {
-                return Err(invalid(meter, at().key("trace"), &row.declaration));
+                return Err(invalid(cx, at().key("trace"), &row.declaration));
             }
         }
         previous = Some((structural, row.occurrence, trace_at));
         resolved.push(position);
-        binding_work(meter, at().key("declaration"))?;
+        binding_work(cx, at().key("declaration"))?;
         if first_rows[position].is_none() {
             first_rows[position] = Some(row_index);
         }
     }
     let mut missing = None;
     for (position, node) in nodes.iter().enumerate() {
-        meter.at_node(position, super::graph_storage::node_form(&node.node_tag));
+        cx.at_node(position, super::graph_storage::node_form(&node.node_tag));
         binding_work(
-            meter,
+            cx,
             super::stage_storage::Path::root()
                 .key("semantic_graph")
                 .key("nodes")
@@ -949,16 +942,11 @@ pub(super) fn validate<B>(
         if kinds[position] == CheckedNodeKind::Protocol(ProtocolForm::Compensation)
             || is_await_node(position, kinds, terms)
         {
-            control_profiles[position] = control_profile(
-                position,
-                terms[position].as_ref(),
-                lock,
-                &node.node_id,
-                meter,
-            )?;
+            control_profiles[position] =
+                control_profile(position, terms[position].as_ref(), lock, &node.node_id, cx)?;
             if control_profiles[position].is_none() {
                 binding_work(
-                    meter,
+                    cx,
                     super::stage_storage::Path::root()
                         .key("semantic_graph")
                         .key("nodes")
@@ -967,7 +955,7 @@ pub(super) fn validate<B>(
                 )?;
                 if let Some(row_index) = first_rows[position] {
                     return Err(invalid(
-                        meter,
+                        cx,
                         row_path(row_index).key("clock").key("kind"),
                         &rows[row_index].declaration,
                     ));
@@ -983,7 +971,7 @@ pub(super) fn validate<B>(
             // and refuses at its body.
             let configured = hyper.finite
                 || match hyper.wrapper {
-                    Some(wrapper) => configured_profile(wrapper, true, meter)?.is_some(),
+                    Some(wrapper) => configured_profile(wrapper, true, cx)?.is_some(),
                     None => false,
                 };
             if !configured {
@@ -994,7 +982,7 @@ pub(super) fn validate<B>(
             && configured_profile(
                 position,
                 super::timed_model::is_model_subject_clause(nodes, kinds, terms, index, position),
-                meter,
+                cx,
             )?
             .is_some()
         {
@@ -1009,7 +997,7 @@ pub(super) fn validate<B>(
         };
         for occurrence in &node.occurrences {
             binding_work(
-                meter,
+                cx,
                 super::stage_storage::Path::root()
                     .key("semantic_graph")
                     .key("nodes")
@@ -1038,7 +1026,7 @@ pub(super) fn validate<B>(
     }
     if let Some(position) = missing {
         return Err(invalid(
-            meter,
+            cx,
             super::stage_storage::Path::root()
                 .key("semantic_graph")
                 .key("nodes")
@@ -1061,46 +1049,34 @@ pub(super) fn validate<B>(
                 && rows[row_index - 1].occurrence == row.occurrence
                 && rows[row_index - 1].clock_name != row.clock_name
             {
-                return Err(invalid(meter, at().key("clock_name"), &row.declaration));
+                return Err(invalid(cx, at().key("clock_name"), &row.declaration));
             }
             if !clock_matches(profile, &row.clock) {
-                return Err(invalid(
-                    meter,
-                    at().key("clock").key("kind"),
-                    &row.declaration,
-                ));
+                return Err(invalid(cx, at().key("clock").key("kind"), &row.declaration));
             }
             continue;
         }
         // A behaviours node reads its profile and clock name from its wrapper.
         let position = hyper.and_then(|hyper| hyper.wrapper).unwrap_or(position);
         if kinds[position] == CheckedNodeKind::Protocol(ProtocolForm::Compensation) {
-            if clock_name(meter, position, 4) != Some(row.clock_name.as_ref()) {
-                return Err(invalid(meter, at().key("clock_name"), &row.declaration));
+            if clock_name(cx, position, 4) != Some(row.clock_name.as_ref()) {
+                return Err(invalid(cx, at().key("clock_name"), &row.declaration));
             }
             if !clock_matches(control_profiles[position], &row.clock) {
-                return Err(invalid(
-                    meter,
-                    at().key("clock").key("kind"),
-                    &row.declaration,
-                ));
+                return Err(invalid(cx, at().key("clock").key("kind"), &row.declaration));
             }
             continue;
         }
         if is_await_node(position, kinds, terms) {
-            if clock_name(meter, position, 1) != Some(row.clock_name.as_ref()) {
-                return Err(invalid(meter, at().key("clock_name"), &row.declaration));
+            if clock_name(cx, position, 1) != Some(row.clock_name.as_ref()) {
+                return Err(invalid(cx, at().key("clock_name"), &row.declaration));
             }
             if !clock_matches(control_profiles[position], &row.clock) {
-                return Err(invalid(
-                    meter,
-                    at().key("clock").key("kind"),
-                    &row.declaration,
-                ));
+                return Err(invalid(cx, at().key("clock").key("kind"), &row.declaration));
             }
             continue;
         }
-        let law = profile_law(position, meter)?;
+        let law = profile_law(position, cx)?;
         if law
             .as_ref()
             .is_some_and(|law| TemporalProfile::from_wire(&law.identity).is_none())
@@ -1109,10 +1085,10 @@ pub(super) fn validate<B>(
             // law definition. Do not let this row's profile join preempt it.
             continue;
         }
-        if clock_name(meter, position, 1) != Some(row.clock_name.as_ref()) {
-            return Err(invalid(meter, at().key("clock_name"), &row.declaration));
+        if clock_name(cx, position, 1) != Some(row.clock_name.as_ref()) {
+            return Err(invalid(cx, at().key("clock_name"), &row.declaration));
         }
-        let profile = configured_profile(position, false, meter)?;
+        let profile = configured_profile(position, false, cx)?;
         if profile == Some(TemporalProfile::Timed)
             && (!matches!(row.clock, ClockConfiguration::Timed { .. })
                 || matches!(row.clock_name.as_ref(), "model-time" | "model-steps"))
@@ -1120,13 +1096,13 @@ pub(super) fn validate<B>(
             // A trace-subject timed clause takes a `timed` row, and a clock
             // role never takes a model-subject binding name: the whole row
             // is refused, as FSpec's TN vectors place it.
-            return Err(invalid(meter, at(), &row.declaration));
+            return Err(invalid(cx, at(), &row.declaration));
         }
         let mut selected = false;
         if let Some(law) = law.as_ref() {
             for selection in &lock.profile_selections {
                 binding_work(
-                    meter,
+                    cx,
                     super::stage_storage::Path::root()
                         .key("temporal_bindings")
                         .index(row_index)
@@ -1142,11 +1118,7 @@ pub(super) fn validate<B>(
             }
         }
         if !selected || !clock_matches(profile, &row.clock) {
-            return Err(invalid(
-                meter,
-                at().key("clock").key("kind"),
-                &row.declaration,
-            ));
+            return Err(invalid(cx, at().key("clock").key("kind"), &row.declaration));
         }
     }
     Ok(())
@@ -1156,6 +1128,7 @@ pub(super) fn validate<B>(
 mod tests {
     use super::super::graph_storage::OwnedBodies;
     use super::super::native_join_budget::NativeJoinBudget;
+    use super::super::{smallest_allowance, workspace_limited};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -1176,8 +1149,8 @@ mod tests {
     }
 
     /// The profile law and the clock name read from the document agree with
-    /// the typed decode of the same bodies, and the law's two texts are
-    /// allocated exactly as charged (FR-038-AC-504).
+    /// the typed decode of the same bodies, and the law's two texts reserve
+    /// live storage before they are copied (FR-038-AC-504).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn profile_law_and_clock_name_read_the_document_as_the_decode_does() {
@@ -1212,41 +1185,39 @@ mod tests {
                             .then(|| law.definition.clone())
                     });
             let bodies = OwnedBodies::of_values(&[body], vec![Vec::new()]);
-            let mut meter = WorkMeter::new(u64::MAX);
-            bodies.attach(&mut meter);
-            let read = profile_law(0, &mut meter).expect("an unlimited meter admits");
+            let mut cx = ReadContext::new(u64::MAX);
+            bodies.attach(&mut cx);
+            let read = profile_law(0, &mut cx).expect("an unlimited cx admits");
             assert_eq!(read, expected, "case {n}");
-            assert_eq!(clock_name(&meter, 0, 1), Some("model-time"), "case {n}");
-            assert_eq!(clock_name(&meter, 0, 0), Some("model-time"), "case {n}");
-            assert_eq!(clock_name(&meter, 0, 2), None, "case {n}");
+            assert_eq!(clock_name(&cx, 0, 1), Some("model-time"), "case {n}");
+            assert_eq!(clock_name(&cx, 0, 0), Some("model-time"), "case {n}");
+            assert_eq!(clock_name(&cx, 0, 2), None, "case {n}");
         }
 
-        // The law's two texts are charged before they are copied, to the byte.
+        // The law's two texts reserve live storage before they are copied.
         let body = node_body(cases[0].clone(), "model-time");
         let bodies = OwnedBodies::of_values(&[body], vec![Vec::new()]);
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut outcome = None;
-            let measured = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                bodies.attach(&mut meter);
-                outcome = Some(profile_law(0, &mut meter));
-            });
-            (
-                outcome.expect("ran").ok().flatten(),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-            )
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let outcome = {
+                let mut cx = ReadContext::over(&mut budget);
+                bodies.attach(&mut cx);
+                profile_law(0, &mut cx)
+            };
+            let storage = budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(), 0);
+            outcome.ok().flatten()
         };
-        let (law, allocated, charged) = run(u64::MAX);
-        assert!(law.is_some() && charged > 0);
-        assert_eq!(allocated, charged, "allocated == requested");
-        assert!(run(charged).0.is_some(), "the measured limit admits");
-        assert!(run(charged - 1).0.is_none(), "one byte short is denied");
+        assert!(run(u64::MAX).is_some());
+        let needed = smallest_allowance(|limit| run(limit).is_some());
+        assert!(needed > 0, "the law's texts hold live storage");
+        assert!(run(needed).is_some(), "the smallest allowance admits");
+        assert!(run(needed - 1).is_none(), "one byte short is denied");
     }
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn temporal_binding_tables_allocate_only_charged_storage() {
+    fn temporal_binding_tables_reserve_live_storage_before_allocating() {
         let id = super::super::test_support::node_id('1');
         let nodes = [CheckedSemanticNodeV2 {
             node_id: id.clone(),
@@ -1305,40 +1276,31 @@ mod tests {
             {"term":"literal","value_kind":"text","value":"events"}]})],
             vec![Vec::new()],
         );
-        let mut build_meter = WorkMeter::new(u64::MAX);
-        let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut build_meter)
+        let mut build_cx = ReadContext::new(u64::MAX);
+        let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut build_cx)
             .expect("index");
         let keys = [std::sync::Arc::new(id)];
         let kinds = [CheckedNodeKind::Protocol(ProtocolForm::Compensation)];
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut result = None;
-            let measured = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                bodies.attach(&mut meter);
-                result = Some(validate(
-                    Some(&rows),
-                    &nodes,
-                    &kinds,
-                    &terms,
-                    &index,
-                    &keys,
-                    &lock,
-                    &mut meter,
-                ));
-            });
-            (
-                result.expect("ran"),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut cx = ReadContext::over(&mut budget);
+            bodies.attach(&mut cx);
+            validate(
+                Some(&rows),
+                &nodes,
+                &kinds,
+                &terms,
+                &index,
+                &keys,
+                &lock,
+                &mut cx,
             )
         };
-        let (outcome, allocated, charged) = run(u64::MAX);
-        outcome.expect("valid rows");
-        assert!(charged > 0);
-        assert_eq!(allocated, charged);
-        run(charged).0.expect("exact allowance admits");
-        assert!(run(charged - 1).0.is_err(), "one byte short refuses");
+        run(u64::MAX).expect("valid rows");
+        let needed = smallest_allowance(|limit| run(limit).is_ok());
+        assert!(needed > 0);
+        run(needed).expect("the smallest allowance admits");
+        assert!(workspace_limited(&run(needed - 1).unwrap_err()));
 
         // Mutate the existing admitted table to reach the actual strict shape,
         // reference, conflict, missing-binding and clock-name refusal paths.
@@ -1391,26 +1353,21 @@ mod tests {
                 }
             };
             let run_refused = |budget: &mut NativeJoinBudget| {
-                let mut result = None;
-                let allocated = allocation_counter::measure(|| {
-                    let mut meter = WorkMeter::over(budget);
-                    bodies.attach(&mut meter);
-                    result = Some(validate(
-                        Some(&refused_rows),
-                        &nodes,
-                        &kinds,
-                        &terms,
-                        &index,
-                        &keys,
-                        &lock,
-                        &mut meter,
-                    ));
-                })
-                .bytes_total;
-                (result.unwrap(), allocated)
+                let mut cx = ReadContext::over(budget);
+                bodies.attach(&mut cx);
+                validate(
+                    Some(&refused_rows),
+                    &nodes,
+                    &kinds,
+                    &terms,
+                    &index,
+                    &keys,
+                    &lock,
+                    &mut cx,
+                )
             };
-            let mut ample = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-            let (expected, allocated) = run_refused(&mut ample);
+            let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let expected = run_refused(&mut ample);
             let Err(ValidationFailure::Refused(refusal)) = &expected else {
                 panic!("semantic fault {case}")
             };
@@ -1430,23 +1387,23 @@ mod tests {
                 &nodes[0].node_id
             };
             assert_eq!(refusal.locus.as_ref(), located.then_some(expected_id));
-            let required = ample.read_storage_consumed();
-            assert_eq!(allocated, required, "case {case}");
-            let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
-            assert_eq!(run_refused(&mut exact), (expected.clone(), required));
-            for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-                let (result, allocated) = run_refused(&mut short);
-                assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-                assert_eq!(allocated, short.read_storage_consumed());
-                assert!(short.first_unpaid_read_storage().is_some());
+            let needed = smallest_allowance(|limit| {
+                run_refused(&mut NativeJoinBudget::new(u64::MAX, limit)) == expected
+            });
+            assert!(needed > 0, "case {case}");
+            let mut exact = NativeJoinBudget::new(u64::MAX, needed);
+            assert_eq!(run_refused(&mut exact), expected);
+            for limit in [0, needed - 1] {
+                let mut short = NativeJoinBudget::new(u64::MAX, limit);
+                let result = run_refused(&mut short);
+                assert!(
+                    workspace_limited(&result.unwrap_err()),
+                    "case {case} limit {limit}"
+                );
+                let storage = short.storage().clone();
+                drop(short);
+                assert_eq!(storage.live(), 0);
             }
-            let mut repeated =
-                NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(2 * required);
-            assert_eq!(run_refused(&mut repeated), (expected.clone(), required));
-            assert_eq!(run_refused(&mut repeated), (expected, required));
-            assert_eq!(repeated.read_storage_consumed(), 2 * required);
-            assert_eq!(repeated.consumed().work, 2 * ample.consumed().work);
         }
     }
 }
@@ -1666,23 +1623,21 @@ mod closed_record_storage_tests {
             let expected: ClockConfiguration = serde_json::from_slice(bytes).unwrap();
             let document=Arc::new(filament_canonical::read(bytes,u64::MAX).unwrap());
             let run=|limit| {
-                let mut budget=super::super::NativeJoinBudget::new(u64::MAX,0).with_read_storage_limit(limit);
-                let mut result=None;
-                let allocated=allocation_counter::measure(||result=Some(decode_closed_document::<ClockConfiguration>(&document,&mut budget))).bytes_total;
-                (result.unwrap(),allocated,budget)
+                let mut budget=super::super::NativeJoinBudget::new(u64::MAX, limit);
+                let result=decode_closed_document::<ClockConfiguration>(&document,&mut budget);
+                (result,budget)
             };
-            let (result,allocated,budget)=run(u64::MAX);
+            let (result,_)=run(u64::MAX);
             assert_eq!(result.unwrap(),expected);
-            let required=budget.read_storage_consumed();
-            assert!(required>0);
-            assert_eq!(allocated,required);
-            let (result,allocated,budget)=run(required);
+            let needed=super::super::smallest_allowance(|limit|run(limit).0.is_ok());
+            assert!(needed>0);
+            let (result,_)=run(needed);
             assert_eq!(result.unwrap(),expected);
-            assert_eq!(allocated,budget.read_storage_consumed());
-            let (result,allocated,budget)=run(required-1);
-            assert!(matches!(result,Err(ValidationFailure::Budget(_))));
-            assert_eq!(allocated,budget.read_storage_consumed());
-            assert!(budget.first_unpaid_read_storage().is_some());
+            let (result,budget)=run(needed-1);
+            assert!(super::super::workspace_limited(&result.unwrap_err()));
+            let storage=budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(),0);
         }
     }
 }
@@ -1751,6 +1706,7 @@ mod timed_clock_tests {
 
 #[cfg(test)]
 mod governing_control_tests {
+    use super::super::{smallest_allowance, workspace_limited};
     use super::super::{ApplicationOperator, CheckedArtifactRef, CheckedTerm, NativeJoinBudget};
     use super::*;
     use ix_trace_rs::trace;
@@ -1845,7 +1801,7 @@ mod governing_control_tests {
                         })
                         .collect();
                     let keys: Vec<_> = ids.iter().cloned().map(Arc::new).collect();
-                    let mut build = WorkMeter::new(u64::MAX);
+                    let mut build = ReadContext::new(u64::MAX);
                     let index =
                         GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut build)
                             .unwrap();
@@ -1910,32 +1866,21 @@ mod governing_control_tests {
                             .collect();
                         rows.sort_by(|left, right| left.declaration.cmp(&right.declaration));
                         let run = |budget: &mut NativeJoinBudget| {
-                            let mut outcome = None;
-                            let allocated = allocation_counter::measure(|| {
-                                let mut meter = WorkMeter::over(budget);
-                                bodies.attach(&mut meter);
-                                outcome = Some(validate(
-                                    Some(&rows),
-                                    &nodes,
-                                    &kinds,
-                                    &terms,
-                                    &index,
-                                    &keys,
-                                    &lock,
-                                    &mut meter,
-                                ));
-                            })
-                            .bytes_total;
-                            (outcome.unwrap(), allocated)
+                            let mut cx = ReadContext::over(budget);
+                            bodies.attach(&mut cx);
+                            validate(
+                                Some(&rows),
+                                &nodes,
+                                &kinds,
+                                &terms,
+                                &index,
+                                &keys,
+                                &lock,
+                                &mut cx,
+                            )
                         };
-                        let mut ample =
-                            NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-                        let (outcome, allocated) = run(&mut ample);
-                        assert_eq!(
-                            allocated,
-                            ample.read_storage_consumed(),
-                            "original storage owner: {operator}/{fault}"
-                        );
+                        let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
+                        let outcome = run(&mut ample);
                         if fault == "none" {
                             outcome.as_ref().expect("clock-free no-row positive");
                         } else {
@@ -1983,11 +1928,12 @@ mod governing_control_tests {
                                 "{operator}/{free_identity}/{free_first}/{fault}"
                             );
                         }
-                        let work = ample.consumed().work;
-                        let storage = ample.read_storage_consumed();
-                        let mut exact =
-                            NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
-                        let exact_outcome = run(&mut exact).0;
+                        let work = ample.visits();
+                        let needed = smallest_allowance(|limit| {
+                            run(&mut NativeJoinBudget::new(u64::MAX, limit)) == outcome
+                        });
+                        let mut exact = NativeJoinBudget::new(work, needed);
+                        let exact_outcome = run(&mut exact);
                         match (&outcome, &exact_outcome) {
                             (Ok(()), Ok(())) => {}
                             (
@@ -1995,18 +1941,21 @@ mod governing_control_tests {
                                 Err(ValidationFailure::Refused(b)),
                             ) => assert_eq!(a, b),
                             _ => panic!(
-                                "exact funding changed full outcome: {outcome:?}/{exact_outcome:?}"
+                                "an exact visit limit changed the full outcome: {outcome:?}/{exact_outcome:?}"
                             ),
                         }
-                        for mut short in [
-                            NativeJoinBudget::new(work - 1, 0).with_read_storage_limit(u64::MAX),
-                            NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(storage - 1),
-                        ] {
+                        if work > 0 {
+                            let mut short = NativeJoinBudget::new(work - 1, u64::MAX);
                             assert!(matches!(
-                                run(&mut short).0,
-                                Err(ValidationFailure::Budget(_) | ValidationFailure::Incomplete(_))
+                                run(&mut short),
+                                Err(ValidationFailure::Incomplete(_))
                             ));
-                            assert!(short.first_unpaid_locus().is_some());
+                            assert!(short.denial_locus().is_some());
+                        }
+                        if needed > 0 {
+                            let mut short = NativeJoinBudget::new(u64::MAX, needed - 1);
+                            assert!(workspace_limited(&run(&mut short).unwrap_err()));
+                            assert!(short.denial_locus().is_some());
                         }
                     }
                 }
@@ -2030,7 +1979,7 @@ mod governing_control_tests {
             for named in [&a, &b, &infinite] {
                 let term = body(named.clone());
                 let got =
-                    control_profile(7, Some(&term), &lock, &id, &mut WorkMeter::new(u64::MAX))
+                    control_profile(7, Some(&term), &lock, &id, &mut ReadContext::new(u64::MAX))
                         .unwrap();
                 assert_eq!(
                     got,
@@ -2094,7 +2043,7 @@ mod governing_control_tests {
                 Some(&term),
                 &lock(&definitions),
                 &id,
-                &mut WorkMeter::new(u64::MAX),
+                &mut ReadContext::new(u64::MAX),
             ) else {
                 panic!("typed refusal")
             };
@@ -2107,7 +2056,7 @@ mod governing_control_tests {
 
     #[test]
     #[trace("FSpec-FR-322-AC-675", "FR-038-AC-511")]
-    fn governing_control_authentication_pays_exact_and_one_short_work() {
+    fn governing_control_authentication_admits_at_exact_and_stops_one_short_work() {
         let id = super::super::test_support::node_id('1');
         let named = reference(
             "authority-with-a-long-authenticated-name",
@@ -2118,33 +2067,36 @@ mod governing_control_tests {
             named.clone(),
         ]);
         let term = body(named);
-        let mut ample = WorkMeter::new(u64::MAX);
+        let mut ample = ReadContext::new(u64::MAX);
         let expected = control_profile(7, Some(&term), &lock, &id, &mut ample).unwrap();
-        let paid = ample.consumed();
-        assert!(paid > 2);
+        let needed = ample.consumed();
+        assert!(needed > 2);
         assert_eq!(
-            control_profile(7, Some(&term), &lock, &id, &mut WorkMeter::new(paid)).unwrap(),
+            control_profile(7, Some(&term), &lock, &id, &mut ReadContext::new(needed)).unwrap(),
             expected
         );
-        let mut short = NativeJoinBudget::new(paid - 1, 0).with_read_storage_limit(u64::MAX);
-        let mut meter = WorkMeter::over(&mut short);
-        meter.at_node(7, "compensation");
-        let Err(ValidationFailure::Budget(stop)) =
-            control_profile(7, Some(&term), &lock, &id, &mut meter)
+        let mut short = NativeJoinBudget::new(needed - 1, u64::MAX);
+        let mut cx = ReadContext::over(&mut short);
+        cx.at_node(7, "compensation");
+        let Err(ValidationFailure::Incomplete(incomplete)) =
+            control_profile(7, Some(&term), &lock, &id, &mut cx)
         else {
             panic!("no partial result on original caller denial")
         };
-        assert_eq!(stop.resource, super::super::PackageReadResource::Work);
         assert_eq!(
-            stop.path.as_ref().unwrap().as_str(),
+            incomplete.limit_kind,
+            crate::checked_package::shared::CheckedPackageLimit::Work
+        );
+        assert_eq!(
+            incomplete.path.as_ref().unwrap().as_str(),
             "/semantic_graph/nodes/7/body/temporal_profile"
         );
-        assert!(short.first_unpaid_locus().is_some());
+        assert!(short.denial_locus().is_some());
     }
 
     #[test]
     #[trace("FSpec-FR-322-AC-669", "FSpec-FR-322-AC-675", "FR-038-AC-511")]
-    fn governing_control_refusals_pay_exact_and_one_short_actual_storage() {
+    fn governing_control_refusals_reserve_live_storage_and_stop_one_byte_short() {
         let id = super::super::test_support::node_id('1');
         let named = reference(
             "unselected-authority",
@@ -2161,27 +2113,22 @@ mod governing_control_tests {
             (body(unknown.clone()), lock(&[unknown])),
         ] {
             let run = |budget: &mut NativeJoinBudget| {
-                let mut result = None;
-                let allocated = allocation_counter::measure(|| {
-                    let mut meter = WorkMeter::over(budget);
-                    meter.at_node(7, "compensation");
-                    result = Some(control_profile(7, Some(&term), &lock, &id, &mut meter));
-                })
-                .bytes_total;
-                (result.unwrap(), allocated)
+                let mut cx = ReadContext::over(budget);
+                cx.at_node(7, "compensation");
+                control_profile(7, Some(&term), &lock, &id, &mut cx)
             };
-            let mut ample = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-            let (expected, allocated) = run(&mut ample);
+            let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let expected = run(&mut ample);
             assert!(matches!(expected, Err(ValidationFailure::Refused(_))));
-            let paid = ample.read_storage_consumed();
-            assert_eq!(allocated, paid);
-            let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(paid);
-            assert_eq!(run(&mut exact), (expected, paid));
-            let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(paid - 1);
-            let (result, allocated) = run(&mut short);
-            assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-            assert_eq!(allocated, short.read_storage_consumed());
-            assert!(short.first_unpaid_locus().is_some());
+            let needed = smallest_allowance(|limit| {
+                run(&mut NativeJoinBudget::new(u64::MAX, limit)) == expected
+            });
+            assert!(needed > 0);
+            let mut exact = NativeJoinBudget::new(u64::MAX, needed);
+            assert_eq!(run(&mut exact), expected);
+            let mut short = NativeJoinBudget::new(u64::MAX, needed - 1);
+            assert!(workspace_limited(&run(&mut short).unwrap_err()));
+            assert!(short.denial_locus().is_some());
         }
     }
 }
@@ -2194,7 +2141,7 @@ mod occurrence_work_storage_tests {
 
     #[trace("TC-472", "FR-038-AC-508", "FR-038-AC-511")]
     #[test]
-    fn occurrence_work_denial_prepays_only_its_final_pointer() {
+    fn occurrence_work_denial_reports_its_final_pointer_whatever_the_storage_bound() {
         use super::super::stage_storage::Path;
         for borrowed in [
             Path::root().key("temporal_bindings").index(0),
@@ -2223,55 +2170,34 @@ mod occurrence_work_storage_tests {
                     ),
                     form: "temporal_clause",
                 }));
-                let mut result = None;
-                let allocated = allocation_counter::measure(|| {
-                    let mut meter = WorkMeter::over(budget);
-                    meter.at_node(7, "temporal_clause");
-                    result = Some(binding_work(&mut meter, borrowed));
-                })
-                .bytes_total;
-                (result.unwrap(), allocated)
+                let mut cx = ReadContext::over(budget);
+                cx.at_node(7, "temporal_clause");
+                binding_work(&mut cx, borrowed)
             };
             let mut admitted = NativeJoinBudget::new(1, 0);
-            assert_eq!(run(&mut admitted), (Ok(()), 0));
-            assert_eq!(admitted.consumed().work, 1);
-            let mut ample = NativeJoinBudget::new(0, 0).with_read_storage_limit(u64::MAX);
-            let (expected, allocated) = run(&mut ample);
-            let Err(ValidationFailure::Budget(stop)) = &expected else {
-                panic!("work denial")
-            };
-            assert_eq!(stop.path.as_ref().unwrap().as_str(), path);
-            assert_eq!(stop.resource, super::super::PackageReadResource::Work);
-            assert_eq!(stop.amount, 1);
-            let required = ample.read_storage_consumed();
-            assert_eq!(required, path.len() as u64);
-            assert_eq!(allocated, required);
-            let locus = ample.first_unpaid_locus();
-            assert!(locus.is_some());
-            assert_eq!(
-                locus.unwrap().source,
-                super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 7)
-            );
-            let mut exact = NativeJoinBudget::new(0, 0).with_read_storage_limit(required);
-            assert_eq!(run(&mut exact), (expected.clone(), required));
-            for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(0, 0).with_read_storage_limit(limit);
-                let (result, allocated) = run(&mut short);
-                let Err(ValidationFailure::Budget(stop)) = result else {
-                    panic!("work denial")
+            assert_eq!(run(&mut admitted), Ok(()));
+            assert_eq!(admitted.visits(), 1);
+            for storage in [u64::MAX, 0] {
+                let mut denied = NativeJoinBudget::new(0, storage);
+                let Err(ValidationFailure::Incomplete(incomplete)) = run(&mut denied) else {
+                    panic!("visit limit")
                 };
-                assert_eq!(stop.path, None);
-                assert_eq!(allocated, 0);
-                assert_eq!(short.read_storage_consumed(), 0);
-                assert_eq!(short.first_unpaid_locus(), locus);
-                assert_eq!(short.consumed().work, ample.consumed().work);
+                assert_eq!(incomplete.path.as_ref().unwrap().as_str(), path);
+                assert_eq!(
+                    incomplete.limit_kind,
+                    crate::checked_package::shared::CheckedPackageLimit::Work
+                );
+                assert_eq!(
+                    denied.visit_denial(),
+                    Some(super::super::NativeJoinVisitDenial { visits: 1 })
+                );
+                assert_eq!(
+                    denied.denial_locus().unwrap().source,
+                    super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 7)
+                );
+                assert_eq!(denied.visits(), 0);
+                assert_eq!(denied.read_allocation_mark(), 0);
             }
-            let mut repeated = NativeJoinBudget::new(0, 0).with_read_storage_limit(2 * required);
-            assert_eq!(run(&mut repeated), (expected.clone(), required));
-            assert_eq!(run(&mut repeated), (expected, required));
-            assert_eq!(repeated.read_storage_consumed(), 2 * required);
-            assert_eq!(repeated.first_unpaid_locus(), locus);
-            assert_eq!(repeated.consumed().work, ample.consumed().work);
         }
     }
 }

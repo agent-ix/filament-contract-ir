@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
-//! Funded reference-only traversal shares the original iterative term owner.
+//! Bounded reference-only traversal shares the original iterative term owner.
 
-use crate::support::funding_replay::{assert_observed_step_order, Replay};
 use filament_contract_model::{
     ApplicationOperator, CheckedApplicationOperation, CheckedArtifactRef, CheckedDeclaredNodeId,
     CheckedDimensionOperand, CheckedJson, CheckedNativeTraversalBudget, CheckedNodeId,
     CheckedNodePathSegment, CheckedOperationAnchorBody, CheckedPackageNodeRef, CheckedRational,
-    CheckedReferenceTraversalError, CheckedTerm, CheckedTraversalBudget,
-    CheckedTraversalBudgetError, CheckedTraversalCharge, DimensionTerm, LiteralKind,
-    NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource, NominalBody,
+    CheckedReferenceTraversalError, CheckedTerm, CheckedTraversalBudget, DimensionTerm,
+    LiteralKind, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, NominalBody,
     RefinementField, RefinementHistory, RefinementHistoryUpdate, RefinementKey, RefinementObject,
     RefinementOpen, RefinementStep, RefinementStepArgument, RefinementStepTarget,
 };
-use filament_exact::funding_replay::assert_deny_each;
+use filament_exact::{Bounds, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
 use ix_trace_rs::trace;
 use serde_json::json;
 
@@ -256,62 +254,38 @@ fn all_forms() -> CheckedTerm {
     ])
 }
 
-#[derive(Debug)]
-struct Original;
-static ORIGINAL: Original = Original;
+/// The caller's own error type: every stop reaches the caller wrapped in it.
+#[derive(Debug, PartialEq)]
+struct Original(Stop);
+impl From<Stop> for Original {
+    fn from(stop: Stop) -> Self {
+        Self(stop)
+    }
+}
+
+/// A caller budget with its own value bounds, cancellation and storage owner.
 struct Ledger {
-    limits: [u128; 3],
-    paid: [u128; 3],
-    events: Vec<CheckedTraversalCharge>,
-    denied: Option<CheckedTraversalCharge>,
-    deny_at: Option<usize>,
+    bounds: Bounds,
+    storage: StorageBudget,
 }
 impl Ledger {
-    fn new(limits: [u128; 3]) -> Self {
+    fn bounded(storage_bound: u64) -> Self {
         Self {
-            limits,
-            paid: [0; 3],
-            events: vec![],
-            denied: None,
-            deny_at: None,
+            bounds: filament_contract_model::exact_fixture::bounds(),
+            storage: StorageBudget::new(StorageClass::Workspace, storage_bound),
         }
     }
     fn unlimited() -> Self {
-        Self::new([u128::MAX; 3])
+        Self::bounded(1 << 30)
     }
 }
 impl CheckedTraversalBudget for Ledger {
-    type Error = &'static Original;
-    fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), Self::Error> {
-        let amounts = match event {
-            CheckedTraversalCharge::Work { units, locus: at } => {
-                assert_eq!(at, locus());
-                [units, 0, 0]
-            }
-            CheckedTraversalCharge::Storage {
-                footprint,
-                locus: at,
-            } => {
-                assert_eq!(at, locus());
-                [0, footprint.logical_units, footprint.owned_bytes]
-            }
-            CheckedTraversalCharge::AllocationReservation { locus: at, .. } => {
-                assert_eq!(at, locus());
-                [0; 3]
-            }
-        };
-        if self.denied.is_some()
-            || self.deny_at == Some(self.events.len())
-            || (0..3).any(|index| amounts[index] > self.limits[index] - self.paid[index])
-        {
-            self.denied.get_or_insert(event);
-            return Err(&ORIGINAL);
-        }
-        for (paid, amount) in self.paid.iter_mut().zip(amounts) {
-            *paid += amount;
-        }
-        self.events.push(event);
-        Ok(())
+    type Error = Original;
+    fn bounds(&self) -> &Bounds {
+        &self.bounds
+    }
+    fn storage(&self) -> &StorageBudget {
+        &self.storage
     }
 }
 fn collect<'a, B: CheckedTraversalBudget + ?Sized>(
@@ -325,10 +299,20 @@ fn collect<'a, B: CheckedTraversalBudget + ?Sized>(
     })?;
     Ok(targets)
 }
-fn original(error: CheckedReferenceTraversalError<&Original>) {
-    assert!(
-        matches!(error, CheckedReferenceTraversalError::Budget(original) if std::ptr::eq(original, &ORIGINAL))
-    );
+fn caller_stop(error: CheckedReferenceTraversalError<Original>) -> Stop {
+    match error {
+        CheckedReferenceTraversalError::Budget(Original(stop)) => stop,
+        other => panic!("expected the caller's own stop, got {other:?}"),
+    }
+}
+fn native_stop(error: CheckedReferenceTraversalError<Stop>) -> Stop {
+    match error {
+        CheckedReferenceTraversalError::Budget(stop) => stop,
+        other => panic!("expected the caller's own stop, got {other:?}"),
+    }
+}
+fn workspace_limit(stop: &Stop, bound: u64) -> bool {
+    matches!(stop, Stop::Physical(PhysicalStop::WorkspaceLimit { bound: limit, .. }) if *limit == bound)
 }
 
 #[trace("FR-038-AC-667", "FR-038-AC-669")]
@@ -385,78 +369,52 @@ fn funded_reference_targets_preserve_all_closed_specialized_orders_and_exclusion
     "FR-358-AC-22"
 )]
 #[test]
-fn funded_reference_targets_use_exact_remaining_original_bounds_and_paid_callback_prefixes() {
+fn funded_reference_targets_stop_on_every_storage_bound_below_the_need_with_a_callback_prefix() {
     let term = CheckedTerm::aggregate(vec![
         reference("first"),
         map_reference_pair(),
         CheckedTerm::aggregate(vec![reference("second"), reference("first")]),
     ]);
-    let preconsumed = [7, 11, 13];
     let mut measured = Ledger::unlimited();
-    measured.paid = preconsumed;
     let expected = collect(&term, &mut measured).unwrap();
-    let mut exact = Ledger::new(measured.paid);
-    exact.paid = preconsumed;
-    assert_eq!(collect(&term, &mut exact).unwrap(), expected);
-    assert_eq!(exact.paid, measured.paid);
-    for resource in 0..3 {
-        for cap in [preconsumed[resource], measured.paid[resource] - 1] {
-            let mut limits = measured.paid;
-            limits[resource] = cap;
-            let mut denied = Ledger::new(limits);
-            denied.paid = preconsumed;
-            let mut prefix = Vec::new();
-            original(
-                term.visit_reference_targets_with_budget(&mut denied, locus(), |target, _| {
-                    prefix.push(target);
-                    Ok(())
-                })
-                .unwrap_err(),
-            );
-            assert_eq!(prefix, expected[..prefix.len()]);
-            assert_eq!(denied.events, measured.events[..denied.events.len()]);
-            assert!(denied.paid[resource] <= cap);
-            let paid = denied.paid;
-            let first = denied.denied;
-            original(collect(&term, &mut denied).unwrap_err());
-            assert_eq!(denied.paid, paid);
-            assert_eq!(denied.denied, first);
+    assert_eq!(expected, term.reference_targets());
+    assert_eq!(measured.storage.live(), 0);
+    let mut sufficient = None;
+    for bound in 0..=(1u64 << 16) {
+        let mut ledger = Ledger::bounded(bound);
+        let mut prefix = Vec::new();
+        let result = term.visit_reference_targets_with_budget(&mut ledger, locus(), |target, _| {
+            prefix.push(target);
+            Ok(())
+        });
+        assert_eq!(
+            ledger.storage.live(),
+            0,
+            "nothing stays live after the walk"
+        );
+        match result {
+            Ok(()) => {
+                assert_eq!(prefix, expected);
+                sufficient = Some(bound);
+                break;
+            }
+            Err(error) => {
+                assert!(workspace_limit(&caller_stop(error), bound));
+                assert_eq!(prefix, expected[..prefix.len()]);
+                let mut again = Ledger::bounded(bound);
+                assert!(workspace_limit(
+                    &caller_stop(collect(&term, &mut again).unwrap_err()),
+                    bound
+                ));
+            }
         }
     }
-    assert_deny_each(
-        |gate| {
-            let mut prefix = Vec::new();
-            let result = term.visit_reference_targets_with_budget(
-                &mut Replay(gate),
-                locus(),
-                |target, _| {
-                    prefix.push(target);
-                    Ok(())
-                },
-            );
-            match result {
-                Ok(()) => assert_eq!(prefix, expected),
-                Err(_) => assert_eq!(prefix, expected[..prefix.len()]),
-            }
-            result.map_err(|error| match error {
-                CheckedReferenceTraversalError::Budget(index) => index,
-                other => panic!("original caller denial required: {other:?}"),
-            })
-        },
-        |index| index,
-    );
-    assert_observed_step_order(|gate| {
-        term.visit_reference_targets_with_budget(&mut Replay(gate), locus(), |_, _| Ok(()))
-            .map_err(|error| match error {
-                CheckedReferenceTraversalError::Budget(index) => index,
-                other => panic!("original caller denial required: {other:?}"),
-            })
-    });
+    assert!(sufficient.is_some_and(|bound| bound > 0));
 }
 
 #[trace("FR-038-AC-667", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
 #[test]
-fn funded_reference_callback_uses_same_original_meter_and_stops_without_a_complete_result() {
+fn funded_reference_callback_uses_same_original_budget_and_stops_without_a_complete_result() {
     let term = CheckedTerm::aggregate(vec![
         reference("first"),
         reference("second"),
@@ -465,34 +423,30 @@ fn funded_reference_callback_uses_same_original_meter_and_stops_without_a_comple
     let mut original_ledger = Ledger::unlimited();
     let original_address = &original_ledger as *const Ledger;
     let mut seen = Vec::new();
-    original(
-        term.visit_reference_targets_with_budget(
-            &mut original_ledger,
-            locus(),
-            |target, caller| {
-                assert_eq!(caller as *const Ledger, original_address);
-                caller.charge(CheckedTraversalCharge::Work {
-                    units: 7,
-                    locus: locus(),
-                })?;
-                if seen.len() == 1 {
-                    return Err(&ORIGINAL);
-                }
-                seen.push(target);
-                Ok(())
-            },
-        )
-        .unwrap_err(),
+    let refusal = Original(Stop::Cancelled {
+        cause: CancelCause::Requested,
+    });
+    let error = term
+        .visit_reference_targets_with_budget(&mut original_ledger, locus(), |target, caller| {
+            assert_eq!(caller as *const Ledger, original_address);
+            let lease = caller.storage().reserve(7)?;
+            assert!(caller.storage().live() >= 7);
+            drop(lease);
+            if seen.len() == 1 {
+                return Err(Original(Stop::Cancelled {
+                    cause: CancelCause::Requested,
+                }));
+            }
+            seen.push(target);
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(
+        matches!(error, CheckedReferenceTraversalError::Budget(ref callback) if *callback == refusal),
+        "the callback's own error returns unchanged"
     );
     assert_eq!(seen, [&id("first")]);
-    assert!(matches!(
-        original_ledger.events.last(),
-        Some(CheckedTraversalCharge::Work { units: 7, .. })
-    ));
-    assert!(
-        original_ledger.denied.is_none(),
-        "callback refusal stays distinct from ledger exhaustion"
-    );
+    assert_eq!(original_ledger.storage.live(), 0);
 }
 
 #[trace("FR-038-AC-667", "FR-038-AC-669")]
@@ -514,6 +468,7 @@ fn funded_reference_walk_is_iterative_and_revisits_repeated_shared_identity_edge
     let mut ledger = Ledger::unlimited();
     assert_eq!(collect(&term, &mut ledger).unwrap(), [&target, &target]);
     assert_eq!(term.reference_targets(), [&target, &target]);
+    assert_eq!(ledger.storage.live(), 0);
     // Drain the deep fixture iteratively too; the test does not depend on
     // Rust's recursive destructor stack to dispose of its authored input.
     loop {
@@ -534,37 +489,24 @@ fn funded_reference_walk_is_iterative_and_revisits_repeated_shared_identity_edge
     "FR-358-AC-21"
 )]
 #[test]
-fn funded_reference_skipped_nominal_foreign_and_open_argument_inspections_are_paid() {
+fn funded_reference_skipped_nominal_foreign_and_open_argument_forms_match_plain_and_observe_cancel()
+{
     let term = equivalence(false);
     let mut ledger = Ledger::unlimited();
     assert!(collect(&term, &mut ledger).unwrap().is_empty());
-    let seen_denials = assert_deny_each(
-        |gate| {
-            collect(&term, &mut Replay(gate))
-                .map(drop)
-                .map_err(|error| match error {
-                    CheckedReferenceTraversalError::Budget(index) => index,
-                    other => panic!("original caller denial required: {other:?}"),
-                })
-        },
-        |index| index,
-    )
-    .events
-    .len();
-    let empty = CheckedTerm::NominalBody(Box::new(
-        NominalBody::try_enum(false, vec!["Case".into()]).unwrap(),
-    ));
-    let mut empty_ledger = Ledger::unlimited();
-    assert!(collect(&empty, &mut empty_ledger).unwrap().is_empty());
+    assert!(term.reference_targets().is_empty());
+    let mut cancelled = Ledger::unlimited();
+    cancelled.bounds.cancel().cancel(CancelCause::Deadline);
     assert_eq!(
-        ledger.paid[0] - empty_ledger.paid[0],
-        2,
-        "both skipped foreign operands are inspected"
+        caller_stop(collect(&term, &mut cancelled).unwrap_err()),
+        Stop::Cancelled {
+            cause: CancelCause::Deadline
+        }
     );
-    assert!(seen_denials > 2);
     let mut term = refinement();
     let mut with_open = Ledger::unlimited();
-    collect(&term, &mut with_open).unwrap();
+    let targets = collect(&term, &mut with_open).unwrap().len();
+    assert_eq!(targets, term.reference_targets().len());
     let CheckedTerm::Refinement { steps, .. } = &mut term else {
         unreachable!()
     };
@@ -573,158 +515,94 @@ fn funded_reference_skipped_nominal_foreign_and_open_argument_inspections_are_pa
     };
     arguments.retain(|argument| matches!(argument, RefinementStepArgument::Term(_)));
     let mut without_open = Ledger::unlimited();
-    collect(&term, &mut without_open).unwrap();
-    assert!(with_open.paid[0] > without_open.paid[0]);
-    assert!(
-        with_open.paid[1] > without_open.paid[1],
-        "each resumed argument iterator entry is owned before storage"
+    assert_eq!(
+        collect(&term, &mut without_open).unwrap().len(),
+        targets,
+        "open arguments add no reference target"
     );
+    assert_eq!(with_open.storage.live(), 0);
+    assert_eq!(without_open.storage.live(), 0);
 }
 
 #[trace("FR-038-AC-667", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
 #[test]
-fn funded_reference_native_adapter_preserves_exact_denials_and_original_cancel_cause() {
+fn funded_reference_native_adapter_stops_on_a_small_storage_bound_and_returns_original_cancel_cause(
+) {
     let term = all_forms();
-    let cancel = filament_exact::Cancel::new();
-    let prepay = |budget: &mut NativeJoinBudget| {
-        budget
-            .accounted_charge(NativeJoinChargeKind::Work, 7, locus())
-            .unwrap();
-        budget
-            .accounted_charge(NativeJoinChargeKind::Storage, 11, locus())
-            .unwrap();
-    };
-    let run = |budget: &mut NativeJoinBudget| {
-        term.visit_reference_targets_with_budget(
-            &mut CheckedNativeTraversalBudget::new(budget, &cancel),
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let measured_storage = StorageBudget::new(StorageClass::Workspace, 1 << 30);
+    let mut expected = Vec::new();
+    term.visit_reference_targets_with_budget(
+        &mut CheckedNativeTraversalBudget::new(&bounds, &measured_storage),
+        locus(),
+        |target, _| {
+            expected.push(target);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(expected, term.reference_targets());
+    assert_eq!(measured_storage.live(), 0);
+
+    let small = StorageBudget::new(StorageClass::Workspace, 0);
+    let error = term
+        .visit_reference_targets_with_budget(
+            &mut CheckedNativeTraversalBudget::new(&bounds, &small),
             locus(),
             |_, _| Ok(()),
         )
-    };
-    let mut measured = NativeJoinBudget::new(1_000_000, 1_000_000);
-    prepay(&mut measured);
-    run(&mut measured).unwrap();
-    let paid = measured.consumed();
-    let mut exact = NativeJoinBudget::new(paid.work, paid.storage);
-    prepay(&mut exact);
-    run(&mut exact).unwrap();
-    assert_eq!(exact.consumed(), paid);
-    for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
-        for zero in [false, true] {
-            let (work, storage) = match kind {
-                NativeJoinChargeKind::Work => (if zero { 7 } else { paid.work - 1 }, paid.storage),
-                NativeJoinChargeKind::Storage => {
-                    (paid.work, if zero { 11 } else { paid.storage - 1 })
-                }
-            };
-            let mut budget = NativeJoinBudget::new(work, storage);
-            prepay(&mut budget);
-            let CheckedReferenceTraversalError::Budget(CheckedTraversalBudgetError::Exhausted {
-                denied,
-                bound,
-                paid,
-                locus: at,
-            }) = run(&mut budget).unwrap_err()
-            else {
-                panic!("original denial")
-            };
-            assert_eq!(denied.kind, kind);
-            assert_eq!(
-                bound,
-                if kind == NativeJoinChargeKind::Work {
-                    work
-                } else {
-                    storage
-                }
-            );
-            assert_eq!(paid, budget.consumed());
-            assert_eq!(at, locus());
-        }
-    }
-    let during = filament_exact::Cancel::new();
-    let mut budget = NativeJoinBudget::new(1_000_000, 1_000_000);
+        .unwrap_err();
+    assert!(workspace_limit(&native_stop(error), 0));
+    assert_eq!(small.live(), 0);
+
+    let mut budget = NativeJoinBudget::new(1_000_000, 0);
+    let error = term
+        .visit_reference_targets_with_budget(&mut budget, locus(), |_, _| Ok(()))
+        .unwrap_err();
+    assert!(workspace_limit(&native_stop(error), 0));
+    assert_eq!(budget.visit_denial(), None);
+
+    let during = filament_contract_model::exact_fixture::bounds();
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 30);
     let mut count = 0;
     let error = term
         .visit_reference_targets_with_budget(
-            &mut CheckedNativeTraversalBudget::new(&mut budget, &during),
+            &mut CheckedNativeTraversalBudget::new(&during, &storage),
             locus(),
             |_, _| {
                 count += 1;
-                during.cancel(filament_exact::CancelCause::Deadline);
+                during.cancel().cancel(CancelCause::Deadline);
                 Ok(())
             },
         )
         .unwrap_err();
-    let CheckedReferenceTraversalError::Budget(CheckedTraversalBudgetError::Cancelled {
-        cause,
-        paid,
-        locus: at,
-    }) = error
-    else {
-        panic!("original cancellation")
-    };
-    assert_eq!(cause, filament_exact::CancelCause::Deadline);
-    assert_eq!(paid, budget.consumed());
-    assert_eq!(at, locus());
+    assert_eq!(
+        native_stop(error),
+        Stop::Cancelled {
+            cause: CancelCause::Deadline
+        }
+    );
     assert_eq!(count, 1);
+    assert_eq!(storage.live(), 0);
 }
 
 #[trace("FR-038-AC-667", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
 #[test]
-fn funded_reference_stack_owns_initialized_entries_separately_from_actual_reservations() {
-    struct Counting {
-        logical: u128,
-        owned: u128,
-        requested: usize,
-        first_request: Option<usize>,
-    }
-    impl CheckedTraversalBudget for Counting {
-        type Error = std::convert::Infallible;
-        fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), Self::Error> {
-            match event {
-                CheckedTraversalCharge::Storage { footprint, .. } => {
-                    self.logical += footprint.logical_units;
-                    self.owned += footprint.owned_bytes;
-                }
-                CheckedTraversalCharge::AllocationReservation { bytes, .. } => {
-                    self.first_request.get_or_insert(bytes);
-                    self.requested += bytes;
-                }
-                CheckedTraversalCharge::Work { .. } => {}
-            }
-            Ok(())
-        }
-    }
+fn funded_reference_stack_holds_live_storage_during_the_walk_and_releases_it() {
     let term = CheckedTerm::aggregate(vec![reference("first"), reference("second")]);
-    let mut caller = Counting {
-        logical: 0,
-        owned: 0,
-        requested: 0,
-        first_request: None,
-    };
+    let mut caller = Ledger::unlimited();
     let mut visited = 0;
-    let measured = allocation_counter::measure(|| {
-        term.visit_reference_targets_with_budget(&mut caller, locus(), |_, _| {
-            visited += 1;
-            Ok(())
-        })
-        .unwrap();
-    });
+    let mut peak = 0;
+    term.visit_reference_targets_with_budget(&mut caller, locus(), |_, budget| {
+        visited += 1;
+        peak = peak.max(budget.storage.live());
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(visited, 2);
-    // One initial term, one children iterator, and two iterator/child pairs:
-    // six actual initialized pending entries plus the Vec container.
-    assert_eq!(caller.logical, 7);
-    let entry_bytes = caller.first_request.unwrap();
-    assert_eq!(
-        caller.owned,
-        std::mem::size_of::<Vec<usize>>() as u128 + 6 * entry_bytes as u128
+    assert!(
+        peak > 0,
+        "the pending stack holds live storage during the walk"
     );
-    assert_eq!(
-        measured.bytes_total, caller.requested as u64,
-        "every physical stack growth uses its original reservation"
-    );
-    assert_ne!(
-        caller.owned, caller.requested as u128,
-        "initialized-entry ownership is not cumulative reserved capacity"
-    );
+    assert_eq!(caller.storage.live(), 0, "the stack releases on completion");
 }

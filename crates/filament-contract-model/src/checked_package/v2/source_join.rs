@@ -7,42 +7,37 @@
 //!
 //! Implements: FR-369 "Behavior" (identity-row join), FR-358.
 
-use filament_exact::Integer;
+// Refusals carry the kernel `Stop` and their diagnostics inline, so a
+// caller receives the original stop without a further allocation.
+#![allow(clippy::result_large_err)]
+
+use filament_exact::{Integer, Rational, SemanticStop, Stop, StorageLease};
 use ix_trace_rs::implements;
 
-use super::SelectedSourceEnumRow;
 use super::model_members::{DecimalBounds, IntegerBounds, RationalBounds};
-use super::native_join_budget::{
-    NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
-};
+use super::native_join_budget::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource};
+use super::native_join_storage::LeasedVec;
 use super::probabilistic_join::{
-    Bounded, ExactParse, NotMember, bound, bounded_not_member, members, target, text,
+    bound, bounded_not_member, members, target, text, Bounded, ExactParse, NotMember,
 };
 use super::source_object::{
-    SelectedSourceObjectError, SelectedSourceObjectErrorCode, SelectedSourceObjectMember,
-    SelectedSourceObjectRow, SelectedSourceObjects, is_source_declared_object_type,
+    is_source_declared_object_type, SelectedSourceObjectError, SelectedSourceObjectErrorCode,
+    SelectedSourceObjectMember, SelectedSourceObjectRow, SelectedSourceObjects,
 };
+use super::stage_storage::Path;
+use super::SelectedSourceEnumRow;
 use super::{
     BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedPackageV2, CheckedTerm, LiteralKind,
     ProbabilisticForm, ScalarTypeForm, ValueForm,
 };
-use crate::checked_package::shared::{CheckedPackageRefusalLocation, JsonPointer};
+use crate::checked_package::shared::CheckedPackageRefusalLocation;
 
 const FORM: &str = "probabilistic_join";
-
-/// The logical storage units of the pointer a failure names, charged once
-/// ahead of the join: one container and one unit for each byte of a pointer of
-/// at most a dozen short segments.
-const LOCUS_UNITS: u128 = 1 + 256;
-
-/// The decimal digits a 32-bit limb of an exact number holds at most, so a
-/// parse of `n` digits owns at most `n / 9 + 1` limbs.
-const DIGITS_PER_LIMB: usize = 9;
 
 type Failure = SelectedSourceObjectError;
 
 /// Where a refusal or a budget stop is named, built only once it is needed.
-type At<'a> = &'a dyn Fn() -> JsonPointer;
+type At<'a> = &'a dyn Fn() -> Path<'static>;
 
 /// The `<operation>` of an entry identity `<type>::<operation>` of the row of
 /// `type_name`.
@@ -75,42 +70,27 @@ struct Join<'p, 'b> {
     /// The admitted source enumerations (FR-352) the join checks enumeration
     /// literals against.
     enums: &'b [SelectedSourceEnumRow],
-    /// The caller's budget: work and logical storage are charged to it.
+    /// The caller's discrete visits, value bounds and live-storage owner.
     budget: &'b mut NativeJoinBudget,
 }
 
-/// The exact-number parses of a support value, each paid in logical storage
-/// ahead of being made: one unit for the number and one for each limb.
+/// Exact-number parsing with the caller's original bounds and storage.
 struct Parser<'a> {
     budget: &'a mut NativeJoinBudget,
-    position: usize,
-}
-
-impl Parser<'_> {
-    fn pay(&mut self, digits: usize) -> Result<(), ()> {
-        self.charge(1 + digits.div_ceil(DIGITS_PER_LIMB) as u128)
-    }
-
-    fn charge(&mut self, units: u128) -> Result<(), ()> {
-        let locus = NativeJoinLocus {
-            source: NativeJoinLocusSource::GraphNode(self.position),
-            form: FORM,
-        };
-        self.budget
-            .accounted_charge(NativeJoinChargeKind::Storage, units, locus)
-            .map_err(|_| ())
-    }
 }
 
 impl ExactParse for Parser<'_> {
-    type Error = ();
+    type Error = Stop;
 
-    fn exact_integer(&mut self, text: &str) -> Result<Option<Integer>, ()> {
-        self.pay(text.len())?;
-        Ok(text.parse().ok())
+    fn exact_integer(&mut self, text: &str) -> Result<Option<Integer>, Stop> {
+        match Integer::parse_canonical(text, self.budget.bounds(), self.budget.storage()) {
+            Ok(value) => Ok(Some(value)),
+            Err(Stop::Semantic(SemanticStop::IntegerSpelling)) => Ok(None),
+            Err(stop) => Err(stop),
+        }
     }
 
-    fn canonical_rational(&mut self, text: &str) -> Result<Option<(Integer, Integer)>, ()> {
+    fn canonical_rational(&mut self, text: &str) -> Result<Option<(Integer, Integer)>, Stop> {
         let Some((numerator, denominator)) = text.split_once('/') else {
             return Ok(self
                 .exact_integer(text)?
@@ -125,13 +105,38 @@ impl ExactParse for Parser<'_> {
         if denominator <= Integer::one() {
             return Ok(None);
         }
-        // The divisor is a number of the size of the larger operand.
-        self.pay(text.len())?;
-        Ok((numerator.gcd(&denominator) == Integer::one()).then_some((numerator, denominator)))
+        let reduced = Rational::from_parts(
+            &numerator,
+            &denominator,
+            self.budget.bounds(),
+            self.budget.storage(),
+        )?;
+        Ok(
+            (reduced.numerator() == &numerator && reduced.denominator() == &denominator)
+                .then_some((numerator, denominator)),
+        )
     }
 
-    fn charge_copy(&mut self, bytes: usize) -> Result<(), ()> {
-        self.charge(1 + bytes as u128)
+    fn charge_copy(&mut self, bytes: usize) -> Result<StorageLease, Stop> {
+        self.budget.bounds().poll()?;
+        self.budget
+            .storage()
+            .reserve(filament_exact::length_amount(bytes))
+    }
+
+    fn decimal_member(
+        &mut self,
+        kind: &DecimalBounds,
+        coefficient: &Integer,
+        scale: u32,
+    ) -> Result<bool, Stop> {
+        super::probabilistic_join::decimal_is_member(
+            kind,
+            coefficient,
+            scale,
+            self.budget.bounds(),
+            self.budget.storage(),
+        )
     }
 }
 
@@ -149,79 +154,84 @@ fn natural_of(term: Option<&CheckedTerm>) -> Option<u64> {
 }
 
 impl<'p> Join<'p, '_> {
-    fn location(at: At) -> Option<CheckedPackageRefusalLocation> {
-        Some(CheckedPackageRefusalLocation {
-            path: Some(at()),
-            source_region: None,
+    fn diagnostic(&self, code: SelectedSourceObjectErrorCode, at: At) -> Failure {
+        match at().build_bounded(self.budget.bounds(), self.budget.storage()) {
+            Ok(path) => Failure {
+                code,
+                locus: Some(CheckedPackageRefusalLocation {
+                    path: Some(path),
+                    source_region: None,
+                }),
+                stop: None,
+            },
+            Err(stop) => Failure {
+                code: SelectedSourceObjectErrorCode::Stopped,
+                locus: None,
+                stop: Some(stop),
+            },
+        }
+    }
+
+    /// Admits one visit of the node at `position` ahead of the work at `at`.
+    fn charge(&mut self, position: usize, at: At) -> Result<(), Failure> {
+        self.budget.bounds().poll().map_err(|stop| Failure {
+            code: SelectedSourceObjectErrorCode::Stopped,
+            locus: None,
+            stop: Some(stop),
+        })?;
+        self.budget.set_active_locus(Some(NativeJoinLocus {
+            source: NativeJoinLocusSource::GraphNode(position),
+            form: FORM,
+        }));
+        if self.budget.visit(1) {
+            Ok(())
+        } else {
+            Err(self.diagnostic(SelectedSourceObjectErrorCode::Incomplete, at))
+        }
+    }
+
+    /// One discrete inspection of text admitted under the caller's bounds.
+    fn charge_text(&mut self, position: usize, length: usize, at: At) -> Result<(), Failure> {
+        super::native_join_storage::check_text_bytes(self.budget.bounds(), length).map_err(
+            |stop| Failure {
+                code: SelectedSourceObjectErrorCode::Stopped,
+                locus: None,
+                stop: Some(stop),
+            },
+        )?;
+        self.charge(position, at)
+    }
+
+    /// The refusal at `at`, with an admitted diagnostic pointer.
+    fn refuse(&self, at: At) -> Failure {
+        self.diagnostic(SelectedSourceObjectErrorCode::InvalidValue, at)
+    }
+
+    /// Push an item after admitting any required backing capacity.
+    fn push<T>(
+        &mut self,
+        list: &mut LeasedVec<T>,
+        item: T,
+        _position: usize,
+        _at: At,
+    ) -> Result<(), Failure> {
+        list.push(item).map_err(|stop| Failure {
+            code: SelectedSourceObjectErrorCode::Stopped,
+            locus: None,
+            stop: Some(stop),
         })
     }
 
-    /// The stop at `at`, the first member left uncharged. Its pointer is the
-    /// one paid for ahead of the join.
-    fn incomplete(at: At) -> Failure {
-        Failure {
-            code: SelectedSourceObjectErrorCode::Incomplete,
-            locus: Self::location(at),
-        }
+    fn vector<T>(&self) -> Result<LeasedVec<T>, Failure> {
+        LeasedVec::with_capacity(self.budget.storage(), 0).map_err(|stop| Failure {
+            code: SelectedSourceObjectErrorCode::Stopped,
+            locus: None,
+            stop: Some(stop),
+        })
     }
 
-    /// Admits `amount` of `kind` of the caller's budget ahead of the work at
-    /// `at`, of the node at `position`.
-    fn pay(
-        &mut self,
-        kind: NativeJoinChargeKind,
-        amount: u128,
-        position: usize,
-        at: At,
-    ) -> Result<(), Failure> {
-        let locus = NativeJoinLocus {
-            source: NativeJoinLocusSource::GraphNode(position),
-            form: FORM,
-        };
-        self.budget
-            .accounted_charge(kind, amount, locus)
-            .map_err(|_| Self::incomplete(at))
-    }
-
-    /// One work unit.
-    fn charge(&mut self, position: usize, at: At) -> Result<(), Failure> {
-        self.pay(NativeJoinChargeKind::Work, 1, position, at)
-    }
-
-    /// One work unit and one for each byte of the caller text it compares.
-    fn charge_text(&mut self, position: usize, length: usize, at: At) -> Result<(), Failure> {
-        let amount = u128::try_from(length)
-            .unwrap_or(u128::MAX)
-            .saturating_add(1);
-        self.pay(NativeJoinChargeKind::Work, amount, position, at)
-    }
-
-    /// The refusal at `at`; its pointer was paid for ahead of the join.
-    fn refuse(at: At) -> Failure {
-        Failure {
-            code: SelectedSourceObjectErrorCode::InvalidValue,
-            locus: Self::location(at),
-        }
-    }
-
-    /// Pushes onto `list`, charging a logical storage unit for the element and
-    /// one for the container when it is the first, ahead of the push.
-    fn push<T>(
-        &mut self,
-        list: &mut Vec<T>,
-        item: T,
-        position: usize,
-        at: At,
-    ) -> Result<(), Failure> {
-        let units = if list.is_empty() { 2 } else { 1 };
-        self.pay(NativeJoinChargeKind::Storage, units, position, at)?;
-        list.try_reserve(1).map_err(|_| Self::incomplete(at))?;
-        list.push(item);
-        Ok(())
-    }
-
-    fn node_at(position: usize) -> JsonPointer {
-        JsonPointer::root()
+    fn node_at(position: usize) -> Path<'static> {
+        Path::root()
             .key("semantic_graph")
             .key("nodes")
             .index(position)
@@ -229,7 +239,7 @@ impl<'p> Join<'p, '_> {
 
     /// The `value` of the binding at `member` of the node at `position`, the
     /// path the strict read names for it.
-    fn member_at(position: usize, member: usize) -> JsonPointer {
+    fn member_at(position: usize, member: usize) -> Path<'static> {
         Self::node_at(position)
             .key("body")
             .key("members")
@@ -396,7 +406,7 @@ impl<'p> Join<'p, '_> {
         let at = || Self::member_at(holder, 1).key("value");
         self.charge(holder, &at)?;
         let (Some(name), Some(row)) = (name, self.row(declaring)) else {
-            return Err(Self::refuse(&at));
+            return Err(self.refuse(&at));
         };
         for entry in &row.operations {
             self.charge_text(holder, entry.identity.len(), &at)?;
@@ -404,7 +414,7 @@ impl<'p> Join<'p, '_> {
                 return Ok(&entry.parameters);
             }
         }
-        Err(Self::refuse(&at))
+        Err(self.refuse(&at))
     }
 
     fn random_parameter(
@@ -424,7 +434,7 @@ impl<'p> Join<'p, '_> {
             }
         }
         let Some(entry) = found else {
-            return Err(Self::refuse(&parameter_at));
+            return Err(self.refuse(&parameter_at));
         };
         let slot = self.slot(entry);
         for (row, support) in bound(body, 3)
@@ -453,16 +463,16 @@ impl<'p> Join<'p, '_> {
                 value,
             }) = literal
             else {
-                return Err(Self::refuse(&value_at));
+                return Err(self.refuse(&value_at));
             };
             let Some(slot) = slot.as_ref().filter(|slot| slot.kind == *value_kind) else {
-                return Err(Self::refuse(&value_at));
+                return Err(self.refuse(&value_at));
             };
             if slot
                 .unit
                 .is_some_and(|unit| self.package.position_of(type_id) != Some(unit))
             {
-                return Err(Self::refuse(&value_at));
+                return Err(self.refuse(&value_at));
             }
             if let Some(enumeration) = slot.enumeration {
                 let type_at = || value_at().key("type");
@@ -471,14 +481,17 @@ impl<'p> Join<'p, '_> {
             }
             let mut parser = Parser {
                 budget: &mut *self.budget,
-                position: holder,
             };
-            let refused = bounded_not_member(&mut parser, slot.rule, value)
-                .map_err(|()| Self::incomplete(&value_at))?;
+            let refused =
+                bounded_not_member(&mut parser, slot.rule, value).map_err(|stop| Failure {
+                    code: SelectedSourceObjectErrorCode::Stopped,
+                    locus: None,
+                    stop: Some(stop),
+                })?;
             match refused {
-                Some(NotMember::Literal) => return Err(Self::refuse(&value_at)),
+                Some(NotMember::Literal) => return Err(self.refuse(&value_at)),
                 Some(NotMember::Spelling) => {
-                    return Err(Self::refuse(&|| value_at().key("value")));
+                    return Err(self.refuse(&|| value_at().key("value")));
                 }
                 None => {}
             }
@@ -510,13 +523,13 @@ impl<'p> Join<'p, '_> {
             }
         }
         let Some(row) = found else {
-            return Err(Self::refuse(type_at));
+            return Err(self.refuse(type_at));
         };
         if type_id != enumeration {
-            return Err(Self::refuse(value_at));
+            return Err(self.refuse(value_at));
         }
         let Some(case) = value.as_str() else {
-            return Err(Self::refuse(value_at));
+            return Err(self.refuse(value_at));
         };
         for member in &row.members {
             self.charge_text(holder, member.case.len(), value_at)?;
@@ -524,7 +537,7 @@ impl<'p> Join<'p, '_> {
                 return Ok(());
             }
         }
-        Err(Self::refuse(value_at))
+        Err(self.refuse(value_at))
     }
 
     /// The reward function's `parameters` against the operation entry's, by
@@ -562,16 +575,16 @@ impl<'p> Join<'p, '_> {
                 .and_then(|node| bound(node, 0))
                 .and_then(text);
             if declared.is_none() || name != declared.map(|declared| declared.name.as_ref()) {
-                return Err(Self::refuse(&expression_at));
+                return Err(self.refuse(&expression_at));
             }
         }
         if parameters.len() > listed.len() {
-            return Err(Self::refuse(&expression_at));
+            return Err(self.refuse(&expression_at));
         }
         Ok(())
     }
 
-    /// Whether `lineage` holds `needle`, one work unit for each element met.
+    /// Whether `lineage` holds `needle`, one visit for each element met.
     fn lineage_has(
         &mut self,
         lineage: &[usize],
@@ -588,7 +601,7 @@ impl<'p> Join<'p, '_> {
         Ok(false)
     }
 
-    /// Whether `declared` lists `name` of `declaring`, one work unit and the
+    /// Whether `declared` lists `name` of `declaring`, one visit and the
     /// bytes of the name for each element met.
     fn declared_has(
         &mut self,
@@ -607,7 +620,7 @@ impl<'p> Join<'p, '_> {
         Ok(false)
     }
 
-    /// Whether `named` holds `name` of `declaring`, one work unit and the
+    /// Whether `named` holds `name` of `declaring`, one visit and the
     /// bytes of the name for each element met.
     fn named_has(
         &mut self,
@@ -627,9 +640,9 @@ impl<'p> Join<'p, '_> {
     }
 
     /// Whether `from` reaches `to` through its supertypes, followed
-    /// transitively, one work unit for each supertype edge met.
+    /// transitively, one visit for each supertype edge met.
     fn reaches(&mut self, from: usize, to: usize, holder: usize, at: At) -> Result<bool, Failure> {
-        let mut seen: Vec<usize> = Vec::new();
+        let mut seen = self.vector()?;
         self.push(&mut seen, from, holder, at)?;
         let mut next = 0;
         while let Some(&current) = seen.get(next) {
@@ -658,7 +671,7 @@ impl<'p> Join<'p, '_> {
     fn workload(&mut self, holder: usize, body: &CheckedTerm, model: usize) -> Result<(), Failure> {
         let model_at = || Self::member_at(holder, 0).key("target");
         let weights_at = || Self::member_at(holder, 2);
-        let mut lineage: Vec<usize> = Vec::new();
+        let mut lineage = self.vector()?;
         self.push(&mut lineage, model, holder, &model_at)?;
         let mut next = 0;
         while let Some(&current) = lineage.get(next) {
@@ -675,7 +688,7 @@ impl<'p> Join<'p, '_> {
                 }
             }
         }
-        let mut declared: Vec<(usize, &str)> = Vec::new();
+        let mut declared = self.vector()?;
         for &position in &lineage {
             let Some(row) = self.row(position) else {
                 continue;
@@ -691,7 +704,7 @@ impl<'p> Join<'p, '_> {
         // that a type below it in the lineage redeclares by name is counted
         // once, as the nearer declaration, while declarations of one name by
         // unrelated nearest ancestors (a diamond) are one operation each.
-        let mut effective: Vec<(usize, &str)> = Vec::new();
+        let mut effective = self.vector()?;
         for &(ancestor, name) in &declared {
             let mut redeclared = false;
             for &(descendant, other) in &declared {
@@ -708,7 +721,7 @@ impl<'p> Join<'p, '_> {
                 self.push(&mut effective, (ancestor, name), holder, &weights_at)?;
             }
         }
-        let mut named: Vec<(usize, &str)> = Vec::new();
+        let mut named = self.vector()?;
         for (index, row) in bound(body, 2)
             .map(members)
             .unwrap_or_default()
@@ -727,9 +740,9 @@ impl<'p> Join<'p, '_> {
                 _ => None,
             };
             let Some(declaring) = declaring else {
-                return Err(Self::refuse(&|| {
-                    row_at().key("members").index(0).key("value").key("target")
-                }));
+                return Err(
+                    self.refuse(&|| row_at().key("members").index(0).key("value").key("target"))
+                );
             };
             let name_at = || row_at().key("members").index(1).key("value").key("value");
             let name = bound(row, 1).and_then(text);
@@ -742,7 +755,7 @@ impl<'p> Join<'p, '_> {
                 _ => None,
             };
             let Some(name) = name else {
-                return Err(Self::refuse(&name_at));
+                return Err(self.refuse(&name_at));
             };
             self.push(&mut named, (declaring, name), holder, &row_at)?;
         }
@@ -750,13 +763,13 @@ impl<'p> Join<'p, '_> {
             if !self.named_has(&named, declaring, name, holder, &|| {
                 weights_at().key("members")
             })? {
-                return Err(Self::refuse(&|| weights_at().key("members")));
+                return Err(self.refuse(&|| weights_at().key("members")));
             }
         }
         Ok(())
     }
 
-    /// The join of every node in ascending node-id order, one work unit for
+    /// The join of every node in ascending node-id order, one visit for
     /// each node met.
     fn run(&mut self) -> Result<(), Failure> {
         let package = self.package;
@@ -801,54 +814,35 @@ impl SelectedSourceObjects<'_> {
     /// identity row of that node, in ascending node-id order (FR-369). Each
     /// node met, operation reference joined, operation entry and supertype
     /// edge read, support value checked and reward function parameter
-    /// compared is one work unit of `budget`, charged ahead of the work, with
-    /// one more for each byte of caller text it compares. Logical storage
-    /// (FR-358 storage units) is charged ahead as well: the pointer of the
-    /// failure the join may name first, then one unit for each list the join
-    /// keeps and for each element, and for each exact number it parses one
-    /// unit and one for each limb. No read storage is charged.
+    /// compared is one discrete visit of `budget`. Caller text and exact
+    /// numbers obey the original `Bounds`. Each list and parsed value uses
+    /// a live lease from the caller's `StorageBudget`; a refused diagnostic
+    /// retains its pointer's allocation through the last clone.
     ///
     /// `Ok(())` means the typed reads `delay_distributions`,
     /// `random_parameters`, `rewards` and `workloads` of the package are
-    /// joined, and the work and storage the join charged are the budget's
-    /// last success delta. A budget that cannot pay for the failure pointer
-    /// stops the join as incomplete with no locus.
+    /// joined. Scratch allocations are freed when the join exits.
     ///
     /// # Errors
     ///
     /// [`SelectedSourceObjectErrorCode::InvalidValue`] at the member the
     /// strict read would name, for the first node that disagrees with its
     /// row; [`SelectedSourceObjectErrorCode::Incomplete`] at the first
-    /// uncharged member when `budget` denies a charge, with no partial view.
+    /// unvisited member when `budget` denies a visit, with no partial view.
+    /// [`SelectedSourceObjectErrorCode::Stopped`] carries the original exact
+    /// value, physical or cancellation stop.
     pub fn join_probabilistic(
         &self,
         enums: &[SelectedSourceEnumRow],
         budget: &mut NativeJoinBudget,
     ) -> Result<(), SelectedSourceObjectError> {
-        budget.resume();
-        let before = budget.consumed();
-        // The pointer of the failure the join may name is paid for first; a
-        // budget that cannot pay for it stops the join with no locus.
-        let locus = NativeJoinLocus {
-            source: NativeJoinLocusSource::Package,
-            form: FORM,
-        };
-        budget
-            .accounted_charge(NativeJoinChargeKind::Storage, LOCUS_UNITS, locus)
-            .map_err(|_| Failure {
-                code: SelectedSourceObjectErrorCode::Incomplete,
-                locus: None,
-            })?;
+        budget.begin();
         let mut join = Join {
             package: self.package(),
             selected: self,
             enums,
             budget,
         };
-        let joined = join.run();
-        if joined.is_ok() {
-            join.budget.finish(before);
-        }
-        joined
+        join.run()
     }
 }

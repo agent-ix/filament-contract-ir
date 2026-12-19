@@ -13,8 +13,8 @@
 //! every expectation is written out.
 
 use crate::support::checked_package::{
-    canonical, evidence_for, family_key, json_depth, node_id, pointer, refresh_identity, settle,
-    v2_all_families, v2_reference_chain,
+    canonical, evidence_for, family_key, json_depth, least_storage_bound, node_id, pointer,
+    refresh_identity, settle, v2_all_families, v2_reference_chain,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodeTag, CheckedPackageEvidence, CheckedPackageLimit,
@@ -451,7 +451,7 @@ fn tc_048_the_first_offending_construct_in_pre_order_is_refused() {
         ))
     );
     assert_eq!(
-        serde_json::to_value(refusal.locus).expect("locus"),
+        serde_json::to_value(refusal.locus()).expect("locus"),
         package["semantic_graph"]["nodes"][node]["node_id"]
     );
 
@@ -833,8 +833,7 @@ fn tc_048_a_document_past_the_nesting_cap_refuses_at_the_cap() {
         Some(cap_pointer.as_str())
     );
 
-    let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, 0)
-        .with_read_storage_limit(u64::MAX);
+    let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
     let budgeted = filament_contract_model::CheckedPackageV2::read_with_budget(
         &deep,
         CheckedPackageReadLimits {
@@ -852,62 +851,40 @@ fn tc_048_a_document_past_the_nesting_cap_refuses_at_the_cap() {
     assert_eq!(
         refusal.loci[0].path.as_ref().map(|path| path.as_str()),
         Some(cap_pointer.as_str()),
-        "budgeted refusal retains and charges the cap pointer"
+        "budgeted refusal retains the cap pointer"
     );
-    let exact_storage = budget.read_storage_consumed();
-
-    let mut exact_budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, 0)
-        .with_read_storage_limit(exact_storage);
-    let exact = filament_contract_model::CheckedPackageV2::read_with_budget(
-        &deep,
-        CheckedPackageReadLimits {
-            bytes: 1 << 30,
-            ..CheckedPackageReadLimits::bounded()
-        },
-        &evidence,
-        &mut exact_budget,
-    );
-    let filament_contract_model::CheckedPackageV2BudgetedReadResult::Refused(refusal) = exact
-    else {
-        panic!("the exact storage allowance pays for the cap refusal, read {exact:?}");
+    let limits = CheckedPackageReadLimits {
+        bytes: 1 << 30,
+        ..CheckedPackageReadLimits::bounded()
     };
-    assert_eq!(
-        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
-        Some(cap_pointer.as_str())
-    );
-
-    let short_limit = exact_storage
-        .checked_sub(1)
-        .expect("the read reserves storage");
-    let mut short_budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, 0)
-        .with_read_storage_limit(short_limit);
-    let short = filament_contract_model::CheckedPackageV2::read_with_budget(
-        &deep,
-        CheckedPackageReadLimits {
-            bytes: 1 << 30,
-            ..CheckedPackageReadLimits::bounded()
-        },
-        &evidence,
-        &mut short_budget,
-    );
-    let filament_contract_model::CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = short
-    else {
-        panic!("one byte short cannot pay for the cap refusal, read {short:?}");
+    let read = |bound: u64| {
+        let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, bound);
+        filament_contract_model::CheckedPackageV2::read_with_budget(
+            &deep,
+            limits,
+            &evidence,
+            &mut budget,
+        )
     };
-    assert_eq!(
-        exhausted.pending,
-        Some(filament_contract_model::CheckedPackagePendingOutcome::Refused(Code::MalformedWire))
+    let refused_at_cap = |result: &filament_contract_model::CheckedPackageV2BudgetedReadResult| {
+        matches!(result, filament_contract_model::CheckedPackageV2BudgetedReadResult::Refused(refusal)
+            if refusal.loci[0].path.as_ref().map(|path| path.as_str()) == Some(cap_pointer.as_str()))
+    };
+    let least = least_storage_bound(1 << 30, |bound| refused_at_cap(&read(bound)));
+    assert!(
+        least > cap_pointer.len() as u64,
+        "the refusal leases its cap pointer"
     );
-    assert_eq!(
-        exhausted.denied.resource,
-        filament_contract_model::PackageReadResource::ReadStorage
+    let short = read(least - 1);
+    assert!(
+        matches!(
+            short,
+            filament_contract_model::CheckedPackageV2BudgetedReadResult::Stopped(
+                filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
+            )
+        ),
+        "one byte short of the live need stops on the storage bound, read {short:?}"
     );
-    assert_eq!(
-        u128::from(exact_storage) - u128::from(short_budget.read_storage_consumed()),
-        exhausted.denied.amount,
-        "the denied final diagnostic includes the cap pointer charge"
-    );
-    assert!(exhausted.denied.amount > cap_pointer.len() as u128);
 
     // The cap check comes ahead of canonical-byte comparison: the same document,
     // no longer canonical, is refused as the same malformed wire.

@@ -31,7 +31,7 @@ its own locus.
 5. Build BL-01's and BL-03's `body_locations` rows as typed public values, encode them with `encode_checked_package_v2` beside the other four arrays, and read the bytes back.
 6. Read the 100,000-term BL-D1 and BL-D2 constructions under linear work limits; compare the least admitting work for n and 2n rows of both location arrays, and read each at that exact limit and one unit short.
 
-7. Repeat lazy body reads with the caller-funded factory on the same preconsumed native budget and original cancellation handle. Exercise setup and advance exact/one-short work/storage, wide ordinal copying, repeated reaches, drop/restart and cancellation; retain the original denied charge and paid prefix.
+7. Repeat lazy body reads with the caller's `Bounds` and `StorageBudget` on the same native context, carrying prior admitted visits and the original cancellation handle. Exercise setup and advance exact/one-short visits and storage, wide ordinal copying, repeated reaches, drop/restart and cancellation; retain the original stop or visit denial and the admitted visit prefix.
 
 ## Expected Results
 
@@ -48,4 +48,4 @@ its own locus.
   reader returns the same typed rows.
 - Step 6: both deep bodies are admitted with 100,000 rows. Doubling the row count doubles work up to fixed overhead. The exact limit admits and one unit short is incomplete. The lazy typed cursor returns each kth rebuilt path with linear state; its exact work limit completes, one unit short exhausts without a partial view and further calls are fused.
 
-- Step 7: original paid counters persist without a reset or refund; no denied setup/cursor step returns a partial value. Funded and work-limited cursors lend identical captured rows and reconstructed paths.
+- Step 7: admitted visit counts persist without a reset; a denied step is not counted and no denied setup/cursor step returns a partial value; live storage returns to its prior level when a cursor drops. Cursors under a storage bound and under a visit limit lend identical captured rows and reconstructed paths.

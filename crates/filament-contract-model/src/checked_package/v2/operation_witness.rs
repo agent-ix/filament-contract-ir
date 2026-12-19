@@ -3,7 +3,7 @@
 
 //! FR-352-AC-10: join producer-selected model operation members to admitted anchors.
 
-use super::model_members::{DeclarationForm, member_name};
+use super::model_members::{member_name, DeclarationForm};
 use super::structural::typed_anchor_body;
 use super::{CheckedNodeId, CheckedNodeKind, CheckedPackageV2, ModelForm, StateForm};
 use filament_exact::EffectiveId;
@@ -91,7 +91,7 @@ pub struct SelectedOperationMemberError {
     pub anchor: CheckedNodeId,
     /// Work charged before this outcome.
     pub consumed_work: u64,
-    /// Work charge that could not be paid; zero for a non-limit refusal.
+    /// Work charge that could not be reserved; zero for a non-limit refusal.
     pub attempted_work: u64,
 }
 

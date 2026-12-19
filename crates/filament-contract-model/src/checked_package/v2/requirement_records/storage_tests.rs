@@ -5,11 +5,12 @@
 
 use super::super::{CheckedJson, ClaimForm, NativeJoinBudget};
 use super::*;
+use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
 use ix_trace_rs::trace;
 
 #[trace("FR-358-AC-12", "FR-358-AC-13", "FR-825-AC-8")]
 #[test]
-fn requirement_frame_uniqueness_uses_a_paid_index_and_keeps_the_first_duplicate() {
+fn requirement_frame_uniqueness_uses_a_reserved_index_and_keeps_the_first_duplicate() {
     let id = CheckedNodeId {
         package: "p".into(),
         path: vec![CheckedNodePathSegment::Name("guard".into())],
@@ -57,19 +58,18 @@ fn requirement_frame_uniqueness_uses_a_paid_index_and_keeps_the_first_duplicate(
     let frames = [frame.clone(), frame];
     for repeated in [false, true] {
         let frames = &frames[..if repeated { 2 } else { 1 }];
-        let mut budget = NativeJoinBudget::unlimited();
-        let mut outcome = None;
-        let measured = allocation_counter::measure(|| {
-            outcome = Some(validate_frames(
+        let run = |limit: u64| {
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let outcome = validate_frames(
                 Some(frames),
                 &guard_nodes,
                 &kinds,
                 &guard_index,
-                &mut WorkMeter::over(&mut budget),
-            ));
-        });
-        assert_eq!(measured.bytes_total, budget.read_storage_consumed());
-        let outcome = outcome.expect("validation ran");
+                &mut ReadContext::over(&mut budget),
+            );
+            (outcome, budget)
+        };
+        let (outcome, budget) = run(u64::MAX);
         if repeated {
             let Err(ValidationFailure::Refused(refusal)) = outcome else {
                 panic!("duplicate must refuse")
@@ -82,6 +82,19 @@ fn requirement_frame_uniqueness_uses_a_paid_index_and_keeps_the_first_duplicate(
         } else {
             assert!(outcome.is_ok());
         }
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0, "repeated {repeated}");
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+        assert!(needed > 0, "the index reserves live storage");
+        assert_eq!(run(needed).0.is_ok(), !repeated);
+        let (short, budget) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        let storage = budget.storage().clone();
+        drop(short);
+        drop(budget);
+        assert_eq!(storage.live(), 0);
     }
 }
 
@@ -141,7 +154,7 @@ fn requirement_record_inspection_borrows_ids_lists_and_numeric_path_segments() {
 
 #[trace("FR-358-AC-12", "FR-358-AC-13")]
 #[test]
-fn requirement_validation_indexes_are_paid_before_the_first_invalid_record() {
+fn requirement_validation_indexes_are_reserved_before_the_first_invalid_record() {
     for form in [ClaimForm::ValueValidity, ClaimForm::OperationContract] {
         let id = CheckedNodeId {
             package: "p".into(),
@@ -166,30 +179,30 @@ fn requirement_validation_indexes_are_paid_before_the_first_invalid_record() {
         let index = [(&id, 0)].into_iter().collect();
         let evidence = super::super::CheckedPackageEvidence::new();
         let mut budget = NativeJoinBudget::unlimited();
-        let mut outcome = None;
-        let measured = allocation_counter::measure(|| {
-            outcome = Some(validate(
-                None,
-                None,
-                &nodes,
-                &[CheckedNodeKind::Claim(form)],
-                &[],
-                &index,
-                &[],
-                &[],
-                &[],
-                &evidence,
-                &mut WorkMeter::over(&mut budget),
-            ));
-        });
-        assert!(matches!(outcome, Some(Err(ValidationFailure::Refused(_)))));
-        assert_eq!(
-            measured.bytes_total,
-            budget.read_storage_consumed(),
-            "{form:?} validator allocations must all be prepaid"
+        let outcome = validate(
+            None,
+            None,
+            &nodes,
+            &[CheckedNodeKind::Claim(form)],
+            &[],
+            &index,
+            &[],
+            &[],
+            &[],
+            &evidence,
+            &mut ReadContext::over(&mut budget),
         );
+        assert!(matches!(outcome, Err(ValidationFailure::Refused(_))));
+        assert!(
+            budget.storage().live() > 0,
+            "{form:?} the refusal diagnostic holds live storage"
+        );
+        let storage = budget.storage().clone();
+        drop(outcome);
+        drop(budget);
+        assert_eq!(storage.live(), 0, "{form:?}");
 
-        let mut zero = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(0);
+        let mut zero = NativeJoinBudget::new(u64::MAX, 0);
         let result = validate(
             None,
             None,
@@ -201,12 +214,18 @@ fn requirement_validation_indexes_are_paid_before_the_first_invalid_record() {
             &[],
             &[],
             &evidence,
-            &mut WorkMeter::over(&mut zero),
+            &mut ReadContext::over(&mut zero),
         );
-        let Err(ValidationFailure::Budget(stop)) = result else {
-            panic!("the record index must refuse before invalid-record diagnostics");
-        };
-        assert_eq!(stop.amount, std::mem::size_of::<usize>() as u128);
+        assert!(
+            matches!(
+                result,
+                Err(ValidationFailure::Stopped(filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { bound: 0, .. }
+                )))
+            ),
+            "the record index must stop before invalid-record diagnostics: {result:?}"
+        );
+        assert_eq!(zero.storage().live(), 0);
     }
 }
 
@@ -241,15 +260,16 @@ fn operation_contract_population_admits_process_and_rejects_other_member_kinds()
         .expect("validator fixture node")
     }
 
-    fn fixture(
-        member_kind: Option<ModelForm>,
-    ) -> (
+    /// The nodes, kinds, terms, operand rows and evidence of a validator fixture.
+    type Fixture = (
         Vec<RawSemanticNodeV2>,
         Vec<CheckedNodeKind>,
         Vec<CheckedTerm>,
         Vec<Vec<CheckedOperandEntry>>,
         super::super::CheckedPackageEvidence,
-    ) {
+    );
+
+    fn fixture(member_kind: Option<ModelForm>) -> Fixture {
         let (claim_id, boolean_id, member_id) = (id("claim"), id("boolean"), id("member"));
         let generated = CheckedOccurrence {
             role: CheckedOccurrenceRole::Generated,
@@ -365,8 +385,8 @@ fn operation_contract_population_admits_process_and_rejects_other_member_kinds()
 
     let run = |form| {
         let (nodes, kinds, terms, operand_rows, evidence) = fixture(form);
-        let mut meter = WorkMeter::new(u64::MAX);
-        let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut meter)
+        let mut cx = ReadContext::new(u64::MAX);
+        let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut cx)
             .expect("fixture graph index");
         let result = validate_operation_contract_node(
             0,
@@ -376,7 +396,7 @@ fn operation_contract_population_admits_process_and_rejects_other_member_kinds()
             &index,
             &operand_rows,
             &evidence,
-            &mut meter,
+            &mut cx,
         );
         (result, nodes[0].node_id.clone())
     };

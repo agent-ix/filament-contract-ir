@@ -18,7 +18,7 @@ pub struct CheckedModelPopulationCatalogLimits {
     pub entries: u64,
 }
 
-/// The selected, admitted identities at the first unpaid or unresolved item.
+/// The selected, admitted identities at the first unreserved or unresolved item.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CheckedModelPopulationCatalogLocus<'a> {
     /// Selected domain package identity.
@@ -43,15 +43,17 @@ pub enum CheckedModelPopulationCatalogLimitKind {
 }
 
 /// Why the catalog could not be returned as a complete value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckedModelPopulationCatalogError<'a> {
-    /// The first unpaid charge; no partial catalog escapes.
+    /// Execution stopped before publication of a complete catalog.
+    Stopped(filament_exact::Stop),
+    /// The first unreserved charge; no partial catalog escapes.
     Limit {
         /// Which allowance was exceeded.
         kind: CheckedModelPopulationCatalogLimitKind,
         /// Caller allowance.
         limit: u64,
-        /// Total including the first unpaid charge.
+        /// Total including the first unreserved charge.
         consumed: u64,
         /// Item that incurred that charge.
         locus: CheckedModelPopulationCatalogLocus<'a>,
@@ -76,6 +78,10 @@ pub enum CheckedModelPopulationCatalogError<'a> {
 impl fmt::Display for CheckedModelPopulationCatalogError<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Stopped(stop) => write!(
+                formatter,
+                "selected-model population catalog stopped: {stop:?}"
+            ),
             Self::Limit { kind, locus, .. } => write!(
                 formatter,
                 "selected-model population catalog {kind:?} limit at {}",
@@ -208,14 +214,22 @@ struct CatalogBudget {
     limits: CheckedModelPopulationCatalogLimits,
     work: u64,
     entries: u64,
+    bounds: filament_exact::Bounds,
+    storage: filament_exact::StorageBudget,
 }
 
 impl CatalogBudget {
-    fn new(limits: CheckedModelPopulationCatalogLimits) -> Self {
+    fn new(
+        limits: CheckedModelPopulationCatalogLimits,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Self {
         Self {
             limits,
             work: 0,
             entries: 0,
+            bounds: bounds.clone(),
+            storage: storage.clone(),
         }
     }
 
@@ -231,6 +245,9 @@ impl CatalogBudget {
         amount: u64,
         locus: CheckedModelPopulationCatalogLocus<'a>,
     ) -> Result<(), CheckedModelPopulationCatalogError<'a>> {
+        self.bounds
+            .poll()
+            .map_err(CheckedModelPopulationCatalogError::Stopped)?;
         self.work = self.work.saturating_add(amount);
         if self.work > self.limits.work {
             return Err(CheckedModelPopulationCatalogError::Limit {
@@ -285,18 +302,20 @@ fn normalized_member<'a>(
             if let Some(reason) = reason {
                 return Err(CheckedModelPopulationCatalogError::UnresolvedMember { locus, reason });
             }
-            // Charge the exact borrowed component bytes before constructing
-            // the owned structural identity returned to the consumer.
-            let bytes = model
-                .identity
-                .len()
-                .saturating_add(current.len())
-                .saturating_add(std::mem::size_of::<OriginalDeclarationKey>());
-            budget.charge_work(u64::try_from(bytes).unwrap_or(u64::MAX), locus)?;
-            return Ok(EffectiveId::new(
-                None,
-                OriginalDeclarationKey::new(model.identity.as_ref(), current),
-            ));
+            let bytes = model.identity.len().saturating_add(current.len());
+            let _scratch = budget
+                .storage
+                .reserve(filament_exact::length_amount(bytes))
+                .map_err(CheckedModelPopulationCatalogError::Stopped)?;
+            let original = OriginalDeclarationKey::construct(
+                model.identity.to_string(),
+                current.to_owned(),
+                &budget.bounds,
+                &budget.storage,
+            )
+            .map_err(CheckedModelPopulationCatalogError::Stopped)?;
+            return EffectiveId::construct(None, original, &budget.bounds, &budget.storage)
+                .map_err(CheckedModelPopulationCatalogError::Stopped);
         };
         current = target;
     }
@@ -315,13 +334,15 @@ impl CheckedPackageV2 {
     ///
     /// # Errors
     ///
-    /// Returns the first unpaid limit charge, or a typed retained-data error
+    /// Returns the first unreserved limit charge, or a typed retained-data error
     /// if an admitted package's selected root or member set is unavailable.
     pub fn selected_model_population_catalog(
         &self,
         limits: CheckedModelPopulationCatalogLimits,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
     ) -> Result<CheckedModelPopulationCatalog<'_>, CheckedModelPopulationCatalogError<'_>> {
-        let mut budget = CatalogBudget::new(limits);
+        let mut budget = CatalogBudget::new(limits, bounds, storage);
         let mut roots = Vec::new();
         for model in self.models.selected_models() {
             let root = self.wire.semantic_graph.nodes.get(model.root).ok_or(

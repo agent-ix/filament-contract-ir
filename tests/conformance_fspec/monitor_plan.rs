@@ -8,8 +8,9 @@ use super::*;
 use filament_contract_model::CheckedMonitorPlanRef;
 use filament_contract_model::{
     CheckedMonitorClock, CheckedMonitorClockReadErrorCode, CheckedOccurrence,
-    CheckedOccurrenceRole, ClockConfiguration, NativeJoinBudget, NativeJoinChargeKind,
+    CheckedOccurrenceRole, ClockConfiguration, NativeJoinBudget,
 };
+use filament_exact::{PhysicalStop, Stop};
 use std::collections::BTreeSet;
 
 fn admitted(wire: &Value) -> Box<CheckedPackageV2> {
@@ -130,13 +131,12 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     let read0 = plan
         .clock_for_claim(&selected, &first, &mut NativeJoinBudget::new(100, u64::MAX))
         .expect("first claim clock");
+    let mut measured = NativeJoinBudget::new(100, u64::MAX);
     let read1 = plan
-        .clock_for_claim(
-            &selected,
-            &second,
-            &mut NativeJoinBudget::new(100, u64::MAX),
-        )
+        .clock_for_claim(&selected, &second, &mut measured)
         .expect("second claim clock");
+    let exact = measured.visits();
+    assert!(exact > 0);
     assert_eq!(read0.root(), plan.node_id());
     assert_eq!(read1.clause(), &selected);
     assert_eq!(read1.occurrence(), &second);
@@ -150,36 +150,21 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     assert!(matches!(read1.clock(), CheckedMonitorClock::Configured(
         ClockConfiguration::EventPosition { sequence_authority }
     ) if sequence_authority.as_ref() == "second-events"));
-    let mut exact_budget = NativeJoinBudget::new(read1.work(), 1);
+    let mut exact_budget = NativeJoinBudget::new(exact, u64::MAX);
     assert_eq!(
         plan.clock_for_claim(&selected, &second, &mut exact_budget)
             .unwrap(),
         read1
     );
-    assert_eq!(exact_budget.last_success_delta().unwrap().storage, 1);
-    let mut storage_short = NativeJoinBudget::new(100, 0);
-    let storage_error = plan
-        .clock_for_claim(&selected, &second, &mut storage_short)
-        .unwrap_err();
+    assert_eq!(exact_budget.visits(), exact);
+    // A successful clock read holds no storage: a zero storage bound reads the same.
+    let mut storage_none = NativeJoinBudget::new(100, 0);
     assert_eq!(
-        storage_error.code,
-        CheckedMonitorClockReadErrorCode::StorageLimit
+        plan.clock_for_claim(&selected, &second, &mut storage_none)
+            .unwrap(),
+        read1
     );
-    assert_eq!(storage_error.at, None);
-    assert_eq!(storage_error.occurrence, None);
-    assert_eq!(storage_short.last_success_delta(), None);
-    assert_eq!(storage_short.first_unpaid().unwrap().amount, 1);
-    let exact = read1.work();
-    assert_eq!(
-        plan.clock_for_claim(
-            &selected,
-            &second,
-            &mut NativeJoinBudget::new(exact, u64::MAX)
-        )
-        .unwrap()
-        .work(),
-        exact
-    );
+    assert_eq!(storage_none.storage().live(), 0);
     let denied = plan
         .clock_for_claim(
             &selected,
@@ -188,11 +173,9 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
         )
         .unwrap_err();
     assert_eq!(denied.code, CheckedMonitorClockReadErrorCode::WorkLimit);
-    assert_eq!(denied.work, exact - 1);
     assert_eq!(denied.at, None);
     assert_eq!(denied.occurrence, None);
-    assert_eq!(denied.attempted_work, 1);
-    assert_eq!(denied.denied.unwrap().kind, NativeJoinChargeKind::Work);
+    assert_eq!(denied.stop, None);
     let mut zero_storage_work = NativeJoinBudget::new(exact - 1, 0);
     let compact = plan
         .clock_for_claim(&selected, &second, &mut zero_storage_work)
@@ -200,12 +183,8 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     assert_eq!(compact.code, CheckedMonitorClockReadErrorCode::WorkLimit);
     assert_eq!(compact.at, None);
     assert_eq!(compact.occurrence, None);
-    assert_eq!(compact.denied.unwrap().kind, NativeJoinChargeKind::Work);
-    assert_eq!(zero_storage_work.consumed().storage, 0);
-    assert_eq!(
-        zero_storage_work.first_unpaid().unwrap().kind,
-        NativeJoinChargeKind::Work
-    );
+    assert_eq!(zero_storage_work.storage().live(), 0);
+    assert!(zero_storage_work.visit_denial().is_some());
     let cloned = package.clone();
     assert_eq!(
         cloned
@@ -230,27 +209,32 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     );
     assert_eq!(wrong_clause.at.as_deref(), Some(foreign));
     assert_eq!(wrong_clause.occurrence.as_ref(), Some(&first));
-    assert_eq!(wrong_clause.attempted_work, 0);
     let mut semantic_budget = NativeJoinBudget::new(100, u64::MAX);
     let expected = plan
         .clock_for_claim(foreign, &first, &mut semantic_budget)
         .unwrap_err();
-    let diagnostic_storage = semantic_budget.consumed().storage;
-    assert!(diagnostic_storage > 1);
+    // The refusal's diagnostic holds its lease until the refusal drops.
+    let diagnostic_storage = semantic_budget.storage().live();
+    assert!(diagnostic_storage > 0);
     let mut exact_diagnostic = NativeJoinBudget::new(100, diagnostic_storage);
     assert_eq!(
         plan.clock_for_claim(foreign, &first, &mut exact_diagnostic)
             .unwrap_err(),
         expected
     );
+    drop(expected);
+    assert_eq!(semantic_budget.storage().live(), 0);
     let mut short_diagnostic = NativeJoinBudget::new(100, diagnostic_storage - 1);
     let refused = plan
         .clock_for_claim(foreign, &first, &mut short_diagnostic)
         .unwrap_err();
-    assert_eq!(refused.code, CheckedMonitorClockReadErrorCode::StorageLimit);
+    assert_eq!(refused.code, CheckedMonitorClockReadErrorCode::Stopped);
+    assert!(matches!(
+        refused.stop,
+        Some(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    ));
     assert_eq!(refused.at, None);
     assert_eq!(refused.occurrence, None);
-    assert_eq!(short_diagnostic.last_success_delta(), None);
     let declaration = CheckedOccurrence {
         role: CheckedOccurrenceRole::Declaration,
         ordinal: 0,
@@ -265,7 +249,6 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     assert_eq!(wrong_role.code, CheckedMonitorClockReadErrorCode::WrongRole);
     assert_eq!(wrong_role.at.as_deref(), Some(&selected));
     assert_eq!(wrong_role.occurrence, Some(declaration));
-    assert_eq!(wrong_role.attempted_work, 0);
     let missing = CheckedOccurrence {
         role: CheckedOccurrenceRole::Claim,
         ordinal: 2,
@@ -283,7 +266,6 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     );
     assert_eq!(unknown.at.as_deref(), Some(&selected));
     assert_eq!(unknown.occurrence, Some(missing));
-    assert_eq!(unknown.attempted_work, 0);
 
     fn use_infinite_trace(value: &mut Value) {
         match value {
@@ -319,7 +301,6 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     );
     assert_eq!(no_clock.at.as_deref(), Some(no_clock_plan.clause()));
     assert_eq!(no_clock.occurrence.as_ref(), Some(&second));
-    assert_eq!(no_clock.attempted_work, 0);
 
     let mut extended = wire.clone();
     append(
@@ -345,7 +326,6 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
             &mut NativeJoinBudget::new(exact, u64::MAX),
         )
         .unwrap();
-    assert_eq!(extended_read.work(), exact);
     assert_eq!(extended_read.clock(), read1.clock());
 }
 
@@ -398,13 +378,11 @@ fn monitor_plan_reads_timed_model_source_and_exact_unit() {
         role: CheckedOccurrenceRole::Claim,
         ordinal: 0,
     };
+    let mut measured = NativeJoinBudget::new(100, u64::MAX);
     let clock = plan
-        .clock_for_claim(
-            plan.clause(),
-            &occurrence,
-            &mut NativeJoinBudget::new(100, u64::MAX),
-        )
+        .clock_for_claim(plan.clause(), &occurrence, &mut measured)
         .expect("Timed model clock");
+    let exact = measured.visits();
     let model_time = package
         .model_time_for_clause(plan.clause(), 100)
         .expect("bounded source read")
@@ -424,17 +402,14 @@ fn monitor_plan_reads_timed_model_source_and_exact_unit() {
             unit: model_time.unit(),
         }
     );
-    let exact = clock.work();
+    let mut at_limit = NativeJoinBudget::new(exact, u64::MAX);
     assert_eq!(
-        plan.clock_for_claim(
-            plan.clause(),
-            &occurrence,
-            &mut NativeJoinBudget::new(exact, u64::MAX),
-        )
-        .unwrap()
-        .work(),
-        exact
+        plan.clock_for_claim(plan.clause(), &occurrence, &mut at_limit)
+            .unwrap()
+            .clock(),
+        clock.clock()
     );
+    assert_eq!(at_limit.visits(), exact);
     let denied = plan
         .clock_for_claim(
             plan.clause(),
@@ -442,10 +417,7 @@ fn monitor_plan_reads_timed_model_source_and_exact_unit() {
             &mut NativeJoinBudget::new(exact - 1, u64::MAX),
         )
         .unwrap_err();
-    assert_eq!(
-        (denied.code, denied.work, denied.attempted_work),
-        (CheckedMonitorClockReadErrorCode::WorkLimit, exact - 1, 1)
-    );
+    assert_eq!(denied.code, CheckedMonitorClockReadErrorCode::WorkLimit);
     assert_eq!(denied.at, None);
     assert_eq!(denied.occurrence, None);
 }

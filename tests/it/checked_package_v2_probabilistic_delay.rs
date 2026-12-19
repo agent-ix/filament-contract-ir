@@ -371,7 +371,7 @@ impl StopProbe {
     }
 }
 
-/// FR-369-AC-17: the join charges one work unit for each node it scans for a
+/// FR-369-AC-17: the join charges one visit for each node it scans for a
 /// delay's `dense` root, so a longer scan costs more work. The units charged
 /// at the delay's own pointer before its first quantity are the join's entry
 /// visit of the node plus one for each node the scan passes, so with a longer

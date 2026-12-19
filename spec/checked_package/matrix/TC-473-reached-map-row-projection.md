@@ -1,6 +1,6 @@
 ---
 id: TC-473
-title: "Reached map rows on the shared native budget"
+title: "Reached map rows under the shared bounded context"
 type: TC
 relationships:
   - target: ix://agent-ix/filament-contract-ir/FR-357
@@ -8,13 +8,13 @@ relationships:
   - target: ix://agent-ix/filament-contract-ir/FR-358
     type: verifies
 ---
-# TC-473: Reached map rows on the shared native budget
+# TC-473: Reached map rows under the shared bounded context
 
 ## Description
 
 Verify that reached map rows expose and retain the admitted key and value
-structural nodes and complete producer Exact map value, and charge selection,
-row materialization and nested projection to one native budget.
+structural nodes and complete producer Exact map value, and run selection,
+row materialization and nested projection under one caller-owned context.
 
 ## Test Procedure
 
@@ -37,15 +37,16 @@ existing `MismatchedIdentityWitness` refusal instead of a successful map.
 Do not treat a general scalar Exact projection as a collection-row request.
 
 Run the valid ordered selection, row acquisition and projection on one shared
-native budget and record its successful work and logical storage. Reproduce
-that value at the measured exact combined allowances. Repeat with each
-allowance one unit lower, retaining a genuine paid prefix before the failed
-map charge. Independently identify the expected original row index and key or
+context and record its successful value, visits and peak live storage.
+Reproduce that value at the measured exact combined bounds. Repeat with each
+bound one lower, with an earlier admitted prefix of visits before the failed
+map step. Independently identify the expected original row index and key or
 value structural node; do not derive the expected locus from the refusal
 being asserted. Observe that row selection uses its original `ReachedRow`
-index and that a preceding public caller charge retains its supplied native
-locus without changing the following native read's allowance. With all fixture
-inputs constructed before measurement, count allocations during a zero-storage denial.
+index and that a still-live adapter allocation on the same owner keeps its
+supplied native locus and reduces the following native read's available
+storage until it drops. With all fixture inputs constructed before measurement,
+count allocations during a zero-storage denial.
 
 ## Expected Results
 
@@ -55,12 +56,13 @@ the result, while existing non-map collection values are unchanged. Invalid
 key joins and the non-collection/non-map row retain their specified typed
 refusals without a partial result.
 
-Exact shared allowances succeed. One-under allowances retain the first unpaid
-kind, full amount, original bound and independently expected row/key/value
-locus, preserve the consumed prefix and clear the operation's success delta.
-No fresh budget or charge replay hides the denial. Zero-storage denial
+Exact shared bounds succeed. A one-under storage bound returns the typed
+storage stop with its original class and bound, and a one-under visit limit
+reports the visit denial at the independently expected row/key/value locus;
+either publishes no partial result and releases its temporaries. No fresh
+context hides the denial. Zero-storage denial
 allocates nothing, including owned diagnostic material, and returns the
-existing compact typed refusal. The later reached row retains its original
+original storage stop. The later reached row retains its original
 channel index rather than a compacted selected-row index.
 
 ## Package map key type and bound

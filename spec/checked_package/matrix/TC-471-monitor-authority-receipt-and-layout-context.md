@@ -16,7 +16,7 @@ relationships:
 
 Verify that the selected monitor closure binds a same-emission authority row,
 exposes the exact runtime layout context, joins map collection rows by their
-key node, and charges every external and native step to one budget.
+key node, and runs every external and native step under one caller-owned context.
 
 ## Test Procedure
 
@@ -36,20 +36,20 @@ key node, and charges every external and native step to one budget.
    and `profile()` and the clock-binding value with independently written
    expected RFC 8785 values for each source; change model, tick operation,
    unit, period, kind and profile (FR-361-AC-3).
-4. Measure the read's work and storage; repeat at exact limits and one below
-   the cumulative charge before each authority, layout-context and
-   clock-binding charge, including an `OccurrenceMismatch` input; repeat on a
+4. Measure the read's visits and peak live storage; repeat at exact limits and
+   one below at each authority, layout-context and clock-binding step, including an `OccurrenceMismatch` input; repeat on a
    package clone (FR-361-AC-4).
 5. Inspect the public API and the model crate's dependency graph
    (FR-361-AC-5).
 6. Reach a map collection from an entry body; join it with a correct row,
    then with an absent, wrong and misplaced `key_node`; add an unreached map
    row; measure and repeat at exact limits and one below each (FR-357-AC-16).
-7. Charge denied external charges with `AdapterRow(i)`, `AuthorityRow`,
-   `PreparationOutput(k)` and `PreparationSelection(k)`, then admitted ones
-   followed by a native read (FR-358-AC-10).
+7. Refuse external adapter and preparer selections at `AdapterRow(i)`,
+   `AuthorityRow`, `PreparationOutput(k)` and `PreparationSelection(k)`, then
+   hold an adapter allocation on the shared owner followed by a native read
+   (FR-358-AC-10).
 8. Read `tick_unit_dimension()` for a source and a model tick unit; repeat at
-   the exact allowance and one below the first seed charge (FR-357-AC-18).
+   the exact bounds and one below the first seed visit (FR-357-AC-18).
 
 Tag the tests `#[trace("TC-471", "<criterion id>")]`. The explicit IR lane
 `make conformance-fsl-ir1384` exercises genuine published FSL plan roots and
@@ -64,21 +64,22 @@ tick-source model, operation and period evidence.
 
 - Step 1 returns each occurrence's own receipt, clock and exact bytes.
 - Step 2 returns each named code at its stated locus in the stated order,
-  with charged work and no closure; the model-row defect wins over the
+  with the admitted visits kept and no closure; the model-row defect wins over the
   authority defect, which wins over equality and source-row defects;
   `try_new` returns components `Occurrence`, `OrderValue`, `ProgressAssociation`.
 - Step 3 values are byte-equal; each change changes the clock-binding value.
-- Step 4 succeeds exactly and refuses one below at each charge with locus
+- Step 4 succeeds exactly; one below, a storage bound returns the typed
+  storage stop and a visit limit reports the visit denial with locus
   `MonitorAuthority` before resolution and `MonitorSeed(k)` with its form
   after; clones agree.
 - Step 8 returns each unit's own admitted dimension; one below refuses at the
-  first unpaid seed charge.
+  first denied seed visit.
 - Step 5 finds a required field, private row fields, no FSL, observation or
   runtime edge, and no decode, digest or second identity.
 - Step 6 retains the map's key, value and `ValueType::Map`; each defective row
   refuses `CollectionKey` at the collection node; the unreached row does not
-  refuse; exact limits succeed and one below refuses at the first unpaid
-  key-join charge.
-- Step 7 admits each charge at the exact allowance, keeps the exact source,
-  form, kind and amount as first unpaid one below, and admitted external
-  charges are cumulative with the native read.
+  refuse; exact limits succeed and one below refuses at the first denied
+  key-join visit or reservation.
+- Step 7 keeps each refusal's exact coordinate source and form; a held adapter
+  allocation consumes the shared owner's capacity during the native read and
+  dropping it restores that capacity.

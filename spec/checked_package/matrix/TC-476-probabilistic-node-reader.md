@@ -27,7 +27,7 @@ repeats the delay cases).
    (FR-369-AC-3).
 4. Change the tag and a form to words outside the vocabulary; expect the
    existing decode failures (FR-369-AC-4).
-5. Count the work charged per node and per member, and deny a budget one unit
+5. Count the visits per node and per member, and deny a visit limit one unit
    short (FR-369-AC-5).
 6. Point an operation reference at a node that is no model node and at an
    operation the model lacks; expect `invalid-value` at the member
@@ -103,4 +103,4 @@ member with the stated code and cause; a valid package is admitted.
 
 Partial (IR-1550): ACs 1-24 tested; the computed type of a reward expression without a `body` binding is Planned in FR-369, open on QSL-2310.
 
-The owner-charge observation controls run with `--features test-support`; their passive callbacks are preallocated and inspect the actual original ledger without changing its state. Other default-feature declaration and probabilistic behavior controls remain available.
+Default-feature declaration and probabilistic behavior controls run without optional features.

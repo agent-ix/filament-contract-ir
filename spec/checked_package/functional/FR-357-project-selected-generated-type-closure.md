@@ -21,7 +21,7 @@ relationships:
 ## Description
 
 IR-1354 implements the public atomic closure over one admitted selected monitor
-using one caller-owned native work and storage budget. QSL-1630 retains the complete
+using one caller-owned native context of Exact bounds, live storage and a visit limit. QSL-1630 retains the complete
 atom, guard and helper bodies in its plan identity; QSL-1631 supplies the
 final-emission source enum declaration/member rows. QSL-1723 and QSL-1727
 now supply final-emission source union and source record/member rows. Merged
@@ -48,7 +48,7 @@ selection, type judgment, conversion choice or executable plan.
 
 The `CheckedMonitorPlanRef::project_selected_type_closure` read SHALL
 take one borrowed plan from an admitted `CheckedPackageV2`, one finite caller
-owned `NativeJoinBudget` for work and storage and one IR-owned
+owned `NativeJoinBudget` (Exact `Bounds`, live `StorageBudget` and visit limit) and one IR-owned
 `SelectedMonitorClosureRows` input containing the selected producer rows from
 the same final FSL emission. The plan itself supplies the State, Inputs,
 Scope and Results type nodes and the four ordered `init`, `on_event`,
@@ -85,7 +85,7 @@ an explicit finite selection of full admitted model declaration node IDs,
 record-node/original-field identities and equality application node/occurrence
 pairs; `SelectedExactDeclarationRow`, `SelectedExactFieldRow` and
 `SelectedSourceUnitRow` slices from one final FSL emission; same-emission
-equality application and fact witnesses; and a finite work allowance. The
+equality application and fact witnesses; and a finite visit limit. The
 caller SHALL translate FSL's `EqualityProducerEmissionRow` and
 `EqualityFactWitnessRow` into IR's `SelectedEqualityApplicationRow` and
 `SelectedEqualityFactRow` without altering identity, occurrence, source map,
@@ -104,14 +104,14 @@ root; State, Inputs, Scope and Results; the four entry signatures and complete
 ordinary bodies in admitted order; every reachable type/declaration fact in
 producer order within its declaration; original declaration/member identities;
 FSL-issued opaque Exact keys, member bindings and full value types; and the
-exact charged work. The selected facts SHALL be sufficient for a downstream
+visit count reached. The selected facts SHALL be sufficient for a downstream
 consumer to construct the canonical semantic-value `TypeEnvironment`, without
 requiring a package-wide scan, source recheck or invented identity. The
 result SHALL deduplicate shared declarations by their admitted structural
 identity while preserving member and payload order. On failure, a
 `SelectedMonitorTypeClosureError` with a closed
 `SelectedMonitorTypeClosureErrorCode` cause, first native
-node/edge/row/occurrence and charged work SHALL replace the entire view; no
+node/edge/row/occurrence and visit count SHALL replace the entire view; no
 partial material from which a driver may publish an owner is exposed. The
 output SHALL NOT contain an IR-owned environment or a second executable plan.
 Runtime `ProgramParts` and its `TypeEnvironment` remain owned by RT and
@@ -142,7 +142,7 @@ typed-term node ID including value/type IDs omitted by
 `CheckedTerm::reference_targets`, and the admitted declaration, member and
 payload type edges needed for that node's canonical environment facts. The
 typed-term visitor SHALL itself be iterative; a nested term SHALL NOT grow
-the host stack or bypass the caller allowance. The read SHALL NOT scan or
+the host stack or bypass the caller visit limit. The read SHALL NOT scan or
 sort all graph nodes to discover the closure. It SHALL resolve each shared
 node and edge once, and unrelated unsupported declarations SHALL NOT affect
 the result.
@@ -165,19 +165,23 @@ result SHALL preserve original declaration/member identities alongside
 FSL-issued opaque Exact identities; a structural ID or display name SHALL
 NOT replace a missing opaque identity.
 
-The read SHALL use one shared finite native work and storage budget from seed inspection through
+The read SHALL use one shared caller context, carrying one Exact `Bounds`, one
+live `StorageBudget` and one finite visit limit, from seed inspection through
 graph and term traversal, selected row/index joins, native Exact and nominal
-projection, admitted equality decision reads, and output identity/value material. It SHALL charge every
-inspected node, directed edge, row/index entry, member, payload position and
-identity/value byte before using or copying it. A nested bounded read SHALL
-receive the same budget and charge against its remaining allowance; a separate
-reset meter or unreported successful charge SHALL NOT enlarge the allowance.
-The external driver SHALL debit its selection and adapter work and logical
-storage before performing that work or allocation through the public
-`NativeJoinBudget::accounted_charge` API, then pass that same budget into the
-native read. A new phase MAY use `resume` without restoring spent allowance.
-Exhaustion SHALL identify the first uncharged native locus, attempted charge and
-the work already charged. Equal admitted inputs, same-emission rows and limit
+projection, admitted equality decision reads, and output identity/value material. It SHALL count every
+inspected node, directed edge, row/index entry, member and payload position as
+one visit before using it, and SHALL reserve live storage for every copied
+identity or value before copying it. A nested bounded read SHALL
+receive the same context; a separate context SHALL NOT enlarge the visit
+limit or the storage bound.
+The external driver SHALL allocate its selection and adapter data under the
+same `StorageBudget`, so that its live leases count against the shared bound,
+then pass the same context into the native read. A new phase keeps the visits
+already admitted.
+A visit-limit refusal SHALL identify the first refused native locus and the
+attempted visits; a storage denial, allocator failure, value limit or
+cancellation SHALL return its original typed `Stop`. Equal admitted inputs,
+same-emission rows and limits
 SHALL yield equal complete results or equal first stops, including after a
 package clone. The read SHALL expose no partial view on refusal.
 
@@ -191,8 +195,8 @@ reference with no admitted resolution rule SHALL return a typed unresolved
 dependency refusal at that reference; it SHALL NOT search another package,
 borrow a same-named declaration or omit the edge. Rows outside the reached
 closure SHALL NOT be validated or refuse the read; a selected lookup SHALL
-charge their inspected row/index positions and exhaust at the first such
-uncharged position. The read SHALL NOT
+count their inspected row/index positions as visits and refuse at the first such
+position that exceeds the visit limit. The read SHALL NOT
 reparse FSL source, create a FSL or RT dependency, construct a
 `TypeEnvironment`, or lower an executable plan.
 
@@ -213,8 +217,8 @@ certify monitor-entry reachability or the complete selected closure.
 IR SHALL join each required FSL row to the selected source or document, final
 admitted structural node, original declaration/member identity, form and
 occurrence. Missing, foreign, duplicate, conflicting or stale-after-rewrite
-rows, unrepresentable admitted types, unresolved dependencies and exhausted
-work SHALL return a named typed refusal before any complete view is exposed.
+rows, unrepresentable admitted types, unresolved dependencies and a
+reached visit limit SHALL return a named typed refusal before any complete view is exposed.
 The read SHALL preserve the native cause and locus of an underlying nominal or
 Exact projection failure. It SHALL NOT infer identities, drop a required member,
 choose a new unit path, or use an unavailable witness as an empty declaration.
@@ -263,17 +267,17 @@ neither a collection nor a map SHALL keep the existing typed
 collection row channel to scalar or other non-collection forms.
 
 Map selection, key-then-value inspection, row retention and nested projection
-SHALL debit the same caller-owned `NativeJoinBudget` under
+SHALL use the same caller-owned `NativeJoinBudget` under
 [FR-358](./FR-358-compose-native-identity-join-budget.md). Every map key,
 value, node identity, Exact value and row/container allocation or clone SHALL
-be precharged before it occurs. Reached row selection SHALL retain the
+reserve its live storage before it occurs. Reached row selection SHALL retain the
 original `ReachedRow` index and collection channel form; preceding public
-caller charges SHALL retain their supplied non-owning locus. A denied key or
-value charge SHALL preserve its first native kind, full amount, locus and original bound,
-spent prefix and empty success delta. No new budget, reset or partial map
-view SHALL replace a denial. Zero-storage refusal SHALL return the existing
-compact typed outcome without allocating an owned node, form, row, map or
-diagnostic.
+caller visits SHALL retain their supplied non-owning locus. A denied visit
+SHALL preserve its first native kind, attempted visits, locus and configured
+limit, with the admitted visits unchanged; a denied storage reservation SHALL
+return its original typed `Stop` and release every temporary lease. No new
+context or partial map view SHALL replace a denial, and a denial allocates no
+owned node, form, row, map or diagnostic beyond its leased payload.
 
 ### Reached model and unit prerequisite
 
@@ -282,7 +286,7 @@ consume only the node IDs reached by the admitted monitor plan's selected graph
 walk. It SHALL derive its model selection from those admitted nodes, not a
 caller-supplied declaration list, a display name or a package-wide discovery
 scan. It MAY inspect the complete admitted members of a reached declaration
-and charged selected row or index entries. For each reached model record or
+and visited selected row or index entries. For each reached model record or
 object it SHALL
 retain the selected document and original declaration identity, FSL-issued
 Exact identity, complete effective fields in admitted order with original
@@ -308,12 +312,12 @@ dependency refusal. A reached model variant SHALL return an unavailable
 shape-witness refusal until FSL supplies its model `EnumShape` and
 `VariantId` facts; source enum rows SHALL not stand in for model rows.
 
-The prerequisite SHALL charge the selected graph walk, every inspected
+The prerequisite SHALL count the selected graph walk, every inspected
 selected row or index entry, followed member, operation, unit and dimension
-edge, nested Exact or nominal read, and copied identity or value through one
-finite allowance. It SHALL return its charged work with only complete reached
+edge and nested Exact or nominal read as visits under one finite visit limit,
+and SHALL reserve live storage for every copied identity or value. It SHALL return its visit count with only complete reached
 facts or a typed first refusal and no partial result. Equal admitted input,
-rows and allowance, including a package clone, SHALL agree. It SHALL remain
+rows and limits, including a package clone, SHALL agree. It SHALL remain
 package-private, create no `TypeEnvironment`, and SHALL not claim the complete
 source/type closure or same-emission producer acceptance.
 
@@ -332,7 +336,7 @@ monitor root, its four entry signatures or bodies, or infer a reachable
 declaration closure. Merged IR PR #906 exposes selective bounded callable
 reads for admitted monitor entries. PR #907 also permits direct admitted Value
 bodies for ordinary source functions; monitor entries still require expression
-bodies. These reads preserve admitted handles and charged work, without
+bodies. These reads preserve admitted handles and visit counts, without
 certifying complete monitor type closure. FSL's generated PlanRoot reaches
 source-owned records and an `Outcome` union. Their FSL producer rows are now
 available, but this selective read does not traverse their four-entry closure;
@@ -349,9 +353,9 @@ structural node and key, owner where present, fact role and the admitted
 decision's referenced type, unit or enum fact. It SHALL use the FR-353
 admitted equality read and preserve its opaque decision or native typed
 refusal, passing the caller's same mutable `NativeJoinBudget` to that read.
-The equality read SHALL charge its own inspected decisions, owned identities,
-row material and typed refusal payloads against cumulative work and logical
-storage before inspection or allocation. IR SHALL NOT derive an Exact identity or equality schedule from a
+The equality read SHALL count its own inspected decisions as visits and SHALL
+reserve live storage for its owned identities, row material and typed refusal
+payloads before allocation. IR SHALL NOT derive an Exact identity or equality schedule from a
 name, node index, structural key, operand type or missing row. IR's joins
 cannot authenticate a caller-supplied opaque Exact value; the caller remains
 responsible for supplying the final FSL emission's rows.
@@ -363,14 +367,14 @@ foreign, duplicate, conflicting or stale-after-rewrite row, unresolved
 selected dependency, unrepresentable selected type or underlying FR-353
 refusal SHALL return a named typed outcome at the first failing native node,
 occurrence or member, with the native cause and no partial authoritative
-view. IR SHALL charge each selected ID, inspected admitted fact, identity and
-mapped value before use. It MAY locate selected witnesses by indexing or
-searching the supplied full-emission row slices, but SHALL charge every
+view. IR SHALL count each selected ID and inspected admitted fact as a visit, and
+SHALL reserve live storage for each identity and mapped value, before use. It MAY locate selected witnesses by indexing or
+searching the supplied full-emission row slices, but SHALL count every
 inspected row and index entry, including unrelated rows, under the same
-caller allowance before use. It SHALL NOT scan unrelated graph nodes to
-discover selected facts. Exhaustion SHALL name attempted work and the first
-uncharged row or graph locus. Equal admitted inputs, rows and
-allowance SHALL produce equal results or equal first stops. The public API
+caller visit limit before use. It SHALL NOT scan unrelated graph nodes to
+discover selected facts. A visit-limit refusal SHALL name the attempted visits and the first
+refused row or graph locus. Equal admitted inputs, rows and
+limits SHALL produce equal results or equal first stops. The public API
 SHALL remain in IR's cycle-free model, take no FSL or RT type, and return no
 RT `ProgramParts` or IR-owned environment. The driver owns later canonical
 `TypeEnvironment` assembly and `ProgramParts` construction; the selected-fact
@@ -381,25 +385,25 @@ result alone SHALL NOT authorize either construction.
 | ID | Criteria | Verification |
 | --- | --- | --- |
 | FR-357-AC-1 | Implemented (IR-1354; TC-470). One bounded read of an admitted `CheckedMonitorPlanRef` seeds State, Inputs, Scope, Results and all four ordered entry signatures and bodies, then returns exactly the reachable complete type/declaration and admitted equality closure. Source records, tuples, structural collections, sealed unions, source/model enum cases, model objects/fields and units/dimensions/conversions retain original identities, FSL-issued opaque Exact identities, producer order, presence, shape and member/payload types sufficient for the canonical `TypeEnvironment`; shared references yield one declaration. An IR-owned strict fixture proves the traversal separately from AC-11's real FSL producer handoff. | Test |
-| FR-357-AC-2 | Implemented (IR-1354; TC-470). A missing, foreign, duplicate, conflicting or stale producer row; changed member/payload type node; unresolved reached declaration; cross-package reference without an admitted resolution rule; unrepresentable reached type; or native nominal, Exact or equality refusal returns its typed cause and first node/edge/row/occurrence locus, with charged work, no partial view and no invented identity. An unrelated unsupported graph node or absent row outside the reached closure does not refuse; a selected row search can still exhaust at an inspected unrelated row position. | Test |
-| FR-357-AC-3 | Implemented (IR-1354; TC-470). A large selected closure amid unrelated graph nodes visits only reached graph, typed-term, semantic-type and declaration edges using iterative worklists and visited node/edge sets. A deep term does not grow the host stack. One shared native work and storage budget charges every inspected node/edge, row/index, member/payload position and identity/value byte, including nested Exact, nominal and equality reads and output; the exact allowance succeeds and one less names the first uncharged locus. Equal inputs and allowances, including a package clone, give equal complete results or first stops. | Test |
+| FR-357-AC-2 | Implemented (IR-1354; TC-470). A missing, foreign, duplicate, conflicting or stale producer row; changed member/payload type node; unresolved reached declaration; cross-package reference without an admitted resolution rule; unrepresentable reached type; or native nominal, Exact or equality refusal returns its typed cause and first node/edge/row/occurrence locus, with the visit count reached, no partial view and no invented identity. An unrelated unsupported graph node or absent row outside the reached closure does not refuse; a selected row search can still reach the visit limit at an inspected unrelated row position. | Test |
+| FR-357-AC-3 | A large selected closure amid unrelated nodes visits only reached graph, typed-term, semantic-type and declaration edges using iterative worklists and visited sets. Deep terms do not grow the host stack. Independent stage visit limits, caller Bounds and StorageBudget govern closure, Exact, nominal and equality reads. Reserve backing storage before growth; a typed stop publishes no partial result. Equal inputs with equivalent available bounds give equal decisions including on package clones. | Test |
 | FR-357-AC-4 | Implemented (IR-1354; TC-470 and FR-019 exact inventory). Static API and dependency analysis finds one bounded `CheckedMonitorPlanRef` projection over admitted package facts and IR-owned selected producer rows, with no IR-owned `TypeEnvironment`, second plan/evaluator, FSL or RT dependency, source reparse or witness fabrication. The root exports appear in FR-019's exact implemented inventory. | Analysis |
 | FR-357-AC-5 | Implemented (IR-721 selected facts; IR-owned fixture). Given an admitted package, explicit IDs for one selected model declaration, its selected record field and one equality application/occurrence, and matching IR-owned same-emission rows, the public bounded read returns exactly those complete facts. It preserves selected document, final structural node, original identities, field order/presence/type, exact equality occurrence and opaque FR-353 decision. No monitor-entry traversal or generated-source closure is claimed. | Test |
 | FR-357-AC-6 | Implemented (IR-721 selected facts). A missing, foreign, duplicate, conflicting or pre-rewrite selected declaration, field, equality application or fact row; wrong document, form, owner, role, occurrence or source-map correspondence; selected unsupported form or unrepresentable type; and native FR-353 refusal each produce a named typed outcome with first native locus and no partial view or invented identity. An unrelated unsupported graph form or absent witness outside the explicit selection leaves the same successful result. Duplicate selected IDs produce one item. | Test |
-| FR-357-AC-7 | Implemented (IR-721 selected facts). The bounded read inspects the explicitly selected admitted facts without traversing monitor entries or scanning unrelated graph nodes. Locating selected witnesses in full-emission row slices charges every inspected row and index entry, including unrelated rows; adding unrelated rows either raises required work or causes a charged first-row-locus stop at the former allowance. The exact allowance succeeds and one less refuses with attempted work and first uncharged locus. Equal inputs and allowance, including a package clone, yield equal results or first stops. | Test |
-| FR-357-AC-8 | Implemented (IR-721 selected facts; API and dependency inspection). Public API and dependency inspection shows the read takes an admitted package, explicit selected model declaration/field IDs and equality application/occurrence pairs, IR-owned row slices, a work allowance and a caller-owned shared `NativeJoinBudget`, performs no FSL/RT dependency or source recheck, and returns neither an IR environment nor `ProgramParts`. The equality read uses that same budget for work and storage rather than a local equality limit. A caller adapts FSL-owned equality emission rows without changing their values; IR checks admitted joins but does not claim to authenticate arbitrary caller-created Exact payloads. | Inspection |
+| FR-357-AC-7 | Implemented (IR-721 selected facts). The bounded read inspects the explicitly selected admitted facts without traversing monitor entries or scanning unrelated graph nodes. Locating selected witnesses in full-emission row slices counts every inspected row and index entry, including unrelated rows, as a visit; adding unrelated rows either raises the required visits or causes a first-row-locus stop at the former visit limit. The exact visit limit succeeds and one less refuses with the attempted visits and first refused locus. Equal inputs and allowance, including a package clone, yield equal results or first stops. | Test |
+| FR-357-AC-8 | Public API inspection shows an admitted package, explicit selected declarations and fields, equality application/occurrence pairs, producer row slices and the original caller resource context. Equality uses that same context, and IR authenticates admitted structural joins while preserving the producer's opaque Exact values. There is no FSL or runtime dependency or source recheck. | Inspection |
 | FR-357-AC-9 | Implemented (`filament-integration` PR #47; explicit selected-fact scope only). A `filament-integration` test obtains a real final `PlanRoot.emission` through FSL, selects admitted IDs from its available model declaration/field rows and one equality application/occurrence pair, translates FSL equality rows without changing their values, and exercises the public IR selected-fact read on those explicit IDs. It verifies successful joins for representable selected model facts and an opaque FR-353 equality decision or its native typed missing-witness result for the selected equality. The executed PR #47 control observed opaque equality success; the missing-witness alternative remains source-reviewed rather than an observed result. It does not traverse four monitor entries or claim a complete generated-source closure, `TypeEnvironment` or RT `ProgramParts`, and it adds no FSL dependency to IR. | Test |
 | FR-357-AC-10 | Implemented (IR-owned strict fixture; complete FSL handoff acceptance pending). A complete source record row joins one selected admitted source record with its original declaration identity, producer-claimed opaque record key and every member's original field identity, admitted name, presence, final type node and opaque value type in producer order. The selected record projects its opaque `ValueType::Composite` and exposes the complete joined member rows without creating a `MemberId`. Missing, foreign, duplicate, reordered, omitted, renamed or stale type-node rows refuse with a typed cause and no partial record view. Equal package clones and rows agree; an unrelated unsupported declaration is ignored. This explicit record projection does not claim four-entry closure or authenticate arbitrary caller rows as FSL output. | Test |
 | FR-357-AC-11 | PLANNED/UNRUN (`filament-integration` same-emission acceptance). A genuine FSL final emission supplies the generated four-entry plan root; FSL's budgeted adapters return its source record/member, sealed union/member/payload, enum, model enum shape, collection, tuple, model, unit and equality rows as IR-owned row types without changing identities or order, and its `AdmittedPlanAuthority` supplies the FR-361 authority row. The one complete closure read over that authority's `admitted_package()` succeeds with those real rows, and a missing or pre-rewrite source row refuses at its native locus. The IR-owned fixture evidence for AC-1 through AC-3 alone does not satisfy this producer acceptance. | Test |
-| FR-357-AC-12 | Implemented prerequisite (IR-owned strict FSpec monitor recipe in the explicit conformance-qspec lane; self-contained term bounds run in the default test gate; FSL same-emission handoff remains AC-11). Given one admitted selected monitor root, an internal borrowed read seeds its four selected type handles and four ordered entries, then visits only reached local graph nodes, dependency edges, semantic-type edges and ordinary typed-term reference, type and operation-member structural IDs and flat nominal IDs with iterative worklists and node/edge deduplication; specialized frame, abstraction, extension, operation-anchor and refinement terms refuse as unsupported in this prerequisite. Every inspected seed and node and each distinct inspected edge is charged to one finite allowance; repeated identical edges add no charge, and wide ordinary or flat nominal bodies stop at the first refused work item without materializing all child work; exact allowance succeeds, one below refuses at the first uncharged native locus without a partial result, and an equal package clone agrees. An unrelated graph node does not change the result or work, a deep ordinary term does not consume host stack, and a reached foreign dependency reference refuses with a typed cause; the foreign and specialized adverse tests inject terms after strict root admission to exercise the IR guard. This prerequisite does not join producer rows, project Exact or nominal facts, expose a driver-consumable result or certify complete type/declaration closure. | Test |
-| FR-357-AC-13 | Implemented (IR-1353 reached-model prerequisite; TC-469). From an admitted selected monitor root whose walk reaches a selected model record and object, the package-private bounded read retains only those declarations and their followed model type dependencies. It retains complete ordered effective fields, original identities, presence, FSL-issued Exact identities, object ancestry and own operations with ordered parameters, result, effect and provenance; shared declarations appear once. A reached source unit and a reached model unit retain their distinct admitted owners, original identities, FSL-issued declared `UnitId`s, dimensions and exact conversion closures. An unrelated selected model declaration, variant or unit does not enter the facts, cause a refusal or change the exact reached-only allowance. This result does not certify a complete monitor closure. | Test |
-| FR-357-AC-14 | Implemented (IR-1353 reached-model prerequisite; TC-469). A missing, foreign, duplicate or stale selected model/field/unit row, changed selected owner or original identity, unresolved field/operation/ancestry/unit dependency, unrepresentable member, or a reached model variant without its FSL-issued shape and variants refuses at the first native node, member or row with its typed cause and no partial facts. The read visits only reached nodes and followed dependencies without a package-wide discovery scan, while charging inspected reached members and selected row/index entries; it uses iterative visited sets, charges one shared allowance including nested reads and output, succeeds at the exact allowance and refuses one below at the first uncharged locus. Equal package clones agree. The internal helper creates no public closure API or environment. | Test |
-| FR-357-AC-15 | Implemented (IR-1387 public budget API; TC-467). A driver can debit selection and adapter work and storage before allocation through one exported finite budget, then pass that same budget to a native read. The combined exact limit succeeds and one below refuses without resetting prior consumption or changing original limits. Driver charges retain their first unpaid kind, attempted amount and locus. | Test |
-| FR-357-AC-16 | A reached admitted `composite_type`/`map` with a scalar key and a record value joins a collection row carrying its key node and value node in key-then-value order, and the closure retains the map's complete Exact `ValueType::Map`. A row whose `key_node` is absent, names another node, or is present on a non-map collection refuses `SelectedMonitorTypeClosureErrorCode::CollectionKey` at the collection node, with charged work and no partial closure; an unreached map row does not refuse. The closure with the map succeeds at its exact measured work and storage allowance, and one unit below either refuses at the first unpaid key-join charge with its kind, amount and locus. | Test |
+| FR-357-AC-12 | Implemented prerequisite (IR-owned strict FSpec monitor recipe in the explicit conformance-qspec lane; self-contained term bounds run in the default test gate; FSL same-emission handoff remains AC-11). Given one admitted selected monitor root, an internal borrowed read seeds its four selected type handles and four ordered entries, then visits only reached local graph nodes, dependency edges, semantic-type edges and ordinary typed-term reference, type and operation-member structural IDs and flat nominal IDs with iterative worklists and node/edge deduplication; specialized frame, abstraction, extension, operation-anchor and refinement terms refuse as unsupported in this prerequisite. Every inspected seed and node and each distinct inspected edge counts as one visit under one finite visit limit; repeated identical edges add no visit, and wide ordinary or flat nominal bodies stop at the first refused visit without materializing all child work; the exact visit limit succeeds, one below refuses at the first refused native locus without a partial result, and an equal package clone agrees. An unrelated graph node does not change the result or work, a deep ordinary term does not consume host stack, and a reached foreign dependency reference refuses with a typed cause; the foreign and specialized adverse tests inject terms after strict root admission to exercise the IR guard. This prerequisite does not join producer rows, project Exact or nominal facts, expose a driver-consumable result or certify complete type/declaration closure. | Test |
+| FR-357-AC-13 | Implemented (IR-1353 reached-model prerequisite; TC-469). From an admitted selected monitor root whose walk reaches a selected model record and object, the package-private bounded read retains only those declarations and their followed model type dependencies. It retains complete ordered effective fields, original identities, presence, FSL-issued Exact identities, object ancestry and own operations with ordered parameters, result, effect and provenance; shared declarations appear once. A reached source unit and a reached model unit retain their distinct admitted owners, original identities, FSL-issued declared `UnitId`s, dimensions and exact conversion closures. An unrelated selected model declaration, variant or unit does not enter the facts, cause a refusal or change the exact reached-only visit limit. This result does not certify a complete monitor closure. | Test |
+| FR-357-AC-14 | A missing, foreign, duplicate or stale model/field/unit row, changed owner or original identity, unresolved field/operation/ancestry/unit dependency, unrepresentable member or missing variant shape refuses at the first native node/member/row with its typed cause and no partial result. Iterative visited sets cover only reached dependencies and selected indexes. Bounds and live storage use the original caller context; equivalent package clones agree. | Test |
+| FR-357-AC-15 | A driver can reserve adapter storage and keep its lease while passing the same Bounds and StorageBudget into a native read. Retained adapter allocations consume the same available storage, temporary allocations release when dropped, and discrete external selection limits retain the original location. | Test |
+| FR-357-AC-16 | A reached admitted map with scalar key and record value joins a collection row carrying key and value nodes in that order and retains the complete Exact ValueType::Map. Absent or incorrect map key_node and key_node on a non-map refuse CollectionKey at the reached node. Unreached rows are not refused. Key joining and projection use caller bounds and live storage, propagating the original typed stop without a partial closure. | Test |
 | FR-357-AC-17 | The closure read requires the same-emission authority row of FR-361 and returns either a complete closure carrying the receipt and layout context or one typed first refusal; no read exists without that row, and no partial closure escapes an authority refusal. | Test, Inspection |
-| FR-357-AC-18 | The closure read seeds the plan's `tick_unit` premise with its unit and dimension facts and exposes `SelectedMonitorTypeClosure::tick_unit_dimension() -> &CheckedNodeId`, the admitted dimension node of that unit. For a source tick unit and for a model tick unit, it returns that unit's own admitted dimension; a tick unit whose admitted dimension is not the base Time dimension refuses at strict admission before any closure exists; the seeded facts are charged and succeed at the exact allowance and refuse one unit below at the first unpaid seed charge. | Test |
+| FR-357-AC-18 | The closure read seeds the plan's `tick_unit` premise with its unit and dimension facts and exposes `SelectedMonitorTypeClosure::tick_unit_dimension() -> &CheckedNodeId`, the admitted dimension node of that unit. For a source tick unit and for a model tick unit, it returns that unit's own admitted dimension; a tick unit whose admitted dimension is not the base Time dimension refuses at strict admission before any closure exists; the seeded facts count as visits and succeed at the exact visit limit and refuse one visit below at the first refused seed visit. | Test |
 | FR-357-AC-19 | The public `SelectedSourceCollectionRow` carries `key_node: Option<CheckedNodeId>`. With one strictly admitted reached map whose key is scalar and whose value is a record, the collection row join and Exact projection return its complete producer `ValueType::Map`, preserving structural/base/key/value nodes and key-then-value order. The monitor closure retains that map row and follows both type dependencies; an unrelated map row is not selected. Existing sequence, set, bag and ordered-set rows retain `key_node: None` and their existing complete values. A row with a non-collection/non-map Exact value keeps the existing `MismatchedIdentityWitness` refusal rather than being admitted as a map. | Test, Inspection |
-| FR-357-AC-20 | Map row selection, acquisition and projection compose on one caller-owned `NativeJoinBudget`. Their measured exact combined work and storage allowances return the same complete map facts as ample limits; one unit below either refuses before its first unpaid operation with the original bound, native kind, full amount, row/key/value locus, consumed prefix and no partial output or success delta. Zero storage refuses before any owned allocation, including diagnostic material. A selected row after an unrelated earlier row retains its original `ReachedRow` index; preceding caller charges retain their supplied native locus. Existing non-map typed refusals and non-map collection values are unchanged. | Test |
+| FR-357-AC-20 | Map row selection, acquisition and projection share the caller Bounds and StorageBudget. At sufficient limits they return complete facts. A denied value, physical or cancellation stop propagates with no partial output and no unowned diagnostic allocation. A selected row after unrelated earlier rows retains the original ReachedRow index; preceding caller selections retain their native locus. Other collection semantics are unchanged. | Test |
 | FR-357-AC-21 | Implemented (IR-1399; TC-470). The closure requires one FR-353 equality decision at each `expression`-role occurrence of a reached equality application. A `claim`-role occurrence of the same node is the clause's registration of the interned application, not an evaluation site, and neither needs nor receives a decision. A reached equality application with no `expression` occurrence still returns `UnavailableEqualityDecision` at that node. | Test |
 | FR-357-AC-22 | Implemented (IR-1399; TC-470). Given a bounded collection row whose `structural_node` is the `collection_bounds` wrapper and whose `base_node` is the unbounded collection node, the closure projects the wrapper from that row and does not project the base on its own. A base node that another reached node is typed by still requires its own row and returns `UnavailableIdentityWitness` without one. | Test |
 | FR-357-AC-23 | The selected-document reader retains a package map type's key type (with its authored reference), value type and `bound` `{lower, upper?}`. The key must be a scalar key type with a canonical key: a native other than `Rational`, `Decimal` and `Clock`, a unit, an `integer`, `string` or `rational` value type, or a variant with no payload-bearing case, through any alias chain. A clock, `Decimal`, record, object, tuple, union, option, sequence, map or reference key refuses `ill_typed`/`operator-ineligible` at `TypeDefinition.keys`. A missing, non-string or malformed `keys`, `values` or `bound`, a `bound` with a member other than `lower` and `upper`, a negative or non-integer bound, a member of another kind (including `items`) on a map, a `keys` or `bound` member on a sequence or option, and a key naming a non-type refuse `invalid_model_binding`/`malformed-declaration` at that member. A key naming no node refuses `missing_declaration`/`missing-name`. A `lower` above `upper`, or a `lower` above 0 with no `upper`, refuses `invalid_model_binding`/`unpreserved-model-meaning` at `TypeDefinition.bound`. A `reference` whose target is `Clock` or an alias of it reads as `Reference<Clock>`. Every `package_map_types` case of the owner's `map-type-vectors.json` (PM-01..PM-34) is read by reference from the owning FSpec checkout. | Test |
