@@ -37,7 +37,7 @@ admission authority.
 ## Inputs
 
 - An owner-admitted `CheckedPackageV2`, a `CheckedNodeId` identifying a node in
-  that package, and a finite projection work limit.
+  that package, and the caller's `filament_exact::accounting_v2::Cursor`, which pays every semantic work event, with a `NativeJoinBudget` that bounds native read storage.
 - For an identity-bearing type, a read-only `SelectedExactIdentities` input
   produced by the FSL checking/model identity stage for the selected documents
   used to construct this admitted package. Its entries associate each selected
@@ -104,7 +104,7 @@ admission authority.
   they are producer input alongside the package, not FSpec wire members.
 
 The public IR-model entry point SHALL take the admitted package, requested
-`CheckedNodeId`, `&SelectedExactIdentities`, and finite work limit, and return
+`CheckedNodeId`, `&SelectedExactIdentities`, the caller's `&mut NativeJoinBudget` (read storage) and `&mut Cursor` (work), and return
 `ExactTypeProjection` or the closed typed outcome. The FSL-facing
 `SelectedExactIdentities` acquisition interface SHALL accept the stage's
 selected-document identity plus declaration-form/original-identity/Exact-id
@@ -253,7 +253,7 @@ The projection SHALL inspect nested member types with bounded iterative work,
 charging each inspected wrapper, element and referenced declaration before
 using it. A cyclic nominal record reference SHALL retain its witnessed Exact
 `NodeKey` without recursively expanding the record's fields at that reference.
-The caller's finite work allowance SHALL bound both successful projection and
+The caller's Cursor allowance SHALL bound both successful projection and
 the first exhausted member; nesting depth SHALL NOT grow the host call stack.
 An unavailable or conflicting opaque identity for a nested referenced record,
 tuple, object or unit SHALL retain the corresponding native typed witness
@@ -412,6 +412,7 @@ impl SelectedExactIdentities {
         tuple_rows: &[SelectedTupleDeclarationRow],
         source_unit_rows: &[SelectedSourceUnitRow],
         budget: &mut NativeJoinBudget,
+        cursor: &mut Cursor<'_>,
     ) -> Result<Self, ExactTypeProjectionError>;
 }
 ```
@@ -444,7 +445,7 @@ ownership and handle conflicts SHALL use the same native identity rules as the
 complete check.
 
 The join SHALL borrow both input slices and the receiver, charge the same
-caller-owned `NativeJoinBudget` for native inspections and precharged copies as
+caller-owned `NativeJoinBudget` for native storage and precharged copies, and the caller's Cursor for semantic work, as
 defined below, and return an extended witness only after every supplied row
 passes. A refusal SHALL leave the receiver unchanged and expose no partial
 extension. Empty slices SHALL add no obligation or completeness claim. Callers
@@ -463,6 +464,7 @@ impl SelectedExactIdentities {
         &self,
         package: &CheckedPackageV2,
         budget: &mut NativeJoinBudget,
+        cursor: &mut Cursor<'_>,
     ) -> Result<Self, ExactTypeProjectionError>;
 }
 ```
@@ -563,10 +565,14 @@ caller-created opaque Exact identity is not authenticated as FSL output.
 
 The admitted-type join and complete-witness operation SHALL use the same
 caller-owned `NativeJoinBudget` defined by the
-frozen [FR-358](./FR-358-compose-native-identity-join-budget.md), without a fresh
-local allowance or a second public budget API. Each operation SHALL charge its native
-inspections, text/sequence scans, completeness-census steps and uniqueness
-checks as FR-358 work. It SHALL precharge every newly retained or copied row,
+frozen [FR-358](./FR-358-compose-native-identity-join-budget.md) for logical
+storage and the same caller-owned Cursor for semantic work, without a fresh
+local allowance or a second public budget API. Each operation SHALL pay its
+native inspections, text/sequence scans, completeness-census steps and
+uniqueness checks as Cursor work events before performing them; a Cursor
+refusal SHALL surface as `ExhaustedWork` with the Cursor's original refusal,
+pending event and paid prefix in `accounting`, and the `NativeJoinBudget` work
+limit SHALL NOT be consulted. It SHALL precharge every newly retained or copied row,
 key, map/set entry, container, shared handle, element and dynamic byte as FR-358
 logical storage before reserve, clone or insertion. Borrowed inspection SHALL
 incur no storage charge. Returning a new witness, copying private maps and
@@ -639,15 +645,15 @@ alternate FSL-side validator is introduced by this requirement.
 | FR-352-AC-19 | A selected source enum row with one FSL-issued declaration key, opaque `EnumShape`, and all case rows in admitted canonical order joins the selected source, original declaration, ordered flag, final declaration and enum-value nodes, case names, member keys and `VariantId`s at their exact ranks. Exact projection returns `Enum` of the supplied shape and a complete ordered view; exact allowance and package clone agree. Missing, foreign, duplicate, wrong-form, reordered, changed-case, changed-variant, extra or incomplete rows, or a case whose admitted source-map region belongs to another selected source, refuse with typed locus and no partial view; unrelated admitted nodes do not affect the result. The IR-owned fixture proves structural joins but does not authenticate a caller as FSL or satisfy FR-357 AC1-4/AC11. | Test |
 | FR-352-AC-20 | Implemented (IR-721 source collection prerequisite; IR-owned strict fixture). A selected collection row with final structural, base and element nodes and the checked complete `ValueType::Collection` joins admitted unbounded sequence, set, bag and ordered-set types and a bounded `[0,3]` sequence, preserving exact kind, element and cardinality. A requested node typed by each collection returns the supplied complete Exact value; a bounded collection node is distinct from its base. The exact work allowance succeeds, one less refuses with charged work and first uncharged locus, and a package clone agrees. This IR-owned fixture does not prove same-emission FSL producer authority or FR-357 closure. | Test |
 | FR-352-AC-21 | Implemented (IR-721 source collection prerequisite; IR-owned strict fixture). Missing, foreign, duplicate, stale, wrong-form, changed-base, changed-element, changed-kind or changed-bound collection rows refuse with a named typed code at the first native node and no partial value. A collection with an unrepresentable or unwitnessed element retains the native unsupported-type or unavailable-witness refusal; a caller-created opaque element identity is not authenticated by the IR join. An unrelated unsupported declaration does not affect a selected collection read, and a map with no admitted collection type node is never fabricated as one. | Test |
-| FR-352-AC-22 | Implemented (IR-1360). A default-feature external consumer constructs a complete admitted fixture's witness through `from_stage_rows`, all five source joins and the checked public `with_admitted_type_rows`, using actual selected model-tuple and source-unit producer rows and one shared `NativeJoinBudget`. `validate_and_rebind` succeeds with an ample allowance; all rows, ordered payloads, opaque identities and both privately retained channels remain equal. Repeating against an admitted package clone gives an equal result and budget deltas. A genuinely obligation-free admitted package accepts an empty witness. | Test |
+| FR-352-AC-22 | Implemented (IR-1360). A default-feature external consumer constructs a complete admitted fixture's witness through `from_stage_rows`, all five source joins and the checked public `with_admitted_type_rows`, using actual selected model-tuple and source-unit producer rows one shared `NativeJoinBudget` and one shared Cursor. `validate_and_rebind` succeeds with an ample allowance; all rows, ordered payloads, opaque identities and both privately retained channels remain equal. Repeating against an admitted package clone gives an equal result and budget deltas. A genuinely obligation-free admitted package accepts an empty witness. | Test |
 | FR-352-AC-23 | Implemented (IR-1360). Omitting, in turn, a required declaration, unread effective field, source-family row, selected model-tuple acquisition row or source-unit acquisition row returns `IncompleteIdentityWitness` at the first missing native obligation during complete validation. The latter two cases exercise missing private-map entries through public acquisition, without a getter or unchecked mutation. Retaining only a valid subset or removing an entire family cannot shrink the package-derived domain. Each refusal returns no rebound witness and leaves the input unchanged. | Test |
 | FR-352-AC-24 | Implemented (IR-1360). A witness acquired for a foreign admitted selection is refused even when package/display names and local indexes collide. Changing a retained owner, selected document/source or structural/member reference also refuses with the defined native cause. Foreign rows in an otherwise unread family and foreign private-map entries are checked. A package clone remains accepted; arbitrary opaque keys gain no producer authentication. | Test, Inspection |
-| FR-352-AC-25 | Implemented (IR-1360). A complete mixed-family witness succeeds at separately measured exact work and storage requirements. One unit below either requirement refuses at the exact first unpaid kind, amount and native locus with no rebound value. Prior acquisition charges remain consumed when the same budget is reused; two individually affordable operations whose combined cost exceeds its remaining allowance cannot reset the budget. Counters and first stops are deterministic and checked arithmetic cannot wrap. | Test |
+| FR-352-AC-25 | Implemented (IR-1360). A complete mixed-family witness succeeds at separately measured exact Cursor work and native storage requirements. One unit below the storage requirement refuses at the exact first unpaid kind, amount and native locus; one unit below the work requirement refuses as `ExhaustedWork` carrying the Cursor's original refusal and paid prefix in `accounting`; neither returns a rebound value. Prior acquisition charges remain consumed when the same budget and Cursor are reused; two individually affordable operations whose combined cost exceeds the remaining allowance cannot reset either. Counters and first stops are deterministic and checked arithmetic cannot wrap. | Test |
 | FR-352-AC-26 | Implemented (IR-1360). Complete-witness validation detects stale forms, missing/reordered/extra members, positions or cases inside a supplied row, wrong tuple/source-unit domains and cross-family identity conflicts with the existing typed causes. A fixture with two independent defects demonstrates binding-before-content-before-completeness ordering and the defined family/native order; the later defect never masks the first. All refusal paths preserve the immutable input. | Test |
 | FR-352-AC-27 | Implemented (IR-1360). A nonempty witness is checked using borrowed retained facts; success precharges its returned shared handles and any newly retained binding provenance. Actual acquisition copy-on-write map/key/entry/handle copies are charged before each copy/reserve/insert; one unit below an identified copy or returned-handle charge refuses without publishing any part of the output. Merely borrowing retained facts charges work but no storage; owned scratch state is precharged under FR-358. Success deltas and refused-call cumulative counters follow FR-358 without claiming IR-1359 diagnostic allocation qualification. | Test, Inspection |
-| FR-352-AC-28 | Implemented (IR-1360). A default-feature external consumer calls the checked public `with_admitted_type_rows` and single `validate_and_rebind` signatures with `&mut NativeJoinBudget`. The selected-type declaration projection uses the same checked admitted-type join; the old unchecked copy path is absent. The public surface exposes no private-map getter, unchecked rebind, completeness flag, wrapper or second validator. Full finite package-local checks use native admitted facts, terminate iteratively, perform no source parse, and acquire no FSL/runtime dependency or pin. Missing emitted declarations or unsupported native identity channels refuse truthfully rather than yielding a partial complete witness. | Test, Inspection |
+| FR-352-AC-28 | Implemented (IR-1360). A default-feature external consumer calls the checked public `with_admitted_type_rows` and single `validate_and_rebind` signatures with `&mut NativeJoinBudget` and `&mut Cursor`. The selected-type declaration projection uses the same checked admitted-type join; the old unchecked copy path is absent. The public surface exposes no private-map getter, unchecked rebind, completeness flag, wrapper or second validator. Full finite package-local checks use native admitted facts, terminate iteratively, perform no source parse, and acquire no FSL/runtime dependency or pin. Missing emitted declarations or unsupported native identity channels refuse truthfully rather than yielding a partial complete witness. | Test, Inspection |
 | FR-352-AC-29 | Implemented (IR-1360). The checked admitted-type acquisition joins a genuine selected model tuple and source-owned declared unit, preserving their complete private provenance and other witness families. Foreign nodes, wrong selected document/source, wrong tuple/unit form, changed owner/original declaration, compound `UnitId`, duplicate rows and cross-family handle conflicts refuse with the typed first native cause and no partial extension. Exact measured work and storage allowances succeed; one unit below either requirement refuses at the first unpaid kind, amount and locus before the corresponding copy. Incremental calls reuse cumulative budget consumption, and a package clone gives equal results or first stops. | Test |
-| FR-352-AC-30 | Direct projection of an admitted selected `model/variant_type` with its complete installed model enum shape returns `ValueType::Enum` equal to that shape, retaining ordering and every opaque variant identity. A package clone agrees. The reached-model join and following projection share one `NativeJoinBudget`: their measured exact cumulative work and storage succeed, and one unit below either refuses at the first unpaid kind and locus without a partial projection. An absent shape returns `UnavailableIdentityWitness`, and identities installed for an independent admission refuse `ForeignNode`. A committed genuine FSL Tier emission and its exported original declaration, case and shape rows exercise strict admission, row authentication, installation and direct value projection in the normal test lane. An authored IR fixture separately establishes the owner refusal boundary; full same-emission closure qualification remains owned by FR-357. | Test |
+| FR-352-AC-30 | Direct projection of an admitted selected `model/variant_type` with its complete installed model enum shape returns `ValueType::Enum` equal to that shape, retaining ordering and every opaque variant identity. A package clone agrees. The reached-model join and following projection share one `NativeJoinBudget` and one Cursor: their measured exact cumulative Cursor work and storage succeed, and one unit below either refuses at the first unpaid kind and locus without a partial projection. An absent shape returns `UnavailableIdentityWitness`, and identities installed for an independent admission refuse `ForeignNode`. A committed genuine FSL Tier emission and its exported original declaration, case and shape rows exercise strict admission, row authentication, installation and direct value projection in the normal test lane. An authored IR fixture separately establishes the owner refusal boundary; full same-emission closure qualification remains owned by FR-357. | Test |
 | FR-352-AC-31 | Joining the selected model tuple and model union witness rows (FSpec FR-830) returns the complete rows keyed by structural node, retaining for every tuple and union exactly the rows, cases and members the producer supplied: type handle, settled key, case rank, position, name, original case, member and payload as the producer's opaque identities, with the closure-edge count of every published positive vector. | Test |
 | FR-352-AC-32 | A model union case whose payload is data of any admitted type except `Clock` (scalar, quantity, record, tuple, union, object reference, option, collection, bounded, carried-quantity or enum) joins when its payload node and original type agree with the type its own member form derives; a `Clock` payload is retained as a Clock payload and is never read as data or as a nullary case. A wrong payload node or original type refuses with the published code. | Test |
 | FR-352-AC-33 | The join admits in this order and refuses at the first failing stage: tuple row identity, union row identity, case census, per-case checks, payload original type against the witness table, then coverage. | Test |

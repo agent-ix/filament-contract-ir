@@ -252,9 +252,7 @@ The package has the required root member `accounting_policy` fixed to
 `filament.value.accounting/v2`. This binding does not select an evaluation
 mechanism. After the contract version check, the reader refuses a missing
 binding as `malformed_wire` at the root and a malformed or foreign binding as
-`malformed_wire` at `/accounting_policy`. A document with the correct
-binding and an additional retired `accounting_policy` member refuses as
-`unknown_member` at `/accounting_policy`. Intake,
+`malformed_wire` at `/accounting_policy`. Intake,
 validation, native join and read-storage limits remain independent reader
 limits; preparation grants no checked application on the evaluator's behalf.
 The read reports the actual admitted consumption and the first unpaid amount
