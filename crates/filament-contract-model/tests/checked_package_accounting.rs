@@ -199,7 +199,7 @@ fn accounting_binding_refuses_malformed_names() {
     let CheckedPackageReadResult::Refused(refusal) = read(&retired_binding, &evidence) else {
         panic!("the retired accounting_policy member must refuse");
     };
-    assert_eq!(refusal.code, Code::UnknownMember);
+    assert_eq!(refusal.code, Code::MalformedWire);
     assert_eq!(refusal.cause, None);
     assert_eq!(
         refusal.loci[0].path.as_ref().unwrap().as_str(),

@@ -437,6 +437,12 @@ fn classify_wire_fault(
         code = MalformedWire;
         length = 4;
     }
+    // This retired root spelling is a known malformed predecessor binding,
+    // not an otherwise unknown extension member.
+    if code == UnknownMember && matches!(original, [Step::Key("accounting_policy")]) {
+        code = MalformedWire;
+        length = 1;
+    }
     if code == UnknownMember {
         match original {
             [Step::Key("source_map"), Step::Index(_), Step::Key("temporal_intervals"), ..] => {
