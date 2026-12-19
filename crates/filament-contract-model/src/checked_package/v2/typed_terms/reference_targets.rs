@@ -169,13 +169,13 @@ pub(super) fn read_owned<'a, 'b>(
     walk(term, Mode::References, &mut ReadOwned { cx, visitor })
 }
 
-struct Funded<'b, B: CheckedTraversalBudget + ?Sized, V> {
+struct Bounded<'b, B: CheckedTraversalBudget + ?Sized, V> {
     budget: &'b mut B,
     locus: NativeJoinLocus,
     visitor: V,
     stack_storage: StorageLease,
 }
-impl<'a, B, V> Cost<'a> for Funded<'_, B, V>
+impl<'a, B, V> Cost<'a> for Bounded<'_, B, V>
 where
     B: CheckedTraversalBudget + ?Sized,
     V: FnMut(&'a CheckedNodeId, &mut B) -> Result<(), B::Error>,
@@ -342,7 +342,7 @@ impl CheckedTerm {
         walk(
             self,
             Mode::References,
-            &mut Funded {
+            &mut Bounded {
                 budget,
                 locus,
                 visitor,

@@ -1940,7 +1940,7 @@ mod governing_control_tests {
                                 Err(ValidationFailure::Refused(b)),
                             ) => assert_eq!(a, b),
                             _ => panic!(
-                                "exact funding changed full outcome: {outcome:?}/{exact_outcome:?}"
+                                "an exact visit limit changed the full outcome: {outcome:?}/{exact_outcome:?}"
                             ),
                         }
                         if work > 0 {

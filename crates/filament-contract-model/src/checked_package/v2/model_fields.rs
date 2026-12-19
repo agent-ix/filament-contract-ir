@@ -3034,7 +3034,7 @@ impl RetainedModels {
 
 impl CheckedPackageV2 {
     #[implements("FR-038-AC-670")]
-    fn funded_field_table<'a, B: CheckedTraversalBudget + ?Sized>(
+    fn bounded_field_table<'a, B: CheckedTraversalBudget + ?Sized>(
         &'a self,
         node: &CheckedNodeId,
         record: bool,
@@ -3110,7 +3110,7 @@ impl CheckedPackageV2 {
         locus: NativeJoinLocus,
     ) -> Result<CheckedBorrowedModelObjectFields<'_>, CheckedModelFieldReadError<B::Error>> {
         let mut cost = FieldReadCost { budget, locus };
-        let (table, selection) = self.funded_field_table(node, false, &mut cost)?;
+        let (table, selection) = self.bounded_field_table(node, false, &mut cost)?;
         let mut fields = cost.rows(table.ordered_exposed.len())?;
         for slot in &table.ordered_exposed {
             cost.poll()?;
@@ -3154,7 +3154,7 @@ impl CheckedPackageV2 {
         locus: NativeJoinLocus,
     ) -> Result<CheckedBorrowedModelRecordFields<'_>, CheckedModelFieldReadError<B::Error>> {
         let mut cost = FieldReadCost { budget, locus };
-        let (table, _) = self.funded_field_table(node, true, &mut cost)?;
+        let (table, _) = self.bounded_field_table(node, true, &mut cost)?;
         let mut fields = cost.rows(table.ordered_exposed.len())?;
         for slot in &table.ordered_exposed {
             cost.poll()?;

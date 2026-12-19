@@ -520,7 +520,7 @@ fn find_id<T>(
 
 /// Fixed sorted lookup keys and reusable visit stamps. Every dependency key
 /// is included once, including unresolved keys; each DFS therefore retains
-/// its old duplicate suppression and work-unit order without tree insertion.
+/// its old duplicate suppression and visit order without tree insertion.
 struct Visits<'a> {
     rows: Vec<(&'a CheckedNodeId, u64)>,
     epoch: u64,

@@ -10870,7 +10870,7 @@ mod tests {
                             ),
                             "member_type",
                         )
-                        .expect("fallback derivation is funded")
+                        .expect("fallback derivation is admitted")
                         .is_none()
                 );
             }

@@ -298,8 +298,8 @@ read unavailable; IR cannot fill it by inventing an Exact key.
 FSV [IR-1223](https://linear.app/agent-ix/issue/IR-1223)
 owns the opaque admitted value, hidden mint, `ReaderSeal`, no-recheck
 constructor and admitted descriptor path for held unit and filtered enum
-facts. Its published mint accepts `ReaderSeal`, `EqualityDecisionDescriptor`
-and a shared Exact `Meter`. Merged FSV PR #83 removed the redundant
+facts. Its published mint accepts `ReaderSeal`, `EqualityDecisionDescriptor`,
+the caller's Exact `Bounds` and its `StorageBudget` owner. Merged FSV PR #83 removed the redundant
 quantity-type, declared-key, explicit-root and compound-root-term descriptor
 inputs while preserving FSV's complete native facts and opaque provenance;
 its wrong-`UnitId` form returns typed `IdentityForm` at the unit locus. The IR
