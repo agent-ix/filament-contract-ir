@@ -9,6 +9,7 @@
 
 use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
 use super::read_charge::{self, Site};
+use super::stage_storage::ScratchVec;
 use super::CheckedNodeId;
 use super::TermNode;
 use super::{CheckedNodePathSegment, RawCheckedPackageWireV2, ValidationFailure};
@@ -869,8 +870,9 @@ fn rebuild_keys_with_failure<'a>(
         }
     }
     let tables = site(0);
-    let mut starts: Vec<usize> = read_charge::with_capacity(budget, tables, count + 1)?;
-    let mut edges: Vec<(usize, usize)> = read_charge::with_capacity(budget, tables, edge_count)?;
+    let mut starts: ScratchVec<usize> = read_charge::with_capacity(budget, tables, count + 1)?;
+    let mut edges: ScratchVec<(usize, usize)> =
+        read_charge::with_capacity(budget, tables, edge_count)?;
     for position in 0..count {
         starts.push(edges.len());
         for (slot, segment) in id_of(position).path.iter().enumerate() {
@@ -889,8 +891,8 @@ fn rebuild_keys_with_failure<'a>(
     // Kosaraju's two heap-backed passes make the cycle decision linear in
     // nodes plus operand segments, independent of graph order and chain depth.
     let mut seen = read_charge::filled(budget, tables, count, false)?;
-    let mut order: Vec<usize> = read_charge::with_capacity(budget, tables, count)?;
-    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut order: ScratchVec<usize> = read_charge::with_capacity(budget, tables, count)?;
+    let mut stack: ScratchVec<(usize, usize)> = ScratchVec::default();
     for start in 0..count {
         if seen[start] {
             continue;
@@ -953,7 +955,7 @@ fn rebuild_keys_with_failure<'a>(
             }
         }
     }
-    let mut keys: Vec<Option<Arc<super::CheckedNodeId>>> =
+    let mut keys: ScratchVec<Option<Arc<super::CheckedNodeId>>> =
         read_charge::filled(budget, tables, count, None)?;
     for node in order {
         let source = id_of(node);
@@ -978,6 +980,7 @@ fn rebuild_keys_with_failure<'a>(
             });
         }
         let package = Arc::clone(&source.package);
+        let path = read_charge::keep(budget, path);
         keys[node] = Some(read_charge::new_arc(
             budget,
             at,
@@ -992,7 +995,7 @@ fn rebuild_keys_with_failure<'a>(
     for key in keys {
         output.push(key.expect("each graph node key built"));
     }
-    Ok(output)
+    Ok(read_charge::keep(budget, output))
 }
 
 /// The cursor over a container's children.
@@ -1023,8 +1026,8 @@ struct Collector<'d, 'e, 'b> {
     document: &'d Document,
     evidence: &'e CheckedPackageEvidence,
     budget: &'b mut NativeJoinBudget,
-    sites: Vec<SegmentSite<'d>>,
-    row_sites: Vec<RowSite<'d>>,
+    sites: ScratchVec<SegmentSite<'d>>,
+    row_sites: ScratchVec<RowSite<'d>>,
 }
 
 impl<'d> Collector<'d, '_, '_> {
@@ -1174,20 +1177,20 @@ fn collect_sites<'d>(
     node_count: usize,
     evidence: &CheckedPackageEvidence,
     budget: &mut NativeJoinBudget,
-) -> Result<(Vec<SegmentSite<'d>>, Vec<RowSite<'d>>), ValidationFailure> {
+) -> Result<(ScratchVec<SegmentSite<'d>>, ScratchVec<RowSite<'d>>), ValidationFailure> {
     let mut collector = Collector {
         document,
         evidence,
         budget,
-        sites: Vec::new(),
-        row_sites: Vec::new(),
+        sites: ScratchVec::default(),
+        row_sites: ScratchVec::default(),
     };
     let root = Walk {
         graph_nodes: node_count,
         scope: Scope::Root,
         foreign_graph: None,
     };
-    let mut stack: Vec<Frame<'_>> = Vec::new();
+    let mut stack: ScratchVec<Frame<'_>> = ScratchVec::default();
     if let Some(frame) = collector.enter(document.root(), root)? {
         read_charge::push(collector.budget, site(0), &mut stack, frame)?;
     }
@@ -1366,7 +1369,7 @@ pub(super) fn check(
     // sites are in document order, so a node's slots are consecutive and in
     // ascending node order.
     let longest_row = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let mut entries: Vec<(&CheckedOperandEntry, usize)> =
+    let mut entries: ScratchVec<(&CheckedOperandEntry, usize)> =
         read_charge::with_capacity(budget, site(0), longest_row)?;
     let mut slots = sites
         .iter()
@@ -1507,7 +1510,7 @@ fn resolve_document_body(
     budget: &mut NativeJoinBudget,
     site: Site,
 ) -> Result<(), ValidationFailure> {
-    let mut pending = Vec::new();
+    let mut pending = ScratchVec::default();
     read_charge::push(budget, site, &mut pending, body)?;
     while let Some(value) = pending.pop() {
         if let Some(items) = value.items() {
@@ -1528,7 +1531,7 @@ pub(super) fn resolve_value_slots(
     budget: &mut NativeJoinBudget,
     site: Site,
 ) -> Result<(), ValidationFailure> {
-    let mut pending = Vec::new();
+    let mut pending = ScratchVec::default();
     read_charge::push(budget, site, &mut pending, body)?;
     while let Some(value) = pending.pop() {
         match value {

@@ -313,7 +313,7 @@ pub(super) fn decode_borrowed_wire(
             node_tag: node.node_tag,
             semantic_form: node.semantic_form,
             semantic_type: node.semantic_type.0,
-            dependencies,
+            dependencies: super::read_charge::keep(budget, dependencies),
             occurrences: node.occurrences,
             recursion_group: node.recursion_group,
             declaration: node.declaration.flatten(),
@@ -341,6 +341,9 @@ pub(super) fn decode_borrowed_wire(
             loci: entry.loci,
         });
     }
+    let nodes = super::read_charge::keep(budget, nodes);
+    let bodies = super::read_charge::keep(budget, bodies);
+    let diagnostic_entries = super::read_charge::keep(budget, diagnostic_entries);
     let envelope = CheckedPackageEnvelope {
         contract_version: wire.contract_version,
         name: wire.name,

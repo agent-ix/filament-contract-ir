@@ -170,7 +170,8 @@ impl PositionIndex {
         handle_base: u64,
         mut order: impl FnMut(usize, usize) -> Ordering,
     ) -> Result<Self, ValidationFailure> {
-        let mut positions: Vec<usize> = read_charge::with_capacity(budget, site, count)?;
+        let positions = read_charge::with_capacity(budget, site, count)?;
+        let mut positions: Vec<usize> = read_charge::keep(budget, positions);
         positions.extend(0..count);
         positions
             .sort_unstable_by(|left, right| order(*left, *right).then_with(|| left.cmp(right)));

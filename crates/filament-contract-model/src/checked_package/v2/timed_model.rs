@@ -142,7 +142,7 @@ fn aggregate<'a>(
     budget: &mut NativeJoinBudget,
     site: Site,
     failure_at: &mut Path,
-) -> Result<Vec<TermNode<'a>>, WireFailure> {
+) -> Result<ScratchVec<TermNode<'a>>, WireFailure> {
     if !value.exact_members(&["term", "members"])
         || value.kind() != Some(super::BodyTerm::Aggregate)
     {
@@ -152,7 +152,7 @@ fn aggregate<'a>(
         .get("members")
         .and_then(TermNode::items)
         .ok_or_else(|| malformed(at.key("members"), failure_at))?;
-    let mut members = Vec::new();
+    let mut members = ScratchVec::default();
     read_charge::reserve(budget, site, &mut members, items.len())?;
     members.extend(items);
     Ok(members)
@@ -165,12 +165,12 @@ fn bindings<'a>(
     budget: &mut NativeJoinBudget,
     site: Site,
     failure_at: &mut Path,
-) -> Result<Vec<(TermNode<'a>, Path)>, WireFailure> {
+) -> Result<ScratchVec<(TermNode<'a>, Path)>, WireFailure> {
     let members = aggregate(value, at, budget, site, failure_at)?;
     if members.len() != names.len() {
         return Err(malformed(at.key("members"), failure_at));
     }
-    let mut result = Vec::new();
+    let mut result = ScratchVec::default();
     read_charge::reserve(budget, site, &mut result, names.len())?;
     for (index, (member, name)) in members.into_iter().zip(names).enumerate() {
         let member_at = at.key("members").index(index);
@@ -198,9 +198,9 @@ fn bindings_with_point_anchor<'a>(
     budget: &mut NativeJoinBudget,
     site: Site,
     failure_at: &mut Path,
-) -> Result<Vec<(TermNode<'a>, Path)>, WireFailure> {
+) -> Result<ScratchVec<(TermNode<'a>, Path)>, WireFailure> {
     let members = aggregate(value, at, budget, site, failure_at)?;
-    let mut result = Vec::new();
+    let mut result = ScratchVec::default();
     read_charge::reserve(budget, site, &mut result, names.len())?;
     let mut expected = 0;
     for (index, member) in members.into_iter().enumerate() {

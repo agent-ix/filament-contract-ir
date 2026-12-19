@@ -647,6 +647,7 @@ pub(super) fn check(
             )?;
         }
     }
+    let kinds = read_charge::keep(&mut cx.budget(), kinds);
     read_charge::end_stage(&mut cx.budget());
     Ok(kinds)
 }

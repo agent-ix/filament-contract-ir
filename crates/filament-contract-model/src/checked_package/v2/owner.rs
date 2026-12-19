@@ -213,8 +213,8 @@ fn entry_candidates(
     bodies: &[CheckedJson],
     rows: &[Vec<CheckedOperandEntry>],
     budget: &mut NativeJoinBudget,
-) -> Result<Vec<super::CheckedNodeId>, ValidationFailure> {
-    let mut candidates = Vec::new();
+) -> Result<stage_storage::ScratchVec<super::CheckedNodeId>, ValidationFailure> {
+    let mut candidates = stage_storage::ScratchVec::default();
     for (position, node) in nodes.iter().enumerate() {
         if CheckedNodeTag::from_wire(&node.node_tag)
             .and_then(|tag| CheckedNodeKind::decode(tag, &node.semantic_form))
@@ -246,7 +246,7 @@ fn entry_candidates(
 struct AnonymousNodes<'a> {
     nodes: &'a [CheckedSemanticNodeV2],
     /// Graph positions by node ID, sorted by ID then position.
-    positions: Vec<(&'a super::CheckedNodeId, usize)>,
+    positions: stage_storage::ScratchVec<(&'a super::CheckedNodeId, usize)>,
 }
 
 impl<'a> AnonymousNodes<'a> {
@@ -267,7 +267,8 @@ fn anonymous_function_nodes<'a>(
     monitor_entries: &[super::CheckedNodeId],
     budget: &mut NativeJoinBudget,
 ) -> Result<AnonymousNodes<'a>, ValidationFailure> {
-    let mut targets: Vec<super::CheckedNodeId> = Vec::new();
+    let mut targets: stage_storage::ScratchVec<super::CheckedNodeId> =
+        stage_storage::ScratchVec::default();
     for (position, node) in nodes.iter().enumerate() {
         if node.owner.is_some()
             || node.declaration.is_some()
@@ -308,7 +309,7 @@ fn anonymous_function_nodes<'a>(
     }
     targets.sort_unstable();
     targets.dedup();
-    let mut positions = Vec::new();
+    let mut positions = stage_storage::ScratchVec::default();
     for (position, node) in nodes.iter().enumerate() {
         if targets.binary_search(&node.node_id).is_ok() {
             read_charge::push(

@@ -2895,7 +2895,8 @@ impl CheckedTerm {
         site: read_charge::Site,
         visit: &mut PayloadVisit<'_>,
     ) -> Result<(), ValidationFailure> {
-        let mut pending: Vec<&mut Self> = Vec::new();
+        let mut pending: super::stage_storage::ScratchVec<&mut Self> =
+            super::stage_storage::ScratchVec::default();
         for root in terms {
             read_charge::push(budget, site, &mut pending, root)?;
             while let Some(term) = pending.pop() {

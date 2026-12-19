@@ -26,7 +26,7 @@ impl NameTable {
         budget: &mut NativeJoinBudget,
         site: Site,
     ) -> Result<Self, ValidationFailure> {
-        let mut pending = Vec::new();
+        let mut pending = super::stage_storage::ScratchVec::default();
         let mut count = 0_usize;
         each_text(document, budget, site, &mut pending, &mut |_| {
             count = count.saturating_add(1);
@@ -43,7 +43,7 @@ impl NameTable {
             read_charge::charge(budget, site, arc_str_bytes(text.len()) as u128)?;
             names.push(Arc::<str>::from(text));
         }
-        Ok(Self(names.into_boxed_slice()))
+        Ok(Self(read_charge::keep(budget, names).into_boxed_slice()))
     }
 
     /// The shared block holding `text`, when the table has one.
@@ -60,7 +60,7 @@ fn each_text<'d>(
     document: &'d Document,
     budget: &mut NativeJoinBudget,
     site: Site,
-    pending: &mut Vec<NodeRef<'d>>,
+    pending: &mut super::stage_storage::ScratchVec<NodeRef<'d>>,
     found: &mut dyn FnMut(&'d str),
 ) -> Result<(), ValidationFailure> {
     pending.clear();

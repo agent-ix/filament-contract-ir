@@ -2435,7 +2435,7 @@ impl CheckedPackageV2 {
         } = validated;
         let site = |form| read_charge::Site::new(PackageReadStage::Retained, 0, form);
         let selections = &wire.lock.dependency_selections;
-        let mut direct_dependencies: Vec<Arc<CheckedPackageV2>> =
+        let mut direct_dependencies: stage_storage::ScratchVec<Arc<CheckedPackageV2>> =
             read_charge::with_capacity(budget, site("direct_dependencies"), selections.len())?;
         for (index, selection) in selections.iter().enumerate() {
             direct_dependencies.push(
@@ -2450,6 +2450,7 @@ impl CheckedPackageV2 {
                     })?,
             );
         }
+        let direct_dependencies = read_charge::keep(budget, direct_dependencies);
         let closure_index = ClosureIndex::from_direct(&direct_dependencies, budget)?;
         let CheckedPackageEnvelope {
             contract_version,
@@ -2479,7 +2480,7 @@ impl CheckedPackageV2 {
                 member_pointer(&["semantic_graph", "nodes"]),
             ));
         }
-        let mut nodes: Vec<CheckedSemanticNodeV2> =
+        let mut nodes: stage_storage::ScratchVec<CheckedSemanticNodeV2> =
             read_charge::with_capacity(budget, site("semantic_graph"), terms.len())?;
         nodes.extend(
             semantic_graph
@@ -2490,7 +2491,7 @@ impl CheckedPackageV2 {
         );
         let semantic_graph = CheckedSemanticGraphV2 {
             graph_version: semantic_graph.graph_version,
-            nodes,
+            nodes: read_charge::keep(budget, nodes),
             operand_rows: semantic_graph.operand_rows,
         };
         let wire = CheckedPackageEnvelope {
@@ -2553,7 +2554,7 @@ impl CheckedPackageV2 {
         )?;
         let is_timed_root =
             |kind: &CheckedNodeKind| *kind == CheckedNodeKind::TimedModel(TimedModelForm::Model);
-        let mut timed_model_roots: Vec<usize> = read_charge::with_capacity(
+        let mut timed_model_roots: stage_storage::ScratchVec<usize> = read_charge::with_capacity(
             budget,
             site("timed_model_roots"),
             kinds.iter().filter(|kind| is_timed_root(kind)).count(),
@@ -3553,7 +3554,8 @@ fn node_id_is_valid(
     site: read_charge::Site,
 ) -> Result<bool, ValidationFailure> {
     const MAX_ORDINAL: u64 = 9_007_199_254_740_991;
-    let mut pending: Vec<&CheckedNodeId> = Vec::new();
+    let mut pending: stage_storage::ScratchVec<&CheckedNodeId> =
+        stage_storage::ScratchVec::default();
     let mut candidate = id;
     loop {
         if !is_nonempty(&candidate.package)

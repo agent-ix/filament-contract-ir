@@ -92,7 +92,8 @@ pub(super) fn detach_payloads(
         &mut PayloadVisit<'_>,
     ) -> Result<(), ValidationFailure>,
 ) -> Result<(), ValidationFailure> {
-    let mut roots: Vec<NodeId> = Vec::new();
+    let mut roots: super::stage_storage::ScratchVec<NodeId> =
+        super::stage_storage::ScratchVec::default();
     walk(budget, &mut |budget, handle| {
         if Arc::ptr_eq(&handle.document, source) {
             read_charge::push(budget, site, &mut roots, handle.node)?;
@@ -124,11 +125,6 @@ pub(super) fn detach_payloads(
             }
             _ => super::budgeted_read::denial(budget),
         })?;
-    let roots_bytes = filament_exact::length_amount(
-        roots
-            .capacity()
-            .saturating_mul(std::mem::size_of::<NodeId>()),
-    );
     let copies_bytes = filament_exact::length_amount(
         copies
             .capacity()
@@ -139,8 +135,8 @@ pub(super) fn detach_payloads(
             .saturating_add(filament_exact::length_amount(copy.retained_bytes()))
             .saturating_add(copies_bytes),
     );
+    // The root list's block lease is released with it.
     drop(roots);
-    budget.release_read_allocation(roots_bytes);
     let copy = read_charge::new_arc(budget, site, copy)?;
     let mut copies = copies.into_iter();
     let result = walk(budget, &mut |_, handle| {

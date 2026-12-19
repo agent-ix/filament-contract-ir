@@ -49,7 +49,7 @@ pub(super) fn wire<'a>(
     if !parts.iter().any(|part| wire_families(*part).is_some()) {
         return Ok(());
     }
-    let mut pending = Vec::new();
+    let mut pending = super::super::stage_storage::ScratchVec::default();
     read_charge::reserve(budget, site, &mut pending, parts.len())?;
     pending.extend(parts.iter().rev().map(|part| (*part, false)));
     while let Some((part, child)) = pending.pop() {

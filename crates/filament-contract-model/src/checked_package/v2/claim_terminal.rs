@@ -644,6 +644,7 @@ pub(super) fn retain_rows(
         };
         rows[at].ordinal = ordinal;
     }
+    let rows = super::read_charge::keep(budget, rows);
     super::read_charge::new_arc(budget, site, rows)
 }
 

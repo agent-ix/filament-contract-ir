@@ -577,5 +577,6 @@ pub(super) fn retain_claims(
     // for every node of the package before this point; a claim pair adds no
     // comparison class that sort has not already run.
     rows.sort_unstable_by(|left, right| left.node.cmp(&right.node));
+    let rows = super::read_charge::keep(budget, rows);
     super::read_charge::new_arc(budget, site, rows)
 }
