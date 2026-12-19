@@ -1980,10 +1980,12 @@ mod structural_node_identity_tests {
     /// Ranks of `keys` in `CheckedNodeId::cmp` order, from the shared rank
     /// table with every request admitted.
     fn rank_checked_node_ids(keys: &[std::sync::Arc<CheckedNodeId>]) -> Vec<usize> {
-        let table = filament_exact::NodeRankTable::build(
+        let budget = crate::NativeJoinBudget::unlimited();
+        let table = filament_exact::NodeRankTable::build_bounded(
             keys.iter().map(|key| &**key),
             keys.len(),
-            &mut |_| Ok::<(), ()>(()),
+            budget.bounds(),
+            budget.storage(),
         )
         .expect("the table builds");
         keys.iter()
@@ -3309,10 +3311,10 @@ mod structural_rank_order_tests {
     fn shared_ranks_agree_with_every_structural_comparator() {
         for seed in [1, 7, 42] {
             let keys = corpus(seed);
-            let table =
-                NodeRankTable::build(keys.iter().map(|key| &**key), keys.len(), &mut |_| {
-                    Ok::<(), ()>(())
-                })
+            let budget = crate::NativeJoinBudget::unlimited();
+            let table = NodeRankTable::build_bounded(
+                keys.iter().map(|key| &**key), keys.len(), budget.bounds(), budget.storage(),
+            )
                 .expect("the table builds");
             let ranks: Vec<usize> = keys
                 .iter()
@@ -3343,10 +3345,12 @@ mod structural_rank_order_tests {
                 })
             })
             .collect();
-        let table = NodeRankTable::build(
+        let budget = crate::NativeJoinBudget::unlimited();
+        let table = NodeRankTable::build_bounded(
             singles.iter().map(|key| &**key),
             singles.len() + 1,
-            &mut |_| Ok::<(), ()>(()),
+            budget.bounds(),
+            budget.storage(),
         )
         .expect("the table builds");
         for left in &singles {

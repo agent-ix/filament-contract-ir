@@ -502,7 +502,7 @@ impl SelectedExactIdentities {
                 check_row_key(id, &row.structural_node, budget)?;
                 charge_source_union_text(package, row, budget)?;
                 for member in &row.members {
-                    for value in &member.payload {
+                    for value in member.payload.iter() {
                         storage::preflight_value_type(value, budget, &row.structural_node)?;
                     }
                 }
@@ -1371,9 +1371,9 @@ mod tests {
                 document,
                 SelectedExactDeclarationForm::ObjectType,
                 original,
-                SelectedExactIdentity::Object(EffectiveId::new(
+                SelectedExactIdentity::Object(crate::exact_fixture::effective(
                     None,
-                    OriginalDeclarationKey::new(document, original),
+                    crate::exact_fixture::original(document, original),
                 )),
             )],
             [],
@@ -1477,9 +1477,9 @@ mod tests {
             document,
             SelectedExactDeclarationForm::ObjectType,
             original,
-            SelectedExactIdentity::Object(EffectiveId::new(
+            SelectedExactIdentity::Object(crate::exact_fixture::effective(
                 None,
-                OriginalDeclarationKey::new(document, original),
+                crate::exact_fixture::original(document, original),
             )),
         );
         let valid = SelectedExactIdentities::from_stage_rows(

@@ -29,12 +29,12 @@ fn certificate_node_id_round_trips_exact_recursive_shape_and_node_key() {
         if node.package() == "pkg" && node.path() == [Segment::Text("operand".to_owned())] && node.ordinal() == 2));
     assert_eq!(serde_json::to_value(&value).unwrap(), canonical);
 
-    let key = NodeKey::new(
+    let key = filament_contract_model::exact_fixture::node_key(
         "pkg",
         vec![
             PathSegment::Text("claim".to_owned()),
             PathSegment::Node(
-                NodeKey::new("pkg", vec![PathSegment::Text("operand".to_owned())], 2).unwrap(),
+                filament_contract_model::exact_fixture::node_key("pkg", vec![PathSegment::Text("operand".to_owned())], 2).unwrap(),
             ),
         ],
         7,
@@ -86,9 +86,9 @@ fn certificate_node_id_reader_refuses_malformed_exact_shape() {
 fn deeply_nested_certificate_identity_round_trips_without_a_depth_cap() {
     const DEPTH: usize = 512;
 
-    let mut key = NodeKey::new("pkg", vec![PathSegment::Text("leaf".into())], 0).unwrap();
+    let mut key = filament_contract_model::exact_fixture::node_key("pkg", vec![PathSegment::Text("leaf".into())], 0).unwrap();
     for ordinal in 1..=DEPTH as u64 {
-        key = NodeKey::new("pkg", vec![PathSegment::Node(key)], ordinal).unwrap();
+        key = filament_contract_model::exact_fixture::node_key("pkg", vec![PathSegment::Node(key)], ordinal).unwrap();
     }
 
     let value = CertificateNodeId::from_node_key(&key).unwrap();

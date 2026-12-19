@@ -651,8 +651,8 @@ impl CheckedPackageV2 {
                 }
                 // Production facts retain only successful admission's term
                 // counts. Failed body facts are internal test fixtures.
-                Err(ValidationFailure::HostAllocation(_)) => {
-                    unreachable!("a host allocation failure cannot be an admitted lowering fact")
+                Err(ValidationFailure::HostAllocation(_) | ValidationFailure::Stopped(_)) => {
+                    unreachable!("a stopped read cannot be an admitted lowering fact")
                 }
             };
             let edges = u64::try_from(fact.successors.len()).unwrap_or(u64::MAX);

@@ -1,6 +1,85 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Caller-owned accounting shared by native selected-identity joins.
 
+use filament_exact::{Bounds, Cancel, Needed, PhysicalStop, Stop, StorageBudget, StorageClass, StorageLease, ValueLimits};
+
+/// A reader allocation group. Growth is admitted before requesting memory;
+/// the owner can shrink the group after a scratch phase or move it into the
+/// retained package at publication.
+#[derive(Debug, Default)]
+struct ReadAllocationGroup(Option<StorageLease>);
+
+impl ReadAllocationGroup {
+    fn bytes(&self) -> u64 {
+        self.0.as_ref().map_or(0, StorageLease::bytes)
+    }
+
+    fn reserve(&mut self, owner: &StorageBudget, bytes: u128) -> Result<(), Stop> {
+        let bytes = u64::try_from(bytes).map_err(|_| Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::from_size(bytes),
+        }))?;
+        let lease = owner.reserve(bytes)?;
+        if let Some(current) = &mut self.0 {
+            current.merge(lease).expect("reader allocation group has one storage owner");
+        } else {
+            self.0 = Some(lease);
+        }
+        Ok(())
+    }
+
+    fn shrink_to(&mut self, bytes: u64) {
+        if let Some(lease) = &mut self.0 {
+            assert!(bytes <= lease.bytes());
+            lease.resize(bytes).expect("shrinking a live lease cannot fail");
+        }
+    }
+}
+
+impl PartialEq for ReadAllocationGroup {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes() == other.bytes()
+    }
+}
+
+impl Eq for ReadAllocationGroup {}
+
+/// Value admission and live storage for the original caller's execution.
+#[derive(Clone, Debug)]
+pub(super) struct JoinExecution {
+    pub(super) bounds: Bounds,
+    pub(super) storage: StorageBudget,
+}
+
+impl JoinExecution {
+    pub(super) fn for_reader(limits: super::CheckedPackageReadLimits) -> Self {
+        let values = ValueLimits {
+            integer_bits: limits.bytes.saturating_mul(4),
+            decimal_digits: limits.bytes,
+            scale_expansion: limits.bytes,
+            text_input_bytes: limits.bytes,
+            text_scalars: limits.bytes,
+            normalized_scalars: limits.bytes,
+            unit_edges: limits.edges,
+            value_occurrences: limits.occurrences,
+        };
+        Self {
+            bounds: Bounds::new(values, Cancel::new()),
+            storage: StorageBudget::new(StorageClass::Workspace, limits.bytes.saturating_mul(32)),
+        }
+    }
+}
+
+impl PartialEq for JoinExecution {
+    fn eq(&self, other: &Self) -> bool {
+        self.bounds.limits() == other.bounds.limits()
+            && self.bounds.cancel().cause() == other.bounds.cancel().cause()
+            && self.storage.bound() == other.storage.bound()
+            && self.storage.live() == other.storage.live()
+    }
+}
+
+impl Eq for JoinExecution {}
+
 /// The resource whose next native join charge could not be admitted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeJoinChargeKind {
@@ -125,6 +204,9 @@ pub struct NativeJoinLocus {
 /// Implements: FR-358.
 #[derive(Debug, Eq, PartialEq)]
 pub struct NativeJoinBudget {
+    execution: JoinExecution,
+    read_allocations: ReadAllocationGroup,
+    read_stop: Option<Stop>,
     work_limit: u64,
     storage_limit: u64,
     consumed: NativeJoinCharge,
@@ -150,6 +232,15 @@ pub struct NativeJoinBudget {
 }
 
 impl NativeJoinBudget {
+    /// Construct the local read context from the caller's raw-input caps.
+    /// Explicit execution owners are supplied with `with_execution`.
+    pub(in crate::checked_package) fn for_reader(limits: super::CheckedPackageReadLimits) -> Self {
+        let execution = JoinExecution::for_reader(limits);
+        let storage_limit = execution.storage.bound();
+        Self::new(limits.work, storage_limit)
+            .with_read_storage_limit(storage_limit)
+            .with_execution(&execution.bounds, &execution.storage)
+    }
     /// Holds `names` as the read's shared texts, or drops them when empty.
     pub(super) fn set_names(&mut self, names: super::name_table::NameTable) {
         self.names = names;
@@ -165,6 +256,9 @@ impl NativeJoinBudget {
     #[cfg(feature = "test-support")]
     pub fn read_proof_snapshot(&self) -> Self {
         Self {
+            execution: self.execution.clone(),
+            read_allocations: ReadAllocationGroup::default(),
+            read_stop: self.read_stop.clone(),
             work_limit: self.work_limit,
             storage_limit: self.storage_limit,
             consumed: self.consumed,
@@ -203,6 +297,9 @@ impl NativeJoinBudget {
     /// Construct a caller-owned finite allowance.
     pub fn new(work_limit: u64, storage_limit: u64) -> Self {
         Self {
+            execution: JoinExecution::for_reader(super::CheckedPackageReadLimits::bounded()),
+            read_allocations: ReadAllocationGroup::default(),
+            read_stop: None,
             work_limit,
             storage_limit,
             consumed: NativeJoinCharge::default(),
@@ -223,12 +320,74 @@ impl NativeJoinBudget {
         }
     }
 
+    /// Bind the native join's discrete visit budget to the original caller's
+    /// value bounds and live storage owner. Cloning either handle shares it.
+    #[must_use]
+    pub fn with_execution(mut self, bounds: &Bounds, storage: &StorageBudget) -> Self {
+        self.read_allocations = ReadAllocationGroup::default();
+        self.execution = JoinExecution {
+            bounds: bounds.clone(),
+            storage: storage.clone(),
+        };
+        self
+    }
+
+    /// The original value bounds and cancellation handle.
+    pub fn bounds(&self) -> &Bounds {
+        &self.execution.bounds
+    }
+
+    /// The original owner of live kernel storage.
+    pub fn storage(&self) -> &StorageBudget {
+        &self.execution.storage
+    }
+
+    pub(super) fn execution(&self) -> &JoinExecution {
+        &self.execution
+    }
+
     /// Sets the read-storage limit, in bytes of heap requested by the strict
     /// V2 read, at construction.
     #[must_use]
     pub fn with_read_storage_limit(mut self, bytes: u64) -> Self {
         self.read_storage_limit = bytes;
+        self.read_allocations = ReadAllocationGroup::default();
+        self.execution.storage = StorageBudget::new(StorageClass::Workspace, bytes);
         self
+    }
+
+    pub(super) fn begin_read_storage(&mut self) {
+        self.read_allocations = ReadAllocationGroup::default();
+        self.read_stop = None;
+    }
+
+    pub(super) fn read_allocation_mark(&self) -> u64 {
+        self.read_allocations.bytes()
+    }
+
+    pub(super) fn release_read_scratch(&mut self, retained: u64) {
+        self.read_allocations.shrink_to(retained);
+    }
+
+    pub(super) fn take_read_storage(&mut self) -> Option<StorageLease> {
+        self.read_allocations.0.take()
+    }
+
+    pub(super) fn read_stop(&self) -> Option<&Stop> {
+        self.read_stop.as_ref()
+    }
+
+    pub(super) fn poll_read(&mut self) -> bool {
+        if self.read_stop.is_some() {
+            return false;
+        }
+        match self.execution.bounds.poll() {
+            Ok(()) => true,
+            Err(stop) => {
+                self.read_stop = Some(stop);
+                false
+            }
+        }
     }
 
     /// A budget whose work, logical storage and read-storage allowances are
@@ -372,6 +531,7 @@ impl NativeJoinBudget {
     }
 
     pub(super) fn begin(&mut self) -> NativeJoinCharge {
+        self.read_stop = None;
         self.last_success_delta = None;
         self.last_read_storage_delta = None;
         self.first_unpaid = None;
@@ -428,23 +588,22 @@ impl NativeJoinBudget {
     }
 
     fn charge_read_storage_inner(&mut self, bytes: u128) -> bool {
-        if self.unlimited {
-            let add = u64::try_from(bytes).unwrap_or(u64::MAX);
-            self.read_storage_consumed = self.read_storage_consumed.saturating_add(add);
-            return true;
+        if self.read_stop.is_some() {
+            return false;
         }
-        let next = u128::from(self.read_storage_consumed).checked_add(bytes);
-        if let Some(next) = next.filter(|next| *next <= u128::from(self.read_storage_limit)) {
-            self.read_storage_consumed =
-                u64::try_from(next).expect("bounded read storage fits u64");
-            true
-        } else {
+        let admission = self.execution.bounds.poll().and_then(|()| {
+            self.read_allocations.reserve(&self.execution.storage, bytes)
+        });
+        if let Err(stop) = admission {
+            self.read_stop = Some(stop);
             if self.first_unpaid_read_storage.is_none() && self.first_unpaid.is_none() {
                 self.denied_locus = self.active_locus;
                 self.first_unpaid_read_storage = Some(bytes);
             }
-            false
+            return false;
         }
+        self.read_storage_consumed = self.read_storage_consumed.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+        true
     }
 
     /// Pays, before it is built, for the pointer diagnostic of the first
@@ -635,11 +794,11 @@ mod tests {
     #[trace("FR-358-AC-2", "FR-358-AC-3")]
     #[test]
     fn carried_quantity_storage_charges_unit_and_each_carrier() {
-        let interval = IntegerInterval::new(Integer::from(0_i64), Integer::from(9_i64))
+        let interval = crate::exact_fixture::interval(Integer::from(0_i64), Integer::from(9_i64))
             .expect("nonempty interval");
-        let denominator = IntegerInterval::new(Integer::from(1_i64), Integer::from(9_i64))
+        let denominator = crate::exact_fixture::interval(Integer::from(1_i64), Integer::from(9_i64))
             .expect("positive denominator interval");
-        let decimal = DecimalType::new(
+        let decimal = crate::exact_fixture::decimal_type(
             Integer::from(0_i64),
             Integer::from(9_i64),
             0,
@@ -648,7 +807,7 @@ mod tests {
         )
         .expect("valid decimal carrier");
         let rational =
-            RationalDomain::new(interval.clone(), denominator).expect("valid rational carrier");
+            crate::exact_fixture::rational_domain(interval.clone(), denominator).expect("valid rational carrier");
         for (carrier, expected_storage) in [
             (QuantityCarrier::Decimal(decimal), 7),
             (
@@ -660,9 +819,9 @@ mod tests {
             ),
             (QuantityCarrier::Rational(rational), 11),
         ] {
-            let value = ValueType::carried_quantity(CarriedQuantityType::new(
-                UnitId::declared(
-                    NodeKey::new("example", vec![PathSegment::Text("unit".into())], 0)
+            let value = crate::exact_fixture::carried_quantity(CarriedQuantityType::new(
+                UnitId::Declared(
+                    crate::exact_fixture::node_key("example", vec![PathSegment::Text("unit".into())], 0)
                         .expect("valid unit key"),
                 ),
                 carrier,

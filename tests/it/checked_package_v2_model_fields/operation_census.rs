@@ -139,9 +139,9 @@ fn ledger_own_operations_preserve_signature_and_witnessed_effect() {
             IDENTITY,
             SelectedExactDeclarationForm::ObjectType,
             orders("Ledger"),
-            SelectedExactIdentity::Object(EffectiveId::new(
+            SelectedExactIdentity::Object(filament_contract_model::exact_fixture::effective(
                 None,
-                OriginalDeclarationKey::new(IDENTITY, orders("Ledger")),
+                filament_contract_model::exact_fixture::original(IDENTITY, orders("Ledger")),
             )),
         )],
         [],

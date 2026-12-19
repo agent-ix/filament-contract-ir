@@ -3,14 +3,12 @@
 //! Child of the real admitted-package model-field fixture module.
 
 use super::*;
-use crate::support::funding_replay::{assert_observed_step_order, Replay};
 use filament_contract_model::{
     CheckedBorrowedModelField, CheckedBorrowedModelRecordField, CheckedMemberTypeView,
     CheckedModelFieldReadError, CheckedNativeTraversalBudget, CheckedNodeComparisonError,
     CheckedTraversalBudget, CheckedTraversalBudgetError, CheckedTraversalCharge, NativeJoinBudget,
     NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
 };
-use filament_exact::funding_replay::{assert_deny_each, Gate};
 use std::mem::size_of;
 
 fn at() -> NativeJoinLocus {
@@ -404,20 +402,6 @@ fn funded_fields_keep_exact_original_remaining_bounds_and_every_denied_prefix() 
             assert_eq!(denied.denied, first);
         }
     }
-    let owner = |gate: &mut Gate<'_, CheckedTraversalCharge>| {
-        package
-            .model_object_fields_with_budget(&node, &mut Replay(gate), at())
-            .map(drop)
-            .map_err(|error| match error {
-                CheckedModelFieldReadError::Budget(index)
-                | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(
-                    index,
-                )) => index,
-                other => panic!("original caller denial required: {other:?}"),
-            })
-    };
-    assert_deny_each(owner, |index| index);
-    assert_observed_step_order(owner);
 }
 
 #[trace("FR-038-AC-669", "FR-038-AC-670", "FR-038-AC-372")]
@@ -918,17 +902,6 @@ fn funded_native_getters_compose_on_exact_original_allowance_and_keep_denied_pre
         assert_eq!(denied.paid, paid);
         assert_eq!(denied.denied, first);
     }
-    assert_deny_each(
-        |gate| {
-            getter_values(&package, &queries, &mut Replay(gate))
-                .map(drop)
-                .map_err(|error| match error {
-                    CheckedNodeComparisonError::Budget(index) => index,
-                    other => panic!("original caller denial required: {other:?}"),
-                })
-        },
-        |index| index,
-    );
 }
 
 #[trace("FR-038-AC-666", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]

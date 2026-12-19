@@ -1704,6 +1704,8 @@ pub enum CheckedPackageV2ReadResult {
     /// The host refused an allocation the read needed; the input was not
     /// judged, and a larger limit would not change it.
     HostAllocationFailed(CheckedPackageHostAllocationFailed),
+    /// Bounded execution stopped without deciding validity.
+    Stopped(filament_exact::Stop),
 }
 
 /// The graph in its wire form and the positions of the nodes whose own ID
@@ -1769,6 +1771,8 @@ pub struct CheckedPackageV2 {
 /// The original immutable buffers read by native identity validation. No
 /// dependency packages are retained, preserving iterative dependency drop.
 struct AdmissionBuffers {
+    /// The live storage held by the admitted reader backing allocations.
+    read_storage: std::sync::OnceLock<filament_exact::StorageLease>,
     wire: Arc<CheckedPackageWireV2>,
     kinds: Arc<Vec<CheckedNodeKind>>,
     models: Arc<RetainedModels>,
@@ -1843,6 +1847,7 @@ impl CheckedPackageV2 {
     ) -> Result<Self, ValidationFailure> {
         let site = read_charge::Site::new(PackageReadStage::Retained, 0, "admission_binding");
         let buffers = AdmissionBuffers {
+            read_storage: std::sync::OnceLock::new(),
             wire: Arc::clone(&self.wire),
             kinds: Arc::clone(&self.kinds),
             models: Arc::clone(&self.models),
@@ -1854,6 +1859,12 @@ impl CheckedPackageV2 {
             budget, site, buffers,
         )?));
         Ok(self)
+    }
+
+    fn retain_read_storage(&self, storage: Option<filament_exact::StorageLease>) {
+        if let (Some(binding), Some(storage)) = (&self.admission_binding, storage) {
+            binding.0.read_storage.set(storage).expect("a package's read storage is transferred once");
+        }
     }
 }
 
@@ -1908,6 +1919,7 @@ impl Eq for CheckedPackageV2 {}
 /// one limit of its own (lowering and unit tests).
 pub(super) struct WorkMeter<'b> {
     source: WorkSource<'b>,
+    execution: native_join_budget::JoinExecution,
     /// Where the graph stage's heap requests are charged.
     site: Option<graph_storage::ReadSite>,
     /// The node bodies as handles into the retained document, with the
@@ -1990,9 +2002,10 @@ impl read_charge::ReadStorage for WorkMeter<'_> {
 }
 
 impl<'b> WorkMeter<'b> {
-    pub(super) const fn new(limit: u64) -> Self {
+    pub(super) fn new(limit: u64) -> Self {
         Self {
             source: WorkSource::Own { consumed: 0, limit },
+            execution: native_join_budget::JoinExecution::for_reader(CheckedPackageReadLimits::bounded()),
             site: None,
             bodies: None,
         }
@@ -2010,8 +2023,10 @@ impl<'b> WorkMeter<'b> {
 
     /// A meter that charges the caller's budget work counter.
     pub(super) fn over(budget: &'b mut NativeJoinBudget) -> Self {
+        let execution = budget.execution().clone();
         Self {
             source: WorkSource::Budget(budget),
+            execution,
             site: None,
             bodies: None,
         }
@@ -2028,6 +2043,7 @@ impl<'b> WorkMeter<'b> {
                 limit,
                 meter,
             },
+            execution: native_join_budget::JoinExecution::for_reader(CheckedPackageReadLimits::bounded()),
             site: None,
             bodies: None,
         }
@@ -2055,6 +2071,7 @@ impl<'b> WorkMeter<'b> {
         work: u64,
         at: impl FnOnce() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
+        self.execution.bounds.poll().map_err(ValidationFailure::Stopped)?;
         match &mut self.source {
             WorkSource::Own { consumed, limit } => {
                 *consumed = consumed.saturating_add(work);
@@ -2371,6 +2388,37 @@ impl CheckedPackageV2 {
                 &stage_storage::Site::new(PackageReadStage::WireDecode, 0, "wire", path),
                 stage_storage::Refusal::new(CheckedPackageRefusalCode::MalformedWire, path),
             ));
+        }
+        // The canonical document already bounds raw bytes. The typed graph
+        // decoder knows the exact array length before reserving or decoding
+        // its node vector, so reject a node past the cap here.
+        if let Some(nodes) = package
+            .get("semantic_graph")
+            .and_then(|graph| graph.get("nodes"))
+            .and_then(TermNode::items)
+        {
+            let node_count = count(nodes.len());
+            if exceeds(node_count, limits.nodes) {
+                let index = usize::try_from(limits.nodes).unwrap_or(usize::MAX);
+                let path = stage_storage::Path::root()
+                    .key("semantic_graph")
+                    .key("nodes")
+                    .index(index);
+                let mut meter = WorkMeter::over(budget);
+                return Err(stage_storage::incomplete(
+                    &mut meter,
+                    &stage_storage::Site::new(
+                        PackageReadStage::WireDecode,
+                        index,
+                        "semantic_graph.nodes",
+                        path,
+                    ),
+                    CheckedPackageLimit::Nodes,
+                    limits.nodes,
+                    node_count,
+                    path,
+                ));
+            }
         }
         let names = name_table::NameTable::build(
             &document,
@@ -4778,7 +4826,6 @@ fn validate_graph<'w>(
     }
     let node_count = count(graph.nodes.len());
     if exceeds(node_count, limits.nodes) {
-        // The first node past the ceiling is the one whose charge failed.
         return Err(ValidationFailure::incomplete(
             CheckedPackageLimit::Nodes,
             limits.nodes,

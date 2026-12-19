@@ -37,7 +37,7 @@ pub enum SelectedModelUnionPayload {
         /// The package node FR-322 step 4 gives the payload type.
         node: CheckedNodeId,
         /// The producer's original value type of the payload.
-        original_type: ValueType,
+        original_type: std::sync::Arc<ValueType>,
     },
     /// A case whose payload is Clock: data arity 0, never a nullary case, and
     /// carrying neither a node nor an original value type.
@@ -1415,7 +1415,7 @@ impl SelectedExactIdentities {
                         budget,
                     )?;
                     storage::preflight_value_type(original_type, budget, node)?;
-                    if original_type != &expected_type {
+                    if original_type.as_ref() != &expected_type {
                         return Err(fail(
                             budget,
                             ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
@@ -1761,9 +1761,9 @@ mod tests {
             expected(&MemberType::JsonObject).unwrap(),
             ValueType::JsonObject
         );
-        let domain = RationalDomain::new(
-            IntegerInterval::new(Integer::from(-3i64), Integer::from(5i64)).unwrap(),
-            IntegerInterval::new(Integer::from(1i64), Integer::from(9i64)).unwrap(),
+        let domain = crate::exact_fixture::rational_domain(
+            crate::exact_fixture::interval(Integer::from(-3i64), Integer::from(5i64)).unwrap(),
+            crate::exact_fixture::interval(Integer::from(1i64), Integer::from(9i64)).unwrap(),
         )
         .unwrap();
         assert_eq!(
@@ -1779,7 +1779,7 @@ mod tests {
             }))
             .unwrap(),
             ValueType::Decimal(
-                DecimalType::new(
+                crate::exact_fixture::decimal_type(
                     Integer::from(0i64),
                     Integer::from(100i64),
                     2,
@@ -1820,7 +1820,7 @@ mod tests {
                 bounds: Some((0, 3)),
             })
             .unwrap(),
-            ValueType::collection(CollectionType::new(
+            crate::exact_fixture::collection(CollectionType::new(
                 CollectionKind::Sequence,
                 ValueType::ClockReference,
                 Some(CardinalityBound::new(0, 3).unwrap())
@@ -1837,11 +1837,11 @@ mod tests {
         // Wrapped payloads: Option and Collection around any leaf.
         assert_eq!(
             expected(&MemberType::Option(Box::new(MemberType::ClockReference))).unwrap(),
-            ValueType::option(ValueType::ClockReference)
+            crate::exact_fixture::option(ValueType::ClockReference)
         );
         assert_eq!(
             expected(&MemberType::Option(Box::new(MemberType::Bytes))).unwrap(),
-            ValueType::option(ValueType::Bytes)
+            crate::exact_fixture::option(ValueType::Bytes)
         );
         assert_eq!(
             expected(&MemberType::Collection {
@@ -1850,7 +1850,7 @@ mod tests {
                 bounds: Some((1, 3)),
             })
             .unwrap(),
-            ValueType::collection(CollectionType::new(
+            crate::exact_fixture::collection(CollectionType::new(
                 CollectionKind::Set,
                 ValueType::Float(FloatType::exact(IeeeWidth::Binary64)),
                 Some(CardinalityBound::new(1, 3).unwrap())

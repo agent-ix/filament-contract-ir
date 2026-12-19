@@ -3,7 +3,7 @@
 
 //! Structural identities used by backend-provider certificates (FR-412).
 
-use filament_exact::{InvalidNodeKey, NodeKey, PathSegment};
+use filament_exact::{Bounds, NodeKey, NodeKeyView, NodePathIter, PathSegment, PathSegmentView, PhysicalStop, Stop, StorageBudget, StorageLease};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Maximum ordinal admitted by the backend-provider certificate schema.
@@ -172,31 +172,27 @@ impl CertificateNodeId {
 
     /// Copy an existing exact structural identity without changing its key.
     pub fn from_node_key(key: &NodeKey) -> Result<Self, CertificateNodeIdError> {
-        struct Frame {
-            key: NodeKey,
-            segments: Vec<PathSegment>,
-            next: usize,
+        struct Frame<'a> {
+            key: NodeKeyView<'a>,
+            segments: NodePathIter<'a>,
             converted: Vec<CertificatePathSegment>,
         }
 
-        impl Frame {
-            fn new(key: NodeKey) -> Self {
+        impl<'a> Frame<'a> {
+            fn new(key: NodeKeyView<'a>) -> Self {
                 let segments = key.path();
                 Self {
                     key,
                     segments,
-                    next: 0,
                     converted: Vec::new(),
                 }
             }
         }
 
-        let mut frames = vec![Frame::new(key.clone())];
+        let mut frames = vec![Frame::new(key.view())];
         loop {
-            let finished = frames
-                .last()
-                .is_some_and(|frame| frame.next == frame.segments.len());
-            if finished {
+            let segment = frames.last_mut().expect("a conversion frame is present").segments.next();
+            let Some(segment) = segment else {
                 let frame = frames.pop().expect("a conversion frame is present");
                 let node = Self {
                     package: frame.key.package().to_owned(),
@@ -211,55 +207,88 @@ impl CertificateNodeId {
                     return Ok(node);
                 }
                 continue;
-            }
-
-            enum Action {
-                Text(String),
-                Node(NodeKey),
-            }
-            let action = {
-                let frame = frames.last_mut().expect("a conversion frame is present");
-                let segment = &frame.segments[frame.next];
-                frame.next += 1;
-                match segment {
-                    PathSegment::Text(text) => Action::Text(text.clone()),
-                    PathSegment::Node(child) => Action::Node(child.clone()),
-                }
             };
-            match action {
-                Action::Text(text) => frames
+            match segment {
+                PathSegmentView::Text(text) => frames
                     .last_mut()
                     .expect("a conversion frame is present")
                     .converted
-                    .push(CertificatePathSegment::Text(text)),
-                Action::Node(child) => frames.push(Frame::new(child)),
+                    .push(CertificatePathSegment::Text(text.to_owned())),
+                PathSegmentView::Node(child) => frames.push(Frame::new(child)),
             }
         }
     }
 
     /// Recover the exact structural key represented by this certificate identity.
-    pub fn to_node_key(&self) -> Result<NodeKey, InvalidNodeKey> {
+    pub fn to_node_key(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<NodeKey, Stop> {
         struct Frame<'a> {
             node: &'a CertificateNodeId,
             next: usize,
             converted: Vec<PathSegment>,
+            lease: StorageLease,
         }
 
-        let mut frames = vec![Frame {
-            node: self,
-            next: 0,
-            converted: Vec::new(),
-        }];
+        fn frame<'a>(node: &'a CertificateNodeId, storage: &StorageBudget) -> Result<Frame<'a>, Stop> {
+            let bytes = node.path.len().checked_mul(std::mem::size_of::<PathSegment>())
+                .ok_or(Stop::Physical(PhysicalStop::Capacity { requested: filament_exact::Needed::Unrepresentable }))?;
+            let lease = storage.reserve(filament_exact::length_amount(bytes))?;
+            let mut converted = Vec::new();
+            converted.try_reserve_exact(node.path.len()).map_err(|_| Stop::Physical(
+                PhysicalStop::Allocation { requested_bytes: bytes }))?;
+            Ok(Frame { node, next: 0, converted, lease })
+        }
+        fn copy_text(text: &str, bounds: &Bounds, lease: &mut StorageLease) -> Result<String, Stop> {
+            bounds.poll()?;
+            let bytes = filament_exact::length_amount(text.len());
+            if bytes > bounds.limits().text_input_bytes {
+                return Err(Stop::ValueLimit { limit: filament_exact::LimitKind::TextInputBytes,
+                    bound: bounds.limits().text_input_bytes, needed: filament_exact::Needed::Exact(bytes) });
+            }
+            let needed = lease.bytes().checked_add(bytes)
+                .ok_or(Stop::Physical(PhysicalStop::Capacity { requested: filament_exact::Needed::Unrepresentable }))?;
+            lease.resize(needed)?;
+            let mut copy = String::new();
+            copy.try_reserve_exact(text.len()).map_err(|_| Stop::Physical(
+                PhysicalStop::Allocation { requested_bytes: text.len() }))?;
+            for scalar in text.chars() {
+                bounds.poll()?;
+                copy.push(scalar);
+            }
+            Ok(copy)
+        }
+        bounds.poll()?;
+        let mut frames = Vec::new();
+        let mut worklist = storage.reserve(0)?;
+        fn push<'a>(frames: &mut Vec<Frame<'a>>, frame: Frame<'a>, worklist: &mut StorageLease) -> Result<(), Stop> {
+            if frames.len() == frames.capacity() {
+                let capacity = frames.capacity().max(2).checked_mul(2)
+                    .ok_or(Stop::Physical(PhysicalStop::Capacity { requested: filament_exact::Needed::Unrepresentable }))?;
+                let next = capacity.checked_mul(std::mem::size_of::<Frame<'_>>())
+                    .ok_or(Stop::Physical(PhysicalStop::Capacity { requested: filament_exact::Needed::Unrepresentable }))?;
+                worklist.resize(worklist.bytes().checked_add(filament_exact::length_amount(next))
+                    .ok_or(Stop::Physical(PhysicalStop::Capacity { requested: filament_exact::Needed::Unrepresentable }))?)?;
+                frames.try_reserve_exact(capacity - frames.len()).map_err(|_| Stop::Physical(
+                    PhysicalStop::Allocation { requested_bytes: next }))?;
+                worklist.resize(filament_exact::length_amount(next))?;
+            }
+            frames.push(frame);
+            Ok(())
+        }
+        push(&mut frames, frame(self, storage)?, &mut worklist)?;
         loop {
+            bounds.poll()?;
             let finished = frames
                 .last()
                 .is_some_and(|frame| frame.next == frame.node.path.len());
             if finished {
-                let frame = frames.pop().expect("a conversion frame is present");
-                let key = NodeKey::new(
-                    frame.node.package.clone(),
+                let mut frame = frames.pop().expect("a conversion frame is present");
+                let package = copy_text(&frame.node.package, bounds, &mut frame.lease)?;
+                let key = NodeKey::construct(
+                    package,
                     frame.converted,
                     frame.node.ordinal,
+                    bounds,
+                    storage,
                 )?;
                 if let Some(parent) = frames.last_mut() {
                     parent.converted.push(PathSegment::Node(key));
@@ -270,7 +299,7 @@ impl CertificateNodeId {
             }
 
             enum Action<'a> {
-                Text(String),
+                Text(&'a str),
                 Node(&'a CertificateNodeId),
             }
             let action = {
@@ -278,21 +307,17 @@ impl CertificateNodeId {
                 let segment = &frame.node.path[frame.next];
                 frame.next += 1;
                 match segment {
-                    CertificatePathSegment::Text(text) => Action::Text(text.clone()),
+                    CertificatePathSegment::Text(text) => Action::Text(text),
                     CertificatePathSegment::Node(child) => Action::Node(child),
                 }
             };
             match action {
-                Action::Text(text) => frames
-                    .last_mut()
-                    .expect("a conversion frame is present")
-                    .converted
-                    .push(PathSegment::Text(text)),
-                Action::Node(child) => frames.push(Frame {
-                    node: child,
-                    next: 0,
-                    converted: Vec::new(),
-                }),
+                Action::Text(text) => {
+                    let frame = frames.last_mut().expect("a conversion frame is present");
+                    let text = copy_text(text, bounds, &mut frame.lease)?;
+                    frame.converted.push(PathSegment::Text(text));
+                }
+                Action::Node(child) => push(&mut frames, frame(child, storage)?, &mut worklist)?,
             }
         }
     }

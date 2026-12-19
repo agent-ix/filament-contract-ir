@@ -121,6 +121,8 @@ pub enum CheckedPackageV2BudgetedReadResult {
     /// The host refused an allocation the budget had admitted; the input
     /// was not judged.
     HostAllocationFailed(CheckedPackageHostAllocationFailed),
+    /// Bounded execution stopped without deciding validity.
+    Stopped(filament_exact::Stop),
 }
 
 /// The closed result of dispatching bytes through the budgeted read.
@@ -142,6 +144,8 @@ pub enum CheckedPackageBudgetedDispatchResult {
     /// The host refused an allocation the budget had admitted; the input
     /// was not judged.
     HostAllocationFailed(CheckedPackageHostAllocationFailed),
+    /// Bounded execution stopped without deciding validity.
+    Stopped(filament_exact::Stop),
 }
 
 /// A budget denial inside the read, before its outcome is built.
@@ -198,20 +202,6 @@ impl CheckedPackageV2 {
         Self::read_with_budget_mode(bytes, limits, evidence, budget, true, false)
     }
 
-    /// Reads an opaque-law package without requiring the lock row to join the
-    /// law. The catalog-bound dispatcher uses this result only to classify the
-    /// missing selection and never returns it as admitted.
-    pub(in crate::checked_package) fn read_catalog_bound_structural(
-        bytes: &[u8],
-        limits: CheckedPackageReadLimits,
-        evidence: &CheckedPackageEvidence,
-    ) -> CheckedPackageV2ReadResult {
-        let mut budget =
-            NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
-        let outcome = Self::read_with_budget_mode(bytes, limits, evidence, &mut budget, true, true);
-        Self::unbudgeted_result(outcome, limits, &budget)
-    }
-
     /// Reads the catalog-only structural fallback under the caller's budget.
     /// The result is used only to classify an operation-law refusal and is
     /// never returned as admitted by the catalog-bound dispatcher.
@@ -232,25 +222,33 @@ impl CheckedPackageV2 {
         opaque_law_definitions: bool,
         allow_unselected_law_definitions: bool,
     ) -> CheckedPackageV2BudgetedReadResult {
+        budget.begin_read_storage();
         let work_before = budget.consumed();
         let storage_before = budget.read_storage_mark();
         budget.resume();
+        if let Err(stop) = budget.bounds().poll() {
+            budget.abort();
+            return CheckedPackageV2BudgetedReadResult::Stopped(stop);
+        }
         if exceeds(bytes.len(), limits.bytes) {
             budget.abort();
-            return budgeted_outcome(refuse_bytes_exceeded(limits.bytes, bytes.len()), budget);
+            let outcome = budgeted_outcome(refuse_bytes_exceeded(limits.bytes, bytes.len()), budget);
+            return Self::finish_storage(outcome, budget);
         }
         let catalog = match super::operation_catalog::read_catalog_budgeted(budget) {
             Ok(catalog) => catalog,
             Err(super::operation_catalog_index::CatalogStop::Unavailable(error)) => {
                 budget.abort();
+                budget.begin_read_storage();
                 return CheckedPackageV2BudgetedReadResult::CatalogUnavailable(error);
             }
             Err(super::operation_catalog_index::CatalogStop::Budget(stop)) => {
                 budget.abort();
-                return budgeted_outcome(stop, budget);
+                let outcome = budgeted_outcome(stop, budget);
+                return Self::finish_storage(outcome, budget);
             }
         };
-        Self::admit_with_catalog(AdmitWithCatalogArgs {
+        let outcome = Self::admit_with_catalog(AdmitWithCatalogArgs {
             catalog,
             bytes,
             limits,
@@ -260,7 +258,21 @@ impl CheckedPackageV2 {
             storage_before,
             opaque_law_definitions,
             allow_unselected_law_definitions,
-        })
+        });
+        Self::finish_storage(outcome, budget)
+    }
+
+    fn finish_storage(outcome: CheckedPackageV2BudgetedReadResult, budget: &mut NativeJoinBudget) -> CheckedPackageV2BudgetedReadResult {
+        let outcome = if let Some(stop) = budget.read_stop() {
+            CheckedPackageV2BudgetedReadResult::Stopped(stop.clone())
+        } else {
+            outcome
+        };
+        if let CheckedPackageV2BudgetedReadResult::Admitted(package) = &outcome {
+            package.retain_read_storage(budget.take_read_storage());
+        }
+        budget.begin_read_storage();
+        outcome
     }
 
     /// [`Self::read_with_budget`] against the given result of reading the
@@ -280,10 +292,11 @@ impl CheckedPackageV2 {
             Ok(catalog) => catalog,
             Err(error) => return CheckedPackageV2BudgetedReadResult::CatalogUnavailable(error),
         };
+        budget.begin_read_storage();
         let work_before = budget.consumed();
         let storage_before = budget.read_storage_mark();
         budget.resume();
-        Self::admit_with_catalog(AdmitWithCatalogArgs {
+        let outcome = Self::admit_with_catalog(AdmitWithCatalogArgs {
             catalog,
             bytes,
             limits,
@@ -293,7 +306,8 @@ impl CheckedPackageV2 {
             storage_before,
             opaque_law_definitions: false,
             allow_unselected_law_definitions: false,
-        })
+        });
+        Self::finish_storage(outcome, budget)
     }
 
     #[implements("FR-038-AC-496")]
@@ -365,8 +379,7 @@ impl CheckedPackageV2 {
         limits: CheckedPackageReadLimits,
         evidence: &CheckedPackageEvidence,
     ) -> CheckedPackageV2ReadResult {
-        let mut budget =
-            NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::for_reader(limits);
         let outcome = Self::read_with_budget(bytes, limits, evidence, &mut budget);
         Self::unbudgeted_result(outcome, limits, &budget)
     }
@@ -378,8 +391,7 @@ impl CheckedPackageV2 {
         limits: CheckedPackageReadLimits,
         evidence: &CheckedPackageEvidence,
     ) -> CheckedPackageV2ReadResult {
-        let mut budget =
-            NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::for_reader(limits);
         let outcome = Self::read_structural_with_budget(bytes, limits, evidence, &mut budget);
         Self::unbudgeted_result(outcome, limits, &budget)
     }
@@ -393,8 +405,7 @@ impl CheckedPackageV2 {
         limits: CheckedPackageReadLimits,
         evidence: &CheckedPackageEvidence,
     ) -> CheckedPackageV2ReadResult {
-        let mut budget =
-            NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::for_reader(limits);
         let outcome = Self::read_with_budget_against(ReadWithBudgetAgainst {
             catalog,
             bytes,
@@ -424,26 +435,57 @@ impl CheckedPackageV2 {
                 CheckedPackageV2ReadResult::CatalogUnavailable(error)
             }
             CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) => {
-                CheckedPackageV2ReadResult::Incomplete(CheckedPackageIncomplete {
-                    limit_kind: CheckedPackageLimit::Work,
-                    limit: limits.work,
-                    consumed: incomplete.consumed,
-                    path: incomplete.path,
-                })
+                match incomplete.denied.resource {
+                    PackageReadResource::Work => {
+                        CheckedPackageV2ReadResult::Incomplete(CheckedPackageIncomplete {
+                            limit_kind: CheckedPackageLimit::Work,
+                            limit: limits.work,
+                            consumed: incomplete.consumed,
+                            path: incomplete.path,
+                        })
+                    }
+                    PackageReadResource::ReadStorage => {
+                        CheckedPackageV2ReadResult::Stopped(filament_exact::Stop::Physical(
+                            filament_exact::PhysicalStop::WorkspaceLimit {
+                                class: filament_exact::StorageClass::Workspace,
+                                bound: incomplete.limit,
+                                requested: filament_exact::Needed::Exact(incomplete.consumed),
+                            },
+                        ))
+                    }
+                }
             }
-            // The read-storage limit of `u64::MAX` exceeds every possible total
-            // of requested bytes, so the unbudgeted read is never exhausted;
-            // the work counter's own account stands in if it ever were.
-            CheckedPackageV2BudgetedReadResult::Exhausted(_) => {
-                CheckedPackageV2ReadResult::Incomplete(CheckedPackageIncomplete {
-                    limit_kind: CheckedPackageLimit::Work,
-                    limit: limits.work,
-                    consumed: budget.consumed().work,
-                    path: None,
-                })
+            CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) => {
+                match exhausted.denied.resource {
+                    PackageReadResource::Work => {
+                        CheckedPackageV2ReadResult::Incomplete(CheckedPackageIncomplete {
+                            limit_kind: CheckedPackageLimit::Work,
+                            limit: limits.work,
+                            consumed: budget.consumed().work.saturating_add(
+                                u64::try_from(exhausted.denied.amount).unwrap_or(u64::MAX),
+                            ),
+                            path: None,
+                        })
+                    }
+                    PackageReadResource::ReadStorage => {
+                        CheckedPackageV2ReadResult::Stopped(filament_exact::Stop::Physical(
+                            filament_exact::PhysicalStop::WorkspaceLimit {
+                                class: filament_exact::StorageClass::Workspace,
+                                bound: exhausted.configured_bound,
+                                requested: filament_exact::Needed::from_size(
+                                    u128::from(budget.read_storage_consumed())
+                                        .saturating_add(exhausted.denied.amount),
+                                ),
+                            },
+                        ))
+                    }
+                }
             }
             CheckedPackageV2BudgetedReadResult::HostAllocationFailed(failure) => {
                 CheckedPackageV2ReadResult::HostAllocationFailed(failure)
+            }
+            CheckedPackageV2BudgetedReadResult::Stopped(stop) => {
+                CheckedPackageV2ReadResult::Stopped(stop)
             }
         }
     }
@@ -456,6 +498,9 @@ fn budgeted_outcome(
     stop: ValidationFailure,
     budget: &mut NativeJoinBudget,
 ) -> CheckedPackageV2BudgetedReadResult {
+    if let Some(stop) = budget.read_stop() {
+        return CheckedPackageV2BudgetedReadResult::Stopped(stop.clone());
+    }
     match stop {
         ValidationFailure::Refused(refusal) => {
             // A stage that built the refusal paid its diagnostic first.
@@ -501,6 +546,7 @@ fn budgeted_outcome(
         ValidationFailure::HostAllocation(failure) => {
             CheckedPackageV2BudgetedReadResult::HostAllocationFailed(failure)
         }
+        ValidationFailure::Stopped(stop) => CheckedPackageV2BudgetedReadResult::Stopped(stop),
     }
 }
 
@@ -623,10 +669,21 @@ impl Reservation for ReadStorageReservation<'_> {
             Err(ReservationDenied)
         }
     }
+
+    fn request(&mut self, request: filament_canonical::ReservationRequest) -> Result<(), ReservationDenied> {
+        match request {
+            filament_canonical::ReservationRequest::Capacity { bytes } => self.reserve(bytes),
+            _ if self.0.poll_read() => Ok(()),
+            _ => Err(ReservationDenied),
+        }
+    }
 }
 
 /// The denial the budget just recorded, as the stop that ends the read.
 pub(in crate::checked_package) fn denial(budget: &NativeJoinBudget) -> ValidationFailure {
+    if let Some(stop) = budget.read_stop() {
+        return ValidationFailure::Stopped(stop.clone());
+    }
     let (resource, amount) = budget
         .first_unpaid_resource()
         .unwrap_or((PackageReadResource::ReadStorage, 0));
@@ -813,6 +870,13 @@ impl Reservation for RecordingReservation<'_> {
         self.last_admitted = bytes;
         Ok(())
     }
+
+    fn request(&mut self, request: filament_canonical::ReservationRequest) -> Result<(), ReservationDenied> {
+        match request {
+            filament_canonical::ReservationRequest::Capacity { bytes } => self.reserve(bytes),
+            other => ReadStorageReservation(&mut *self.budget).request(other),
+        }
+    }
 }
 
 /// The host's refusal of the block `admitted` at `stage`'s package locus.
@@ -926,6 +990,7 @@ pub(in crate::checked_package) fn read_envelope(
         return Err(refuse_bytes_exceeded(limits.bytes, bytes.len()).into());
     }
     at_stage(budget, PackageReadStage::Envelope, "package_bytes");
+    let before = budget.read_allocation_mark();
     let mut reservation = RecordingReservation::new(budget);
     let read = filament_canonical::read_exact_with_reservation(bytes, limits.bytes, &mut reservation);
     let admitted = reservation.last_admitted;
@@ -941,12 +1006,15 @@ pub(in crate::checked_package) fn read_envelope(
             ));
         }
     };
+    let document_bytes = filament_exact::length_amount(document.retained_bytes());
+    budget.release_read_scratch(before.saturating_add(document_bytes));
     // The reservation-backed reader has already checked syntax and duplicate
     // members. Walk its arena with fixed stack storage to locate the cap value.
     if let Some(failure) = nesting_cap_refusal(&document, budget) {
         return Err(failure.into());
     }
     at_stage(budget, PackageReadStage::Canonical, "canonical_bytes");
+    let before = budget.read_allocation_mark();
     let mut sink = ComparingSink {
         original: bytes,
         at: 0,
@@ -964,6 +1032,7 @@ pub(in crate::checked_package) fn read_envelope(
         &mut reservation,
     );
     let admitted = reservation.last_admitted;
+    budget.release_read_scratch(before);
     let sink_matched = sink.agrees && sink.at == bytes.len();
     match canonical_verdict(encoded, found.get(), sink_matched) {
         CanonicalVerdict::Canonical => {

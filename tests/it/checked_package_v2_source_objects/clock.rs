@@ -66,7 +66,7 @@ fn record_row(package: &Value) -> SelectedSourceRecordRow {
         source_authority: "agent-ix".into(),
         source_identity: I.into(),
         qualified_declaration: vec!["W".into()],
-        record_key: NodeKey::new("fsl-record", vec![PathSegment::Text("W".into())], 0)
+        record_key: filament_contract_model::exact_fixture::node_key("fsl-record", vec![PathSegment::Text("W".into())], 0)
             .expect("key"),
         members: vec![SelectedSourceRecordMemberRow {
             original_member_identity: "c".into(),
@@ -532,7 +532,7 @@ fn tuple_union_object(package: &Value, name: &str) -> SelectedSourceObjectRow {
 }
 
 fn key(name: &str) -> NodeKey {
-    NodeKey::new("fsl-clock", vec![PathSegment::Text(name.into())], 0).expect("key")
+    filament_contract_model::exact_fixture::node_key("fsl-clock", vec![PathSegment::Text(name.into())], 0).expect("key")
 }
 
 fn clock_position(ordinal: u64, member_type: &str) -> SelectedTuplePositionRow {
@@ -559,7 +559,7 @@ fn tuple_union_rows(package: &Value) -> Rows {
         admitted_name: "n".into(),
         presence: Presence::Required,
         type_node: Some(typed(package, "W", "n")),
-        value_type: Some(ValueType::Integer),
+        value_type: Some(ValueType::Integer.into()),
         member_type: None,
         collections: vec![],
     });
@@ -574,7 +574,7 @@ fn tuple_union_rows(package: &Value) -> Rows {
             SelectedTuplePositionRow {
                 ordinal: 1,
                 type_node: Some(integer_node(package)),
-                value_type: Some(ValueType::Integer),
+                value_type: Some(ValueType::Integer.into()),
                 member_type: None,
                 collections: vec![],
             },
@@ -582,7 +582,7 @@ fn tuple_union_rows(package: &Value) -> Rows {
     };
     let settled = key("u-settled");
     let mut armed = SelectedUnionMemberRow::new(
-        UnionMember::from_admitted(settled.clone(), "armed").expect("member"),
+        filament_contract_model::exact_fixture::union_member(settled.clone(), "armed").expect("member"),
         vec![],
         vec![],
     );
@@ -593,7 +593,7 @@ fn tuple_union_rows(package: &Value) -> Rows {
         collections: vec![],
     }];
     let idle = SelectedUnionMemberRow::new(
-        UnionMember::from_admitted(settled.clone(), "idle").expect("member"),
+        filament_contract_model::exact_fixture::union_member(settled.clone(), "idle").expect("member"),
         vec![],
         vec![],
     );
@@ -1064,7 +1064,7 @@ fn data_position(ordinal: u64, node: CheckedNodeId) -> SelectedTuplePositionRow 
     SelectedTuplePositionRow {
         ordinal,
         type_node: Some(node),
-        value_type: Some(ValueType::Integer),
+        value_type: Some(ValueType::Integer.into()),
         member_type: None,
         collections: vec![],
     }
@@ -1533,7 +1533,7 @@ fn a_record_clock_entry_shares_no_name_with_any_of_several_bindings() {
             admitted_name: name.into(),
             presence: Presence::Required,
             type_node: Some(serde_json::from_value(node.clone()).expect("id")),
-            value_type: Some(ValueType::Integer),
+            value_type: Some(ValueType::Integer.into()),
             member_type: None,
             collections: vec![],
         };

@@ -33,6 +33,7 @@ use serde::de::DeserializeOwned;
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::error::Category;
+use std::sync::Arc;
 #[cfg(test)]
 use serde_json::Value;
 
@@ -789,7 +790,7 @@ pub enum CheckedOperationMember {
         /// Declaring tuple node.
         declaration: CheckedNodeId,
         /// Exact position, including beyond the JSON safe integer range.
-        position: Integer,
+        position: Arc<Integer>,
     },
     /// An element type of a collection.
     Element {
@@ -1100,10 +1101,10 @@ pub enum CheckedOperationInterval {
     Integer {
         /// Inclusive lower position.
         #[serde(deserialize_with = "decode_decimal_integer")]
-        lower: Integer,
+        lower: Arc<Integer>,
         /// Inclusive upper position, or no upper limit.
         #[serde(deserialize_with = "decode_optional_decimal_integer")]
-        upper: Option<Integer>,
+        upper: Option<Arc<Integer>>,
     },
     /// Time magnitudes with explicit open or closed ends.
     Timed {
@@ -1124,10 +1125,10 @@ pub enum CheckedOperationInterval {
 pub struct CheckedOperationRational {
     /// Decimal numerator.
     #[serde(deserialize_with = "decode_decimal_integer")]
-    pub numerator: Integer,
+    pub numerator: Arc<Integer>,
     /// Decimal denominator.
     #[serde(deserialize_with = "decode_decimal_integer")]
-    pub denominator: Integer,
+    pub denominator: Arc<Integer>,
 }
 
 /// Whether an interval includes its endpoint.
@@ -1306,13 +1307,17 @@ impl CheckedOperationMember {
         fn integer(
             value: TermNode<'_>,
             meter: &mut super::WorkMeter,
-        ) -> Result<Option<Integer>, ValidationFailure> {
+        ) -> Result<Option<Arc<Integer>>, ValidationFailure> {
             let text = match value.node_ref().node() {
                 filament_canonical::Node::String(text) => text,
                 filament_canonical::Node::Number(number) => number.text(),
                 _ => return Ok(None),
             };
-            meter.exact_integer(text)
+            let Some(value) = meter.exact_integer(text)? else {
+                return Ok(None);
+            };
+            meter.reserve(super::read_charge::arc_block_bytes::<Integer>())?;
+            Ok(Some(Arc::new(value)))
         }
         fn rational(
             value: TermNode<'_>,
@@ -1501,7 +1506,7 @@ impl CheckedOperationMember {
                 };
                 Self::Position {
                     declaration: declaration()?,
-                    position: text.parse().ok()?,
+                    position: decode_standalone_integer(&text).ok()?,
                 }
             }
             OperationMemberKind::Element => Self::Element {
@@ -1608,18 +1613,25 @@ impl CheckedOperationMember {
     }
 }
 
-fn decode_decimal_integer<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Integer, D::Error> {
+// Direct serde decoding uses the finite local read defaults. The admitted
+// package reader instead calls from_validated_node with its caller context.
+fn decode_standalone_integer(text: &str) -> Result<Arc<Integer>, filament_exact::Stop> {
+    let budget = super::NativeJoinBudget::for_reader(super::CheckedPackageReadLimits::bounded());
+    Integer::parse_canonical(text, budget.bounds(), budget.storage()).map(Arc::new)
+}
+
+fn decode_decimal_integer<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<Integer>, D::Error> {
     let text = Box::<str>::deserialize(deserializer)?;
-    text.parse()
+    decode_standalone_integer(&text)
         .map_err(|_| serde::de::Error::custom("expected a canonical decimal integer"))
 }
 
 fn decode_optional_decimal_integer<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<Integer>, D::Error> {
+) -> Result<Option<Arc<Integer>>, D::Error> {
     let text = Option::<Box<str>>::deserialize(deserializer)?;
     text.map(|text| {
-        text.parse()
+        decode_standalone_integer(&text)
             .map_err(|_| serde::de::Error::custom("expected a canonical decimal integer"))
     })
     .transpose()
@@ -2202,7 +2214,7 @@ impl<'de> Deserialize<'de> for CheckedBindingName {
 
 /// A literal's decoded value. Exact numbers are retained without floating point conversion.
 #[implements("FR-038-AC-668", "FSpec-FR-091-AC-56")]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub enum CheckedLiteralValue<'a> {
     /// Boolean value.
     Boolean(bool),
@@ -2224,7 +2236,7 @@ pub enum CheckedLiteralValue<'a> {
     /// Native string value.
     String(&'a str),
     /// Byte sequence decoded from the canonical lowercase hexadecimal wire text.
-    Bytes(Vec<u8>),
+    Bytes(CheckedLiteralBytes),
     /// Canonical JCS text for one JSON value.
     JsonObject(&'a str),
     /// Canonical UUID spelling.
@@ -2240,7 +2252,7 @@ pub enum CheckedLiteralValue<'a> {
 }
 
 /// A borrowed read of one literal's type, kind, and decoded value.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct CheckedLiteralRead<'a> {
     /// The literal's declared type node.
     pub type_id: &'a CheckedNodeId,
@@ -2298,15 +2310,8 @@ mod reference_targets;
 pub use reference_targets::{CheckedReferenceTraversalError, CheckedReferenceTraversalErrorCode};
 
 mod literal_read;
-pub use literal_read::{CheckedLiteralReadError, CheckedLiteralReadErrorCode};
-
-#[implements("FR-038-AC-668")]
-pub(super) fn literal_value(
-    kind: LiteralKind,
-    value: &CheckedJson,
-) -> Option<CheckedLiteralValue<'_>> {
-    literal_read::unmetered_value(kind, value)
-}
+pub use literal_read::CheckedLiteralBytes;
+pub(super) use literal_read::decode as decode_literal;
 
 /// A body term in an admitted checked-package V2 node.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -2891,52 +2896,6 @@ impl CheckedTerm {
         Ok(())
     }
 
-    /// Read a scalar literal without inspecting its JSON wire payload.
-    /// Returns `None` for another term or a directly decoded malformed literal.
-    #[implements("FR-038-AC-668", "FSpec-FR-091-AC-56")]
-    pub fn literal_read(&self) -> Option<CheckedLiteralRead<'_>> {
-        let Self::Literal {
-            type_id,
-            value_kind,
-            value,
-        } = self
-        else {
-            return None;
-        };
-        Some(CheckedLiteralRead {
-            type_id,
-            kind: *value_kind,
-            value: literal_value(*value_kind, value)?,
-        })
-    }
-
-    /// Read one model-correspondence member through its shared literal type
-    /// table. `kind` is the literal kind of the type the member's `type_ref`
-    /// names; the returned value borrows the retained canonical JSON payload.
-    /// Returns `None` for another term, an absent member or table entry, or a
-    /// value that is not of `kind`.
-    #[implements("FSpec-FR-322-AC-553")]
-    pub fn model_correspondence_member_read(
-        &self,
-        member_index: usize,
-        kind: LiteralKind,
-    ) -> Option<CheckedLiteralRead<'_>> {
-        let Self::ModelCorrespondence {
-            literal_types,
-            members,
-        } = self
-        else {
-            return None;
-        };
-        let member = members.get(member_index)?;
-        let type_index = usize::try_from(member.type_ref).ok()?;
-        let type_id = literal_types.get(type_index)?;
-        Some(CheckedLiteralRead {
-            type_id,
-            kind,
-            value: literal_value(kind, &member.value)?,
-        })
-    }
 
     #[cfg(test)]
     pub(in crate::checked_package) fn view(value: &Value) -> Option<CheckedTermView<'_>> {
@@ -4876,7 +4835,7 @@ mod tests {
                     "value_kind": "bytes",
                     "value": ""
                 }),
-                CheckedLiteralValue::Bytes(Vec::new()),
+                Some(&[][..]),
             ),
             (
                 CheckedTerm::literal_bytes(type_id.clone(), "00ff"),
@@ -4886,7 +4845,7 @@ mod tests {
                     "value_kind": "bytes",
                     "value": "00ff"
                 }),
-                CheckedLiteralValue::Bytes(vec![0x00, 0xff]),
+                Some(&[0x00, 0xff][..]),
             ),
             (
                 CheckedTerm::literal_json_object(type_id.clone(), r#"{"a":1}"#),
@@ -4896,7 +4855,7 @@ mod tests {
                     "value_kind": "json_object",
                     "value": r#"{"a":1}"#
                 }),
-                CheckedLiteralValue::JsonObject(r#"{"a":1}"#),
+                None,
             ),
         ];
 
@@ -4909,16 +4868,18 @@ mod tests {
                     .expect("encode expected wire")
             );
             let decoded: CheckedTerm = serde_json::from_slice(&encoded).expect("decode literal");
-            assert_eq!(
-                decoded.literal_read().expect("typed literal").value,
-                expected_value
-            );
+            let read = decoded.literal_read(&crate::exact_fixture::bounds(), &crate::exact_fixture::storage()).unwrap().expect("typed literal").value;
+            match (read, expected_value) {
+                (CheckedLiteralValue::Bytes(actual), Some(bytes)) => assert_eq!(actual.as_ref(), bytes),
+                (CheckedLiteralValue::JsonObject(actual), None) => assert_eq!(actual, r#"{"a":1}"#),
+                (other, _) => panic!("unexpected literal carrier {other:?}"),
+            }
         }
 
         for malformed in ["0", "0x00", "00 ff", "00FF", "gg"] {
             assert!(
                 CheckedTerm::literal_bytes(type_id.clone(), malformed)
-                    .literal_read()
+                    .literal_read(&crate::exact_fixture::bounds(), &crate::exact_fixture::storage()).unwrap()
                     .is_none(),
                 "malformed Bytes payload {malformed:?}"
             );
@@ -4926,7 +4887,7 @@ mod tests {
         for malformed in [r#"{"a": 1}"#, r#"{"b":1,"a":1}"#, "", "{"] {
             assert!(
                 CheckedTerm::literal_json_object(type_id.clone(), malformed)
-                    .literal_read()
+                    .literal_read(&crate::exact_fixture::bounds(), &crate::exact_fixture::storage()).unwrap()
                     .is_none(),
                 "malformed JsonObject payload {malformed:?}"
             );
@@ -4979,16 +4940,16 @@ mod tests {
             }],
         };
         let read = term
-            .model_correspondence_member_read(0, LiteralKind::Text)
+            .model_correspondence_member_read(0, LiteralKind::Text, &crate::exact_fixture::bounds(), &crate::exact_fixture::storage()).unwrap()
             .expect("read typed correspondence member");
         assert_eq!(read.type_id, &type_id);
         assert_eq!(read.kind, LiteralKind::Text);
         assert_eq!(read.value, CheckedLiteralValue::Text("literal"));
         assert!(term
-            .model_correspondence_member_read(0, LiteralKind::Boolean)
+            .model_correspondence_member_read(0, LiteralKind::Boolean, &crate::exact_fixture::bounds(), &crate::exact_fixture::storage()).unwrap()
             .is_none());
         assert!(term
-            .model_correspondence_member_read(1, LiteralKind::Text)
+            .model_correspondence_member_read(1, LiteralKind::Text, &crate::exact_fixture::bounds(), &crate::exact_fixture::storage()).unwrap()
             .is_none());
     }
 
@@ -5021,10 +4982,10 @@ mod tests {
     fn typed_member_write_then_strict_read_round_trips_every_kind() {
         use crate::identity::ExecutionPointName;
         let declaration = form_id("decl");
-        let big: Integer = "18446744073709551616".parse().expect("integer");
+        let big = Arc::new(crate::exact_fixture::integer("18446744073709551616"));
         let timed = |n: u64| CheckedOperationRational {
-            numerator: Integer::from(n),
-            denominator: Integer::from(2_u64),
+            numerator: Integer::from(n).into(),
+            denominator: Integer::from(2_u64).into(),
         };
         let cases: Vec<(CheckedOperationMember, Option<ExecutionPoint>, Value)> = vec![
             (
@@ -5051,7 +5012,7 @@ mod tests {
             (
                 CheckedOperationMember::Position {
                     declaration: declaration.clone(),
-                    position: Integer::from(2_u64),
+                    position: Integer::from(2_u64).into(),
                 },
                 None,
                 json!({"kind":"position","declaration":declaration,"position":2}),
@@ -5059,7 +5020,7 @@ mod tests {
             (
                 CheckedOperationMember::Position {
                     declaration: declaration.clone(),
-                    position: Integer::from((1_u64 << 53) - 1),
+                    position: Integer::from((1_u64 << 53) - 1).into(),
                 },
                 None,
                 json!({"kind":"position","declaration":declaration,
@@ -5068,7 +5029,7 @@ mod tests {
             (
                 CheckedOperationMember::Position {
                     declaration: declaration.clone(),
-                    position: Integer::from(1_u64 << 53),
+                    position: Integer::from(1_u64 << 53).into(),
                 },
                 None,
                 json!({"kind":"position","declaration":declaration,
@@ -5157,7 +5118,7 @@ mod tests {
             (
                 CheckedOperationMember::TemporalInterval {
                     interval: Some(CheckedOperationInterval::Integer {
-                        lower: Integer::from(1_u64),
+                        lower: Integer::from(1_u64).into(),
                         upper: None,
                     }),
                 },

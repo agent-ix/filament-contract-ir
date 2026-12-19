@@ -401,7 +401,7 @@ fn equality_fact_storage(row: &SelectedEqualityFactRow) -> u128 {
     storage::node(&row.checked_application)
         .saturating_add(storage::node(&row.structural_node))
         .saturating_add(source_map_storage(&row.source_map_entry))
-        .saturating_add(row.value_type.as_ref().map_or(0, storage::value_type))
+        .saturating_add(row.value_type.as_deref().map_or(0, storage::value_type))
         .saturating_add(owner)
         .saturating_add(fact)
         .saturating_add(5)
@@ -518,7 +518,7 @@ fn preflight_source_union(
                 .len()
                 .saturating_add(member.payload.len()),
         )?;
-        for value in &member.payload {
+        for value in member.payload.iter() {
             storage::preflight_value_type(value, budget, &row.structural_node)
                 .map_err(|error| exact_error(error, budget))?;
         }

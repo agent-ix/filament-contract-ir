@@ -680,15 +680,19 @@ impl DecimalBounds {
     /// The exact `Decimal[lo, hi; s1, s2; exact]` these bounds declare, or
     /// `None` when a scale is negative or past what an exact decimal holds, or
     /// a lower bound exceeds its upper.
-    pub(super) fn exact_type(&self) -> Option<filament_exact::DecimalType> {
-        filament_exact::DecimalType::new(
+    pub(super) fn exact_type(&self, bounds: &filament_exact::Bounds, storage: &filament_exact::StorageBudget) -> Result<Option<filament_exact::DecimalType>, filament_exact::Stop> {
+        let (Ok(min_scale), Ok(max_scale)) = (u64::try_from(self.scale_min), u64::try_from(self.scale_max)) else {
+            return Ok(None);
+        };
+        Ok(filament_exact::DecimalType::from_bounds(
             filament_exact::Integer::from(self.coefficient_min),
             filament_exact::Integer::from(self.coefficient_max),
-            u64::try_from(self.scale_min).ok()?,
-            u64::try_from(self.scale_max).ok()?,
+            min_scale,
+            max_scale,
             filament_exact::RoundingMode::Exact,
-        )
-        .ok()
+            bounds,
+            storage,
+        )?.ok())
     }
 }
 

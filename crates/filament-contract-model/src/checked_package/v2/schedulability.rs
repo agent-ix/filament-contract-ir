@@ -16,6 +16,7 @@ use crate::checked_package::shared::{
     CheckedPackageRefusalCode as Code,
 };
 use filament_canonical::{Encode, Error, Sink, Writer};
+use filament_exact::{Bounds, Stop, StorageBudget};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
@@ -258,9 +259,13 @@ fn text(term: &CheckedTerm) -> Option<&str> {
 fn admitted_text(term: &CheckedTerm) -> &str {
     text(term).expect("admission established the text literal")
 }
-fn literal(term: &CheckedTerm) -> CheckedLiteralRead<'_> {
-    term.literal_read()
-        .expect("admission established the exact literal")
+fn literal<'a>(
+    term: &'a CheckedTerm,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<CheckedLiteralRead<'a>, Stop> {
+    Ok(term.literal_read(bounds, storage)?
+        .expect("admission established the exact literal"))
 }
 fn empty(term: &CheckedTerm) -> bool {
     members(term).is_some_and(<[CheckedTerm]>::is_empty)
@@ -325,8 +330,8 @@ impl<'a> CheckedSchedulabilityClaimRef<'a> {
         text(admitted_bound(self.body, 2))
     }
     /// Exact response bound, present exactly for a response claim.
-    pub fn response_bound(&self) -> Option<CheckedLiteralRead<'a>> {
-        admitted_bound(self.body, 3).literal_read()
+    pub fn response_bound(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<Option<CheckedLiteralRead<'a>>, Stop> {
+        admitted_bound(self.body, 3).literal_read(bounds, storage)
     }
     /// Tasks in the admitted task-name order.
     pub fn tasks(&self) -> impl ExactSizeIterator<Item = CheckedSchedulabilityTaskRef<'a>> + 'a {
@@ -360,36 +365,36 @@ impl<'a> CheckedSchedulabilityTaskRef<'a> {
         }
     }
     /// Exact period or minimum inter-arrival time.
-    pub fn period(&self) -> CheckedLiteralRead<'a> {
-        literal(admitted_bound(self.body, 2))
+    pub fn period(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<CheckedLiteralRead<'a>, Stop> {
+        literal(admitted_bound(self.body, 2), bounds, storage)
     }
     /// Exact relative deadline.
-    pub fn deadline(&self) -> CheckedLiteralRead<'a> {
-        literal(admitted_bound(self.body, 3))
+    pub fn deadline(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<CheckedLiteralRead<'a>, Stop> {
+        literal(admitted_bound(self.body, 3), bounds, storage)
     }
     /// Exact best-case work.
-    pub fn bcet(&self) -> CheckedLiteralRead<'a> {
-        literal(admitted_bound(self.body, 4))
+    pub fn bcet(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<CheckedLiteralRead<'a>, Stop> {
+        literal(admitted_bound(self.body, 4), bounds, storage)
     }
     /// Exact low-mode worst-case work.
-    pub fn wcet(&self) -> CheckedLiteralRead<'a> {
-        literal(admitted_bound(self.body, 5))
+    pub fn wcet(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<CheckedLiteralRead<'a>, Stop> {
+        literal(admitted_bound(self.body, 5), bounds, storage)
     }
     /// Exact high-mode work, present exactly for high-criticality tasks.
-    pub fn wcet_hi(&self) -> Option<CheckedLiteralRead<'a>> {
-        admitted_bound(self.body, 6).literal_read()
+    pub fn wcet_hi(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<Option<CheckedLiteralRead<'a>>, Stop> {
+        admitted_bound(self.body, 6).literal_read(bounds, storage)
     }
     /// Declared priority, with absence preserved.
-    pub fn priority(&self) -> Option<CheckedLiteralRead<'a>> {
-        admitted_bound(self.body, 8).literal_read()
+    pub fn priority(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<Option<CheckedLiteralRead<'a>>, Stop> {
+        admitted_bound(self.body, 8).literal_read(bounds, storage)
     }
     /// Exact release jitter.
-    pub fn jitter(&self) -> CheckedLiteralRead<'a> {
-        literal(admitted_bound(self.body, 9))
+    pub fn jitter(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<CheckedLiteralRead<'a>, Stop> {
+        literal(admitted_bound(self.body, 9), bounds, storage)
     }
     /// Exact blocking time.
-    pub fn blocking(&self) -> CheckedLiteralRead<'a> {
-        literal(admitted_bound(self.body, 10))
+    pub fn blocking(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<CheckedLiteralRead<'a>, Stop> {
+        literal(admitted_bound(self.body, 10), bounds, storage)
     }
 }
 impl CheckedPackageV2 {

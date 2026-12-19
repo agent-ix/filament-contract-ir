@@ -243,44 +243,27 @@ impl<'b> WorkMeter<'b> {
         });
     }
 
-    /// The structural ranks of every key of `lists`, charged to the caller's
-    /// budget at the site now charged (or unmetered under a meter with its
-    /// own limit). `None` when an operand is not itself a listed key.
+    /// The structural ranks of every key of `lists` under the original
+    /// execution owner. None when an operand is not itself a listed key.
     #[implements("FR-038-AC-673")]
     pub(super) fn structural_ranks<'k>(
         &mut self,
         lists: &[&'k [std::sync::Arc<CheckedNodeId>]],
     ) -> Result<Option<filament_exact::NodeRankTable<'k, CheckedNodeId>>, ValidationFailure> {
-        match self.budget_and_site() {
-            Some((budget, site)) => {
-                super::node_index::charged_structural_ranks(lists, budget, site)
-            }
-            None => Ok(super::node_index::unmetered_structural_ranks(lists)),
-        }
+        super::node_index::structural_ranks(lists, &self.execution.bounds, &self.execution.storage)
     }
 
     /// The rank in `ranks` of the identity equal to `id`, ranking the nodes of
-    /// `id` outside the table as a probe, charged like
-    /// [`Self::structural_ranks`]. `None` when no identity equals `id`.
+    /// `id` outside the table as a probe under the same execution owner.
+    /// None when no identity equals id.
     #[implements("FR-038-AC-673")]
     pub(super) fn probe_rank(
         &mut self,
         ranks: &filament_exact::NodeRankTable<'_, CheckedNodeId>,
         id: &CheckedNodeId,
     ) -> Result<Option<usize>, ValidationFailure> {
-        match self.budget_and_site() {
-            Some((budget, site)) => {
-                let probed = super::node_index::probe_rank(ranks, id, &mut |request| {
-                    super::read_charge::charge(budget, site, request.block() as u128)
-                });
-                probed.map_err(|error| super::node_index::rank_failure(error, budget))
-            }
-            None => Ok(super::node_index::probe_rank(ranks, id, &mut |_| {
-                Ok::<(), std::convert::Infallible>(())
-            })
-            .ok()
-            .flatten()),
-        }
+        ranks.rank_probe_bounded(id, &self.execution.bounds, &self.execution.storage)
+            .map_err(ValidationFailure::Stopped)
     }
 
     /// The caller's budget and the site now charged, for a library that
@@ -562,10 +545,6 @@ impl<'b> WorkMeter<'b> {
         MeterReservation::new(self.reborrow_for_reservation(), Some("walk"))
     }
 
-    /// The reservation a filament-exact operation asks before each limb block.
-    pub(super) fn exact_reservation<'m>(&'m mut self) -> MeterReservation<'m, 'b> {
-        MeterReservation::new(self.reborrow_for_reservation(), Some("exact_number"))
-    }
 
     /// Runs `walker` over `root` on a walk whose list growths are charged to
     /// the meter, form `"walk"`.
@@ -591,24 +570,23 @@ impl<'b> WorkMeter<'b> {
         }
     }
 
-    /// `text` as an exact integer, or `None` when it is not the canonical
-    /// spelling. The limb block a large value needs is charged first.
+    /// Parse an exact canonical integer under the original execution bounds.
     pub(super) fn exact_integer(
         &mut self,
         text: &str,
     ) -> Result<Option<filament_exact::Integer>, ValidationFailure> {
-        let mut reservation = self.exact_reservation();
-        match filament_exact::Integer::parse_reserved(text, &mut reservation) {
+        match filament_exact::Integer::parse_canonical(
+            text,
+            &self.execution.bounds,
+            &self.execution.storage,
+        ) {
             Ok(value) => Ok(Some(value)),
-            Err(filament_exact::IntegerParseError::NonCanonical(_)) => Ok(None),
-            Err(filament_exact::IntegerParseError::Reserve(error)) => {
-                Err(reservation.failure(error))
-            }
+            Err(filament_exact::Stop::Semantic(filament_exact::SemanticStop::IntegerSpelling)) => Ok(None),
+            Err(stop) => Err(ValidationFailure::Stopped(stop)),
         }
     }
 
-    /// `text` as a canonical reduced rational, `n` or `n/d` with `d > 1`
-    /// coprime to `n`: its numerator and denominator.
+    /// Canonical reduced rational with a positive denominator.
     pub(super) fn canonical_rational(
         &mut self,
         text: &str,
@@ -627,75 +605,87 @@ impl<'b> WorkMeter<'b> {
         if denominator <= filament_exact::Integer::one() {
             return Ok(None);
         }
-        let mut reservation = self.exact_reservation();
-        let divisor = numerator
-            .gcd_reserved(&denominator, &mut reservation)
-            .map_err(|error| reservation.failure(error))?;
-        Ok((divisor == filament_exact::Integer::one()).then_some((numerator, denominator)))
+        let reduced = self.exact_rational(&numerator, &denominator)?;
+        Ok((reduced.numerator() == &numerator && reduced.denominator() == &denominator)
+            .then_some((numerator, denominator)))
     }
 
-    /// `left + right`, its limb block charged first.
+    pub(super) fn exact_rational(
+        &self,
+        numerator: &filament_exact::Integer,
+        denominator: &filament_exact::Integer,
+    ) -> Result<filament_exact::Rational, ValidationFailure> {
+        filament_exact::Rational::from_parts(
+            numerator, denominator, &self.execution.bounds, &self.execution.storage,
+        ).map_err(ValidationFailure::Stopped)
+    }
+
+    fn integer_arithmetic(
+        &self,
+        operation: filament_exact::IntegerArithmetic<'_>,
+    ) -> Result<filament_exact::Integer, ValidationFailure> {
+        match filament_exact::evaluate_integer_arithmetic(
+            operation, None, &self.execution.bounds, &self.execution.storage,
+        ) {
+            filament_exact::Outcome::Completed(value) => Ok(value),
+            filament_exact::Outcome::Stopped(stop) => Err(ValidationFailure::Stopped(stop)),
+        }
+    }
+
     pub(super) fn exact_add(
-        &mut self,
+        &self,
         left: &filament_exact::Integer,
         right: &filament_exact::Integer,
     ) -> Result<filament_exact::Integer, ValidationFailure> {
-        let mut reservation = self.exact_reservation();
-        left.add_reserved(right, &mut reservation)
-            .map_err(|error| reservation.failure(error))
+        self.integer_arithmetic(filament_exact::IntegerArithmetic::Add(left, right))
     }
 
-    /// The greatest common divisor, its work blocks charged first.
-    pub(super) fn exact_gcd(
-        &mut self,
+    pub(super) fn exact_sub(
+        &self,
         left: &filament_exact::Integer,
         right: &filament_exact::Integer,
     ) -> Result<filament_exact::Integer, ValidationFailure> {
-        let mut reservation = self.exact_reservation();
-        left.gcd_reserved(right, &mut reservation)
-            .map_err(|error| reservation.failure(error))
+        self.integer_arithmetic(filament_exact::IntegerArithmetic::Subtract(left, right))
     }
 
-    /// The quotient toward zero, or `None` for a zero divisor; its blocks are
-    /// charged first.
+    /// The quotient toward zero, or None for a zero divisor.
     pub(super) fn exact_div(
-        &mut self,
+        &self,
         dividend: &filament_exact::Integer,
         divisor: &filament_exact::Integer,
     ) -> Result<Option<filament_exact::Integer>, ValidationFailure> {
-        let Ok(divisor) = filament_exact::NonZeroInteger::try_from(divisor) else {
+        self.execution.bounds.poll().map_err(ValidationFailure::Stopped)?;
+        if divisor.is_zero() {
             return Ok(None);
-        };
-        let mut reservation = self.exact_reservation();
-        dividend
-            .exact_div_reserved(divisor, &mut reservation)
-            .map(Some)
-            .map_err(|error| reservation.failure(error))
+        }
+        match filament_exact::divide(
+            filament_exact::DivisionProfile::Truncating,
+            filament_exact::DivisionMember::Quotient,
+            dividend,
+            divisor,
+            &filament_exact::IntegerDomain::Mathematical,
+            &self.execution.bounds,
+            &self.execution.storage,
+        ) {
+            filament_exact::Outcome::Completed(value) => Ok(Some(value)),
+            filament_exact::Outcome::Stopped(stop) => Err(ValidationFailure::Stopped(stop)),
+        }
     }
 
-    /// A copy of `value`, the storage it holds charged first.
     pub(super) fn exact_clone(
-        &mut self,
+        &self,
         value: &filament_exact::Integer,
     ) -> Result<filament_exact::Integer, ValidationFailure> {
-        let bytes = value.copy_footprint().bytes;
-        if bytes != 0 {
-            let mut reservation = self.exact_reservation();
-            filament_exact::Reservation::reserve(&mut reservation, bytes)
-                .map_err(|_| reservation.failure(filament_exact::IntegerReserveError::Denied))?;
-        }
-        Ok(value.clone())
+        value.checked_copy(&self.execution.bounds, &self.execution.storage)
+            .map_err(ValidationFailure::Stopped)
     }
 
-    /// `left * right`, its limb blocks charged first.
     pub(super) fn exact_mul(
-        &mut self,
+        &self,
         left: &filament_exact::Integer,
         right: &filament_exact::Integer,
     ) -> Result<filament_exact::Integer, ValidationFailure> {
-        let mut reservation = self.exact_reservation();
-        left.mul_reserved(right, &mut reservation)
-            .map_err(|error| reservation.failure(error))
+        self.integer_arithmetic(filament_exact::IntegerArithmetic::Multiply(left, right))
     }
 
     fn reborrow_for_reservation(&mut self) -> &mut Self {
@@ -720,21 +710,6 @@ impl<'m, 'b> MeterReservation<'m, 'b> {
         }
     }
 
-    /// The failure an exact-number operation ends the read with: the denial
-    /// this reservation returned, or the allocator's refusal.
-    pub(super) fn failure(self, error: filament_exact::IntegerReserveError) -> ValidationFailure {
-        self.denial.unwrap_or_else(|| {
-            let requested = match error {
-                filament_exact::IntegerReserveError::Allocation { requested } => requested,
-                filament_exact::IntegerReserveError::Denied => 0,
-            };
-            ValidationFailure::Budget(BudgetStop {
-                resource: PackageReadResource::ReadStorage,
-                amount: requested as u128,
-                path: None,
-            })
-        })
-    }
 
     /// The denial this reservation returned, if any.
     pub(super) fn into_denial(self) -> Option<ValidationFailure> {
@@ -760,14 +735,6 @@ impl filament_walk::Reservation for MeterReservation<'_, '_> {
     }
 }
 
-impl filament_exact::Reservation for MeterReservation<'_, '_> {
-    fn reserve(&mut self, bytes: usize) -> Result<(), filament_exact::ReservationDenied> {
-        super::observe_allocation_class("exact_reservation", || {
-            self.ask(bytes)
-                .map_err(|()| filament_exact::ReservationDenied)
-        })
-    }
-}
 
 struct IndexSort<'m, 'b> {
     meter: &'m mut WorkMeter<'b>,
@@ -1362,10 +1329,12 @@ mod rank_tests {
     }
 
     fn ranks_of(keys: &[Arc<CheckedNodeId>]) -> Vec<usize> {
-        let table = filament_exact::NodeRankTable::build(
+        let budget = NativeJoinBudget::unlimited();
+        let table = filament_exact::NodeRankTable::build_bounded(
             keys.iter().map(|key| &**key),
             keys.len(),
-            &mut |_| Ok::<(), ()>(()),
+            budget.bounds(),
+            budget.storage(),
         )
         .expect("graph keys rank");
         keys.iter()
@@ -1461,9 +1430,7 @@ mod rank_tests {
     #[trace("TC-472", "FR-038-AC-673")]
     #[test]
     fn a_charged_probe_admits_exactly_and_is_refused_one_byte_short_at_the_graph_site() {
-        use crate::checked_package::v2::native_join_budget::{
-            NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
-        };
+        use filament_exact::{PhysicalStop, Stop, StorageBudget, StorageClass};
         let leaf = Arc::new(CheckedNodeId {
             package: "p".into(),
             path: vec![Segment::Name("leaf".into())],
@@ -1475,10 +1442,12 @@ mod rank_tests {
             ordinal: 0,
         });
         let keys = [leaf, Arc::clone(&holder)];
-        let table = filament_exact::NodeRankTable::build(
+        let context = NativeJoinBudget::unlimited();
+        let table = filament_exact::NodeRankTable::build_bounded(
             keys.iter().map(|key| &**key),
             keys.len(),
-            &mut |_| Ok::<(), ()>(()),
+            context.bounds(),
+            context.storage(),
         )
         .expect("the table builds");
         // Equal to `holder`, sharing none of its storage.
@@ -1495,38 +1464,29 @@ mod rank_tests {
             ordinal: 0,
         };
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let owner = StorageBudget::new(StorageClass::Workspace, limit);
+            let mut budget = NativeJoinBudget::unlimited().with_execution(context.bounds(), &owner);
             let rank = {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.at_node(3, "dependency_order");
                 meter.probe_rank(&table, &probe)
             };
-            (rank, budget)
+            assert_eq!(owner.live(), 0, "probe scratch is released on return");
+            rank
         };
-        let (rank, measured) = run(u64::MAX);
-        assert_eq!(rank.ok(), Some(table.rank_index(&holder)));
-        let required = measured.read_storage_consumed();
-        assert!(required > 0, "a probe outside the table requests storage");
-        let (rank, exact) = run(required);
-        assert_eq!(rank.ok(), Some(table.rank_index(&holder)));
-        assert_eq!(exact.read_storage_consumed(), required);
-        let (rank, short) = run(required - 1);
-        assert!(rank.is_err(), "one byte short is refused");
-        assert_eq!(
-            short.first_unpaid_locus(),
-            Some(NativeJoinLocus {
-                source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 3),
-                form: "dependency_order",
-            })
-        );
+        assert_eq!(run(1 << 20).ok(), Some(table.rank_index(&holder)));
+        assert!(matches!(run(0), Err(super::ValidationFailure::Stopped(
+            Stop::Physical(PhysicalStop::WorkspaceLimit { bound: 0, .. })
+        ))));
         // A member is ranked by its storage and requests nothing.
         let (rank, member) = {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(0);
+            let owner = StorageBudget::new(StorageClass::Workspace, 0);
+            let mut budget = NativeJoinBudget::unlimited().with_execution(context.bounds(), &owner);
             let rank = WorkMeter::over(&mut budget).probe_rank(&table, &holder);
             (rank, budget)
         };
         assert_eq!(rank.ok(), Some(table.rank_index(&holder)));
-        assert_eq!(member.read_storage_consumed(), 0);
+        assert_eq!(member.storage().live(), 0);
     }
 
     /// A 16,000-level shared chain ranks with every child before its parent

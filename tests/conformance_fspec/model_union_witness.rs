@@ -43,7 +43,7 @@ fn key(value: &Value) -> NodeKey {
             other => PathSegment::Node(key(other)),
         })
         .collect();
-    NodeKey::new(
+    filament_contract_model::exact_fixture::node_key(
         value["package"].as_str().expect("key package"),
         path,
         value["ordinal"].as_u64().expect("key ordinal"),
@@ -58,9 +58,9 @@ fn node_id(value: &Value) -> CheckedNodeId {
 fn effective(value: &Value) -> EffectiveId {
     let mut id = None;
     for link in value["chain"].as_array().expect("effective chain") {
-        id = Some(EffectiveId::new(
+        id = Some(filament_contract_model::exact_fixture::effective(
             id,
-            OriginalDeclarationKey::new(
+            filament_contract_model::exact_fixture::original(
                 link["package"].as_str().expect("link package"),
                 link["node"].as_str().expect("link node"),
             ),
@@ -128,18 +128,18 @@ fn union_row(value: &Value) -> SelectedModelUnionRow {
                 },
                 _ => SelectedModelUnionPayload::Data {
                     node: node_id(&case["payload"]["node"]),
-                    original_type: original_type(&case["payload"]["original_type"]),
+                    original_type: original_type(&case["payload"]["original_type"]).into(),
                 },
             };
             SelectedModelUnionCaseRow {
                 rank: case["rank"].as_u64().expect("rank"),
                 position: case["position"].as_u64().expect("position"),
                 name: name.into(),
-                original_case: OriginalDeclarationKey::new(
+                original_case: filament_contract_model::exact_fixture::original(
                     case["original_case"]["package"].as_str().expect("package"),
                     case["original_case"]["node"].as_str().expect("node"),
                 ),
-                member: UnionMember::from_admitted(
+                member: filament_contract_model::exact_fixture::union_member(
                     key(&case["member"]["declaration"]),
                     case["member"]["identifier"]
                         .as_str()
@@ -294,7 +294,7 @@ fn source_union_row(value: &Value) -> SelectedSourceUnionRow {
         .iter()
         .map(|member| {
             SelectedUnionMemberRow::new(
-                UnionMember::from_admitted(
+                filament_contract_model::exact_fixture::union_member(
                     key(&member["declaration"]),
                     member["identifier"].as_str().expect("identifier"),
                 )
@@ -352,7 +352,7 @@ fn source_tuple_row(value: &Value) -> SelectedSourceTupleRow {
             .map(|position| SelectedTuplePositionRow {
                 ordinal: position["ordinal"].as_u64().expect("ordinal"),
                 type_node: Some(node_id(&position["type_node"])),
-                value_type: Some(original_type(&position["value_type"])),
+                value_type: Some(original_type(&position["value_type"]).into()),
                 member_type: None,
                 collections: Vec::new(),
             })
@@ -1498,9 +1498,9 @@ fn color_enum_rows(
         "ordinal": 0
     }))
     .unwrap();
-    let color_key = NodeKey::new("fsl-enum", vec![PathSegment::Text("Color".into())], 0).unwrap();
-    let red_key = NodeKey::new("fsl-enum", vec![PathSegment::Text("Color.Red".into())], 0).unwrap();
-    let variant = filament_exact::VariantId::new(color_key.clone(), "Red").unwrap();
+    let color_key = filament_contract_model::exact_fixture::node_key("fsl-enum", vec![PathSegment::Text("Color".into())], 0).unwrap();
+    let red_key = filament_contract_model::exact_fixture::node_key("fsl-enum", vec![PathSegment::Text("Color.Red".into())], 0).unwrap();
+    let variant = filament_contract_model::exact_fixture::variant(color_key.clone(), "Red").unwrap();
     let declaration = SelectedModelEnumDeclarationRow::new(
         color.clone(),
         "acme/shapes",
@@ -1521,7 +1521,7 @@ fn color_enum_rows(
         node_key: color_key,
         selected_document: "acme/shapes".into(),
         original_identity: "ix://acme/shapes/Color".into(),
-        shape: filament_exact::EnumShape::new(false, [variant.clone()]),
+        shape: filament_contract_model::exact_fixture::enum_shape(false, [variant.clone()]),
         cases: vec![SelectedModelEnumShapeCaseRow {
             case: "Red".into(),
             structural_node: red,
@@ -1769,9 +1769,9 @@ fn quantity_object_and_composite_payloads_join_with_their_witnesses() {
     );
     assert_eq!(
         original("Mix", "Held"),
-        ValueType::Reference(EffectiveId::new(
+        ValueType::Reference(filament_contract_model::exact_fixture::effective(
             None,
-            OriginalDeclarationKey::new("acme/shapes", "ix://acme/shapes/Holder")
+            filament_contract_model::exact_fixture::original("acme/shapes", "ix://acme/shapes/Holder")
         ))
     );
     for (case, path) in [
@@ -1810,9 +1810,9 @@ fn quantity_object_and_composite_payloads_join_with_their_witnesses() {
         ),
         (
             "Held",
-            ValueType::Reference(EffectiveId::new(
+            ValueType::Reference(filament_contract_model::exact_fixture::effective(
                 None,
-                OriginalDeclarationKey::new("acme/shapes", "ix://acme/shapes/Other"),
+                filament_contract_model::exact_fixture::original("acme/shapes", "ix://acme/shapes/Other"),
             )),
         ),
         (
@@ -1892,7 +1892,7 @@ fn an_enum_family_payload_joins_with_its_enum_shape_witness() {
             .expect("Mix.Bool");
         prepared.unions[1].cases[flag].payload = SelectedModelUnionPayload::Data {
             node: node_id(&color),
-            original_type: original.unwrap_or_else(|| shape.clone()),
+            original_type: original.unwrap_or_else(|| filament_contract_model::exact_fixture::copy_value(&shape)).into(),
         };
         (prepared, flag, shape)
     };

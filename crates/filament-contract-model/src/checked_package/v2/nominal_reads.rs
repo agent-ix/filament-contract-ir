@@ -3,7 +3,7 @@
 //! the FSL stage; a caller-created row alone grants no producer authority.
 
 use super::super::{
-    CheckedDeclaration, CheckedLiteralValue, CheckedNodeId, CheckedNodeOwner,
+    CheckedDeclaration, CheckedNodeId, CheckedNodeOwner,
     CheckedNodePathSegment, CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm, NativeJoinBudget,
     NativeJoinCharge, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
 };
@@ -568,11 +568,14 @@ impl CheckedPackageV2 {
                 return Err(budget.error(NominalReadCode::ConflictingWitness, row.node));
             }
             let member = budget.node(self, row.node)?;
-            let Some(literal) = member.body.literal_read() else {
+            let CheckedTerm::Literal {
+                type_id,
+                value_kind: super::LiteralKind::Enum,
+                value,
+            } = &member.body else {
                 return Err(budget.error(NominalReadCode::UnsupportedForm, row.node));
             };
-            if literal.type_id != selected.node
-                || literal.value != CheckedLiteralValue::Enum(row.case)
+            if type_id != selected.node || value.as_str() != Some(row.case)
             {
                 return Err(budget.error(NominalReadCode::ForeignWitness, row.node));
             }

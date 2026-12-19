@@ -844,7 +844,14 @@ fn model_correspondence_literal_defect(
         };
         if (value_kind == LiteralKind::Reference
             && !reference_literal_target_is_object(type_id, graph))
-            || super::typed_terms::literal_value(value_kind, &member.value).is_none()
+            || super::typed_terms::decode_literal(
+                value_kind,
+                &member.value,
+                &meter.execution.bounds,
+                &meter.execution.storage,
+            )
+            .map_err(ValidationFailure::Stopped)?
+            .is_none()
         {
             return Ok(Some(mismatch(meter)));
         }
@@ -892,6 +899,15 @@ fn literal_defect<'t>(
             value,
         } = term
         {
+            // Every literal is admitted under the reader's original value
+            // bounds, including nodes without a resolved operand family.
+            let decoded = super::typed_terms::decode_literal(
+                *kind,
+                value,
+                &meter.execution.bounds,
+                &meter.execution.storage,
+            )
+            .map_err(ValidationFailure::Stopped)?;
             let family = resolve_selected_family(type_id, graph, owners);
             // IEEE bits require their own width and quantities require a unit
             // even when the declared node has no operand family. Other literal
@@ -951,7 +967,7 @@ fn literal_defect<'t>(
                 match kind {
                     LiteralKind::String => Some(value.is_string()),
                     LiteralKind::Bytes | LiteralKind::JsonObject => {
-                        Some(super::typed_terms::literal_value(*kind, value).is_some())
+                        Some(decoded.is_some())
                     }
                     LiteralKind::Uuid => Some(value.as_str().is_some_and(canonical_uuid)),
                     LiteralKind::Timestamp => Some(value.as_str().is_some_and(|text| {
@@ -2170,7 +2186,7 @@ fn check_sequence_bounds(
     else {
         return Ok(Some(refuse()));
     };
-    let bounds = |argument: &CheckedTerm| {
+    let range_text = |argument: &CheckedTerm| {
         let type_id = operand_type_node_typed(argument, graph.nodes, graph.kinds, graph.index)?;
         let position = *graph.index.get(type_id)?;
         if graph.kinds.get(position)
@@ -2182,20 +2198,20 @@ fn check_sequence_bounds(
         }
         let (lower, upper) =
             super::extension::integer_range_bounds(graph.terms.get(position)?.as_ref()?)?;
-        Some((
-            lower.parse::<Integer>().ok()?,
-            upper.parse::<Integer>().ok()?,
-        ))
+        Some((lower, upper))
     };
     let [lower @ CheckedTerm::Reference { .. }, upper @ CheckedTerm::Reference { .. }, CheckedTerm::Binding { name, value, .. }] =
         arguments.as_slice()
     else {
         return Ok(Some(refuse()));
     };
-    let Some((lo_min, _)) = bounds(lower) else {
+    let Some((lo_min, _)) = range_text(lower) else {
         return Ok(Some(refuse()));
     };
-    let Some((_, hi_max)) = bounds(upper) else {
+    let Some((_, hi_max)) = range_text(upper) else {
+        return Ok(Some(refuse()));
+    };
+    let (Some(lo_min), Some(hi_max)) = (meter.exact_integer(lo_min)?, meter.exact_integer(hi_max)?) else {
         return Ok(Some(refuse()));
     };
     let Some(member) = member_declaration(operation) else {
@@ -2277,10 +2293,10 @@ fn check_sequence_bounds(
     else {
         return Ok(Some(refuse()));
     };
-    let Ok(index_lower) = index_lower.parse::<Integer>() else {
+    let Some(index_lower) = meter.exact_integer(index_lower)? else {
         return Ok(Some(refuse()));
     };
-    let Ok(index_upper) = index_upper.parse::<Integer>() else {
+    let Some(index_upper) = meter.exact_integer(index_upper)? else {
         return Ok(Some(refuse()));
     };
     if index_lower != lo_min || index_upper != hi_max {
@@ -2289,7 +2305,8 @@ fn check_sequence_bounds(
     let expected_max = if hi_max < lo_min {
         Integer::from(0_i64)
     } else {
-        hi_max.sub(&lo_min).add(&Integer::from(1_i64))
+        let span = meter.exact_sub(&hi_max, &lo_min)?;
+        meter.exact_add(&span, &Integer::from(1_i64))?
     };
     let Some(result_position) = graph.index.get(result_type).copied() else {
         return Ok(Some(refuse()));
@@ -2326,7 +2343,7 @@ fn check_sequence_bounds(
     else {
         return Ok(Some(refuse()));
     };
-    if minimum != "0" || maximum.parse::<Integer>().ok().as_ref() != Some(&expected_max) {
+    if minimum != "0" || meter.exact_integer(maximum)?.as_ref() != Some(&expected_max) {
         return Ok(Some(refuse()));
     }
     Ok(None)
@@ -5192,33 +5209,30 @@ fn conforms_to_type(
 /// `expected`'s. Nothing else is contained: a rational, decimal, IEEE or
 /// quantity type, a constructor over a contained element and `Integer` at an
 /// `Int[..]` are not.
-fn integer_contains(expected: &CheckedNodeId, actual: &CheckedNodeId, graph: &Graph<'_>) -> bool {
+fn integer_contains(expected: &CheckedNodeId, actual: &CheckedNodeId, graph: &Graph<'_>, meter: &mut WorkMeter) -> Result<bool, ValidationFailure> {
     let (Some(&expected), Some(&actual)) = (graph.index.get(expected), graph.index.get(actual))
     else {
-        return false;
+        return Ok(false);
     };
     let range = CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange);
-    let bounds = |position: usize| -> Option<(Integer, Integer)> {
-        let (lower, upper) =
-            super::extension::integer_range_bounds(graph.terms.get(position)?.as_ref()?)?;
-        Some((
-            lower.parse::<Integer>().ok()?,
-            upper.parse::<Integer>().ok()?,
-        ))
+    let mut bounds = |position: usize| -> Result<Option<(Integer, Integer)>, ValidationFailure> {
+        let Some((lower, upper)) = graph.terms.get(position).and_then(Option::as_ref)
+            .and_then(super::extension::integer_range_bounds) else { return Ok(None) };
+        Ok(meter.exact_integer(lower)?.zip(meter.exact_integer(upper)?))
     };
     if graph.kinds.get(actual) != Some(&range) {
-        return false;
+        return Ok(false);
     }
-    match graph.kinds.get(expected) {
+    Ok(match graph.kinds.get(expected) {
         Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Integer)) => true,
-        Some(kind) if *kind == range => match (bounds(expected), bounds(actual)) {
+        Some(kind) if *kind == range => match (bounds(expected)?, bounds(actual)?) {
             (Some((expected_lower, expected_upper)), Some((lower, upper))) => {
                 expected_lower <= lower && upper <= expected_upper
             }
             _ => false,
         },
         _ => false,
-    }
+    })
 }
 
 /// Implements: FR-322 "Integer containment": a result position admits the
@@ -5236,7 +5250,10 @@ fn admits_at_result(
     if conforms_to_type(expected, actual, graph, owners, meter)? {
         return Ok(true);
     }
-    Ok(actual.is_some_and(|actual| integer_contains(expected, actual, graph)))
+    match actual {
+        Some(actual) => integer_contains(expected, actual, graph, meter),
+        None => Ok(false),
+    }
 }
 
 /// Implements: FR-322 "Integer containment" ("The `if` check"): a

@@ -266,9 +266,9 @@ fn exact_stage_rows_join_selected_original_declaration() {
         document,
         Form::ObjectType,
         original,
-        SelectedExactIdentity::Object(EffectiveId::new(
+        SelectedExactIdentity::Object(crate::exact_fixture::effective(
             None,
-            OriginalDeclarationKey::new(document, original),
+            crate::exact_fixture::original(document, original),
         )),
     );
     let selected = SelectedExactIdentities::from_stage_rows(
@@ -359,7 +359,7 @@ fn distinct_selected_objects_cannot_claim_one_exact_identity() {
         .models
         .selected_declaration(&first_node)
         .expect("first");
-    let first_exact = EffectiveId::new(None, OriginalDeclarationKey::new(document, &first));
+    let first_exact = crate::exact_fixture::effective(None, crate::exact_fixture::original(document, &first));
     let first_row = Row::new(
         first_node,
         document,
@@ -384,7 +384,7 @@ fn distinct_selected_objects_cannot_claim_one_exact_identity() {
     assert_eq!(refusal.code, Code::ConflictingIdentityWitness);
     assert_eq!(refusal.at.as_deref(), Some(&second_node));
 
-    let second_exact = EffectiveId::new(None, OriginalDeclarationKey::new(document, &second));
+    let second_exact = crate::exact_fixture::effective(None, crate::exact_fixture::original(document, &second));
     let distinct = Row::new(
         second_node,
         document,
@@ -428,7 +428,7 @@ fn exact_reference_uses_the_selected_object_row() {
         .models
         .selected_declaration(&object)
         .expect("selected object");
-    let effective = EffectiveId::new(None, OriginalDeclarationKey::new(document, original));
+    let effective = crate::exact_fixture::effective(None, crate::exact_fixture::original(document, original));
     let row = Row::new(
         object.clone(),
         document,
@@ -534,7 +534,7 @@ fn exact_field_rows_require_selected_record_and_original_field() {
         .selected_declaration(&record_node)
         .expect("record");
     assert_eq!(retained_original, original);
-    let key = NodeKey::new("checked", vec![PathSegment::Text("Receipt".into())], 0)
+    let key = crate::exact_fixture::node_key("checked", vec![PathSegment::Text("Receipt".into())], 0)
         .expect("Exact record key");
     let declaration = Row::new(
         record_node.clone(),
@@ -543,7 +543,7 @@ fn exact_field_rows_require_selected_record_and_original_field() {
         original.as_str(),
         SelectedExactIdentity::Record(key.clone()),
     );
-    let member = MemberId::new(MemberOwner::Node(key), "total").expect("field identity");
+    let member = crate::exact_fixture::member(MemberOwner::Node(key), "total").expect("field identity");
     let field = FieldRow::new(
         record_node,
         document,

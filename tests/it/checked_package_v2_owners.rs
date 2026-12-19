@@ -152,7 +152,7 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
         .node_id()
         .into_owned();
     let source = &package.lock().sources[0];
-    let key = NodeKey::new(
+    let key = filament_contract_model::exact_fixture::node_key(
         "fsl-tuple-stage",
         vec![PathSegment::Text("Point".into())],
         0,
@@ -169,14 +169,14 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
                 ordinal: 0,
                 type_node: Some(serde_json::from_value(boolean).unwrap()),
                 // Opaque producer claims are retained, not rederived from IR.
-                value_type: Some(ValueType::Uuid),
+                value_type: Some(ValueType::Uuid.into()),
                 member_type: None,
                 collections: Vec::new(),
             },
             SelectedTuplePositionRow {
                 ordinal: 1,
                 type_node: Some(serde_json::from_value(integer).unwrap()),
-                value_type: Some(ValueType::Integer),
+                value_type: Some(ValueType::Integer.into()),
                 member_type: None,
                 collections: Vec::new(),
             },
@@ -389,7 +389,7 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
         .nodes()
         .any(|node| node.semantic_form().as_ref() == "enum"));
     let source = &package.lock().sources[0];
-    let key = NodeKey::new(
+    let key = filament_contract_model::exact_fixture::node_key(
         "fsl-record-stage",
         vec![PathSegment::Text("Point".into())],
         0,
@@ -418,7 +418,7 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
                 Presence::Required
             },
             type_node: Some(type_node),
-            value_type: Some(value_type),
+            value_type: Some(value_type.into()),
             member_type: None,
             collections: Vec::new(),
         }
@@ -441,10 +441,10 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
             )
         });
     let mut dynamic = row.clone();
-    dynamic.members[1].value_type = Some(ValueType::Reference(EffectiveId::new(
+    dynamic.members[1].value_type = Some(ValueType::Reference(filament_contract_model::exact_fixture::effective(
         None,
-        OriginalDeclarationKey::new("p".repeat(64), "n".repeat(64)),
-    )));
+        filament_contract_model::exact_fixture::original("p".repeat(64), "n".repeat(64)),
+    )).into());
     let mut dynamic_budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
     let retained_dynamic = SelectedExactIdentities::empty()
         .with_source_record_rows(&package, [dynamic.clone()], &mut dynamic_budget)
@@ -541,7 +541,7 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
         denied
     );
     let mut opaque = row.clone();
-    opaque.members[0].value_type = Some(ValueType::String);
+    opaque.members[0].value_type = Some(ValueType::String.into());
     let opaque_identities = SelectedExactIdentities::empty()
         .with_source_record_rows(
             &package,
@@ -2749,7 +2749,7 @@ fn native_source_family_fixture_with_authority(
     let source_authority = selected_source.authority.clone();
     let source_identity = selected_source.identity.clone();
     let key = |name: &str| {
-        NodeKey::new(
+        filament_contract_model::exact_fixture::node_key(
             "native-budget-fixture",
             vec![PathSegment::Text(name.into())],
             0,
@@ -2765,7 +2765,7 @@ fn native_source_family_fixture_with_authority(
         key("union"),
         settled.clone(),
         vec![SelectedUnionMemberRow::new(
-            UnionMember::from_admitted(settled, "One").unwrap(),
+            filament_contract_model::exact_fixture::union_member(settled, "One").unwrap(),
             vec![integer.clone()],
             vec![ValueType::Integer],
         )],
@@ -2794,7 +2794,7 @@ fn native_source_family_fixture_with_authority(
             admitted_name: "n".into(),
             presence: Presence::Required,
             type_node: Some(integer.clone()),
-            value_type: Some(ValueType::Integer),
+            value_type: Some(ValueType::Integer.into()),
             member_type: None,
             collections: Vec::new(),
         }],
@@ -2808,12 +2808,12 @@ fn native_source_family_fixture_with_authority(
         positions: vec![SelectedTuplePositionRow {
             ordinal: 0,
             type_node: Some(integer.clone()),
-            value_type: Some(ValueType::Integer),
+            value_type: Some(ValueType::Integer.into()),
             member_type: None,
             collections: Vec::new(),
         }],
     };
-    let variant = VariantId::new(key("variant-owner"), "opaque-A").unwrap();
+    let variant = filament_contract_model::exact_fixture::variant(key("variant-owner"), "opaque-A").unwrap();
     let source_enum = SelectedSourceEnumRow {
         declaration: SelectedEnumDeclarationRow {
             structural_node: enum_id.clone(),
@@ -2821,7 +2821,7 @@ fn native_source_family_fixture_with_authority(
             source_identity: source_identity.clone(),
             qualified_declaration: vec!["Example".into(), "Status".into()],
             node_key: key("enum"),
-            shape: EnumShape::new(false, vec![variant.clone()]),
+            shape: filament_contract_model::exact_fixture::enum_shape(false, vec![variant.clone()]),
         },
         members: vec![SelectedEnumMemberRow {
             structural_node: case_id,
@@ -2883,11 +2883,11 @@ fn native_source_family_fixture_with_authority(
         base_node: sequence_id,
         key_node: None,
         element_node: integer,
-        value_type: ValueType::collection(CollectionType::new(
+        value_type: filament_contract_model::exact_fixture::collection(CollectionType::new(
             CollectionKind::Sequence,
             ValueType::Integer,
             None,
-        )),
+        )).into(),
     };
     let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
     let mut deltas = Vec::new();

@@ -2287,7 +2287,7 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("float-equality".into())],
             0,
@@ -2298,7 +2298,7 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
         );
         let retained = package
             .checked_term_data()
@@ -2383,7 +2383,7 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("float-equality-mismatch".into())],
             0,
@@ -2394,7 +2394,7 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
         );
         let retained = package
             .checked_term_data()
@@ -2422,7 +2422,7 @@ pub(in crate::checked_package::v2) mod tests {
                     checked_application: application.clone(),
                     occurrence: occurrence.clone(),
                     source_map_entry: application_row.source_map_entry.clone(),
-                    structural_key: NodeKey::new(
+                    structural_key: crate::exact_fixture::node_key(
                         "composite",
                         vec![PathSegment::Text(format!("float-source-{position}"))],
                         0,
@@ -2434,7 +2434,7 @@ pub(in crate::checked_package::v2) mod tests {
                         .owner
                         .clone(),
                     structural_node,
-                    value_type: Some(ValueType::Float(float_type)),
+                    value_type: Some(ValueType::Float(float_type).into()),
                     fact: super::super::EqualityFactWitness::OperandType {
                         position,
                         role: super::super::EqualityOperandTypeRole::Source,
@@ -2484,7 +2484,7 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("text-equality".into())],
             0,
@@ -2495,7 +2495,7 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original, Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(original, crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
         );
         let missing = package
             .admitted_equality(
@@ -2573,7 +2573,7 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("text-equality".into())],
             0,
@@ -2584,13 +2584,13 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
         );
         let type_id: CheckedNodeId = serde_json::from_value(
             wire["checked_term_data"]["equality_decisions"][0]["left"]["source_type"].clone(),
         )
         .expect("Text type id");
-        let type_key = NodeKey::new(
+        let type_key = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("bounded-text".into())],
             0,
@@ -2619,7 +2619,7 @@ pub(in crate::checked_package::v2) mod tests {
                     value_type: Some(ValueType::Text(
                         filament_exact::TextType::new(0, 8, filament_exact::TextProfile::Nfc)
                             .expect("Text bounds"),
-                    )),
+                    ).into()),
                     fact,
                 });
             }
@@ -2664,7 +2664,7 @@ pub(in crate::checked_package::v2) mod tests {
         assert_eq!(complete.equalities.len(), 1);
         assert_eq!(complete.equalities[0].decision, admitted);
         let mut oversized_facts = facts.clone();
-        oversized_facts[0].structural_key = NodeKey::new(
+        oversized_facts[0].structural_key = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("x".repeat(1_000_000))],
             0,
@@ -2746,20 +2746,20 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("plan-equality".into())],
             0,
         )
         .expect("application key");
-        let declaration = NodeKey::new("composite", vec![PathSegment::Text("record".into())], 0)
+        let declaration = crate::exact_fixture::node_key("composite", vec![PathSegment::Text("record".into())], 0)
             .expect("declaration key");
         let application_row = super::super::SelectedEqualityApplicationRow::new(
             application.clone(),
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
         );
         let mut facts = Vec::new();
         for position in 0..2 {
@@ -2785,7 +2785,7 @@ pub(in crate::checked_package::v2) mod tests {
                         .expect("declaration node")
                         .owner
                         .clone(),
-                    value_type: Some(ValueType::Composite(declaration.clone())),
+                    value_type: Some(ValueType::Composite(declaration.clone()).into()),
                     fact,
                 });
             }
@@ -2941,13 +2941,13 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("quantity-equality".into())],
             0,
         )
         .expect("application key");
-        let unit_key = NodeKey::new(
+        let unit_key = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("dimensionless-unit".into())],
             0,
@@ -2958,21 +2958,21 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
         );
-        let source_key = NodeKey::new(
+        let source_key = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("a-source-root".into())],
             0,
         )
         .expect("source key");
-        let model_key = NodeKey::new(
+        let model_key = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("b-model-root".into())],
             0,
         )
         .expect("model key");
-        let unit_id = UnitId::compound(vec![
+        let unit_id = crate::exact_fixture::compound(vec![
             (source_key.clone(), "2".parse().expect("source exponent")),
             (model_key.clone(), "-1".parse().expect("model exponent")),
         ]);
@@ -3014,7 +3014,7 @@ pub(in crate::checked_package::v2) mod tests {
             "test",
             "composite",
             vec!["fixture".into(), "source_root".into()],
-            UnitId::declared(source_key.clone()),
+            UnitId::Declared(source_key.clone()),
         );
         let admitted = package
             .admitted_equality(
@@ -3062,7 +3062,7 @@ pub(in crate::checked_package::v2) mod tests {
         let mut reversed = facts.clone();
         for row in &mut reversed {
             if let super::super::EqualityFactWitness::Unit { unit_id, .. } = &mut row.fact {
-                *unit_id = UnitId::compound(vec![
+                *unit_id = crate::exact_fixture::compound(vec![
                     (model_key.clone(), "-1".parse().expect("model exponent")),
                     (source_key.clone(), "2".parse().expect("source exponent")),
                 ]);
@@ -3233,28 +3233,28 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("declared-quantity-equality".into())],
             0,
         )
         .expect("app key");
         let unit_key =
-            NodeKey::new("composite", vec![PathSegment::Text("unit".into())], 0).expect("unit key");
-        let root_key = NodeKey::new("composite", vec![PathSegment::Text("root".into())], 0)
+            crate::exact_fixture::node_key("composite", vec![PathSegment::Text("unit".into())], 0).expect("unit key");
+        let root_key = crate::exact_fixture::node_key("composite", vec![PathSegment::Text("root".into())], 0)
             .expect("root unit key");
         let dimension_key =
-            NodeKey::new("composite", vec![PathSegment::Text("dimension".into())], 0)
+            crate::exact_fixture::node_key("composite", vec![PathSegment::Text("dimension".into())], 0)
                 .expect("dimension key");
-        let base_key = NodeKey::new("composite", vec![PathSegment::Text("base".into())], 0)
+        let base_key = crate::exact_fixture::node_key("composite", vec![PathSegment::Text("base".into())], 0)
             .expect("base dimension key");
-        let unit_id = UnitId::declared(unit_key.clone());
+        let unit_id = UnitId::Declared(unit_key.clone());
         let application_row = super::super::SelectedEqualityApplicationRow::new(
             application.clone(),
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
         );
         let mut facts = Vec::new();
         for position in 0..2 {
@@ -3577,15 +3577,15 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("enum-equality".into())],
             0,
         )
         .expect("application key");
-        let enum_key = NodeKey::new("composite", vec![PathSegment::Text("Choice".into())], 0)
+        let enum_key = crate::exact_fixture::node_key("composite", vec![PathSegment::Text("Choice".into())], 0)
             .expect("enum key");
-        let member_key = NodeKey::new(
+        let member_key = crate::exact_fixture::node_key(
             "composite",
             vec![
                 PathSegment::Text("Choice".into()),
@@ -3594,16 +3594,16 @@ pub(in crate::checked_package::v2) mod tests {
             0,
         )
         .expect("member key");
-        let shape = ValueType::Enum(EnumShape::new(
+        let shape = ValueType::Enum(crate::exact_fixture::enum_shape(
             false,
-            [VariantId::new(enum_key.clone(), "Ready").expect("variant")],
+            [crate::exact_fixture::variant(enum_key.clone(), "Ready").expect("variant")],
         ));
         let application_row = super::super::SelectedEqualityApplicationRow::new(
             application.clone(),
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
         );
         let mut facts = Vec::new();
         for position in 0..2 {
@@ -3615,7 +3615,7 @@ pub(in crate::checked_package::v2) mod tests {
                 structural_key: enum_key.clone(),
                 structural_node: enum_id.clone(),
                 owner: package.node(&enum_id).expect("enum node").owner.clone(),
-                value_type: Some(shape.clone()),
+                value_type: Some(crate::exact_fixture::copy_value(&shape).into()),
                 fact: super::super::EqualityFactWitness::OperandType {
                     position,
                     role: super::super::EqualityOperandTypeRole::Source,
@@ -3630,7 +3630,7 @@ pub(in crate::checked_package::v2) mod tests {
             structural_key: member_key.clone(),
             structural_node: member_id.clone(),
             owner: package.node(&member_id).expect("member node").owner.clone(),
-            value_type: Some(shape.clone()),
+            value_type: Some(crate::exact_fixture::copy_value(&shape).into()),
             fact: super::super::EqualityFactWitness::EnumMember {
                 source_declaration: enum_key.clone(),
                 source_declaration_node: enum_id.clone(),
@@ -3770,7 +3770,7 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("decimal-equality".into())],
             0,
@@ -3781,7 +3781,7 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original, Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(original, crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
         );
         let missing = package
             .admitted_equality(
@@ -3855,7 +3855,7 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("original-equality".into())],
             0,
@@ -3866,7 +3866,7 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
         );
         let mut ample = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let admitted = package
@@ -4032,10 +4032,10 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::AdmittedEqualityReadErrorCode::DuplicateEqualityWitness
         );
         let mut changed_location = row.clone();
-        changed_location.location = Location::new(
-            NodeKey::new("composite", vec![PathSegment::Text("other".into())], 0)
+        changed_location.location = crate::exact_fixture::location(
+            crate::exact_fixture::node_key("composite", vec![PathSegment::Text("other".into())], 0)
                 .expect("other original key"),
-            Origin::new(Role::from("expression"), 0),
+            crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
         );
         let mismatch = package
             .admitted_equality(
@@ -4120,7 +4120,7 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("selected-equality".into())],
             0,
@@ -4131,7 +4131,7 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).unwrap(),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
         );
         let id = super::super::SelectedFactEqualityId {
             application: application.clone(),
@@ -4200,9 +4200,9 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::SelectedFactsErrorCode::MissingRow
         );
         let mut wrong_location = row.clone();
-        wrong_location.location = Location::new(
-            NodeKey::new("other", vec![PathSegment::Text("wrong".into())], 0).unwrap(),
-            Origin::new(Role::from("expression"), 0),
+        wrong_location.location = crate::exact_fixture::location(
+            crate::exact_fixture::node_key("other", vec![PathSegment::Text("wrong".into())], 0).unwrap(),
+            crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
         );
         let mismatched_rows = [wrong_location];
         let mismatch = package

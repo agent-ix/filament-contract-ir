@@ -235,7 +235,7 @@ fn public_literal_and_binding_reads_preserve_exact_values() {
     };
     let mut saw_boolean = false;
     for node in admitted.graph().nodes() {
-        if let Some(literal) = node.wire_body().literal_read() {
+        if let Some(literal) = node.wire_body().literal_read(&filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()).unwrap() {
             assert_eq!(literal.type_id, &*node.semantic_type);
             if let CheckedLiteralValue::Boolean(true) = literal.value {
                 saw_boolean = true;
@@ -309,7 +309,7 @@ fn public_literal_read_covers_the_closed_payload_vocabulary() {
                 .expect("a literal"),
         };
         let read = term
-            .literal_read()
+            .literal_read(&filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()).unwrap()
             .expect("every closed kind has a typed value");
         assert_eq!(read.type_id, &type_id);
         assert_eq!(read.kind.as_wire(), kind);
@@ -351,7 +351,7 @@ fn public_literal_read_covers_the_closed_payload_vocabulary() {
             | ("text", CheckedLiteralValue::Text("text"))
             | ("string", CheckedLiteralValue::String("string")) => {}
             ("bytes", CheckedLiteralValue::Bytes(value)) => {
-                assert_eq!(value, [0x00, 0xff]);
+                assert_eq!(value.as_ref(), [0x00, 0xff]);
             }
             ("json_object", CheckedLiteralValue::JsonObject(r#"{"a":1}"#))
             | ("uuid", CheckedLiteralValue::Uuid("00000000-0000-0000-0000-000000000000"))
@@ -383,7 +383,7 @@ fn reference_literal_read_preserves_the_canonical_target_identity() {
             .expect("reference identity"),
     };
 
-    let read = term.literal_read().expect("reference literal read");
+    let read = term.literal_read(&filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()).unwrap().expect("reference literal read");
     assert_eq!(read.type_id, &type_id);
     assert_eq!(read.kind, filament_contract_model::LiteralKind::Reference);
     assert_eq!(read.value, CheckedLiteralValue::Reference("7331"));

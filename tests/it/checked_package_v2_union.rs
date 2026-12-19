@@ -206,7 +206,7 @@ fn source_record_and_union_reject_one_opaque_type_handle_in_either_order() {
             admitted_name: "n".into(),
             presence: Presence::Required,
             type_node: Some(typed_node_id(INTEGER_KEY)),
-            value_type: Some(ValueType::Integer),
+            value_type: Some(ValueType::Integer.into()),
             member_type: None,
             collections: Vec::new(),
         }],
@@ -516,7 +516,7 @@ fn union_witness(
     let authority = source["authority"].as_str().expect("source authority");
     let identity = source["identity"].as_str().expect("source identity");
     let key = |name: &str| {
-        NodeKey::new("fsl-union-stage", vec![PathSegment::Text(name.into())], 0).expect("stage key")
+        filament_contract_model::exact_fixture::node_key("fsl-union-stage", vec![PathSegment::Text(name.into())], 0).expect("stage key")
     };
     let handle = key("shape-type-handle");
     let settled = key("shape-settled");
@@ -524,7 +524,7 @@ fn union_witness(
         .into_iter()
         .map(|(name, arity)| {
             SelectedUnionMemberRow::new(
-                UnionMember::from_admitted(settled.clone(), name).expect("sealed member"),
+                filament_contract_model::exact_fixture::union_member(settled.clone(), name).expect("sealed member"),
                 vec![typed_node_id(INTEGER_KEY); arity],
                 vec![ValueType::Integer; arity],
             )
@@ -666,8 +666,8 @@ fn selected_source_union_refuses_missing_and_mismatched_rows() {
         },
         {
             let mut row = row.clone();
-            let other = NodeKey::new("other", vec![PathSegment::Text("union".into())], 0).unwrap();
-            row.members[0].member = UnionMember::from_admitted(other, "Circle").unwrap();
+            let other = filament_contract_model::exact_fixture::node_key("other", vec![PathSegment::Text("union".into())], 0).unwrap();
+            row.members[0].member = filament_contract_model::exact_fixture::union_member(other, "Circle").unwrap();
             row
         },
     ];

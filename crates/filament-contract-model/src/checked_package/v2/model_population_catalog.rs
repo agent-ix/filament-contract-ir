@@ -43,8 +43,10 @@ pub enum CheckedModelPopulationCatalogLimitKind {
 }
 
 /// Why the catalog could not be returned as a complete value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckedModelPopulationCatalogError<'a> {
+    /// Execution stopped before publication of a complete catalog.
+    Stopped(filament_exact::Stop),
     /// The first unpaid charge; no partial catalog escapes.
     Limit {
         /// Which allowance was exceeded.
@@ -76,6 +78,7 @@ pub enum CheckedModelPopulationCatalogError<'a> {
 impl fmt::Display for CheckedModelPopulationCatalogError<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Stopped(stop) => write!(formatter, "selected-model population catalog stopped: {stop:?}"),
             Self::Limit { kind, locus, .. } => write!(
                 formatter,
                 "selected-model population catalog {kind:?} limit at {}",
@@ -208,14 +211,18 @@ struct CatalogBudget {
     limits: CheckedModelPopulationCatalogLimits,
     work: u64,
     entries: u64,
+    bounds: filament_exact::Bounds,
+    storage: filament_exact::StorageBudget,
 }
 
 impl CatalogBudget {
-    fn new(limits: CheckedModelPopulationCatalogLimits) -> Self {
+    fn new(limits: CheckedModelPopulationCatalogLimits, bounds: &filament_exact::Bounds, storage: &filament_exact::StorageBudget) -> Self {
         Self {
             limits,
             work: 0,
             entries: 0,
+            bounds: bounds.clone(),
+            storage: storage.clone(),
         }
     }
 
@@ -231,6 +238,7 @@ impl CatalogBudget {
         amount: u64,
         locus: CheckedModelPopulationCatalogLocus<'a>,
     ) -> Result<(), CheckedModelPopulationCatalogError<'a>> {
+        self.bounds.poll().map_err(CheckedModelPopulationCatalogError::Stopped)?;
         self.work = self.work.saturating_add(amount);
         if self.work > self.limits.work {
             return Err(CheckedModelPopulationCatalogError::Limit {
@@ -285,18 +293,13 @@ fn normalized_member<'a>(
             if let Some(reason) = reason {
                 return Err(CheckedModelPopulationCatalogError::UnresolvedMember { locus, reason });
             }
-            // Charge the exact borrowed component bytes before constructing
-            // the owned structural identity returned to the consumer.
-            let bytes = model
-                .identity
-                .len()
-                .saturating_add(current.len())
-                .saturating_add(std::mem::size_of::<OriginalDeclarationKey>());
-            budget.charge_work(u64::try_from(bytes).unwrap_or(u64::MAX), locus)?;
-            return Ok(EffectiveId::new(
-                None,
-                OriginalDeclarationKey::new(model.identity.as_ref(), current),
-            ));
+            let bytes = model.identity.len().saturating_add(current.len());
+            let _scratch = budget.storage.reserve(filament_exact::length_amount(bytes))
+                .map_err(CheckedModelPopulationCatalogError::Stopped)?;
+            let original = OriginalDeclarationKey::construct(model.identity.to_string(), current.to_owned(), &budget.bounds, &budget.storage)
+                .map_err(CheckedModelPopulationCatalogError::Stopped)?;
+            return EffectiveId::construct(None, original, &budget.bounds, &budget.storage)
+                .map_err(CheckedModelPopulationCatalogError::Stopped);
         };
         current = target;
     }
@@ -320,8 +323,10 @@ impl CheckedPackageV2 {
     pub fn selected_model_population_catalog(
         &self,
         limits: CheckedModelPopulationCatalogLimits,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
     ) -> Result<CheckedModelPopulationCatalog<'_>, CheckedModelPopulationCatalogError<'_>> {
-        let mut budget = CatalogBudget::new(limits);
+        let mut budget = CatalogBudget::new(limits, bounds, storage);
         let mut roots = Vec::new();
         for model in self.models.selected_models() {
             let root = self.wire.semantic_graph.nodes.get(model.root).ok_or(

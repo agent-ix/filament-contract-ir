@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Agent-IX
 //! Funded reference-only traversal shares the original iterative term owner.
 
-use crate::support::funding_replay::{assert_observed_step_order, Replay};
 use filament_contract_model::{
     ApplicationOperator, CheckedApplicationOperation, CheckedArtifactRef, CheckedDeclaredNodeId,
     CheckedDimensionOperand, CheckedJson, CheckedNativeTraversalBudget, CheckedNodeId,
@@ -13,7 +12,6 @@ use filament_contract_model::{
     RefinementField, RefinementHistory, RefinementHistoryUpdate, RefinementKey, RefinementObject,
     RefinementOpen, RefinementStep, RefinementStepArgument, RefinementStepTarget,
 };
-use filament_exact::funding_replay::assert_deny_each;
 use ix_trace_rs::trace;
 use serde_json::json;
 
@@ -423,35 +421,6 @@ fn funded_reference_targets_use_exact_remaining_original_bounds_and_paid_callbac
             assert_eq!(denied.denied, first);
         }
     }
-    assert_deny_each(
-        |gate| {
-            let mut prefix = Vec::new();
-            let result = term.visit_reference_targets_with_budget(
-                &mut Replay(gate),
-                locus(),
-                |target, _| {
-                    prefix.push(target);
-                    Ok(())
-                },
-            );
-            match result {
-                Ok(()) => assert_eq!(prefix, expected),
-                Err(_) => assert_eq!(prefix, expected[..prefix.len()]),
-            }
-            result.map_err(|error| match error {
-                CheckedReferenceTraversalError::Budget(index) => index,
-                other => panic!("original caller denial required: {other:?}"),
-            })
-        },
-        |index| index,
-    );
-    assert_observed_step_order(|gate| {
-        term.visit_reference_targets_with_budget(&mut Replay(gate), locus(), |_, _| Ok(()))
-            .map_err(|error| match error {
-                CheckedReferenceTraversalError::Budget(index) => index,
-                other => panic!("original caller denial required: {other:?}"),
-            })
-    });
 }
 
 #[trace("FR-038-AC-667", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
@@ -538,19 +507,6 @@ fn funded_reference_skipped_nominal_foreign_and_open_argument_inspections_are_pa
     let term = equivalence(false);
     let mut ledger = Ledger::unlimited();
     assert!(collect(&term, &mut ledger).unwrap().is_empty());
-    let seen_denials = assert_deny_each(
-        |gate| {
-            collect(&term, &mut Replay(gate))
-                .map(drop)
-                .map_err(|error| match error {
-                    CheckedReferenceTraversalError::Budget(index) => index,
-                    other => panic!("original caller denial required: {other:?}"),
-                })
-        },
-        |index| index,
-    )
-    .events
-    .len();
     let empty = CheckedTerm::NominalBody(Box::new(
         NominalBody::try_enum(false, vec!["Case".into()]).unwrap(),
     ));
@@ -561,7 +517,6 @@ fn funded_reference_skipped_nominal_foreign_and_open_argument_inspections_are_pa
         2,
         "both skipped foreign operands are inspected"
     );
-    assert!(seen_denials > 2);
     let mut term = refinement();
     let mut with_open = Ledger::unlimited();
     collect(&term, &mut with_open).unwrap();

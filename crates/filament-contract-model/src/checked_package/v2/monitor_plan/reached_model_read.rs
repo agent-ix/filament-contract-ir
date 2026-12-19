@@ -1394,7 +1394,7 @@ mod tests {
             role: source_map_entry.role.clone(),
             ordinal: source_map_entry.ordinal,
         };
-        let key = NodeKey::new(
+        let key = crate::exact_fixture::node_key(
             package.name(),
             vec![PathSegment::Text("monitor-equality".into())],
             0,
@@ -1405,7 +1405,7 @@ mod tests {
             occurrence,
             source_map_entry,
             key.clone(),
-            Location::new(key, Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(key, crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
         )]
     }
 
@@ -1525,11 +1525,11 @@ mod tests {
             base_node: base.clone(),
             element_node: element,
             key_node: None,
-            value_type: ValueType::collection(CollectionType::new(
+            value_type: crate::exact_fixture::collection(CollectionType::new(
                 CollectionKind::Sequence,
                 ValueType::Integer,
                 Some(filament_exact::CardinalityBound::new(0, 3).unwrap()),
-            )),
+            )).into(),
         };
         let bounded = row.value_type.clone();
         let (_, projected) = project_closure(&package, vec![row]).expect("wrapper row alone");
@@ -1831,13 +1831,13 @@ mod tests {
     #[test]
     fn a_two_level_object_subject_is_the_fr150_text_root_innermost() {
         let (_, package) = dense_closure();
-        let root = EffectiveId::new(
+        let root = crate::exact_fixture::effective(
             None,
-            OriginalDeclarationKey::new("pkg/root", "ix://root/Outer"),
+            crate::exact_fixture::original("pkg/root", "ix://root/Outer"),
         );
-        let leaf = EffectiveId::new(
+        let leaf = crate::exact_fixture::effective(
             Some(root),
-            OriginalDeclarationKey::new("pkg/leaf", "ix://leaf/Inner"),
+            crate::exact_fixture::original("pkg/leaf", "ix://leaf/Inner"),
         );
         let text = subject_text(&package, SelectedExactIdentity::Object(leaf));
         // The member's own declaration is outermost; the root type is the
@@ -2284,7 +2284,7 @@ mod tests {
     }
 
     fn key(name: &str) -> NodeKey {
-        NodeKey::new("producer-stage", vec![PathSegment::Text(name.into())], 0).unwrap()
+        crate::exact_fixture::node_key("producer-stage", vec![PathSegment::Text(name.into())], 0).unwrap()
     }
 
     fn selected_node(package: &CheckedPackageV2, original: &str) -> CheckedNodeId {
@@ -2362,9 +2362,9 @@ mod tests {
                 model,
                 SelectedExactDeclarationForm::ObjectType,
                 object_original,
-                SelectedExactIdentity::Object(EffectiveId::new(
+                SelectedExactIdentity::Object(crate::exact_fixture::effective(
                     None,
-                    OriginalDeclarationKey::new(model, object_original),
+                    crate::exact_fixture::original(model, object_original),
                 )),
             ),
             SelectedExactDeclarationRow::new(
@@ -2389,7 +2389,7 @@ mod tests {
                     model,
                     owner,
                     format!("{owner}/{name}"),
-                    MemberId::new(MemberOwner::Node(key), name).unwrap(),
+                    crate::exact_fixture::member(MemberOwner::Node(key), name).unwrap(),
                 )
             })
             .collect();
@@ -2461,7 +2461,7 @@ mod tests {
                                 admitted_name: name.to_string().into(),
                                 presence,
                                 type_node: Some(target),
-                                value_type: Some(ValueType::Integer),
+                                value_type: Some(ValueType::Integer.into()),
                                 member_type: None,
                                 collections: Vec::new(),
                             }
@@ -2490,7 +2490,7 @@ mod tests {
                             SelectedTuplePositionRow {
                                 ordinal: ordinal as u64,
                                 type_node: Some(target.clone()),
-                                value_type: Some(ValueType::Integer),
+                                value_type: Some(ValueType::Integer.into()),
                                 member_type: None,
                                 collections: Vec::new(),
                             }
@@ -2529,7 +2529,7 @@ mod tests {
                                 })
                                 .collect::<Vec<_>>();
                             SelectedUnionMemberRow::new(
-                                UnionMember::from_admitted(settled.clone(), name.as_ref()).unwrap(),
+                                crate::exact_fixture::union_member(settled.clone(), name.as_ref()).unwrap(),
                                 payload_nodes.clone(),
                                 vec![ValueType::Integer; payload_nodes.len()],
                             )
@@ -2557,11 +2557,11 @@ mod tests {
                         base_node: node.node_id.clone(),
                         key_node: None,
                         element_node: target.clone(),
-                        value_type: ValueType::collection(CollectionType::new(
+                        value_type: crate::exact_fixture::collection(CollectionType::new(
                             CollectionKind::Sequence,
                             ValueType::Integer,
                             None,
-                        )),
+                        )).into(),
                     });
                 }
                 (
@@ -2585,14 +2585,14 @@ mod tests {
                         base_node: node.node_id.clone(),
                         key_node: Some(key.clone()),
                         element_node: value.clone(),
-                        value_type: ValueType::map(
+                        value_type: crate::exact_fixture::map(
                             filament_exact::MapType::new(
                                 filament_exact::ValueType::String,
                                 ValueType::Integer,
                                 None,
                             )
                             .expect("a string map key is a leaf"),
-                        ),
+                        ).into(),
                     });
                 }
                 _ => {}
@@ -2626,12 +2626,12 @@ mod tests {
                     }
                 });
             row.value_type = if row.key_node.is_some() {
-                ValueType::map(
+                crate::exact_fixture::map(
                     filament_exact::MapType::new(filament_exact::ValueType::String, value, None)
                         .expect("a string map key is a leaf"),
                 )
             } else {
-                ValueType::collection(CollectionType::new(CollectionKind::Sequence, value, None))
+                crate::exact_fixture::collection(CollectionType::new(CollectionKind::Sequence, value, None))
             };
         }
         for record in &mut records {
@@ -2865,7 +2865,7 @@ mod tests {
         read(&applications, &mut short_budget).expect("short key closure");
         let short_charge = short_budget.consumed();
         let width = usize::try_from(short_charge.storage).unwrap() + 1024;
-        let long_key = NodeKey::new(
+        let long_key = crate::exact_fixture::node_key(
             package.name(),
             vec![PathSegment::Text("x".repeat(width))],
             0,
@@ -2874,7 +2874,7 @@ mod tests {
         let mut long_applications = applications.clone();
         long_applications[0].node_key = long_key.clone();
         long_applications[0].location =
-            Location::new(long_key.clone(), Origin::new(Role::from("expression"), 0));
+            crate::exact_fixture::location(long_key.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0));
         let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let closure = read(&long_applications, &mut ample).expect("long key closure");
         let exact_charge = ample.consumed();
@@ -2990,7 +2990,7 @@ mod tests {
             Some(equality_apps[0].occurrence.clone())
         );
         let mut stale_equality = equality_apps.clone();
-        stale_equality[0].node_key = NodeKey::new(
+        stale_equality[0].node_key = crate::exact_fixture::node_key(
             package.name(),
             vec![PathSegment::Text("stale-equality".into())],
             0,
@@ -3240,9 +3240,9 @@ mod tests {
             "test/families",
             SelectedExactDeclarationForm::ObjectType,
             "ix://test/families/Flow",
-            SelectedExactIdentity::Object(EffectiveId::new(
+            SelectedExactIdentity::Object(crate::exact_fixture::effective(
                 None,
-                OriginalDeclarationKey::new("test/families", "ix://test/families/Flow"),
+                crate::exact_fixture::original("test/families", "ix://test/families/Flow"),
             )),
         ));
         let unrelated = read(&package, &with_unrelated, &fields, &source_units, u64::MAX)
@@ -3652,13 +3652,13 @@ mod tests {
             "Gold",
             key("Gold"),
         );
-        let variant = VariantId::new(declaration.node_key.clone(), "Gold").unwrap();
+        let variant = crate::exact_fixture::variant(declaration.node_key.clone(), "Gold").unwrap();
         let shape = SelectedModelEnumShapeRow {
             structural_node: enum_node,
             node_key: declaration.node_key.clone(),
             selected_document: declaration.selected_document.clone(),
             original_identity: declaration.original_identity.clone(),
-            shape: EnumShape::new(false, [variant.clone()]),
+            shape: crate::exact_fixture::enum_shape(false, [variant.clone()]),
             cases: vec![SelectedModelEnumShapeCaseRow {
                 structural_node: member_node,
                 case: member.case.clone(),
@@ -3951,7 +3951,7 @@ mod tests {
                     .position(|row| {
                         row.key_node.is_some()
                             && row.value_type
-                                == ValueType::map(
+                                == crate::exact_fixture::map(
                                     filament_exact::MapType::new(
                                         filament_exact::ValueType::String,
                                         ValueType::Boolean,
@@ -4045,7 +4045,7 @@ mod tests {
                 .expect("map value record reached");
             assert_eq!(
                 row.value_type,
-                ValueType::map(
+                crate::exact_fixture::map(
                     filament_exact::MapType::new(
                         filament_exact::ValueType::String,
                         ValueType::Composite(record.record_key.clone()),
@@ -4330,8 +4330,8 @@ mod tests {
             rank,
             position,
             name: name.into(),
-            original_case: OriginalDeclarationKey::new("test/families", format!("{CHOICE}/{name}")),
-            member: UnionMember::from_admitted(settled.clone(), name).unwrap(),
+            original_case: crate::exact_fixture::original("test/families", format!("{CHOICE}/{name}")),
+            member: crate::exact_fixture::union_member(settled.clone(), name).unwrap(),
             payload,
         };
         SelectedModelUnionRow {
@@ -4347,7 +4347,7 @@ mod tests {
                     "Num",
                     SelectedModelUnionPayload::Data {
                         node: integer,
-                        original_type: ValueType::Integer,
+                        original_type: ValueType::Integer.into(),
                     },
                 ),
             ],
@@ -4370,7 +4370,7 @@ mod tests {
                 model,
                 "ix://test/families/Receipt",
                 format!("ix://test/families/Receipt/{name}"),
-                MemberId::new(MemberOwner::Node(key("Receipt")), name).unwrap(),
+                crate::exact_fixture::member(MemberOwner::Node(key("Receipt")), name).unwrap(),
             ));
         }
         (declarations, fields, units)

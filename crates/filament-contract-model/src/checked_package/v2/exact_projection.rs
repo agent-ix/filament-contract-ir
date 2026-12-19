@@ -12,8 +12,8 @@ use super::structural::{
     reference_type_target_typed, typed_aggregate, typed_binding, typed_reference,
 };
 use super::{
-    BoundedDomainForm, CheckedLiteralValue, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner,
-    CheckedPackageV2, CheckedTerm, CompositeTypeForm, ModelForm, ScalarTypeForm, ValueForm,
+    BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner,
+    CheckedPackageV2, CheckedTerm, CompositeTypeForm, LiteralKind, ModelForm, ScalarTypeForm, ValueForm,
 };
 use filament_exact::{
     CardinalityBound, CarriedQuantityType, CollectionKind, CollectionType, EffectiveId, EnumShape,
@@ -342,7 +342,7 @@ pub struct SelectedUnionMemberRow {
     /// Final-emission IR payload type nodes in declared position order.
     pub payload_nodes: Vec<CheckedNodeId>,
     /// Payload types in declared position order.
-    pub payload: Vec<ValueType>,
+    pub payload: Arc<[ValueType]>,
     /// The clock entries of the payload positions, by ordinal in the declared
     /// payload; `payload_nodes` and `payload` hold the data positions only.
     pub clock_payload: Vec<SelectedUnionClockPayloadRow>,
@@ -372,7 +372,7 @@ impl SelectedUnionMemberRow {
         Self {
             member,
             payload_nodes,
-            payload,
+            payload: payload.into(),
             clock_payload: Vec::new(),
         }
     }
@@ -415,7 +415,7 @@ pub struct SelectedSourceRecordMemberRow {
     pub type_node: Option<CheckedNodeId>,
     /// FSL-issued Exact value type after presence handling; `None` exactly
     /// for a clock entry, which no Exact projection reads.
-    pub value_type: Option<ValueType>,
+    pub value_type: Option<Arc<ValueType>>,
     /// The FSpec FR-789 rendering of a clock entry's type; `None` for a data
     /// entry.
     pub member_type: Option<Box<str>>,
@@ -453,7 +453,7 @@ pub struct SelectedTuplePositionRow {
     pub type_node: Option<CheckedNodeId>,
     /// FSL-issued opaque Exact type of this position; `None` exactly for a
     /// clock position.
-    pub value_type: Option<ValueType>,
+    pub value_type: Option<Arc<ValueType>>,
     /// The FSpec FR-789 rendering of a clock position's type; `None` for a
     /// data position.
     pub member_type: Option<Box<str>>,
@@ -496,7 +496,7 @@ pub struct SelectedSourceCollectionRow {
     /// The base node's element type, or its value type for a map.
     pub element_node: CheckedNodeId,
     /// The checker's complete Exact collection type.
-    pub value_type: ValueType,
+    pub value_type: Arc<ValueType>,
 }
 
 impl SelectedSourceUnionRow {
@@ -1042,13 +1042,15 @@ fn validate_source_enum_row(
         let member_node = package
             .node(at)
             .ok_or_else(|| selected_declaration_error_budgeted(package, at, requested, work))?;
-        let literal = member_node.body.literal_read();
+        let literal_matches = matches!(
+            &member_node.body,
+            CheckedTerm::Literal { type_id, value_kind: LiteralKind::Enum, value }
+                if type_id == id && value.as_str() == Some(case)
+        );
         if package.node_kind(at) != Some(CheckedNodeKind::Value(ValueForm::EnumValue))
             || member_node.semantic_type != *id
             || member_node.occurrences.is_empty()
-            || literal.is_none_or(|literal| {
-                literal.type_id != id || literal.value != CheckedLiteralValue::Enum(case)
-            })
+            || !literal_matches
         {
             return Err(source_enum_error(
                 requested,
@@ -1144,7 +1146,7 @@ pub(super) fn source_map_key_matches(
     };
     typed_binding(key, "key").and_then(typed_reference) == Some(key_node)
         && typed_binding(value, "value").and_then(typed_reference) == Some(&row.element_node)
-        && matches!(&row.value_type, ValueType::Map(map)
+        && matches!(row.value_type.as_ref(), ValueType::Map(map)
             if map_key_type(package.node_kind(key_node)).as_ref() == Some(map.key()))
 }
 
@@ -1307,7 +1309,7 @@ fn validate_source_collection_row(
             work,
         ));
     }
-    let shape_matches = match (&row.value_type, kind, form) {
+    let shape_matches = match (row.value_type.as_ref(), kind, form) {
         (ValueType::Collection(collection), Some(kind), _) => {
             row.key_node.is_none()
                 && reference_type_target_typed(base).as_ref() == Some(&row.element_node)
@@ -1990,7 +1992,7 @@ impl SelectedExactIdentities {
                     ));
                 }
                 for member in &row.members {
-                    for value_type in &member.payload {
+                    for value_type in member.payload.iter() {
                         storage::preflight_value_type(value_type, budget, id)?;
                     }
                 }
@@ -2634,7 +2636,7 @@ pub struct SelectedRecordFieldView {
     ir_identity: Box<str>,
     name: Box<str>,
     member_id: MemberId,
-    value_type: ValueType,
+    value_type: Arc<ValueType>,
     presence: Presence,
 }
 
@@ -2684,15 +2686,16 @@ impl SelectedRecordView {
     }
 
     /// Complete Exact field declarations for supplied-record checking.
-    pub fn field_declarations(&self) -> Vec<FieldDeclaration> {
+    pub fn field_declarations(&self, bounds: &filament_exact::Bounds, storage: &filament_exact::StorageBudget) -> Result<Vec<FieldDeclaration>, filament_exact::Stop> {
         self.fields
             .iter()
             .map(|field| {
-                FieldDeclaration::new(
+                FieldDeclaration::construct(
                     field.member_id.clone(),
-                    field.name.as_ref(),
-                    field.value_type.clone(),
+                    field.name.to_string(),
+                    field.value_type.checked_copy(bounds, storage)?,
                     field.presence,
+                    bounds, storage,
                 )
             })
             .collect()
@@ -2704,7 +2707,7 @@ impl SelectedRecordView {
 pub struct ExactTypeProjection {
     node: CheckedNodeId,
     type_node: CheckedNodeId,
-    value_type: ValueType,
+    value_type: Arc<ValueType>,
     record_view: Option<SelectedRecordView>,
     source_record_view: Option<Arc<SelectedSourceRecordRow>>,
     source_tuple_view: Option<Arc<SelectedSourceTupleRow>>,
@@ -2779,6 +2782,8 @@ pub enum ExactTypeProjectionErrorCode {
     ExhaustedWork,
     /// The caller's finite native-join storage limit was consumed.
     ExhaustedStorage,
+    /// Bounded execution stopped before a complete projection.
+    Stopped,
 }
 
 impl ExactTypeProjectionErrorCode {
@@ -2795,6 +2800,7 @@ impl ExactTypeProjectionErrorCode {
             Self::UnsupportedExactType => "unsupported_exact_type",
             Self::ExhaustedWork => "exhausted_work",
             Self::ExhaustedStorage => "exhausted_storage",
+            Self::Stopped => "stopped",
         }
     }
 
@@ -2811,6 +2817,7 @@ impl ExactTypeProjectionErrorCode {
             Self::UnsupportedExactType,
             Self::ExhaustedWork,
             Self::ExhaustedStorage,
+            Self::Stopped,
         ]
     }
 
@@ -2842,9 +2849,23 @@ pub struct ExactTypeProjectionError {
     /// Original configured limit for the denied resource, including zero.
     /// Absent for a semantic refusal that did not exhaust a resource.
     pub configured_bound: Option<u64>,
+    /// Original kernel stop, when bounded execution interrupted the projection.
+    pub stop: Option<filament_exact::Stop>,
 }
 
 impl ExactTypeProjectionError {
+    pub(super) fn stopped(budget: &NativeJoinBudget, stop: filament_exact::Stop) -> Self {
+        Self {
+            code: ExactTypeProjectionErrorCode::Stopped,
+            requested: None,
+            at: None,
+            form: None,
+            work: budget.consumed().work,
+            denied: None,
+            configured_bound: None,
+            stop: Some(stop),
+        }
+    }
     fn compact_native(budget: &NativeJoinBudget, kind: NativeJoinChargeKind, amount: u128) -> Self {
         let denied = budget
             .first_unpaid()
@@ -2874,6 +2895,7 @@ impl ExactTypeProjectionError {
             work,
             denied: Some(NativeJoinDeniedCharge { kind, amount }),
             configured_bound,
+            stop: None,
         }
     }
 }
@@ -2918,6 +2940,7 @@ fn exact_diagnostic(
             work: work.current(),
             denied: None,
             configured_bound: None,
+            stop: None,
         };
     }
     let amount = storage::node(requested)
@@ -2940,6 +2963,7 @@ fn exact_diagnostic(
         work: work.current(),
         denied: None,
         configured_bound: None,
+        stop: None,
     }
 }
 
@@ -2955,6 +2979,7 @@ fn witness_error(
         work: 0,
         denied: None,
         configured_bound: None,
+        stop: None,
     }
 }
 
@@ -3018,6 +3043,7 @@ fn charge_native(
     kind: NativeJoinChargeKind,
     amount: u128,
 ) -> Result<(), ExactTypeProjectionError> {
+    budget.bounds().poll().map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
     budget.set_locus_form(form);
     if budget.charge(kind, amount) {
         return Ok(());
@@ -3059,6 +3085,7 @@ fn native_budget_denial(
         work: budget.consumed().work,
         denied: Some(NativeJoinDeniedCharge { kind, amount }),
         configured_bound: budget.configured_bound(kind),
+        stop: None,
     }
 }
 
@@ -3169,6 +3196,7 @@ impl WorkMeter for u64 {
             work: *self,
             denied: Some(NativeJoinDeniedCharge { kind, amount }),
             configured_bound,
+            stop: None,
         }
     }
 }
@@ -3264,15 +3292,14 @@ fn charge_work_amount(
 fn exact_integer_interval(
     lower: &str,
     upper: &str,
-) -> Result<IntegerInterval, ExactTypeProjectionErrorCode> {
-    let lower = lower
-        .parse::<Integer>()
-        .map_err(|_| ExactTypeProjectionErrorCode::UnsupportedExactType)?;
-    let upper = upper
-        .parse::<Integer>()
-        .map_err(|_| ExactTypeProjectionErrorCode::UnsupportedExactType)?;
-    IntegerInterval::new(lower, upper)
-        .map_err(|_| ExactTypeProjectionErrorCode::UnsupportedExactType)
+    budget: &NativeJoinBudget,
+) -> Result<IntegerInterval, ExactTypeProjectionError> {
+    let lower = Integer::parse_canonical(lower, budget.bounds(), budget.storage())
+        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+    let upper = Integer::parse_canonical(upper, budget.bounds(), budget.storage())
+        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+    IntegerInterval::construct(lower, upper, budget.bounds(), budget.storage())
+        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))
 }
 
 fn copy_enum_value_type(
@@ -3320,13 +3347,9 @@ pub(super) fn project_record_field_type(
         MemberType::Timestamp => (ValueType::Timestamp, 1),
         MemberType::IntRange(bounds) => {
             charge_native_storage(budget, requested, requested, "record_field_integer", 33)?;
-            let interval =
-                IntegerInterval::new(bounds.lower.into(), bounds.upper.into()).map_err(|_| {
-                    refuse!(
-                        ExactTypeProjectionErrorCode::UnsupportedExactType,
-                        Some(requested)
-                    )
-                })?;
+            let interval = IntegerInterval::construct(
+                bounds.lower.into(), bounds.upper.into(), budget.bounds(), budget.storage(),
+            ).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
             return Ok(ValueType::Int(interval));
         }
         MemberType::Reference(target) => {
@@ -3456,7 +3479,8 @@ pub(super) fn project_record_field_type(
         MemberType::JsonObject => (ValueType::JsonObject, 1),
         MemberType::DecimalRange(bounds) => {
             charge_native_storage(budget, requested, requested, "record_field_decimal", 80)?;
-            let decimal = bounds.exact_type().ok_or_else(|| {
+            let decimal = bounds.exact_type(budget.bounds(), budget.storage())
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?.ok_or_else(|| {
                 refuse!(
                     ExactTypeProjectionErrorCode::UnsupportedExactType,
                     Some(requested)
@@ -3466,12 +3490,8 @@ pub(super) fn project_record_field_type(
         }
         MemberType::RationalRange(bounds) => {
             charge_native_storage(budget, requested, requested, "record_field_rational", 80)?;
-            let domain = rational_domain(bounds).ok_or_else(|| {
-                refuse!(
-                    ExactTypeProjectionErrorCode::UnsupportedExactType,
-                    Some(requested)
-                )
-            })?;
+            let domain = rational_domain(bounds, budget)
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
             return Ok(ValueType::Rational(domain));
         }
         MemberType::TextBounds(bounds) => {
@@ -3500,15 +3520,12 @@ pub(super) fn project_record_field_type(
                 ));
             };
             charge_native_storage(budget, requested, requested, "record_field_carried", 100)?;
-            let domain = rational_domain(bounds).ok_or_else(|| {
-                refuse!(
-                    ExactTypeProjectionErrorCode::UnsupportedExactType,
-                    Some(requested)
-                )
-            })?;
-            return Ok(ValueType::CarriedQuantity(Arc::new(
+            let domain = rational_domain(bounds, budget)
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+            return ValueType::carried_quantity(
                 CarriedQuantityType::new(unit.clone(), QuantityCarrier::Rational(domain)),
-            )));
+                budget.bounds(), budget.storage(),
+            ).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop));
         }
         MemberType::Clock | MemberType::Option(_) | MemberType::Collection { .. } => {
             return Err(refuse!(
@@ -3580,7 +3597,7 @@ pub(super) fn project_wrapped_record_field_type(
     }
     let mut value =
         project_record_field_type(package, identities, leaf, record, work).map_err(|error| {
-            if error.denied.is_some() {
+            if error.denied.is_some() || error.stop.is_some() {
                 return error;
             }
             let at = error.at.as_deref().unwrap_or(record);
@@ -3598,7 +3615,8 @@ pub(super) fn project_wrapped_record_field_type(
         value = match wrapper {
             FieldWrapper::Option => {
                 charge_native_storage(work, requested, record, "record_field_option_value", 1)?;
-                ValueType::option(value)
+                ValueType::option(value, work.bounds(), work.storage())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?
             }
             FieldWrapper::Collection(kind, bounds) => {
                 let kind = match kind {
@@ -3620,7 +3638,8 @@ pub(super) fn project_wrapped_record_field_type(
                         )
                     })?;
                 charge_native_storage(work, requested, record, "record_field_collection_value", 1)?;
-                ValueType::collection(CollectionType::new(kind, value, bound))
+                ValueType::collection(CollectionType::new(kind, value, bound), work.bounds(), work.storage())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?
             }
         };
     }
@@ -3687,9 +3706,7 @@ fn project_collection_element(
             limit,
             u64::try_from(lower.len().saturating_add(upper.len())).unwrap_or(u64::MAX),
         )?;
-        return exact_integer_interval(lower, upper)
-            .map(ValueType::Int)
-            .map_err(|code| source_collection_error(requested, at, code, work));
+        return exact_integer_interval(lower, upper, work).map(ValueType::Int);
     }
     if node.semantic_type != *at {
         return Err(source_collection_error(
@@ -3723,7 +3740,8 @@ fn project_collection_element(
         "source_collection_element",
         storage::value_type(projection.value_type()),
     )?;
-    Ok(projection.value_type().clone())
+    projection.value_type().checked_copy(work.bounds(), work.storage())
+        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))
 }
 
 fn compare_source_collection_value(
@@ -3752,40 +3770,16 @@ fn compare_source_collection_value(
                 (expected, actual) = (left.values(), right.values());
             }
             (ValueType::Int(left), ValueType::Int(right)) => {
-                return compare_source_numeric(
-                    &[left.lower(), left.upper(), right.lower(), right.upper()],
-                    requested,
-                    at,
-                    budget,
-                    |bits, cancel| left.try_eq_bounded(right, bits, cancel),
-                );
+                return left.try_eq_bounded(right, budget.bounds())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop));
             }
             (ValueType::Rational(left), ValueType::Rational(right)) => {
-                return compare_source_numeric(
-                    &[
-                        left.numerator().lower(),
-                        left.numerator().upper(),
-                        left.denominator().lower(),
-                        left.denominator().upper(),
-                        right.numerator().lower(),
-                        right.numerator().upper(),
-                        right.denominator().lower(),
-                        right.denominator().upper(),
-                    ],
-                    requested,
-                    at,
-                    budget,
-                    |bits, cancel| left.try_eq_bounded(right, bits, cancel),
-                );
+                return left.try_eq_bounded(right, budget.bounds())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop));
             }
             (ValueType::Decimal(left), ValueType::Decimal(right)) => {
-                return compare_source_numeric(
-                    &[left.lower(), left.upper(), right.lower(), right.upper()],
-                    requested,
-                    at,
-                    budget,
-                    |bits, cancel| left.try_eq_bounded(right, bits, cancel),
-                );
+                return left.try_eq_bounded(right, budget.bounds())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop));
             }
             (ValueType::BoundedQuantity(_), ValueType::BoundedQuantity(_))
             | (ValueType::CarriedQuantity(_), ValueType::CarriedQuantity(_))
@@ -3807,59 +3801,6 @@ fn compare_source_collection_value(
     }
 }
 
-fn compare_source_numeric(
-    endpoints: &[&Integer],
-    requested: &CheckedNodeId,
-    at: &CheckedNodeId,
-    budget: &mut NativeJoinBudget,
-    compare: impl FnOnce(
-        u64,
-        &filament_exact::Cancel,
-    ) -> Result<bool, filament_exact::NumericTypeEqualityFailure>,
-) -> Result<bool, ExactTypeProjectionError> {
-    charge_native_work(
-        budget,
-        requested,
-        at,
-        "source_collection_numeric_endpoints",
-        endpoints.len() as u128,
-    )?;
-    let mut bits = 128_u64;
-    let mut limbs = 0_u128;
-    for endpoint in endpoints {
-        let count = u64::try_from(endpoint.copy_footprint().limbs)
-            .unwrap_or(u64::MAX)
-            .max(4);
-        bits = bits.max(count.saturating_mul(32));
-        limbs = limbs.saturating_add(u128::from(count));
-    }
-    charge_native_work(
-        budget,
-        requested,
-        at,
-        "source_collection_numeric_compare",
-        limbs.saturating_mul(2),
-    )?;
-    // NativeJoinBudget has no cancellation handle to borrow. The owner's
-    // bounded comparison needs one. FR-358 counts a shared Arc handle as one
-    // logical storage unit, admitted before acquiring that handle.
-    charge_native_storage(
-        budget,
-        requested,
-        at,
-        "source_collection_comparison_handle",
-        1,
-    )?;
-    let cancel = filament_exact::Cancel::new();
-    compare(bits, &cancel).map_err(|_| {
-        source_collection_error(
-            requested,
-            at,
-            ExactTypeProjectionErrorCode::UnsupportedExactType,
-            budget,
-        )
-    })
-}
 
 #[implements("FR-352-AC-48", "FR-352-AC-7", "FR-352-AC-20", "FR-352-AC-21")]
 fn project_source_collection(
@@ -3891,7 +3832,7 @@ fn project_source_collection(
                 work,
             ));
         }
-        let element_value = match &row.value_type {
+        let element_value = match row.value_type.as_ref() {
             ValueType::Collection(collection) => collection.element(),
             ValueType::Map(map) => map.values(),
             _ => {
@@ -4005,7 +3946,8 @@ fn project_source_collection(
         "source_collection_copy",
         storage::value_type(&first.value_type),
     )?;
-    Ok(first.value_type.clone())
+    first.value_type.checked_copy(work.bounds(), work.storage())
+        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))
 }
 
 #[derive(Clone, Copy)]
@@ -4276,8 +4218,7 @@ impl CheckedPackageV2 {
                         .saturating_add(upper.len() as u128)
                         .saturating_add(1),
                 )?;
-                let interval =
-                    exact_integer_interval(lower, upper).map_err(|code| refuse!(code))?;
+                let interval = exact_integer_interval(lower, upper, work)?;
                 ValueType::Int(interval)
             }
             CheckedNodeKind::BoundedDomain(BoundedDomainForm::TextBounds) => {
@@ -4478,7 +4419,7 @@ impl CheckedPackageV2 {
                         ir_identity: field.identity.into(),
                         name: field.name.into(),
                         member_id: (*member_id).clone(),
-                        value_type,
+                        value_type: Arc::new(value_type),
                         presence: if field.optional {
                             Presence::Optional
                         } else {
@@ -4643,13 +4584,15 @@ impl CheckedPackageV2 {
         let has_wrappers = option_depth != 0 || !map_layers.is_empty();
         let mut value_type = value_type;
         for _ in 0..option_depth {
-            value_type = ValueType::option(value_type);
+            value_type = ValueType::option(value_type, work.bounds(), work.storage())
+                .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
         }
         while let Some((options, at, layer)) = map_layers.pop() {
             value_type = match layer {
                 MapProjectionLayer::Value(key) => ValueType::map(
                     MapType::new(key, value_type, None).expect("a scalar map key is a leaf"),
-                ),
+                    work.bounds(), work.storage(),
+                ).map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?,
                 MapProjectionLayer::Bounds(bound) => {
                     let ValueType::Map(map) = &value_type else {
                         return Err(exact_diagnostic(
@@ -4668,11 +4611,14 @@ impl CheckedPackageV2 {
                         "map_bounds_result",
                         storage::value_type(&value_type).saturating_add(2),
                     )?;
-                    ValueType::map(bounded_map_type(map, bound))
+                    let map = bounded_map_type(map, bound, work)?;
+                    ValueType::map(map, work.bounds(), work.storage())
+                        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?
                 }
             };
             for _ in 0..options {
-                value_type = ValueType::option(value_type);
+                value_type = ValueType::option(value_type, work.bounds(), work.storage())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
             }
         }
         if has_wrappers {
@@ -4684,7 +4630,7 @@ impl CheckedPackageV2 {
         Ok(ExactTypeProjection {
             node: requested.clone(),
             type_node: original_type_id.clone(),
-            value_type,
+            value_type: Arc::new(value_type),
             record_view,
             source_record_view,
             source_tuple_view,
@@ -4695,13 +4641,15 @@ impl CheckedPackageV2 {
 }
 
 /// `projected` with `bound` declared; its key and values carry over unchanged.
-fn bounded_map_type(projected: &MapType, bound: CardinalityBound) -> MapType {
-    MapType::new(
-        projected.key().clone(),
-        projected.values().clone(),
+fn bounded_map_type(projected: &MapType, bound: CardinalityBound, budget: &NativeJoinBudget) -> Result<MapType, ExactTypeProjectionError> {
+    Ok(MapType::new(
+        projected.key().checked_copy(budget.bounds(), budget.storage())
+            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?,
+        projected.values().checked_copy(budget.bounds(), budget.storage())
+            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?,
         Some(bound),
     )
-    .expect("a projected map key is a leaf")
+    .expect("a projected map key is a leaf"))
 }
 
 #[implements("FR-352-AC-43", "FR-352-AC-47")]
@@ -4711,18 +4659,18 @@ fn exact_text_type(lower: u64, upper: u64, profile: &str) -> Option<TextType> {
 
 /// The Exact rational domain a bounded rational member type names, when its
 /// numerator and denominator intervals are valid.
-fn rational_domain(bounds: &super::model_members::RationalBounds) -> Option<RationalDomain> {
-    let numerator = IntegerInterval::new(
+fn rational_domain(bounds: &super::model_members::RationalBounds, budget: &NativeJoinBudget) -> Result<RationalDomain, filament_exact::Stop> {
+    let numerator = IntegerInterval::construct(
         Integer::from(bounds.numerator_min),
         Integer::from(bounds.numerator_max),
-    )
-    .ok()?;
-    let denominator = IntegerInterval::new(
+        budget.bounds(), budget.storage(),
+    )?;
+    let denominator = IntegerInterval::construct(
         Integer::from(bounds.denominator_min),
         Integer::from(bounds.denominator_max),
-    )
-    .ok()?;
-    RationalDomain::new(numerator, denominator).ok()
+        budget.bounds(), budget.storage(),
+    )?;
+    RationalDomain::construct(numerator, denominator, budget.bounds(), budget.storage())
 }
 
 #[cfg(test)]
@@ -4739,8 +4687,8 @@ mod tests {
     fn bounded_map_rebuild_forwards_the_key_values_and_bound() {
         let bound = CardinalityBound::new(1, 3).unwrap();
         for key in [ValueType::String, ValueType::Integer, ValueType::Boolean] {
-            let projected = MapType::new(key.clone(), ValueType::Boolean, None).unwrap();
-            let rebuilt = bounded_map_type(&projected, bound);
+            let projected = MapType::new(crate::exact_fixture::copy_value(&key), ValueType::Boolean, None).unwrap();
+            let rebuilt = bounded_map_type(&projected, bound, &NativeJoinBudget::unlimited()).unwrap();
             assert_eq!(rebuilt.key(), &key);
             assert_eq!(rebuilt.values(), &ValueType::Boolean);
             assert_eq!(rebuilt.bound(), Some(bound));
@@ -4837,75 +4785,31 @@ mod tests {
 
     #[trace("TC-473", "FR-357-AC-20")]
     #[test]
-    fn numeric_map_comparison_handle_is_charged_before_its_single_allocation() {
-        let low: Integer = "170141183460469231731687303715884105728".parse().unwrap();
-        let high: Integer = "680564733841876926926749214863536422913".parse().unwrap();
-        let interval =
-            IntegerInterval::new(low.try_clone().unwrap(), high.try_clone().unwrap()).unwrap();
-        let expected = interval.clone();
-        let actual = interval.clone();
+    fn numeric_map_comparison_uses_original_bounds_and_direct_stops() {
+        let low = crate::exact_fixture::integer("170141183460469231731687303715884105728");
+        let high = crate::exact_fixture::integer("680564733841876926926749214863536422913");
+        let interval = crate::exact_fixture::interval(low, high).unwrap();
+        let actual = ValueType::Int(crate::exact_fixture::copy_interval(&interval));
+        let expected = ValueType::Int(interval);
         let requested: CheckedNodeId = serde_json::from_value(serde_json::json!({
             "package":"exact-test", "path":["map"], "ordinal":0,
-        }))
-        .expect("node");
-        let locus = super::super::NativeJoinLocus {
-            source: super::super::NativeJoinLocusSource::ReachedRow(3),
-            form: "source_collection_comparison_handle",
-        };
-        let compare = |budget: &mut NativeJoinBudget| {
-            compare_source_numeric(
-                &[
-                    expected.lower(),
-                    expected.upper(),
-                    actual.lower(),
-                    actual.upper(),
-                ],
-                &requested,
-                &requested,
-                budget,
-                |bits, cancel| expected.try_eq_bounded(&actual, bits, cancel),
-            )
-        };
-        let mut zero = NativeJoinBudget::new(1_000_000, 0);
-        zero.set_active_locus(Some(locus));
-        let mut result = None;
-        let allocations = allocation_counter::measure(|| result = Some(compare(&mut zero)));
-        let error = result
-            .unwrap()
-            .expect_err("comparison handle storage unpaid");
-        assert_eq!(allocations.count_total, 0);
-        assert_eq!(
-            error.denied,
-            Some(NativeJoinDeniedCharge {
-                kind: NativeJoinChargeKind::Storage,
-                amount: 1,
-            })
-        );
-        assert_eq!(error.configured_bound, Some(0));
-        assert_eq!(zero.first_unpaid_locus(), Some(locus));
-        let required_work = zero.consumed().work;
-        let mut short = NativeJoinBudget::new(required_work - 1, 1);
-        short.set_active_locus(Some(locus));
-        let mut result = None;
-        let allocations = allocation_counter::measure(|| result = Some(compare(&mut short)));
-        assert_eq!(
-            allocations.count_total, 0,
-            "comparison work is admitted before handle acquisition"
-        );
-        assert_eq!(
-            result.unwrap().unwrap_err().denied.unwrap().kind,
-            NativeJoinChargeKind::Work
-        );
-        assert_eq!(short.consumed().storage, 0);
-        let mut paid = NativeJoinBudget::new(required_work, 1);
-        let mut result = None;
-        let allocations = allocation_counter::measure(|| result = Some(compare(&mut paid)));
-        assert_eq!(result.unwrap(), Ok(true));
-        assert_eq!(
-            allocations.count_total, 1,
-            "one admitted Arc handle, no cold integer cache allocation"
-        );
-        assert_eq!(paid.consumed().storage, 1);
+        })).expect("node");
+        let scope = crate::exact_fixture::bounds();
+        let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
+        let mut budget = NativeJoinBudget::unlimited().with_execution(&scope, &storage);
+        assert_eq!(compare_source_collection_value(&expected, &actual, &requested, &requested, &mut budget), Ok(true));
+        assert_eq!(storage.live(), 0);
+        let mut limits = *scope.limits();
+        limits.integer_bits = 128;
+        let short = filament_exact::Bounds::new(limits, filament_exact::Cancel::new());
+        let mut budget = NativeJoinBudget::unlimited().with_execution(&short, &storage);
+        let error = compare_source_collection_value(&expected, &actual, &requested, &requested, &mut budget).unwrap_err();
+        assert!(matches!(error.stop, Some(filament_exact::Stop::ValueLimit {
+            limit: filament_exact::LimitKind::IntegerBits, bound: 128, ..
+        })));
+        short.cancel().cancel(filament_exact::CancelCause::Requested);
+        let error = compare_source_collection_value(&expected, &actual, &requested, &requested, &mut budget).unwrap_err();
+        assert_eq!(error.stop, Some(filament_exact::Stop::Cancelled { cause: filament_exact::CancelCause::Requested }));
     }
 
     fn id(path: &str) -> Value {
@@ -5118,7 +5022,7 @@ mod tests {
                 )
                 .expect("range");
             let expected = ValueType::Int(
-                IntegerInterval::new(Integer::from(0_i64), Integer::from(upper)).expect("ordered"),
+                crate::exact_fixture::interval(Integer::from(0_i64), Integer::from(upper)).expect("ordered"),
             );
             assert_eq!(projected.value_type(), &expected, "{path}");
         }

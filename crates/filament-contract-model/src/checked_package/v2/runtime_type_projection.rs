@@ -19,13 +19,14 @@ use super::{
 use filament_exact::{EffectiveId, NodeKey, PathSegmentView, Presence, UnitId, ValueType};
 use ix_trace_rs::implements;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// One admitted effective object field in selected declaration order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SelectedTypeObjectField {
     original_identity: Box<str>,
     name: Box<str>,
-    value_type: ValueType,
+    value_type: Arc<ValueType>,
     presence: Presence,
 }
 
@@ -104,7 +105,7 @@ pub struct SelectedTypeObject {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SelectedTypeOperationParameter {
     name: Box<str>,
-    value_type: ValueType,
+    value_type: Arc<ValueType>,
 }
 
 impl SelectedTypeOperationParameter {
@@ -125,7 +126,7 @@ pub struct SelectedTypeObjectOperation {
     identity: Box<str>,
     name: Box<str>,
     parameters: Vec<SelectedTypeOperationParameter>,
-    result: Option<ValueType>,
+    result: Option<Arc<ValueType>>,
     effect: CheckedOperationEffect,
     provenance: CheckedOperationEffectProvenance,
 }
@@ -148,7 +149,7 @@ impl SelectedTypeObjectOperation {
 
     /// Optional exact result type.
     pub fn result(&self) -> Option<&ValueType> {
-        self.result.as_ref()
+        self.result.as_deref()
     }
 
     /// Complete admitted effect, including an intentionally empty effect.
@@ -214,7 +215,7 @@ pub struct SelectedTypeRecord {
 pub struct SelectedTypeTuple {
     original_identity: Box<str>,
     node_key: NodeKey,
-    positions: Vec<ValueType>,
+    positions: Arc<[ValueType]>,
 }
 
 impl SelectedTypeTuple {
@@ -1417,7 +1418,7 @@ impl CheckedPackageV2 {
                         tuples.push(SelectedTypeTuple {
                             original_identity: declaration.node.clone(),
                             node_key: row.node_key.clone(),
-                            positions: projected,
+                            positions: projected.into(),
                         });
                     }
                     DeclarationForm::RecordValueType => {
@@ -1495,7 +1496,7 @@ impl CheckedPackageV2 {
                                 ctx.storage_text(name)?;
                                 parameters.push(SelectedTypeOperationParameter {
                                     name: name.clone(),
-                                    value_type,
+                                    value_type: Arc::new(value_type),
                                 });
                             }
                             let result = operation
@@ -1520,7 +1521,7 @@ impl CheckedPackageV2 {
                                         &mut ctx,
                                     )
                                 })
-                                .transpose()?;
+                                .transpose()?.map(Arc::new);
                             let effect = &row.effect;
                             for _ in &effect.modifies {
                                 ctx.charge(id, "object_operation_effect")?;
@@ -1614,7 +1615,7 @@ impl CheckedPackageV2 {
                             projected_fields.push(SelectedTypeObjectField {
                                 original_identity: field.identity.into(),
                                 name: field.name.into(),
-                                value_type,
+                                value_type: Arc::new(value_type),
                                 presence: if field.optional {
                                     Presence::Optional
                                 } else {

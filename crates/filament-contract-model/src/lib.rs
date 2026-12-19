@@ -140,6 +140,9 @@ pub mod source_obligation;
 #[cfg(feature = "test-support")]
 #[path = "../tests/support/use_locations.rs"]
 pub mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod exact_fixture;
 pub use shared_reference::{ArtifactRef, LanguageRef, SemanticProfileRef, SemanticRef, WireRef};
 mod wire;
 
@@ -335,7 +338,7 @@ pub use checked_package::{
     CheckedApplicationOperationForm, CheckedBindingName, CheckedBindingNameKind,
     CheckedCompactModelCorrespondenceMember, CheckedFairnessGranularity, CheckedFairnessKind,
     CheckedFairnessTarget, CheckedFieldScope, CheckedFrameModification, CheckedIntervalEnd,
-    CheckedLiteralRead, CheckedLiteralReadError, CheckedLiteralReadErrorCode, CheckedLiteralValue,
+    CheckedLiteralBytes, CheckedLiteralRead, CheckedLiteralValue,
     CheckedModelCorrespondenceMember, CheckedOperationAnchorBody, CheckedOperationConstraint,
     CheckedOperationFormError, CheckedOperationInterval, CheckedOperationLaw, CheckedOperationLeaf,
     CheckedOperationMember, CheckedOperationMode, CheckedOperationRational, CheckedOperationRead,

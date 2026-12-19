@@ -7,7 +7,7 @@
 //!
 //! Implements: FR-369 "Behavior" (identity-row join), FR-358.
 
-use filament_exact::Integer;
+use filament_exact::{Integer, Rational, SemanticStop, Stop, StorageLease};
 use ix_trace_rs::implements;
 
 use super::SelectedSourceEnumRow;
@@ -34,10 +34,6 @@ const FORM: &str = "probabilistic_join";
 /// ahead of the join: one container and one unit for each byte of a pointer of
 /// at most a dozen short segments.
 const LOCUS_UNITS: u128 = 1 + 256;
-
-/// The decimal digits a 32-bit limb of an exact number holds at most, so a
-/// parse of `n` digits owns at most `n / 9 + 1` limbs.
-const DIGITS_PER_LIMB: usize = 9;
 
 type Failure = SelectedSourceObjectError;
 
@@ -83,34 +79,20 @@ struct Join<'p, 'b> {
 /// ahead of being made: one unit for the number and one for each limb.
 struct Parser<'a> {
     budget: &'a mut NativeJoinBudget,
-    position: usize,
-}
-
-impl Parser<'_> {
-    fn pay(&mut self, digits: usize) -> Result<(), ()> {
-        self.charge(1 + digits.div_ceil(DIGITS_PER_LIMB) as u128)
-    }
-
-    fn charge(&mut self, units: u128) -> Result<(), ()> {
-        let locus = NativeJoinLocus {
-            source: NativeJoinLocusSource::GraphNode(self.position),
-            form: FORM,
-        };
-        self.budget
-            .accounted_charge(NativeJoinChargeKind::Storage, units, locus)
-            .map_err(|_| ())
-    }
 }
 
 impl ExactParse for Parser<'_> {
-    type Error = ();
+    type Error = Stop;
 
-    fn exact_integer(&mut self, text: &str) -> Result<Option<Integer>, ()> {
-        self.pay(text.len())?;
-        Ok(text.parse().ok())
+    fn exact_integer(&mut self, text: &str) -> Result<Option<Integer>, Stop> {
+        match Integer::parse_canonical(text, self.budget.bounds(), self.budget.storage()) {
+            Ok(value) => Ok(Some(value)),
+            Err(Stop::Semantic(SemanticStop::IntegerSpelling)) => Ok(None),
+            Err(stop) => Err(stop),
+        }
     }
 
-    fn canonical_rational(&mut self, text: &str) -> Result<Option<(Integer, Integer)>, ()> {
+    fn canonical_rational(&mut self, text: &str) -> Result<Option<(Integer, Integer)>, Stop> {
         let Some((numerator, denominator)) = text.split_once('/') else {
             return Ok(self
                 .exact_integer(text)?
@@ -125,13 +107,18 @@ impl ExactParse for Parser<'_> {
         if denominator <= Integer::one() {
             return Ok(None);
         }
-        // The divisor is a number of the size of the larger operand.
-        self.pay(text.len())?;
-        Ok((numerator.gcd(&denominator) == Integer::one()).then_some((numerator, denominator)))
+        let reduced = Rational::from_parts(&numerator, &denominator, self.budget.bounds(), self.budget.storage())?;
+        Ok((reduced.numerator() == &numerator && reduced.denominator() == &denominator)
+            .then_some((numerator, denominator)))
     }
 
-    fn charge_copy(&mut self, bytes: usize) -> Result<(), ()> {
-        self.charge(1 + bytes as u128)
+    fn charge_copy(&mut self, bytes: usize) -> Result<StorageLease, Stop> {
+        self.budget.bounds().poll()?;
+        self.budget.storage().reserve(filament_exact::length_amount(bytes))
+    }
+
+    fn decimal_member(&mut self, kind: &DecimalBounds, coefficient: &Integer, scale: u32) -> Result<bool, Stop> {
+        super::probabilistic_join::decimal_is_member(kind, coefficient, scale, self.budget.bounds(), self.budget.storage())
     }
 }
 
@@ -162,6 +149,7 @@ impl<'p> Join<'p, '_> {
         Failure {
             code: SelectedSourceObjectErrorCode::Incomplete,
             locus: Self::location(at),
+            stop: None,
         }
     }
 
@@ -201,6 +189,7 @@ impl<'p> Join<'p, '_> {
         Failure {
             code: SelectedSourceObjectErrorCode::InvalidValue,
             locus: Self::location(at),
+            stop: None,
         }
     }
 
@@ -471,10 +460,13 @@ impl<'p> Join<'p, '_> {
             }
             let mut parser = Parser {
                 budget: &mut *self.budget,
-                position: holder,
             };
             let refused = bounded_not_member(&mut parser, slot.rule, value)
-                .map_err(|()| Self::incomplete(&value_at))?;
+                .map_err(|stop| Failure {
+                    code: SelectedSourceObjectErrorCode::Stopped,
+                    locus: Self::location(&value_at),
+                    stop: Some(stop),
+                })?;
             match refused {
                 Some(NotMember::Literal) => return Err(Self::refuse(&value_at)),
                 Some(NotMember::Spelling) => {
@@ -838,6 +830,7 @@ impl SelectedSourceObjects<'_> {
             .map_err(|_| Failure {
                 code: SelectedSourceObjectErrorCode::Incomplete,
                 locus: None,
+                stop: None,
             })?;
         let mut join = Join {
             package: self.package(),

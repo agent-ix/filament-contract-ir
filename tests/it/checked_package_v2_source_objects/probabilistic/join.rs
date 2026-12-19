@@ -1504,11 +1504,11 @@ fn enumeration(
         &[name],
     ));
     let key = |text: &str| {
-        NodeKey::new("join-fixture", vec![PathSegment::Text(text.into())], 0).expect("key")
+        filament_contract_model::exact_fixture::node_key("join-fixture", vec![PathSegment::Text(text.into())], 0).expect("key")
     };
     let variants: Vec<VariantId> = cases
         .iter()
-        .map(|case| VariantId::new(key("owner"), *case).expect("variant"))
+        .map(|case| filament_contract_model::exact_fixture::variant(key("owner"), *case).expect("variant"))
         .collect();
     let node = id(&label);
     let source = source_identity();
@@ -1522,7 +1522,7 @@ fn enumeration(
             source_identity: source.as_str().into(),
             qualified_declaration: vec![name.into()],
             node_key: key(name),
-            shape: EnumShape::new(false, variants.clone()),
+            shape: filament_contract_model::exact_fixture::enum_shape(false, variants.clone()),
         },
         members: cases
             .iter()

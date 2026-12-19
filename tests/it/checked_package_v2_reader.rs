@@ -100,7 +100,7 @@ fn exact_scalar_projection_uses_publicly_admitted_package() {
         expected.push((
             parameter,
             ValueType::Int(
-                IntegerInterval::new(
+                filament_contract_model::exact_fixture::interval(
                     lower.parse().expect("canonical lower"),
                     upper.parse().expect("canonical upper"),
                 )

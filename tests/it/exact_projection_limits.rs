@@ -514,10 +514,10 @@ fn admitted_projection_repeats_scalar_and_unsupported_outcomes_on_a_small_stack(
         drop(wire);
         let clone = admitted.clone();
         let identities = SelectedExactIdentities::empty();
-        let nested = (0..4096).fold(ValueType::Integer, |inner, _| ValueType::option(inner));
+        let nested = (0..4096).fold(ValueType::Integer, |inner, _| filament_contract_model::exact_fixture::option(inner));
         for (name, work, expected) in [
             ("integer", 2, Some(ValueType::Integer)),
-            ("parameter", 4, Some(ValueType::Int(IntegerInterval::new(Integer::from(0_i64), Integer::from(9_i64)).unwrap()))),
+            ("parameter", 4, Some(ValueType::Int(filament_contract_model::exact_fixture::interval(Integer::from(0_i64), Integer::from(9_i64)).unwrap()))),
             (target.as_str(), 4098, Some(nested)), ("cyclic", 64, None),
         ] {
             let id: CheckedNodeId = serde_json::from_value(node_id(name)).unwrap();
@@ -562,8 +562,8 @@ fn admitted_selected_record_cycle_projects_complete_views_and_charges_inner_targ
         const COUNT: usize = 128;
         let original = |index| format!("ix://limits/selected/Record{index}");
         let id = |index| structural_id(MODEL, vec![json!("model"), json!("record_value_type"), json!(original(index))], 0);
-        let key = |index| NodeKey::new("selected-stage", vec![PathSegment::Text(format!("Record{index}"))], 0).unwrap();
-        let member = |index| MemberId::new(MemberOwner::Node(key(index)), "next").unwrap();
+        let key = |index| filament_contract_model::exact_fixture::node_key("selected-stage", vec![PathSegment::Text(format!("Record{index}"))], 0).unwrap();
+        let member = |index| filament_contract_model::exact_fixture::member(MemberOwner::Node(key(index)), "next").unwrap();
         let mut declarations = Vec::new();
         let mut nodes = Vec::new();
         for index in 0..COUNT {
@@ -885,10 +885,10 @@ fn native_options_preserve_nested_shape_bounds_and_every_paid_prefix() {
     ]);
     let package = admitted(&wire);
     let id = |name| serde_json::from_value::<CheckedNodeId>(node_id(name)).unwrap();
-    let nested = ValueType::option(ValueType::option(ValueType::Boolean));
-    let sequence = ValueType::collection(CollectionType::new(
+    let nested = filament_contract_model::exact_fixture::option(filament_contract_model::exact_fixture::option(ValueType::Boolean));
+    let sequence = filament_contract_model::exact_fixture::collection(CollectionType::new(
         CollectionKind::Sequence,
-        ValueType::option(ValueType::Boolean),
+        filament_contract_model::exact_fixture::option(ValueType::Boolean),
         Some(CardinalityBound::new(0, 3).unwrap()),
     ));
     let identities = SelectedExactIdentities::empty()
@@ -899,7 +899,7 @@ fn native_options_preserve_nested_shape_bounds_and_every_paid_prefix() {
                 base_node: id("sequence"),
                 key_node: None,
                 element_node: id("inner"),
-                value_type: sequence.clone(),
+                value_type: filament_contract_model::exact_fixture::copy_value(&sequence).into(),
             }],
             &mut NativeJoinBudget::new(100_000, 100_000),
         )
@@ -910,7 +910,7 @@ fn native_options_preserve_nested_shape_bounds_and_every_paid_prefix() {
         (
             "optional_sequence",
             "optional_sequence",
-            ValueType::option(sequence),
+            filament_contract_model::exact_fixture::option(sequence),
         ),
     ] {
         let requested = id(name);
@@ -1043,7 +1043,7 @@ fn native_options_and_collections_refuse_mixed_cycle_without_recursive_expansion
         let row = SelectedSourceCollectionRow {
             structural_node: collection.clone(), base_node: collection.clone(), key_node: None,
             element_node: option.clone(),
-            value_type: ValueType::collection(CollectionType::new(CollectionKind::Sequence, ValueType::option(ValueType::Boolean), None)),
+            value_type: filament_contract_model::exact_fixture::collection(CollectionType::new(CollectionKind::Sequence, filament_contract_model::exact_fixture::option(ValueType::Boolean), None)).into(),
         };
         let identities = SelectedExactIdentities::empty().with_source_collection_rows(&package, [row], &mut NativeJoinBudget::new(100_000,100_000)).unwrap();
         for requested in [&collection, &option] {
@@ -1087,16 +1087,16 @@ fn native_options_and_collections_project_deep_alternating_shared_children_itera
             let collection=format!("alternating_collection_{depth}");
             nodes.push(option_node(&option,&child));
             nodes.push(node(&collection,"composite_type","sequence",&collection,&[&option],json!({"term":"aggregate","members":[{"term":"reference","target":node_id(&option)}]})));
-            child_type=ValueType::collection(CollectionType::new(CollectionKind::Sequence,ValueType::option(child_type),None));
-            rows.push(SelectedSourceCollectionRow {structural_node:id(&collection),base_node:id(&collection),key_node:None,element_node:id(&option),value_type:child_type.clone()});
+            child_type=filament_contract_model::exact_fixture::collection(CollectionType::new(CollectionKind::Sequence,filament_contract_model::exact_fixture::option(child_type),None));
+            rows.push(SelectedSourceCollectionRow {structural_node:id(&collection),base_node:id(&collection),key_node:None,element_node:id(&option),value_type:filament_contract_model::exact_fixture::copy_value(&child_type).into()});
             child=collection;
         }
         nodes.push(option_node("shared_option",&child));
         let mut roots=Vec::new();
         for (name,form,kind) in [("shared_sequence","sequence",CollectionKind::Sequence),("shared_set","set",CollectionKind::Set)] {
             nodes.push(node(name,"composite_type",form,name,&["shared_option"],json!({"term":"aggregate","members":[{"term":"reference","target":node_id("shared_option")}]})));
-            let value=ValueType::collection(CollectionType::new(kind,ValueType::option(child_type.clone()),None));
-            rows.push(SelectedSourceCollectionRow {structural_node:id(name),base_node:id(name),key_node:None,element_node:id("shared_option"),value_type:value.clone()});
+            let value=filament_contract_model::exact_fixture::collection(CollectionType::new(kind,filament_contract_model::exact_fixture::option(child_type.clone()),None));
+            rows.push(SelectedSourceCollectionRow {structural_node:id(name),base_node:id(name),key_node:None,element_node:id("shared_option"),value_type:filament_contract_model::exact_fixture::copy_value(&value).into()});
             roots.push((id(name),value));
         }
         let package=admitted(&package(nodes));
@@ -1180,7 +1180,7 @@ fn native_options_and_unwitnessed_maps_keep_cycles_and_bounded_depth_on_the_shar
             ]}));
             bound_node["semantic_type"]=map_id.clone(); bound_node["dependencies"]=json!([map_id]);
             nodes.push(bound_node);
-            child_type=ValueType::map(MapType::new(ValueType::Integer,ValueType::option(child_type),Some(CardinalityBound::new(0,3).unwrap())).unwrap());
+            child_type=filament_contract_model::exact_fixture::map(MapType::new(ValueType::Integer,filament_contract_model::exact_fixture::option(child_type),Some(CardinalityBound::new(0,3).unwrap())).unwrap());
             child=bounds;
         }
         nodes.push(option_node("generic_root",&child));
@@ -1188,7 +1188,7 @@ fn native_options_and_unwitnessed_maps_keep_cycles_and_bounded_depth_on_the_shar
         let requested: CheckedNodeId=serde_json::from_value(node_id("generic_root")).unwrap();
         let mut ample=NativeJoinBudget::new(100_000_000,100_000_000);
         let projection=package.project_exact_type(&requested,&identities,&mut ample).unwrap();
-        assert_eq!(projection.value_type(),&ValueType::option(child_type));
+        assert_eq!(projection.value_type(),&filament_contract_model::exact_fixture::option(child_type));
         assert_eq!(projection.type_node(),&requested);
         let required=ample.consumed();
         let mut exact=NativeJoinBudget::new(required.work,required.storage);

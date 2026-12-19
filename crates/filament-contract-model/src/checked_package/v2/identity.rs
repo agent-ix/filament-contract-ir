@@ -2212,18 +2212,12 @@ fn validate_dimension_equivalence(
     Ok(())
 }
 
-/// An exact ratio. Every operation charges the work meter, and every limb
-/// block it needs the read-storage budget, before allocating or multiplying
-/// integers from the untrusted package.
+/// An exact ratio. Arithmetic borrows the reader's value bounds and storage
+/// instead of pricing limb work.
 #[derive(Debug, Eq, PartialEq)]
 struct ExactRatio {
     numerator: Integer,
     denominator: Integer,
-}
-
-/// The bytes a big-endian rendering of `value` takes, at least one.
-fn byte_length(value: &Integer) -> u64 {
-    value.magnitude_bits().div_ceil(8).max(1)
 }
 
 impl ExactRatio {
@@ -2257,10 +2251,6 @@ impl ExactRatio {
         meter: &mut WorkMeter,
         at: &dyn Fn() -> JsonPointer,
     ) -> Result<Self, ValidationFailure> {
-        meter.charge(
-            u64::try_from(numerator.len().saturating_add(denominator.len())).unwrap_or(u64::MAX),
-            at,
-        )?;
         let numerator = meter
             .exact_integer(numerator)?
             .ok_or_else(|| invalid(at().key("numerator")))?;
@@ -2297,16 +2287,13 @@ impl ExactRatio {
         meter: &mut WorkMeter,
         at: &dyn Fn() -> JsonPointer,
     ) -> Result<Self, ValidationFailure> {
-        let common = meter.exact_gcd(&numerator, &denominator)?;
-        let (Some(numerator), Some(denominator)) = (
-            meter.exact_div(&numerator, &common)?,
-            meter.exact_div(&denominator, &common)?,
-        ) else {
+        if denominator.is_zero() {
             return Err(invalid(at()));
-        };
+        }
+        let reduced = meter.exact_rational(&numerator, &denominator)?;
         Ok(Self {
-            numerator,
-            denominator,
+            numerator: meter.exact_clone(reduced.numerator())?,
+            denominator: meter.exact_clone(reduced.denominator())?,
         })
     }
 
@@ -2316,11 +2303,6 @@ impl ExactRatio {
         meter: &mut WorkMeter,
         at: &dyn Fn() -> JsonPointer,
     ) -> Result<Self, ValidationFailure> {
-        let size = byte_length(&self.numerator)
-            .saturating_add(byte_length(&self.denominator))
-            .saturating_add(byte_length(&other.numerator))
-            .saturating_add(byte_length(&other.denominator));
-        meter.charge(size.saturating_mul(size).saturating_mul(size).max(1), at)?;
         let numerator = meter.exact_mul(&self.numerator, &other.numerator)?;
         let denominator = meter.exact_mul(&self.denominator, &other.denominator)?;
         Self::reduced(numerator, denominator, meter, at)
@@ -2332,11 +2314,6 @@ impl ExactRatio {
         meter: &mut WorkMeter,
         at: &dyn Fn() -> JsonPointer,
     ) -> Result<Self, ValidationFailure> {
-        let size = byte_length(&self.numerator)
-            .saturating_add(byte_length(&self.denominator))
-            .saturating_add(byte_length(&other.numerator))
-            .saturating_add(byte_length(&other.denominator));
-        meter.charge(size.saturating_mul(size).saturating_mul(size).max(1), at)?;
         let left = meter.exact_mul(&self.numerator, &other.denominator)?;
         let right = meter.exact_mul(&other.numerator, &self.denominator)?;
         let numerator = meter.exact_add(&left, &right)?;
@@ -2364,7 +2341,6 @@ impl ExactRatio {
             Some(magnitude) => (true, magnitude),
             None => (false, exponent),
         };
-        meter.charge(u64::try_from(magnitude.len()).unwrap_or(u64::MAX), at)?;
         let mut exponent = meter
             .exact_integer(magnitude)?
             .ok_or_else(|| invalid(at()))?;
@@ -2372,7 +2348,7 @@ impl ExactRatio {
         let mut power = self.duplicate(meter)?;
         let mut result = Self::one();
         while !exponent.is_zero() {
-            meter.charge(byte_length(&exponent), at)?;
+            meter.execution.bounds.poll().map_err(ValidationFailure::Stopped)?;
             if !exponent.is_even() {
                 result = result.multiply(&power, meter, at)?;
             }

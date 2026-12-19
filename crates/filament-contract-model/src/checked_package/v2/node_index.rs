@@ -19,174 +19,54 @@ use crate::checked_package::shared::{
     push_index, push_key, CheckedPackageRefusal, CheckedPackageRefusalCode,
     CheckedPackageRefusalLocation, JsonPointer,
 };
-use filament_exact::{NodeRankTable, RankError, RankRequest, RankReservation};
+use filament_exact::{Bounds, Needed, NodeRankTable, PhysicalStop, Stop, StorageBudget};
 use ix_trace_rs::implements;
 use filament_canonical::{Document, Items, Members, Node, NodeRef};
 use std::sync::Arc;
-
-/// One reservation of a structural rank build, presented before it is made.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum StructuralRankRequest {
-    /// A reservation of the shared rank table's `kind` list, with the full
-    /// size of the block the list grows to.
-    Table {
-        /// The rank-table list the reservation grows.
-        kind: RankReservation,
-        /// The full size in bytes of the list's new block.
-        block: usize,
-    },
-    /// The listed-operand check's flags, one byte per distinct identity.
-    Listed {
-        /// The size in bytes of the flag block.
-        block: usize,
-    },
-}
-
-impl StructuralRankRequest {
-    /// The full size in bytes of the block the request makes.
-    pub(super) fn block(self) -> usize {
-        match self {
-            Self::Table { block, .. } | Self::Listed { block } => block,
-        }
-    }
-}
-
-/// The bytes each list of one rank-table build or probe holds. A list grows
-/// by the additional bytes the table requests, so its new block is what it
-/// held plus that request.
-#[derive(Default)]
-struct HeldBlocks {
-    entries: usize,
-    addresses: usize,
-    worklist: usize,
-}
-
-impl HeldBlocks {
-    fn held(&mut self, kind: RankReservation) -> &mut usize {
-        match kind {
-            RankReservation::Entries => &mut self.entries,
-            RankReservation::Addresses => &mut self.addresses,
-            RankReservation::Worklist => &mut self.worklist,
-        }
-    }
-
-    /// The request as the full block its list grows to.
-    fn request(&mut self, request: RankRequest) -> StructuralRankRequest {
-        let held = self.held(request.kind);
-        *held = held.saturating_add(request.bytes);
-        StructuralRankRequest::Table {
-            kind: request.kind,
-            block: *held,
-        }
-    }
-}
-
-/// The structural ranks of every key of `lists` and every operand reachable
-/// from them, in `CheckedNodeId::cmp` order, from filament-exact's shared
-/// rank table: equal keys, whichever document built them, share one rank.
-///
-/// The address index and entry list are reserved for every listed key up
-/// front, so `policy` then sees only worklist growth and, last, the
-/// listed-operand flags, each with the full block size before it is made.
-/// `Ok(None)` when an operand is not itself a listed key: when the reachable
-/// nodes outnumber the listed keys (the table would grow past its up-front
-/// lists, and that request is not presented) or an operand equals no listed
-/// key.
+/// Rank every listed checked node and its reachable operands using the kernel.
+/// A table is published only when each distinct reachable identity has a
+/// listed key. The flag list is temporary and shares the caller owner.
 #[implements("FR-038-AC-673")]
-pub(super) fn structural_ranks<'k, E>(
+pub(in crate::checked_package) fn structural_ranks<'k>(
     lists: &[&'k [Arc<CheckedNodeId>]],
-    policy: &mut impl FnMut(StructuralRankRequest) -> Result<(), E>,
-) -> Result<Option<NodeRankTable<'k, CheckedNodeId>>, RankError<E>> {
-    let listed = lists.iter().map(|list| list.len()).sum();
-    let mut blocks = HeldBlocks::default();
-    // `None`: the table would grow past the listed keys.
-    let built = NodeRankTable::build(
-        lists
-            .iter()
-            .copied()
-            .flat_map(|list| list.iter().map(|key| &**key)),
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Option<NodeRankTable<'k, CheckedNodeId>>, ValidationFailure> {
+    bounds.poll().map_err(ValidationFailure::Stopped)?;
+    let listed = lists.iter().try_fold(0_usize, |count, list| count.checked_add(list.len()))
+        .ok_or(ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::Unrepresentable,
+        })))?;
+    let table = NodeRankTable::build_bounded(
+        lists.iter().copied().flat_map(|list| list.iter().map(|key| &**key)),
         listed,
-        &mut |request: RankRequest| {
-            let past_listed =
-                request.kind != RankReservation::Worklist && *blocks.held(request.kind) > 0;
-            if past_listed {
-                return Err(None);
-            }
-            policy(blocks.request(request)).map_err(Some)
-        },
-    );
-    let table = match built {
-        Ok(table) => table,
-        Err(RankError::Policy(None)) => return Ok(None),
-        Err(RankError::Policy(Some(refusal))) => return Err(RankError::Policy(refusal)),
-        Err(RankError::Allocation { requested }) => {
-            return Err(RankError::Allocation { requested })
-        }
-        Err(RankError::Capacity { requested }) => return Err(RankError::Capacity { requested }),
-    };
+        bounds,
+        storage,
+    ).map_err(ValidationFailure::Stopped)?;
     let block = table.len();
-    policy(StructuralRankRequest::Listed { block }).map_err(RankError::Policy)?;
+    let _flags_storage = storage.reserve(filament_exact::length_amount(block))
+        .map_err(ValidationFailure::Stopped)?;
     let mut flags: Vec<bool> = Vec::new();
-    flags
-        .try_reserve_exact(block)
-        .map_err(|_| RankError::Allocation { requested: block })?;
-    flags.resize(block, false);
+    flags.try_reserve_exact(block).map_err(|_| ValidationFailure::Stopped(
+        Stop::Physical(PhysicalStop::Allocation { requested_bytes: block })
+    ))?;
+    for _ in 0..block {
+        bounds.poll().map_err(ValidationFailure::Stopped)?;
+        flags.push(false);
+    }
     for key in lists.iter().copied().flatten() {
+        bounds.poll().map_err(ValidationFailure::Stopped)?;
         if let Some(flag) = table.rank_index(key).and_then(|rank| flags.get_mut(rank)) {
             *flag = true;
         }
     }
-    Ok(flags.iter().all(|listed| *listed).then_some(table))
-}
-
-/// [`structural_ranks`] charged to `budget`'s read storage at `site`.
-#[implements("FR-038-AC-673")]
-pub(super) fn charged_structural_ranks<'k>(
-    lists: &[&'k [Arc<CheckedNodeId>]],
-    budget: &mut NativeJoinBudget,
-    site: Site,
-) -> Result<Option<NodeRankTable<'k, CheckedNodeId>>, ValidationFailure> {
-    let built = structural_ranks(lists, &mut |request| {
-        read_charge::charge(budget, site, request.block() as u128)
-    });
-    built.map_err(|error| rank_failure(error, budget))
-}
-
-/// [`structural_ranks`] with every request admitted, for readers that hold
-/// no caller budget.
-pub(in crate::checked_package) fn unmetered_structural_ranks<'k>(
-    lists: &[&'k [Arc<CheckedNodeId>]],
-) -> Option<NodeRankTable<'k, CheckedNodeId>> {
-    structural_ranks(lists, &mut |_| Ok::<(), std::convert::Infallible>(()))
-        .ok()
-        .flatten()
-}
-
-/// The rank of the identity of `ranks` equal to `id`, which need not share a
-/// listed key's storage: its nodes outside the table are ranked as a probe,
-/// each request presented to `policy` with its full block size first.
-#[implements("FR-038-AC-673")]
-pub(super) fn probe_rank<E>(
-    ranks: &NodeRankTable<'_, CheckedNodeId>,
-    id: &CheckedNodeId,
-    policy: &mut impl FnMut(StructuralRankRequest) -> Result<(), E>,
-) -> Result<Option<usize>, RankError<E>> {
-    let mut blocks = HeldBlocks::default();
-    ranks.rank_probe_index(id, &mut |request| policy(blocks.request(request)))
-}
-
-/// A rank-table failure as the read's outcome: the budget's own denial, or
-/// for a native allocation failure the budget's denial record.
-pub(super) fn rank_failure(
-    error: RankError<ValidationFailure>,
-    budget: &NativeJoinBudget,
-) -> ValidationFailure {
-    match error {
-        RankError::Policy(failure) => failure,
-        RankError::Allocation { .. } | RankError::Capacity { .. } => {
-            super::budgeted_read::denial(budget)
+    for listed in flags {
+        bounds.poll().map_err(ValidationFailure::Stopped)?;
+        if !listed {
+            return Ok(None);
         }
     }
+    Ok(Some(table))
 }
 
 /// The charge site of the node-index stage at graph node `index`.
@@ -1745,17 +1625,14 @@ pub(super) fn restore_slots(id: &mut super::CheckedNodeId, row: &[CheckedOperand
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        charged_structural_ranks, contains_inline_node_path, malformed_at, probe_rank,
-        structural_ranks, unmetered_structural_ranks, StructuralRankRequest,
-    };
+    use super::{contains_inline_node_path, malformed_at, structural_ranks};
     use crate::checked_package::v2::native_join_budget::{
         NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
     };
     use crate::checked_package::v2::read_charge::Site;
-    use crate::checked_package::v2::structural_order_oracle::{OracleTable, StructuralOrder};
+    use crate::checked_package::v2::structural_order_oracle::StructuralOrder;
     use crate::checked_package::v2::{CheckedNodeId, CheckedNodePathSegment};
-    use filament_exact::RankReservation;
+    use filament_exact::{CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
     use filament_canonical::Node;
     use std::sync::Arc;
@@ -1794,8 +1671,9 @@ mod tests {
         let first = chain(3000, 1);
         let second = chain(3000, 1);
         let other = chain(3000, 2);
-        let ranks = unmetered_structural_ranks(&[&first, &second, &other])
-            .expect("every operand is a listed key");
+        let budget = NativeJoinBudget::unlimited();
+        let ranks = structural_ranks(&[&first, &second, &other], budget.bounds(), budget.storage())
+            .unwrap().expect("every operand is a listed key");
         for (a, b) in first.iter().zip(&second) {
             assert!(!Arc::ptr_eq(a, b));
             assert_eq!(ranks.rank_index(a), ranks.rank_index(b));
@@ -1815,10 +1693,9 @@ mod tests {
             ranks.rank_index(top).cmp(&ranks.rank_index(rival))
         );
         assert_ne!(ranks.rank_index(top), ranks.rank_index(rival));
-        let accept = &mut |_| Ok::<(), ()>(());
-        let copy = CheckedNodeId::clone(&second[10]);
+         let copy = CheckedNodeId::clone(&second[10]);
         assert_eq!(
-            probe_rank(&ranks, &copy, accept),
+            ranks.rank_probe_bounded(&copy, budget.bounds(), budget.storage()),
             Ok(ranks.rank_index(&first[10]))
         );
         let absent = CheckedNodeId {
@@ -1826,38 +1703,38 @@ mod tests {
             path: vec![CheckedNodePathSegment::Name("n".into())],
             ordinal: 0,
         };
-        assert_eq!(probe_rank(&ranks, &absent, accept), Ok(None));
+        assert_eq!(ranks.rank_probe_bounded(&absent, budget.bounds(), budget.storage()), Ok(None));
     }
 
-    /// The ranks' tables are charged exactly: the measured requirement admits
-    /// and one byte below is denied at the calling locus.
+    /// The rank table retains live bytes and releases them with its owner.
     #[test]
     #[trace("TC-472", "FR-038-AC-673", "FR-358-AC-13")]
-    fn structural_ranks_are_charged_to_the_byte_at_the_calling_locus() {
+    fn structural_ranks_hold_table_storage_and_rollback_denial() {
         let keys = chain(200, 0);
-        let mut measure = NativeJoinBudget::unlimited();
-        assert!(
-            charged_structural_ranks(&[&keys], &mut measure, node_index_site())
-                .expect("charged")
-                .is_some()
-        );
-        let required = measure.read_storage_consumed();
-        let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
-        assert!(
-            charged_structural_ranks(&[&keys], &mut exact, node_index_site())
-                .expect("exact allowance admits")
-                .is_some()
-        );
-        assert_eq!(exact.read_storage_consumed(), required);
-        let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required - 1);
-        assert!(charged_structural_ranks(&[&keys], &mut short, node_index_site()).is_err());
-        assert_eq!(
-            short.first_unpaid_locus(),
-            Some(NativeJoinLocus {
-                source: NativeJoinLocusSource::PackageRead(PackageReadStage::NodeIndex, 0),
-                form: "node_index",
-            })
-        );
+        let context = NativeJoinBudget::unlimited();
+        let owner = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+        let ranks = structural_ranks(&[&keys], context.bounds(), &owner).unwrap().unwrap();
+        let retained = owner.live();
+        assert!(retained > 0);
+        drop(ranks);
+        assert_eq!(owner.live(), 0);
+
+        let short = StorageBudget::new(StorageClass::Workspace, retained - 1);
+        assert!(matches!(
+            structural_ranks(&[&keys], context.bounds(), &short),
+            Err(super::ValidationFailure::Stopped(Stop::Physical(
+                PhysicalStop::WorkspaceLimit { .. }
+            )))
+        ));
+        assert_eq!(short.live(), 0);
+        context.bounds().cancel().cancel(CancelCause::Requested);
+        assert!(matches!(
+            structural_ranks(&[&keys], context.bounds(), &owner),
+            Err(super::ValidationFailure::Stopped(Stop::Cancelled {
+                cause: CancelCause::Requested,
+            }))
+        ));
+        assert_eq!(owner.live(), 0);
     }
 
     /// A deep chain, the same chain built again, keys sharing its operands,
@@ -1892,93 +1769,19 @@ mod tests {
         (keys, repeated)
     }
 
-    /// The old order's table for a rank-table request kind.
-    fn oracle_table(request: StructuralRankRequest) -> OracleTable {
-        match request {
-            StructuralRankRequest::Table { kind, .. } => match kind {
-                RankReservation::Addresses => OracleTable::Pointers,
-                RankReservation::Entries => OracleTable::Entries,
-                RankReservation::Worklist => OracleTable::Worklist,
-            },
-            StructuralRankRequest::Listed { .. } => OracleTable::Positions,
-        }
-    }
-
-    /// Cumulative-charge parity with the per-graph structural order the
-    /// reader used before: the same ranks, the same calling site, a request
-    /// kind sequence that is a subsequence of the old one, a total at most
-    /// the old one, and at every read-storage limit from zero to the larger
-    /// total a first denial at the first request whose cumulative charge
-    /// exceeds the limit.
+    /// Agreement with the independent structural ordering on shared and
+    /// independently constructed identities.
     #[test]
     #[trace("TC-472", "FR-038-AC-673")]
-    fn structural_ranks_keep_charge_sites_and_first_denial() {
+    fn structural_ranks_agree_with_structural_order() {
         let (keys, repeated) = parity_corpus();
         let lists: [&[Arc<CheckedNodeId>]; 2] = [&keys, &repeated];
-        let site = Site::new(PackageReadStage::Graph, 7, "graph_ranks");
-        let mut kernel: Vec<(OracleTable, usize)> = Vec::new();
-        let ranks = structural_ranks(&lists, &mut |request| {
-            kernel.push((oracle_table(request), request.block()));
-            Ok::<(), ()>(())
-        })
-        .expect("admitted")
-        .expect("every operand is listed");
-        let mut oracle: Vec<(OracleTable, usize)> = Vec::new();
-        let order = StructuralOrder::build(&lists, &mut |table, bytes| {
-            oracle.push((table, bytes));
-            Ok(())
-        })
-        .expect("admitted")
-        .expect("every operand is listed");
+        let budget = NativeJoinBudget::unlimited();
+        let ranks = structural_ranks(&lists, budget.bounds(), budget.storage())
+            .unwrap().expect("every operand is listed");
+        let order = StructuralOrder::build_unmetered(&lists).expect("every operand is listed");
         for key in keys.iter().chain(&repeated) {
             assert_eq!(ranks.rank_index(key), order.rank(key));
-        }
-        let mut rest = oracle.iter().map(|(table, _)| *table);
-        for (table, _) in &kernel {
-            assert!(
-                rest.any(|old| old == *table),
-                "{table:?} out of the old order's sequence: {kernel:?} against {oracle:?}"
-            );
-        }
-        let total = |requests: &[(OracleTable, usize)]| -> u64 {
-            requests.iter().map(|(_, bytes)| *bytes as u64).sum()
-        };
-        let (kernel_total, oracle_total) = (total(&kernel), total(&oracle));
-        assert!(
-            kernel_total <= oracle_total,
-            "ranks charge {kernel_total} bytes, the old order {oracle_total}"
-        );
-        println!(
-            "structural ranks: {kernel_total} bytes in {} requests; old order: {oracle_total} bytes in {} requests",
-            kernel.len(),
-            oracle.len()
-        );
-        let mut prefix = Vec::with_capacity(kernel.len());
-        let mut sum = 0_u64;
-        for (_, bytes) in &kernel {
-            sum += *bytes as u64;
-            prefix.push(sum);
-        }
-        for limit in 0..=oracle_total.max(kernel_total) {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let built = charged_structural_ranks(&lists, &mut budget, site);
-            match prefix.iter().position(|cumulative| *cumulative > limit) {
-                None => {
-                    assert!(matches!(built, Ok(Some(_))), "limit {limit} admits");
-                    assert_eq!(budget.read_storage_consumed(), kernel_total);
-                }
-                Some(first) => {
-                    assert!(built.is_err(), "limit {limit} refuses");
-                    assert_eq!(budget.first_unpaid_locus(), Some(site.locus()));
-                    assert_eq!(
-                        budget.first_unpaid_resource().map(|(_, amount)| amount),
-                        Some(kernel[first].1 as u128),
-                        "limit {limit}: the first overrun is request {first}"
-                    );
-                    let paid = first.checked_sub(1).map_or(0, |before| prefix[before]);
-                    assert_eq!(budget.read_storage_consumed(), paid);
-                }
-            }
         }
     }
 
@@ -1987,10 +1790,11 @@ mod tests {
     #[test]
     #[trace("TC-472", "FR-038-AC-673")]
     fn an_unlisted_operand_gives_no_structural_ranks() {
-        let keys = chain(6, 0);
+        let budget = NativeJoinBudget::unlimited();
+         let keys = chain(6, 0);
         let top = &keys[5..];
         assert!(StructuralOrder::build_unmetered(&[top]).is_none());
-        assert!(unmetered_structural_ranks(&[top]).is_none());
+        assert!(structural_ranks(&[top], budget.bounds(), budget.storage()).unwrap().is_none());
         // Three listed handles of one key leave room for its one operand.
         let pair = chain(2, 0);
         let repeated = [
@@ -2000,13 +1804,8 @@ mod tests {
         ];
         let lists: [&[Arc<CheckedNodeId>]; 1] = [&repeated];
         assert!(StructuralOrder::build_unmetered(&lists).is_none());
-        assert!(unmetered_structural_ranks(&lists).is_none());
-        let mut budget = NativeJoinBudget::unlimited();
-        assert!(matches!(
-            charged_structural_ranks(&lists, &mut budget, node_index_site()),
-            Ok(None)
-        ));
-        assert!(unmetered_structural_ranks(&[&keys]).is_some());
+        assert!(structural_ranks(&lists, budget.bounds(), budget.storage()).unwrap().is_none());
+         assert!(structural_ranks(&[&keys], budget.bounds(), budget.storage()).unwrap().is_some());
         // The listed check is by value: an unlisted operand equal to a listed
         // key is ranked with it, where the old order, which found operands by
         // address, gave no order. The ranks are still `CheckedNodeId` order.
@@ -2015,7 +1814,7 @@ mod tests {
         let equal = key("a", None, 0);
         let listed = [Arc::clone(&holder), Arc::clone(&holder), Arc::clone(&equal)];
         assert!(StructuralOrder::build_unmetered(&[&listed]).is_none());
-        let ranks = unmetered_structural_ranks(&[&listed]).expect("every operand equals a key");
+        let ranks = structural_ranks(&[&listed], budget.bounds(), budget.storage()).unwrap().expect("every operand equals a key");
         assert_eq!(ranks.rank_index(&unlisted), ranks.rank_index(&equal));
         assert_eq!(
             ranks.rank_index(&equal).cmp(&ranks.rank_index(&holder)),

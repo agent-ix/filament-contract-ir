@@ -463,7 +463,9 @@ pub(super) trait ExactParse {
     /// Admits `bytes` of digits copied for a parse, ahead of the copy: the
     /// strict read reserves them from its read storage, the join pays them as
     /// logical storage, one unit for the copy and one for each byte.
-    fn charge_copy(&mut self, bytes: usize) -> Result<(), Self::Error>;
+    fn charge_copy(&mut self, bytes: usize) -> Result<filament_exact::StorageLease, Self::Error>;
+
+    fn decimal_member(&mut self, kind: &DecimalBounds, coefficient: &filament_exact::Integer, scale: u32) -> Result<bool, Self::Error>;
 
     /// `text` as a canonical decimal: its normalised coefficient and scale,
     /// `None` when it is not the one canonical spelling. The coefficient's
@@ -478,7 +480,7 @@ pub(super) trait ExactParse {
         let Some(spelling) = DecimalSpelling::of(text) else {
             return Ok(None);
         };
-        self.charge_copy(spelling.coefficient_len())?;
+        let _scratch = self.charge_copy(spelling.coefficient_len())?;
         let coefficient = spelling.coefficient();
         Ok(self
             .exact_integer(&coefficient)?
@@ -567,12 +569,15 @@ impl<'t> DecimalSpelling<'t> {
 /// coefficient at that scale is within the bounds. Decided on the normalised
 /// pair the parse produced, so no second copy of the number is made.
 #[implements("FR-369-AC-29")]
-fn decimal_is_member(kind: &filament_exact::DecimalType, coefficient: &filament_exact::Integer, scale: u32) -> bool {
+pub(super) fn decimal_is_member(kind: &DecimalBounds, coefficient: &filament_exact::Integer, scale: u32, bounds: &filament_exact::Bounds, storage: &filament_exact::StorageBudget) -> Result<bool, filament_exact::Stop> {
+    let Some(kind) = kind.exact_type(bounds, storage)? else {
+        return Ok(false);
+    };
     let effective = scale.max(kind.min_scale());
     let shift = u64::from(effective - scale);
-    effective <= kind.max_scale()
-        && filament_exact::compare_shifted(coefficient, shift, kind.lower()).is_ge()
-        && filament_exact::compare_shifted(coefficient, shift, kind.upper()).is_le()
+    Ok(effective <= kind.max_scale()
+        && filament_exact::compare_shifted(coefficient, shift, kind.lower(), bounds, storage)?.is_ge()
+        && filament_exact::compare_shifted(coefficient, shift, kind.upper(), bounds, storage)?.is_le())
 }
 
 impl ExactParse for WorkMeter<'_> {
@@ -592,8 +597,14 @@ impl ExactParse for WorkMeter<'_> {
         WorkMeter::canonical_rational(self, text)
     }
 
-    fn charge_copy(&mut self, bytes: usize) -> Result<(), ValidationFailure> {
-        self.reserve(bytes)
+    fn charge_copy(&mut self, bytes: usize) -> Result<filament_exact::StorageLease, ValidationFailure> {
+        self.execution.bounds.poll().map_err(ValidationFailure::Stopped)?;
+        self.execution.storage.reserve(filament_exact::length_amount(bytes)).map_err(ValidationFailure::Stopped)
+    }
+
+    fn decimal_member(&mut self, kind: &DecimalBounds, coefficient: &filament_exact::Integer, scale: u32) -> Result<bool, ValidationFailure> {
+        decimal_is_member(kind, coefficient, scale, &self.execution.bounds, &self.execution.storage)
+            .map_err(ValidationFailure::Stopped)
     }
 }
 
@@ -641,9 +652,7 @@ pub(super) fn bounded_not_member<M: ExactParse>(
             .is_none_or(|length| length < lower || length > upper),
         Bounded::Decimals(bounds) => match meter.canonical_decimal(spelled)? {
             // A bound no exact decimal type holds has no member.
-            Some((coefficient, scale)) => !bounds
-                .exact_type()
-                .is_some_and(|kind| decimal_is_member(&kind, &coefficient, scale)),
+            Some((coefficient, scale)) => !meter.decimal_member(bounds, &coefficient, scale)?,
             None => true,
         },
         Bounded::Boolean | Bounded::Free => false,

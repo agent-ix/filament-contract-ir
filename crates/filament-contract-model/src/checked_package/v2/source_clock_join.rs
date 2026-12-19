@@ -85,6 +85,7 @@ fn refuse(code: SelectedSourceObjectErrorCode, pointer: JsonPointer) -> Failure 
             path: Some(pointer),
             source_region: None,
         }),
+        stop: None,
     }
 }
 

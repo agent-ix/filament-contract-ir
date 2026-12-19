@@ -39,6 +39,8 @@ pub(super) enum ValidationFailure {
     Budget(super::v2::BudgetStop),
     /// An admitted block the host could not allocate, with no diagnostic.
     HostAllocation(super::v2::CheckedPackageHostAllocationFailed),
+    /// A direct value, interruption, or physical stop from bounded execution.
+    Stopped(filament_exact::Stop),
 }
 
 impl ValidationFailure {

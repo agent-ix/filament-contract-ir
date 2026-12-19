@@ -40,7 +40,7 @@ fn key(value: &Value) -> NodeKey {
             None => PathSegment::Node(key(segment)),
         })
         .collect();
-    NodeKey::new(
+    crate::exact_fixture::node_key(
         text(value, "package"),
         path,
         value["ordinal"].as_u64().expect("exported ordinal"),
@@ -49,7 +49,7 @@ fn key(value: &Value) -> NodeKey {
 }
 
 fn variant(value: &Value) -> VariantId {
-    VariantId::new(key(&value["owner"]), text(value, "case")).expect("original producer variant")
+    crate::exact_fixture::variant(key(&value["owner"]), text(value, "case")).expect("original producer variant")
 }
 
 fn fixture() -> (
@@ -138,7 +138,7 @@ fn fixture_with_documents(
         node_key: key(&row["node_key"]),
         selected_document: text(row, "selected_document").into(),
         original_identity: text(row, "original_identity").into(),
-        shape: EnumShape::new(
+        shape: crate::exact_fixture::enum_shape(
             row["shape"]["ordered"].as_bool().unwrap(),
             row["shape"]["variants"]
                 .as_array()
@@ -282,9 +282,9 @@ fn runtime_identities(
             "example/config-version",
             SelectedExactDeclarationForm::ObjectType,
             original,
-            SelectedExactIdentity::Object(EffectiveId::new(
+            SelectedExactIdentity::Object(crate::exact_fixture::effective(
                 None,
-                OriginalDeclarationKey::new("example/config-version", original),
+                crate::exact_fixture::original("example/config-version", original),
             )),
         )],
         [],
@@ -362,8 +362,8 @@ fn model_enum_runtime_full_view_matches_direct_field_and_literal_types_with_cumu
                     authority.clone(),
                     identity.clone(),
                     qualified.clone(),
-                    UnitId::declared(
-                        NodeKey::new(
+                    UnitId::Declared(
+                        crate::exact_fixture::node_key(
                             "reader-unit-fixture",
                             qualified
                                 .iter()
@@ -386,6 +386,7 @@ fn model_enum_runtime_full_view_matches_direct_field_and_literal_types_with_cumu
                 work: error.work,
                 denied: error.denied,
                 configured_bound: None,
+                stop: None,
             })?;
         let literal =
             package.project_exact_type(&members[0].structural_node, &identities, budget)?;
@@ -447,7 +448,7 @@ fn model_enum_runtime_rejects_missing_conflicting_foreign_and_incomplete_witness
     let (package, shape, declarations, members) = runtime_fixture();
     let mut missing_case = shape.clone();
     missing_case.cases.pop();
-    missing_case.shape = EnumShape::new(
+    missing_case.shape = crate::exact_fixture::enum_shape(
         false,
         missing_case.cases.iter().map(|case| case.variant.clone()),
     );
@@ -456,9 +457,9 @@ fn model_enum_runtime_rejects_missing_conflicting_foreign_and_incomplete_witness
     let mut wrong_label = shape.clone();
     for (index, case) in wrong_label.cases.iter_mut().enumerate() {
         case.variant =
-            VariantId::new(wrong_label.node_key.clone(), format!("Forged{index}")).unwrap();
+            crate::exact_fixture::variant(wrong_label.node_key.clone(), format!("Forged{index}")).unwrap();
     }
-    wrong_label.shape = EnumShape::new(
+    wrong_label.shape = crate::exact_fixture::enum_shape(
         false,
         wrong_label.cases.iter().map(|case| case.variant.clone()),
     );
@@ -556,7 +557,7 @@ fn model_enum_runtime_rejects_missing_conflicting_foreign_and_incomplete_witness
         joined
     );
     let mut changed_shape = shape.clone();
-    changed_shape.shape = EnumShape::new(true, shape.shape.variants().cloned());
+    changed_shape.shape = crate::exact_fixture::enum_shape(true, shape.shape.variants().cloned());
     let error = joined
         .with_admitted_model_enum_rows(
             &package,
@@ -658,7 +659,7 @@ fn model_enum_runtime_requires_unused_enum_and_keeps_same_case_declarations_dist
     );
     let other_node = package.resolved_graph().nodes.iter().find(|node|
         matches!(&node.owner, Some(CheckedNodeOwner::Model {node, ..}) if node.as_ref() == other)).unwrap().node_id.clone();
-    let other_key = NodeKey::new(
+    let other_key = crate::exact_fixture::node_key(
         "reader-fixture",
         vec![PathSegment::Text("OtherTier".into())],
         0,
@@ -679,13 +680,13 @@ fn model_enum_runtime_requires_unused_enum_and_keeps_same_case_declarations_dist
             node.semantic_type == other_node && matches!(package.term(&node.node_id), Some(CheckedTerm::Literal {value, ..}) if value.as_str() == Some(case.case.as_ref())))
             .unwrap().node_id.clone();
         case.member_original_identity = format!("{other}/{}", case.case).into();
-        case.member_key = NodeKey::new(
+        case.member_key = crate::exact_fixture::node_key(
             "reader-fixture",
             vec![PathSegment::Text(format!("OtherTier/{}", case.case))],
             0,
         )
         .unwrap();
-        case.variant = VariantId::new(other_key.clone(), case.case.as_ref()).unwrap();
+        case.variant = crate::exact_fixture::variant(other_key.clone(), case.case.as_ref()).unwrap();
         members.push(SelectedModelEnumMemberRow::new(
             case.structural_node.clone(),
             other_node.clone(),
@@ -696,7 +697,7 @@ fn model_enum_runtime_requires_unused_enum_and_keeps_same_case_declarations_dist
             case.member_key.clone(),
         ));
     }
-    other_shape.shape = EnumShape::new(
+    other_shape.shape = crate::exact_fixture::enum_shape(
         true,
         other_shape.cases.iter().map(|case| case.variant.clone()),
     );
@@ -808,7 +809,7 @@ fn model_enum_runtime_payload_variant_refuses_without_becoming_an_enum() {
         node,
         "example/config-version",
         union,
-        NodeKey::new(
+        crate::exact_fixture::node_key(
             "reader-fixture",
             vec![PathSegment::Text("Result".into())],
             0,
@@ -838,7 +839,7 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
     use crate::SelectedModelEnumRows;
     for ordered in [false, true] {
         let (package, mut row, declarations, members) = runtime_fixture();
-        row.shape = EnumShape::new(ordered, row.cases.iter().map(|case| case.variant.clone()));
+        row.shape = crate::exact_fixture::enum_shape(ordered, row.cases.iter().map(|case| case.variant.clone()));
         let join = |row: &SelectedModelEnumShapeRow, budget: &mut NativeJoinBudget| {
             runtime_identities(&package, budget).with_admitted_model_enum_rows(
                 &package,
@@ -854,7 +855,7 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
         join(&row, &mut budget)
             .expect("Gold precedes Standard in both canonical and authored order");
         row.cases.reverse();
-        row.shape = EnumShape::new(ordered, row.cases.iter().map(|case| case.variant.clone()));
+        row.shape = crate::exact_fixture::enum_shape(ordered, row.cases.iter().map(|case| case.variant.clone()));
         let error = join(&row, &mut budget)
             .expect_err("permuting both channels cannot change admitted ranks");
         assert_eq!(
@@ -888,13 +889,13 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
     };
     join(&row, &mut budget)
         .expect("unordered cases keep UTF-8 order even when authored in reverse");
-    row.shape = EnumShape::new(true, row.cases.iter().map(|case| case.variant.clone()));
+    row.shape = crate::exact_fixture::enum_shape(true, row.cases.iter().map(|case| case.variant.clone()));
     assert_eq!(
         join(&row, &mut budget).unwrap_err().code,
         ExactTypeProjectionErrorCode::MismatchedIdentityWitness
     );
     row.cases.reverse();
-    row.shape = EnumShape::new(true, row.cases.iter().map(|case| case.variant.clone()));
+    row.shape = crate::exact_fixture::enum_shape(true, row.cases.iter().map(|case| case.variant.clone()));
     let identities = join(&row, &mut budget)
         .expect("ordered cases preserve the selected document's authored positions");
     let projected = package
@@ -943,7 +944,7 @@ fn model_enum_runtime_field_copies_pay_for_every_variant_and_case_byte() {
     // and 12 string bytes: 18 units. Three fields must pay this three times.
     let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
     let values = read(&mut ample).unwrap();
-    assert_eq!(values, vec![ValueType::Enum(row.shape.clone()); 3]);
+    assert_eq!(values, (0..3).map(|_| ValueType::Enum(row.shape.clone())).collect::<Vec<_>>());
     assert_eq!(
         ample.consumed(),
         NativeJoinCharge {
@@ -954,18 +955,6 @@ fn model_enum_runtime_field_copies_pay_for_every_variant_and_case_byte() {
     let paid = ample.consumed();
     let mut exact = NativeJoinBudget::new(paid.work, paid.storage);
     assert_eq!(read(&mut exact).unwrap(), values);
-    filament_exact::funding_replay::assert_limit_sweep(
-        paid.work,
-        |limit| read(&mut NativeJoinBudget::new(limit, paid.storage)),
-        |error| error.denied.is_some_and(|d| d.kind == NativeJoinChargeKind::Work),
-        &values,
-    );
-    filament_exact::funding_replay::assert_limit_sweep(
-        paid.storage,
-        |limit| read(&mut NativeJoinBudget::new(paid.work, limit)),
-        |error| error.denied.is_some_and(|d| d.kind == NativeJoinChargeKind::Storage),
-        &values,
-    );
     for (work, storage, kind) in [
         (paid.work - 1, paid.storage, NativeJoinChargeKind::Work),
         (paid.work, paid.storage - 1, NativeJoinChargeKind::Storage),

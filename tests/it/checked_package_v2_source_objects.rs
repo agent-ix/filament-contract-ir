@@ -2859,9 +2859,9 @@ fn model_row(anchor: CheckedNodeId) -> SelectedOperationMemberRow {
         original_model_identity: "ix://test/families/Account".into(),
         original_operation_identity: "ix://test/families/Account/deposit".into(),
         selected_operation_identity: SelectedOperationIdentity::new(
-            EffectiveId::new(
+            filament_contract_model::exact_fixture::effective(
                 None,
-                OriginalDeclarationKey::new("test/families", "ix://test/families/Account"),
+                filament_contract_model::exact_fixture::original("test/families", "ix://test/families/Account"),
             ),
             "deposit",
         ),

@@ -35,7 +35,7 @@ fn admitted_option_none_exposes_exact_public_value() {
     };
     assert_eq!(arguments.len(), 2);
     for argument in arguments {
-        let read = argument.literal_read().expect("admitted inline none");
+        let read = argument.literal_read(&filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()).unwrap().expect("admitted inline none");
         assert_eq!(read.kind.as_wire(), "none");
         assert_eq!(
             serde_json::to_value(read.type_id).unwrap(),

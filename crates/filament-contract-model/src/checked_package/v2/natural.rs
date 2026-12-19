@@ -1,6 +1,4 @@
-//! Exact nonnegative arithmetic through filament-exact's caller reservations.
-//! Parse and GCD work use conservative bounds in the former 32-bit-limb units;
-//! multiplication keeps its original operand-limb product charge.
+//! Bounded exact nonnegative arithmetic and structural validation visits.
 
 use super::stage_storage::{Position, Site};
 use super::WorkMeter;
@@ -59,31 +57,7 @@ pub(super) fn work_at(
     }
 }
 
-/// The decimal parse cannot touch more than this many 32-bit limbs per digit:
-/// n digits need at most ceil(10n/3) bits. Saturation becomes a work denial.
-#[implements("FR-038-AC-668")]
-pub(super) fn parse_work(digits: usize) -> u64 {
-    let digits = u64::try_from(digits).unwrap_or(u64::MAX);
-    digits.saturating_mul(digits.saturating_mul(10).div_ceil(3).div_ceil(32).max(1))
-}
-
-fn limbs(value: &Integer) -> u64 {
-    value.magnitude_bits().div_ceil(32).max(1)
-}
-
-/// Each old halving decreases the sum S of operand bit lengths; every unequal
-/// odd comparison/subtraction is followed by at least one such halving. There
-/// are at most S halvings and S+1 comparisons, each touching at most L limbs.
-fn gcd_work(left: &Integer, right: &Integer) -> u64 {
-    left.magnitude_bits()
-        .saturating_add(right.magnitude_bits())
-        .saturating_mul(2)
-        .saturating_add(1)
-        .saturating_mul(limbs(left).max(limbs(right)))
-}
-
 fn parse(digits: &str, meter: &mut WorkMeter, at: Site<'_>) -> Result<Integer, ValidationFailure> {
-    work_at(meter, at, parse_work(digits.len()))?;
     meter.exact_integer(digits)?.ok_or_else(|| {
         super::stage_storage::refuse(
             meter,
@@ -118,15 +92,14 @@ pub(super) fn coprime(
         if left.is_even() && right.is_even() {
             return Ok(false);
         }
-        work_at(meter, at, gcd_work(&left, &right))?;
-        Ok(meter.exact_gcd(&left, &right)? == Integer::one())
+        let reduced = meter.exact_rational(&left, &right)?;
+        Ok(reduced.numerator() == &left && reduced.denominator() == &right)
     })();
     meter.restore_site(previous);
     result
 }
 
-/// Cross multiplication through reserved integers, retaining the former
-/// max(1, left32limbs) * max(1, right32limbs) work before each product.
+/// Cross multiplication through bounded exact integers.
 pub(super) fn compare_rationals(
     left: (&str, &str),
     right: (&str, &str),
@@ -140,17 +113,7 @@ pub(super) fn compare_rationals(
         let left_denominator = parse(left.1, meter, at)?;
         let right_numerator = parse(right.0, meter, at)?;
         let right_denominator = parse(right.1, meter, at)?;
-        work_at(
-            meter,
-            at,
-            limbs(&left_numerator).saturating_mul(limbs(&right_denominator)),
-        )?;
         let scaled_left = meter.exact_mul(&left_numerator, &right_denominator)?;
-        work_at(
-            meter,
-            at,
-            limbs(&right_numerator).saturating_mul(limbs(&left_denominator)),
-        )?;
         let scaled_right = meter.exact_mul(&right_numerator, &left_denominator)?;
         Ok(scaled_left.cmp(&scaled_right))
     })();

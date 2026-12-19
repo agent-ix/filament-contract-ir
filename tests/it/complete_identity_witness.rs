@@ -524,7 +524,7 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
         "failed COW publishes no extension"
     );
     let mut compound = fixture.units[0].clone();
-    compound.unit_id = filament_exact::UnitId::compound(Vec::new());
+    compound.unit_id = filament_contract_model::exact_fixture::compound(Vec::new());
     assert_eq!(
         stage
             .with_admitted_type_rows(&fixture.package, &[], &[compound], &mut ample())

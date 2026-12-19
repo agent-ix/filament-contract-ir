@@ -1195,7 +1195,7 @@ fn variant_package_named(
 }
 
 fn enum_key(label: &str) -> NodeKey {
-    NodeKey::new("checked", vec![PathSegment::Text(label.into())], 0).expect("fixture Exact key")
+    filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text(label.into())], 0).expect("fixture Exact key")
 }
 
 fn selected_model_enum_rows(
@@ -1286,13 +1286,13 @@ fn model_enum_shape_rows_preserve_producer_variants_and_refuse_mismatch() {
     let joined =
         SelectedModelEnums::from_stage_rows(&package, [declaration.clone()], [member.clone()], 4)
             .expect("identity rows join");
-    let variant = VariantId::new(declaration.node_key.clone(), "Gold").expect("fixture variant");
+    let variant = filament_contract_model::exact_fixture::variant(declaration.node_key.clone(), "Gold").expect("fixture variant");
     let row = SelectedModelEnumShapeRow {
         structural_node: declaration.structural_node.clone(),
         node_key: declaration.node_key.clone(),
         selected_document: declaration.selected_document.clone(),
         original_identity: declaration.original_identity.clone(),
-        shape: EnumShape::new(false, [variant.clone()]),
+        shape: filament_contract_model::exact_fixture::enum_shape(false, [variant.clone()]),
         cases: vec![SelectedModelEnumShapeCaseRow {
             case: member.case.clone(),
             structural_node: member.structural_node.clone(),
@@ -1312,7 +1312,7 @@ fn model_enum_shape_rows_preserve_producer_variants_and_refuse_mismatch() {
     assert_eq!(denied.attempted_work, 1);
 
     let mut wrong = row.clone();
-    wrong.cases[0].variant = VariantId::new(enum_key("another"), "Gold").unwrap();
+    wrong.cases[0].variant = filament_contract_model::exact_fixture::variant(enum_key("another"), "Gold").unwrap();
     let refused = joined.read_shape(&package, &wrong, used).unwrap_err();
     assert_eq!(refused.code, SelectedModelEnumErrorCode::MismatchedWitness);
     assert_eq!(refused.node, member.structural_node);
@@ -1647,7 +1647,7 @@ fn held_model_enum_equality(operation: &str) -> HeldModelEnumEquality {
         )
         .expect("application source row"),
         original.clone(),
-        Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+        filament_contract_model::exact_fixture::location(original.clone(), filament_contract_model::exact_fixture::origin(filament_contract_model::exact_fixture::role("expression"), 0)),
     );
     let owner_of = |id: &CheckedNodeId| {
         package
@@ -1660,9 +1660,9 @@ fn held_model_enum_equality(operation: &str) -> HeldModelEnumEquality {
             .clone()
     };
     let declaration_key = enum_key("Tier");
-    let shape = ValueType::Enum(EnumShape::new(
+    let shape = ValueType::Enum(filament_contract_model::exact_fixture::enum_shape(
         false,
-        ["Gold", "2x"].map(|case| VariantId::new(declaration_key.clone(), case).expect("variant")),
+        ["Gold", "2x"].map(|case| filament_contract_model::exact_fixture::variant(declaration_key.clone(), case).expect("variant")),
     ));
     let row =
         |key: NodeKey, node: &CheckedNodeId, fact: EqualityFactWitness| SelectedEqualityFactRow {
@@ -1673,7 +1673,7 @@ fn held_model_enum_equality(operation: &str) -> HeldModelEnumEquality {
             structural_key: key,
             structural_node: node.clone(),
             owner: owner_of(node),
-            value_type: Some(shape.clone()),
+            value_type: Some(filament_contract_model::exact_fixture::copy_value(&shape).into()),
             fact,
         };
     let mut facts = Vec::new();
@@ -1765,7 +1765,7 @@ fn held_model_enum_equality_facts_are_local_for_eq_and_ne() {
             assert_eq!(member.member, enum_key(expected), "{operation}");
             assert_eq!(
                 member.variant,
-                VariantId::new(enum_key("Tier"), expected).expect("variant"),
+                filament_contract_model::exact_fixture::variant(enum_key("Tier"), expected).expect("variant"),
                 "{operation}"
             );
         }

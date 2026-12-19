@@ -88,7 +88,7 @@ fn node<'a>(package: &'a CheckedPackageV2, form: &str, name: &str) -> &'a Checke
         .expect("one named declaration")
 }
 fn key(name: &str) -> NodeKey {
-    NodeKey::new("stage-row-fixture", vec![PathSegment::Text(name.into())], 0).unwrap()
+    filament_contract_model::exact_fixture::node_key("stage-row-fixture", vec![PathSegment::Text(name.into())], 0).unwrap()
 }
 
 fn source_enum_row(package: &CheckedPackageV2, ordered: bool) -> SelectedSourceEnumRow {
@@ -96,8 +96,8 @@ fn source_enum_row(package: &CheckedPackageV2, ordered: bool) -> SelectedSourceE
     let source = &package.lock().sources[0];
     let declaration_key = key("Status-opaque");
     let variants = ["opaque-A", "opaque-B"]
-        .map(|name| VariantId::new(key("variant-owner"), name).expect("fixture variant"));
-    let shape = EnumShape::new(ordered, variants.clone());
+        .map(|name| filament_contract_model::exact_fixture::variant(key("variant-owner"), name).expect("fixture variant"));
+    let shape = filament_contract_model::exact_fixture::enum_shape(ordered, variants.clone());
     let members = [
         ("ACTIVE", "value/enum_value/ACTIVE", "member-A"),
         ("DONE", "value/enum_value/DONE", "member-B"),
@@ -378,7 +378,7 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
         );
         let mut wrong_ordered = row.clone();
         wrong_ordered.declaration.shape =
-            EnumShape::new(!ordered, row.declaration.shape.variants().cloned());
+            filament_contract_model::exact_fixture::enum_shape(!ordered, row.declaration.shape.variants().cloned());
         assert_eq!(
             SelectedExactIdentities::empty()
                 .with_source_enum_rows(
@@ -614,7 +614,7 @@ fn equality_source_unit_row_joins_before_missing_dimension_key() {
         )
         .expect("app source row"),
         original.clone(),
-        Location::new(original, Origin::new(Role::from("expression"), 0)),
+        filament_contract_model::exact_fixture::location(original, filament_contract_model::exact_fixture::origin(filament_contract_model::exact_fixture::role("expression"), 0)),
     );
     let metre = node(&package, "unit", "Metre");
     let CheckedNodeOwner::Source {
@@ -927,7 +927,7 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
 
     let mut long_rows = rows.clone();
     long_rows[1].unit_id = UnitId::Declared(
-        NodeKey::new("unit-stage", vec![PathSegment::Text("x".repeat(4096))], 0).unwrap(),
+        filament_contract_model::exact_fixture::node_key("unit-stage", vec![PathSegment::Text("x".repeat(4096))], 0).unwrap(),
     );
     let long_view = package
         .project_selected_type_declarations(
@@ -1023,7 +1023,7 @@ fn member_rows<'a>(
                 .nodes
                 .iter()
                 .find(|node| {
-                    node.body.literal_read().is_some_and(|read| {
+                    node.body.literal_read(&filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()).unwrap().is_some_and(|read| {
                         read.type_id == &declaration.node_id
                             && read.value
                                 == filament_contract_model::CheckedLiteralValue::Enum(case)

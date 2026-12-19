@@ -407,10 +407,10 @@ fn source_map_row_joins_a_scalar_key_only_with_its_own_exact_key() {
             panic!("exact Map type");
         };
         let row = filament_contract_model::SelectedSourceCollectionRow {
-            value_type: filament_exact::ValueType::map(
+            value_type: filament_contract_model::exact_fixture::map(
                 filament_exact::MapType::new(key.clone(), map.values().clone(), None)
                     .expect("a scalar key is a leaf"),
-            ),
+            ).into(),
             ..source_map_row(&package, &id, map.values().clone())
         };
         let mut budget = filament_contract_model::NativeJoinBudget::new(1_000_000, 1_000_000);
@@ -428,9 +428,9 @@ fn source_map_row_joins_a_scalar_key_only_with_its_own_exact_key() {
             filament_exact::ValueType::Integer
         };
         let wrong = filament_contract_model::SelectedSourceCollectionRow {
-            value_type: filament_exact::ValueType::map(
+            value_type: filament_contract_model::exact_fixture::map(
                 filament_exact::MapType::new(other, map.values().clone(), None).expect("a leaf"),
-            ),
+            ).into(),
             ..row
         };
         let refusal = SelectedExactIdentities::empty()
@@ -498,10 +498,10 @@ fn source_map_row(
         base_node: id.clone(),
         key_node: Some(target(0)),
         element_node: target(1),
-        value_type: filament_exact::ValueType::map(
+        value_type: filament_contract_model::exact_fixture::map(
             filament_exact::MapType::new(filament_exact::ValueType::String, value, None)
                 .expect("a string map key is a leaf"),
-        ),
+        ).into(),
     }
 }
 
@@ -537,18 +537,18 @@ fn source_map_rows_preserve_key_and_non_collection_refusals() {
             ..original.clone()
         },
         filament_contract_model::SelectedSourceCollectionRow {
-            value_type: filament_exact::ValueType::Boolean,
+            value_type: filament_exact::ValueType::Boolean.into(),
             ..original.clone()
         },
         filament_contract_model::SelectedSourceCollectionRow {
-            value_type: filament_exact::ValueType::map(
+            value_type: filament_contract_model::exact_fixture::map(
                 filament_exact::MapType::new(
                     filament_exact::ValueType::String,
                     filament_exact::ValueType::Integer,
                     Some(filament_exact::CardinalityBound::new(0, 3).expect("bound")),
                 )
                 .expect("a string map key is a leaf"),
-            ),
+            ).into(),
             ..original.clone()
         },
     ] {
@@ -737,14 +737,14 @@ fn nested_and_bounded_source_maps_preserve_all_value_rows_and_bounds() {
     let outer = source_map_row(&package, &id(outer_position), inner.value_type.clone());
     let bounded = SelectedSourceCollectionRow {
         structural_node: id(bounded_position),
-        value_type: ValueType::map(
+        value_type: filament_contract_model::exact_fixture::map(
             MapType::new(
                 ValueType::String,
                 inner.value_type.clone(),
                 Some(CardinalityBound::new(1, 3).unwrap()),
             )
             .expect("a string map key is a leaf"),
-        ),
+        ).into(),
         ..outer.clone()
     };
     let mut budget = NativeJoinBudget::new(1_000_000, 1_000_000);
@@ -1010,7 +1010,7 @@ fn cold_integer_map_rows_inspect_and_compare_before_only_admitted_allocations() 
     let low: Integer = lower.parse().unwrap();
     let high: Integer = upper.parse().unwrap();
     let interval =
-        IntegerInterval::new(low.try_clone().unwrap(), high.try_clone().unwrap()).unwrap();
+        filament_contract_model::exact_fixture::interval(low.try_clone().unwrap(), high.try_clone().unwrap()).unwrap();
     let row = || source_map_row(&package, &id, ValueType::Int(interval.clone()));
     let initial = SelectedExactIdentities::empty();
     let mut ample = NativeJoinBudget::new(1_000_000, 1_000_000);
@@ -1023,7 +1023,7 @@ fn cold_integer_map_rows_inspect_and_compare_before_only_admitted_allocations() 
         .expect("cold numeric map projects");
     assert_eq!(
         projection.value_type(),
-        &ValueType::map(
+        &filament_contract_model::exact_fixture::map(
             MapType::new(ValueType::String, ValueType::Int(interval.clone()), None)
                 .expect("a string map key is a leaf")
         )
@@ -1053,7 +1053,7 @@ fn cold_integer_map_rows_inspect_and_compare_before_only_admitted_allocations() 
                 "zero storage admits no allocation"
             );
         } else {
-            let ordinary_interval = IntegerInterval::new(
+            let ordinary_interval = filament_contract_model::exact_fixture::interval(
                 lower.parse::<Integer>().unwrap(),
                 upper.parse::<Integer>().unwrap(),
             )
@@ -1302,8 +1302,8 @@ fn unsupported_nested_bounded_quantities_refuse_without_comparing_cold_payloads(
             .unwrap()],
         CheckedNodeKind::ScalarType(filament_contract_model::ScalarTypeForm::BoundedQuantity)
     );
-    let unit = UnitId::declared(
-        NodeKey::new(
+    let unit = UnitId::Declared(
+        filament_contract_model::exact_fixture::node_key(
             package.name(),
             vec![
                 PathSegment::Text("Example".into()),
@@ -1321,9 +1321,9 @@ fn unsupported_nested_bounded_quantities_refuse_without_comparing_cold_payloads(
             } else {
                 parsed
             };
-            Quantity::new(Rational::from_integer(magnitude), unit.clone())
+            Quantity::new(filament_contract_model::exact_fixture::rational_integer(magnitude), unit.clone())
         };
-        ValueType::bounded_quantity(
+        filament_contract_model::exact_fixture::bounded_quantity(
             BoundedQuantityType::new(
                 unit.clone(),
                 Some(quantity("170141183460469231731687303715884105728")),
@@ -1357,7 +1357,7 @@ fn unsupported_nested_bounded_quantities_refuse_without_comparing_cold_payloads(
         let outer_row = source_map_row(
             &package,
             &outer,
-            ValueType::map(
+            filament_contract_model::exact_fixture::map(
                 MapType::new(ValueType::String, outer_payload, None)
                     .expect("a string map key is a leaf"),
             ),
@@ -1534,7 +1534,7 @@ fn unsupported_nested_compound_quantities_refuse_without_comparing_cold_exponent
         ExactTypeProjectionErrorCode::UnsupportedExactType
     );
     assert_eq!(native.at.as_deref(), Some(&compound));
-    let root = NodeKey::new(package.name(), vec![PathSegment::Text("Metre".into())], 0).unwrap();
+    let root = filament_contract_model::exact_fixture::node_key(package.name(), vec![PathSegment::Text("Metre".into())], 0).unwrap();
     let leaf = |cold: bool| {
         let parsed: Integer = exponent.parse().unwrap();
         let exponent = if cold {
@@ -1542,7 +1542,7 @@ fn unsupported_nested_compound_quantities_refuse_without_comparing_cold_exponent
         } else {
             parsed
         };
-        ValueType::Quantity(UnitId::compound(vec![(root.clone(), exponent)]))
+        ValueType::Quantity(filament_contract_model::exact_fixture::compound(vec![(root.clone(), exponent)]))
     };
     let acquire = |cold: bool| {
         let left = leaf(cold);
@@ -1564,7 +1564,7 @@ fn unsupported_nested_compound_quantities_refuse_without_comparing_cold_exponent
                     source_map_row(
                         &package,
                         &outer,
-                        ValueType::map(
+                        filament_contract_model::exact_fixture::map(
                             MapType::new(ValueType::String, right, None)
                                 .expect("a string map key is a leaf"),
                         ),
@@ -1644,7 +1644,7 @@ fn unsupported_nested_compound_quantities_refuse_without_comparing_cold_exponent
     let mut malformed = fixture.units[0].clone();
     let node = malformed.structural_node.clone();
     let key = malformed.unit_id.declared_key().unwrap().clone();
-    malformed.unit_id = UnitId::compound(vec![(
+    malformed.unit_id = filament_contract_model::exact_fixture::compound(vec![(
         key,
         exponent.parse::<Integer>().unwrap().try_clone().unwrap(),
     )]);

@@ -592,11 +592,11 @@ mod map_copy_tests {
                 .parse()
                 .unwrap();
             let endpoints =
-                IntegerInterval::new(lower.try_clone().unwrap(), upper.try_clone().unwrap())
+                crate::exact_fixture::interval(lower.try_clone().unwrap(), upper.try_clone().unwrap())
                     .unwrap();
             // Integer's clone uses its fallible owned-copy representation, leaving
             // a cold lazy image even when interval construction compared endpoints.
-            let cold = ValueType::map(
+            let cold = crate::exact_fixture::map(
                 MapType::new(ValueType::String, ValueType::Int(endpoints.clone()), None)
                     .expect("a string map key is a leaf"),
             );

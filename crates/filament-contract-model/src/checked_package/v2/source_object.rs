@@ -211,6 +211,9 @@ pub enum SelectedSourceObjectErrorCode {
     /// (FR-369): the read stopped at the first uncharged member.
     #[error("probabilistic join stopped at the first uncharged member")]
     Incomplete,
+    /// Exact execution stopped before the join decided validity.
+    #[error("bounded source-object join stopped")]
+    Stopped,
 }
 
 /// A refused supply, with no partial view: at the `Package` locus, or at the
@@ -223,6 +226,8 @@ pub struct SelectedSourceObjectError {
     /// The member of the package the refusal names; `None` for a refusal at
     /// the `Package` locus.
     pub locus: Option<crate::checked_package::shared::CheckedPackageRefusalLocation>,
+    /// The original typed stop when bounded execution was interrupted.
+    pub stop: Option<filament_exact::Stop>,
 }
 
 /// The complete joined source-object rows of one admitted package instance.
@@ -241,7 +246,7 @@ impl<'a> SelectedSourceObjects<'a> {
         clock_rows: super::source_clock_join::SelectedSourceClockRows<'_>,
     ) -> Result<Self, SelectedSourceObjectError> {
         let rows: Vec<SelectedSourceObjectRow> = rows.into_iter().collect();
-        let fail = |code| Err(SelectedSourceObjectError { code, locus: None });
+        let fail = |code| Err(SelectedSourceObjectError { code, locus: None, stop: None });
         let graph = package.resolved_graph();
         let is_type = |position: usize| {
             graph

@@ -15,8 +15,8 @@ use super::{
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceMapEntry};
 use filament_exact::{
-    FloatType, IeeeWidth, Integer, IntegerInterval, LimitKind, Location, Meter, NodeKey, Rational,
-    RoundingMode, ScalarLimits, TextProfile, TextType, UnitId, ValueType, VariantId,
+    FloatType, IeeeWidth, Integer, IntegerInterval, Location, NodeKey, Rational,
+    RoundingMode, Stop, TextProfile, TextType, UnitId, ValueType,
 };
 use filament_semantic_value::declaration::{
     AdmittedEqualityDecision, EqualityDecisionDescriptor, EqualityEnumDeclarationDescriptor,
@@ -400,7 +400,7 @@ pub struct SelectedEqualityFactRow {
     /// Owner of the emitted structural node, if present.
     pub owner: Option<CheckedNodeOwner>,
     /// Checker-held Exact type for a typed operand or comparison fact.
-    pub value_type: Option<ValueType>,
+    pub value_type: Option<std::sync::Arc<ValueType>>,
     /// The producer's selected fact and role.
     pub fact: EqualityFactWitness,
 }
@@ -587,9 +587,9 @@ pub enum AdmittedEqualityReadErrorCode {
     /// A logical storage charge could not be admitted.
     #[error("equality read storage limit exhausted")]
     StorageLimit,
-    /// FSV refused a non-work resource charge while materializing admitted facts.
-    #[error("equality materialization resource limit exhausted")]
-    Resource,
+    /// Bounded execution stopped without a decision.
+    #[error("equality read stopped")]
+    Stopped,
     /// The already joined descriptor could not be materialized by FSV.
     #[error("equality materialization failed")]
     Materialization,
@@ -615,8 +615,27 @@ pub struct AdmittedEqualityReadError {
     pub materialization_code: Option<EqualityMaterializationCode>,
     /// FSV's first materialization locus, including compact refusals.
     pub materialization_locus: Option<EqualityMaterializationLocus>,
-    /// FSV's full typed failure when its owned payload was precharged.
-    pub materialization: Option<Box<EqualityMaterializationError>>,
+    /// FSV's full typed failure, moved into the outcome without a new allocation.
+    pub materialization: Option<EqualityMaterializationError>,
+    /// Direct stop from the structural join (FSV materialization stops retain their locus).
+    pub stop: Option<Stop>,
+}
+
+impl AdmittedEqualityReadError {
+    fn stopped(budget: &NativeJoinBudget, stop: Stop) -> Self {
+        Self {
+            code: AdmittedEqualityReadErrorCode::Stopped,
+            application: None,
+            at: None,
+            witness: None,
+            consumed_work: budget.consumed().work,
+            attempted_work: 0,
+            materialization_code: None,
+            materialization_locus: None,
+            materialization: None,
+            stop: Some(stop),
+        }
+    }
 }
 
 fn charge_work(
@@ -633,6 +652,7 @@ fn charge_work_amount(
     at: &CheckedNodeId,
     amount: u64,
 ) -> Result<(), AdmittedEqualityReadError> {
+    budget.bounds().poll().map_err(|stop| AdmittedEqualityReadError::stopped(budget, stop))?;
     if budget.charge(NativeJoinChargeKind::Work, u128::from(amount)) {
         Ok(())
     } else {
@@ -652,6 +672,7 @@ fn charge_storage(
     at: &CheckedNodeId,
     amount: u128,
 ) -> Result<(), AdmittedEqualityReadError> {
+    budget.bounds().poll().map_err(|stop| AdmittedEqualityReadError::stopped(budget, stop))?;
     if budget.charge(NativeJoinChargeKind::Storage, amount) {
         Ok(())
     } else {
@@ -700,6 +721,7 @@ fn read_error(
         materialization_code: None,
         materialization_locus: None,
         materialization: None,
+        stop: None,
     }
 }
 
@@ -811,15 +833,12 @@ fn exact_type(
                 type_id,
                 (bytes as u128).saturating_add(2),
             )?;
-            let lower: Integer = lower.parse().map_err(|_| {
-                missing_witness(application, type_id, EqualityWitnessKind::PlanType, work)
-            })?;
-            let upper: Integer = upper.parse().map_err(|_| {
-                missing_witness(application, type_id, EqualityWitnessKind::PlanType, work)
-            })?;
-            let interval = IntegerInterval::new(lower, upper).map_err(|_| {
-                missing_witness(application, type_id, EqualityWitnessKind::PlanType, work)
-            })?;
+            let lower = Integer::parse_canonical(lower, work.bounds(), work.storage())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            let upper = Integer::parse_canonical(upper, work.bounds(), work.storage())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            let interval = IntegerInterval::construct(lower, upper, work.bounds(), work.storage())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
             Ok(ValueType::Int(interval))
         }
         CheckedNodeKind::BoundedDomain(BoundedDomainForm::TextBounds) => {
@@ -1031,7 +1050,7 @@ fn operand_type(
     )?;
     let value = operand_row
         .value_type
-        .as_ref()
+        .as_deref()
         .ok_or_else(|| missing_witness(application, type_id, witness, work))?;
     if decision.schedule == super::CheckedEqualitySchedule::Text
         && (!matches!(value, ValueType::Text(_))
@@ -1099,7 +1118,7 @@ fn operand_type(
             work,
         )?;
         if type_row.structural_key != operand_row.structural_key
-            || type_row.value_type.as_ref() != Some(value)
+            || type_row.value_type.as_deref() != Some(value)
         {
             return Err(read_error(
                 work,
@@ -1182,7 +1201,8 @@ fn operand_type(
         type_id,
         super::native_join_storage::value_type(value),
     )?;
-    Ok(value.clone())
+    value.checked_copy(work.bounds(), work.storage())
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))
 }
 
 fn operand(
@@ -1229,23 +1249,6 @@ fn operand(
     }
 }
 
-#[implements("FR-353-AC-4")]
-fn exact_meter(work_limit: u64) -> Meter {
-    Meter::new(ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: work_limit,
-        result_units: u64::MAX,
-        projection_bytes: 0,
-    })
-}
-
 fn materialization_refusal(
     budget: &mut NativeJoinBudget,
     application: &CheckedNodeId,
@@ -1254,56 +1257,21 @@ fn materialization_refusal(
     let materialization_code = cause.code();
     let materialization_locus = match &cause {
         EqualityMaterializationError::IdentityForm { locus }
-        | EqualityMaterializationError::Resource { locus, .. }
-        | EqualityMaterializationError::Arithmetic { locus, .. }
-        | EqualityMaterializationError::Allocation { locus, .. }
-        | EqualityMaterializationError::Capacity { locus, .. } => *locus,
+        | EqualityMaterializationError::Stopped { locus, .. } => *locus,
     };
-    let (code, attempted_work) = match &cause {
-        EqualityMaterializationError::Resource { cause, .. } => (
-            if cause.limit_kind == LimitKind::WorkUnits {
-                AdmittedEqualityReadErrorCode::WorkLimit
-            } else {
-                AdmittedEqualityReadErrorCode::Resource
-            },
-            // The nested FSV Incomplete retains the mathematical integer if
-            // a denied charge cannot be represented by this u64 summary.
-            cause.next_charge.to_u64().unwrap_or(u64::MAX),
-        ),
-        _ => (AdmittedEqualityReadErrorCode::Materialization, 0),
-    };
-    if code == AdmittedEqualityReadErrorCode::WorkLimit {
-        budget.charge(NativeJoinChargeKind::Work, u128::from(attempted_work));
+    if let EqualityMaterializationError::Stopped { stop, .. } = cause {
+        let mut error = AdmittedEqualityReadError::stopped(budget, stop);
+        error.materialization_code = Some(materialization_code);
+        error.materialization_locus = Some(materialization_locus);
+        return error;
     }
-    let cause_storage = match &cause {
-        EqualityMaterializationError::Resource { cause, .. } => {
-            Some(u128::from(cause.next_charge.magnitude_bits().div_ceil(8)).saturating_add(4))
-        }
-        // Stop can own nested domain payloads; retain its fixed code and locus.
-        EqualityMaterializationError::Arithmetic { .. } => None,
-        EqualityMaterializationError::IdentityForm { .. }
-        | EqualityMaterializationError::Allocation { .. }
-        | EqualityMaterializationError::Capacity { .. } => Some(2),
-    };
-    if let Some(cause_storage) = cause_storage {
-        let full_floor = diagnostic_floor(application, application).saturating_add(cause_storage);
-        if budget.charge(NativeJoinChargeKind::Storage, full_floor) {
-            return AdmittedEqualityReadError {
-                code,
-                application: Some(Box::new(application.clone())),
-                at: Some(Box::new(application.clone())),
-                witness: None,
-                consumed_work: budget.consumed().work,
-                attempted_work,
-                materialization_code: Some(materialization_code),
-                materialization_locus: Some(materialization_locus),
-                materialization: Some(Box::new(cause)),
-            };
-        }
-    }
-    let mut error = read_error(budget, code, application, application, attempted_work);
+    let mut error = read_error(
+        budget, AdmittedEqualityReadErrorCode::Materialization,
+        application, application, 0,
+    );
     error.materialization_code = Some(materialization_code);
     error.materialization_locus = Some(materialization_locus);
+    error.materialization = Some(cause);
     error
 }
 
@@ -1430,7 +1398,7 @@ fn join_compound_root(
                 package,
                 application,
                 root,
-                &UnitId::declared(key.clone()),
+                &UnitId::Declared(key.clone()),
                 source_rows,
                 work,
             )
@@ -1491,33 +1459,12 @@ fn checked_rational(
             .saturating_add(value.denominator.len() as u128)
             .saturating_add(3),
     )?;
-    let numerator: Integer = value.numerator.parse().map_err(|_| {
-        read_error(
-            work,
-            AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
-            application,
-            at,
-            0,
-        )
-    })?;
-    let denominator: Integer = value.denominator.parse().map_err(|_| {
-        read_error(
-            work,
-            AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
-            application,
-            at,
-            0,
-        )
-    })?;
-    Rational::new(numerator, denominator).map_err(|_| {
-        read_error(
-            work,
-            AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
-            application,
-            at,
-            0,
-        )
-    })
+    let numerator = Integer::parse_canonical(&value.numerator, work.bounds(), work.storage())
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    let denominator = Integer::parse_canonical(&value.denominator, work.bounds(), work.storage())
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    Rational::from_parts(&numerator, &denominator, work.bounds(), work.storage())
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))
 }
 
 fn validate_dimension_terms(
@@ -1753,9 +1700,8 @@ fn quantity_unit(
                 u64::try_from(term.exponent.len()).unwrap_or(u64::MAX))?;
             charge_storage(work, application, &term.dimension,
                 (term.exponent.len() as u128).saturating_add(3))?;
-            let exponent = term.exponent.parse::<Integer>().map_err(|_| read_error(
-                work, AdmittedEqualityReadErrorCode::MismatchedEqualityWitness, application,
-                &term.dimension, 0))?;
+            let exponent = Integer::parse_canonical(&term.exponent, work.bounds(), work.storage())
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
             charge_storage(work, application, &term.dimension, 1)?;
             Ok((fact.structural_key.clone(), exponent))
         }).collect::<Result<Vec<_>, AdmittedEqualityReadError>>()
@@ -2003,15 +1949,8 @@ fn quantity_unit(
                     &term.root_unit,
                     (term.exponent.len() as u128).saturating_add(1),
                 )?;
-                if &term.exponent.parse::<Integer>().map_err(|_| {
-                    read_error(
-                        work,
-                        AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
-                        application,
-                        &term.root_unit,
-                        0,
-                    )
-                })? != exponent
+                if &Integer::parse_canonical(&term.exponent, work.bounds(), work.storage())
+                    .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))? != exponent
                 {
                     return Err(read_error(
                         work,
@@ -2171,7 +2110,7 @@ fn enum_descriptors(
                 0,
             ));
         }
-        let Some(ValueType::Enum(shape)) = row.value_type.as_ref() else {
+        let Some(ValueType::Enum(shape)) = row.value_type.as_deref() else {
             return Err(missing_witness(
                 application,
                 &wire.member,
@@ -2185,16 +2124,12 @@ fn enum_descriptors(
             &wire.member,
             (case.len() as u128).saturating_add(2),
         )?;
-        let variant =
-            VariantId::new(source_declaration.clone(), case.to_string()).map_err(|_| {
-                read_error(
-                    work,
-                    AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
-                    application,
-                    &wire.member,
-                    0,
-                )
-            })?;
+        let Some(variant) = expected_variants.get(*ordinal).copied() else {
+            return Err(read_error(
+                work, AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
+                application, &wire.member, 0,
+            ));
+        };
         charge_work_amount(
             work,
             application,
@@ -2203,9 +2138,8 @@ fn enum_descriptors(
         )?;
         if shape != expected_shape
             || shape.is_ordered() != *ordered
-            || expected_variants
-                .get(*ordinal)
-                .is_none_or(|expected| *expected != &variant)
+            || variant.owner() != source_declaration
+            || variant.case() != &**case
         {
             return Err(read_error(
                 work,
@@ -2269,7 +2203,7 @@ fn enum_descriptors(
             (case.len() as u128).saturating_add(4),
         )?;
         members.push(EqualityEnumMemberDescriptor {
-            variant,
+            variant: variant.clone(),
             declaration: declaration.clone(),
             member: member.clone(),
             ordered: *ordered,
@@ -2653,18 +2587,9 @@ impl CheckedPackageV2 {
             enum_members,
         };
         charge_storage(work, application, application, 1)?;
-        let mut meter = exact_meter(work.remaining_work());
-        let result = mint_admitted_equality_decision(ReaderSeal, descriptor, &mut meter);
-        let qsv_work = u128::from(meter.consumed(LimitKind::WorkUnits));
-        if !work.charge(NativeJoinChargeKind::Work, qsv_work) {
-            return Err(read_error(
-                work,
-                AdmittedEqualityReadErrorCode::WorkLimit,
-                application,
-                application,
-                u64::try_from(qsv_work).unwrap_or(u64::MAX),
-            ));
-        }
+        let result = mint_admitted_equality_decision(
+            ReaderSeal, descriptor, work.bounds(), work.storage(),
+        );
         let decision = result.map_err(|cause| materialization_refusal(work, application, cause))?;
         work.finish(before);
         Ok(decision)
@@ -2674,95 +2599,34 @@ impl CheckedPackageV2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filament_exact::{ChargePoint, Incomplete};
-    use filament_semantic_value::reader_admission::EqualityMaterializationLocus;
+    use filament_exact::{CancelCause, LimitKind, Needed, PhysicalStop, StorageClass};
+    use ix_trace_rs::trace;
 
-    /// Trace: FR-353-AC-4.
-    /// Provenance: IR-1209 FSV resource translation at the admitted boundary.
     #[test]
-    fn qsv_work_denial_keeps_exact_charge_and_locus() {
+    #[trace("FR-353-AC-4", "FR-358-AC-7")]
+    fn materialization_stops_keep_the_exact_cause_and_locus_without_work_debit() {
         let application = super::super::test_support::node_id('a');
-        let cause = EqualityMaterializationError::Resource {
-            locus: EqualityMaterializationLocus::Unit { row: 0 },
-            cause: Incomplete {
-                limit_kind: LimitKind::WorkUnits,
-                limit: 3,
-                consumed: 3,
-                next_charge: Integer::from(2_u64),
-                charge_point: ChargePoint::UnitIdentityRead,
-            },
-        };
-        let mut budget = NativeJoinBudget::new(8, u64::MAX);
-        assert!(budget.charge(NativeJoinChargeKind::Work, 8));
-        let refused = materialization_refusal(&mut budget, &application, cause.clone());
-        assert_eq!(refused.code, AdmittedEqualityReadErrorCode::WorkLimit);
-        assert_eq!(refused.consumed_work, 8);
-        assert_eq!(refused.attempted_work, 2);
-        assert_eq!(refused.materialization.as_deref(), Some(&cause));
-        assert_eq!(
-            budget.first_unpaid().expect("FSV denial").kind,
-            NativeJoinChargeKind::Work
-        );
-
-        let resource = EqualityMaterializationError::Resource {
-            locus: EqualityMaterializationLocus::EnumMember { row: 1 },
-            cause: Incomplete {
-                limit_kind: LimitKind::TextInputBytes,
-                limit: 4,
-                consumed: 4,
-                next_charge: Integer::from(7_u64),
-                charge_point: ChargePoint::EnumIdentityRead,
-            },
-        };
-        let mut budget = NativeJoinBudget::new(100, u64::MAX);
-        assert!(budget.charge(NativeJoinChargeKind::Work, 7));
-        let refused = materialization_refusal(&mut budget, &application, resource.clone());
-        assert_eq!(refused.code, AdmittedEqualityReadErrorCode::Resource);
-        assert_eq!(refused.consumed_work, 7);
-        assert_eq!(refused.attempted_work, 7);
-        assert_eq!(refused.materialization.as_deref(), Some(&resource));
-    }
-
-    /// Trace: FR-358-AC-7, FR-353-AC-4.
-    #[test]
-    fn equality_qsv_owned_refusal_requires_dynamic_storage_before_boxing() {
-        let application = super::super::test_support::node_id('a');
-        let amount: Integer = "9".repeat(160).parse().expect("large exact charge");
-        let locus = EqualityMaterializationLocus::Unit { row: 3 };
-        let cause = EqualityMaterializationError::Resource {
-            locus,
-            cause: Incomplete {
-                limit_kind: LimitKind::TextInputBytes,
-                limit: 0,
-                consumed: 0,
-                next_charge: amount.clone(),
-                charge_point: ChargePoint::UnitIdentityRead,
-            },
-        };
-        let floor = diagnostic_floor(&application, &application);
-        let owned = u128::from(amount.magnitude_bits().div_ceil(8)).saturating_add(4);
-        let full = floor.saturating_add(owned);
-        assert!(owned > 1);
-        let mut exact = NativeJoinBudget::new(10, u64::try_from(full).expect("finite fixture"));
-        let complete = materialization_refusal(&mut exact, &application, cause.clone());
-        assert_eq!(complete.materialization.as_deref(), Some(&cause));
-        assert_eq!(complete.materialization_locus, Some(locus));
-        assert_eq!(u128::from(exact.consumed().storage), full);
-
-        let mut short = NativeJoinBudget::new(10, u64::try_from(full - 1).expect("finite fixture"));
-        let compact = materialization_refusal(&mut short, &application, cause);
-        assert_eq!(compact.code, AdmittedEqualityReadErrorCode::Resource);
-        assert_eq!(compact.materialization, None);
-        assert_eq!(
-            compact.materialization_code,
-            Some(EqualityMaterializationCode::Resource)
-        );
-        assert_eq!(compact.materialization_locus, Some(locus));
-        assert_eq!(compact.at.as_deref(), Some(&application));
-        assert_eq!(u128::from(short.consumed().storage), floor);
-        assert_eq!(
-            short.first_unpaid().expect("full cause denied").amount,
-            full
-        );
+        let locus = EqualityMaterializationLocus::EnumMember { row: 1 };
+        for stop in [
+            Stop::Cancelled { cause: CancelCause::Deadline },
+            Stop::ValueLimit { limit: LimitKind::TextInputBytes, bound: 4, needed: Needed::Exact(7) },
+            Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Workspace, bound: 8, requested: Needed::Exact(9),
+            }),
+            Stop::Physical(PhysicalStop::Allocation { requested_bytes: 9 }),
+        ] {
+            let mut budget = NativeJoinBudget::new(8, 0);
+            assert!(budget.charge(NativeJoinChargeKind::Work, 8));
+            let refused = materialization_refusal(&mut budget, &application,
+                EqualityMaterializationError::Stopped { locus, stop: stop.clone() });
+            assert_eq!(refused.code, AdmittedEqualityReadErrorCode::Stopped);
+            assert_eq!(refused.stop, Some(stop));
+            assert_eq!(refused.materialization_code, Some(EqualityMaterializationCode::Stopped));
+            assert_eq!(refused.materialization_locus, Some(locus));
+            assert_eq!(refused.consumed_work, 8);
+            assert_eq!(refused.attempted_work, 0);
+            assert!(refused.application.is_none());
+            assert!(budget.first_unpaid().is_none());
+        }
     }
 }

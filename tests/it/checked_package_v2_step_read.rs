@@ -900,7 +900,7 @@ fn a_bare_identity_equality_decision_reads_at_its_identity_type_node() {
         .map(serde_json::from_value)
         .expect("equality source row")
         .expect("source row decodes");
-    let original = NodeKey::new(
+    let original = filament_contract_model::exact_fixture::node_key(
         "identity-equality-reader",
         vec![PathSegment::Text("identity-equality".into())],
         0,
@@ -911,7 +911,7 @@ fn a_bare_identity_equality_decision_reads_at_its_identity_type_node() {
         occurrence.clone(),
         source_map_entry,
         original.clone(),
-        Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+        filament_contract_model::exact_fixture::location(original.clone(), filament_contract_model::exact_fixture::origin(filament_contract_model::exact_fixture::role("expression"), 0)),
     );
     let facts = |node: &Value| {
         let node: filament_contract_model::CheckedNodeId =
@@ -924,7 +924,7 @@ fn a_bare_identity_equality_decision_reads_at_its_identity_type_node() {
             structural_key: original.clone(),
             structural_node: node.clone(),
             owner: None,
-            value_type: Some(ValueType::Composite(original.clone())),
+            value_type: Some(ValueType::Composite(original.clone()).into()),
             fact: EqualityFactWitness::OperandType {
                 position,
                 role: EqualityOperandTypeRole::Source,
@@ -956,7 +956,7 @@ fn a_bare_identity_equality_decision_reads_at_its_identity_type_node() {
     );
     // A witness whose value type is another composite than the identity
     // type node's own key is a mismatch.
-    let other = NodeKey::new(
+    let other = filament_contract_model::exact_fixture::node_key(
         "identity-equality-reader",
         vec![PathSegment::Text("another-type".into())],
         0,
@@ -964,7 +964,7 @@ fn a_bare_identity_equality_decision_reads_at_its_identity_type_node() {
     .expect("other key");
     let mut wrong = facts(&kind);
     for row in &mut wrong {
-        row.value_type = Some(ValueType::Composite(other.clone()));
+        row.value_type = Some(ValueType::Composite(other.clone()).into());
     }
     let refusal = read(&wrong).expect_err("a mismatched witness refuses");
     assert_eq!(
