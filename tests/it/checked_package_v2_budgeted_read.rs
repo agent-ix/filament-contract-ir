@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! The budget-charged strict V2 read: entries, deltas, the read-storage
-//! counter's API and the envelope stages' exact charging (TC-472).
+//! The bounded strict V2 read: entries, visit counts, live storage leases
+//! and the typed storage stop of the envelope stages (TC-472).
 
 use crate::support::checked_package::{
-    all_families_read_work, canonical, evidence_for, v2_all_families,
+    all_families_read_work, canonical, evidence_for, least_storage_bound, v2_all_families,
 };
 use filament_contract_model::{
     initialize_operation_catalog, read_checked_package_with_budget,
     CheckedPackageBudgetedDispatchResult, CheckedPackageEvidence, CheckedPackageLimit,
-    CheckedPackagePendingOutcome, CheckedPackageReadLimits, CheckedPackageV2,
-    CheckedPackageV2BudgetedReadResult, CheckedPackageV2ReadResult, NativeJoinBudget,
-    NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource, PackageReadResource,
+    CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
+    CheckedPackageV2ReadResult, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
     PackageReadStage,
 };
+use filament_exact::{Needed, PhysicalStop, Stop, StorageBudget, StorageClass};
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
@@ -39,11 +39,36 @@ fn envelope_locus(stage: PackageReadStage, form: &'static str) -> NativeJoinLocu
     }
 }
 
-/// The budgeted read admits what the unbudgeted read admits, with the work
-/// delta the unbudgeted work boundary names and no logical storage.
+/// A context bound to its own live storage owner of `bound` bytes.
+fn owned(visits: u64, bound: u64) -> (NativeJoinBudget, StorageBudget) {
+    let storage = StorageBudget::new(StorageClass::Workspace, bound);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    (
+        NativeJoinBudget::new(visits, bound).with_execution(&bounds, &storage),
+        storage,
+    )
+}
+
+/// The typed stop of a storage bound, with the total live bytes it needed.
+fn storage_stop(result: &CheckedPackageV2BudgetedReadResult) -> Option<(u64, u64)> {
+    match result {
+        CheckedPackageV2BudgetedReadResult::Stopped(Stop::Physical(
+            PhysicalStop::WorkspaceLimit {
+                bound,
+                requested: Needed::Exact(needed),
+                ..
+            },
+        )) => Some((*bound, *needed)),
+        _ => None,
+    }
+}
+
+/// The budgeted read admits what the unbudgeted read admits, with the visit
+/// count of the unbudgeted work boundary; its storage is live while the
+/// package is held and released when it drops.
 #[trace("TC-472", "FR-038-AC-495", "FR-038-AC-496", "FR-038-AC-508")]
 #[test]
-fn budgeted_read_matches_the_unbudgeted_read_and_records_its_deltas() {
+fn budgeted_read_matches_the_unbudgeted_read_and_holds_live_storage() {
     let value = v2_all_families();
     let evidence = evidence_for(&value);
     let CheckedPackageV2ReadResult::Admitted(plain) =
@@ -51,18 +76,15 @@ fn budgeted_read_matches_the_unbudgeted_read_and_records_its_deltas() {
     else {
         panic!("the fixture admits");
     };
-    let mut budget = NativeJoinBudget::unlimited();
+    let (mut budget, storage) = owned(u64::MAX, u64::MAX);
     let CheckedPackageV2BudgetedReadResult::Admitted(budgeted) = read_with(&mut budget) else {
         panic!("the fixture admits under an unlimited budget");
     };
     assert_eq!(*plain, *budgeted);
-    let delta = budget
-        .last_success_delta()
-        .expect("admission records a delta");
-    assert_eq!(delta.work, all_families_read_work());
-    assert_eq!(delta.storage, 0);
-    assert!(budget.last_success_read_storage_delta().expect("delta") > 0);
-    assert_eq!(budget.first_unpaid_read_storage(), None);
+    assert_eq!(budget.visits(), all_families_read_work());
+    assert!(storage.live() > 0, "the admitted package holds its storage");
+    drop(budgeted);
+    assert_eq!(storage.live(), 0, "dropping the package releases its storage");
 }
 
 #[trace("TC-472", "FR-038-AC-496", "FR-358-AC-7")]
@@ -121,11 +143,11 @@ fn admitted_node_identities_share_one_block_per_name() {
     assert!(repeats > 0, "the fixture repeats a name");
 }
 
-/// One work unit below the requirement stops at the same value the unbudgeted
-/// read reports, as a budget denial.
+/// One visit below the requirement stops at the same value the unbudgeted
+/// read reports, as the same `incomplete` outcome.
 #[trace("TC-472", "FR-038-AC-495", "FR-038-AC-510")]
 #[test]
-fn one_below_the_work_requirement_is_a_work_budget_incomplete_matching_the_plain_read() {
+fn one_below_the_visit_requirement_is_incomplete_matching_the_plain_read() {
     let value = v2_all_families();
     let evidence = evidence_for(&value);
     let work = all_families_read_work();
@@ -138,77 +160,43 @@ fn one_below_the_work_requirement_is_a_work_budget_incomplete_matching_the_plain
     };
     assert_eq!(plain.limit_kind, CheckedPackageLimit::Work);
     let mut budget = NativeJoinBudget::new(work - 1, u64::MAX);
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(denied) = read_with(&mut budget)
-    else {
-        panic!("one below the requirement is a budget denial");
+    let CheckedPackageV2BudgetedReadResult::Incomplete(denied) = read_with(&mut budget) else {
+        panic!("one below the requirement is incomplete");
     };
-    assert_eq!(denied.denied.resource, PackageReadResource::Work);
-    assert_eq!(denied.limit, work - 1);
-    assert_eq!(denied.consumed, plain.consumed);
-    assert_eq!(denied.path, plain.path);
-    assert_eq!(budget.last_success_delta(), None);
-    assert_eq!(budget.last_success_read_storage_delta(), None);
+    assert_eq!(denied, plain);
+    assert!(budget.visit_denial().is_some());
 }
 
-/// The read's reservations are exact: the measured requirement admits, one
-/// byte below is denied at the last request, at its locus (the result `Box`,
-/// the last request of the `Retained` stage), with the bytes asked.
+/// The least storage bound at which the read admits is its live peak: one
+/// byte below stops with the typed storage stop naming that need, before
+/// any visit is refused, and leaves nothing live.
 #[trace("TC-472", "FR-038-AC-497", "FR-038-AC-498", "FR-358-AC-13", "FR-358-AC-21")]
 #[test]
-fn read_storage_one_below_the_requirement_is_denied_at_the_last_request() {
-    let mut measure = NativeJoinBudget::unlimited();
-    assert!(matches!(
-        read_with(&mut measure),
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    let required = measure.read_storage_consumed();
-    let mut exact = NativeJoinBudget::new(u64::MAX, required);
-    assert!(matches!(
-        read_with(&mut exact),
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    assert_eq!(exact.read_storage_consumed(), required);
-
-    let mut short = NativeJoinBudget::new(u64::MAX, required - 1);
+fn one_byte_below_the_live_peak_is_the_typed_storage_stop() {
+    let least = least_storage_bound(u64::from(u32::MAX), |bound| {
+        matches!(
+            read_with(&mut owned(u64::MAX, bound).0),
+            CheckedPackageV2BudgetedReadResult::Admitted(_)
+        )
+    });
+    let (mut short, storage) = owned(u64::MAX, least - 1);
     let result = read_with(&mut short);
-    let asked = short
-        .first_unpaid_read_storage()
-        .expect("a denial is recorded");
-    assert!(asked > 0);
+    assert_eq!(storage_stop(&result), Some((least - 1, least)), "{result:?}");
     assert_eq!(short.visit_denial(), None);
-    // The result `Box` is the last request the read makes.
-    assert_eq!(
-        short.denial_locus(),
-        Some(envelope_locus(PackageReadStage::Retained, "result"))
-    );
-    assert_eq!(short.read_storage_limit(), required - 1);
-    assert_eq!(short.consumed().storage, 0);
-    // The retained stage owns no pointer, so the stop names none.
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) = result else {
-        panic!("a denial in the retained stage is incomplete: {result:?}");
-    };
-    assert_eq!(incomplete.denied.resource, PackageReadResource::ReadStorage);
-    assert_eq!(incomplete.denied.amount, asked);
-    assert_eq!(incomplete.limit, required - 1);
-    assert_eq!(incomplete.path, None);
-    assert!(short.read_storage_consumed() < required);
+    assert!(short.denial_locus().is_some(), "the stop has a read locus");
+    drop(result);
+    assert_eq!(storage.live(), 0);
 }
 
-/// A zero read-storage limit is denied at the first allocation of the shared
-/// reader. The outcome owns no diagnostic, so its diagnostic costs nothing and
-/// the outcome is `BudgetIncomplete` (FR-038-AC-510 as amended); an input over
-/// the byte limit is still `incomplete` for `bytes`.
+/// A zero storage bound stops at the first reservation of the read, the
+/// operation catalog; an input over the byte limit is still `incomplete`
+/// for `bytes`, checked before any reservation.
 #[trace("TC-472", "FR-038-AC-510", "FR-358-AC-14")]
 #[test]
-fn zero_read_storage_is_denied_at_the_first_request_and_bytes_precede_it() {
-    let mut zero = NativeJoinBudget::new(u64::MAX, u64::MAX);
-    assert_eq!(zero.read_storage_limit(), 0);
-    // No allocation is owned by the outcome, so its diagnostic costs nothing.
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(denied) = read_with(&mut zero) else {
-        panic!("an envelope denial with no pointer owns no diagnostic");
-    };
-    assert_eq!(denied.limit, 0);
-    assert_eq!(denied.path, None);
+fn zero_storage_stops_at_the_first_reservation_and_bytes_precede_it() {
+    let (mut zero, storage) = owned(u64::MAX, 0);
+    let result = read_with(&mut zero);
+    assert!(matches!(storage_stop(&result), Some((0, _))), "{result:?}");
     assert_eq!(
         zero.denial_locus(),
         Some(envelope_locus(
@@ -216,12 +204,12 @@ fn zero_read_storage_is_denied_at_the_first_request_and_bytes_precede_it() {
             "operation_catalog"
         ))
     );
-    assert_eq!(zero.read_storage_consumed(), 0);
+    assert_eq!(storage.live(), 0);
 
     let value = v2_all_families();
     let mut limits = CheckedPackageReadLimits::bounded();
     limits.bytes = 8;
-    let mut budget = NativeJoinBudget::new(u64::MAX, 0);
+    let (mut budget, _) = owned(u64::MAX, 0);
     let CheckedPackageV2BudgetedReadResult::Incomplete(bytes) = CheckedPackageV2::read_with_budget(
         &canonical(&value),
         limits,
@@ -232,33 +220,27 @@ fn zero_read_storage_is_denied_at_the_first_request_and_bytes_precede_it() {
     };
     assert_eq!(bytes.limit_kind, CheckedPackageLimit::Bytes);
     assert_eq!(bytes.path, None);
-    assert_eq!(budget.first_unpaid_read_storage(), None);
 }
 
-/// The read-storage counter's API: default zero limit, builder, unlimited
-/// saturation, and the logical counter untouched by a read.
+/// The context's API: the configured visit limit and storage bound are
+/// stable, and the dispatch shares the same owner, whose live bytes are the
+/// admitted package's until it drops.
 #[trace("TC-472", "FR-358-AC-14")]
 #[test]
-fn read_storage_counter_api_and_dispatch() {
+fn context_api_and_dispatch() {
     let fresh = NativeJoinBudget::new(5, 6);
-    assert_eq!(fresh.read_storage_limit(), 0);
-    assert_eq!(fresh.read_storage_consumed(), 0);
-    assert_eq!(fresh.last_success_read_storage_delta(), None);
-    assert_eq!(fresh.with_read_storage_limit(9).read_storage_limit(), 9);
-
-    let mut unlimited = NativeJoinBudget::unlimited();
-    let locus = envelope_locus(PackageReadStage::Graph, "x");
-    for _ in 0..2 {
-        assert!(unlimited
-            .accounted_charge(NativeJoinChargeKind::Work, u128::from(u64::MAX), locus)
-            .is_ok());
-    }
-    assert_eq!(unlimited.visits(), u64::MAX);
-    assert_eq!(unlimited.visit_denial(), None);
+    assert_eq!(fresh.visit_limit(), 5);
+    assert_eq!(fresh.visits(), 0);
+    assert_eq!(fresh.storage().bound(), 6);
+    assert_eq!(fresh.storage().live(), 0);
+    assert_eq!(fresh.visit_denial(), None);
+    let unlimited = NativeJoinBudget::unlimited();
+    assert_eq!(unlimited.visit_limit(), u64::MAX);
+    assert_eq!(unlimited.storage().bound(), u64::MAX);
 
     let value = v2_all_families();
-    let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-    let CheckedPackageBudgetedDispatchResult::AdmittedV2(_) = read_checked_package_with_budget(
+    let (mut budget, storage) = owned(u64::MAX, u64::MAX);
+    let CheckedPackageBudgetedDispatchResult::AdmittedV2(package) = read_checked_package_with_budget(
         &canonical(&value),
         CheckedPackageReadLimits::bounded(),
         &evidence_for(&value),
@@ -266,34 +248,45 @@ fn read_storage_counter_api_and_dispatch() {
     ) else {
         panic!("the dispatch admits");
     };
-    assert_eq!(budget.consumed().storage, 0);
-    assert_eq!(budget.storage_limit(), 7);
+    assert!(storage.live() > 0);
+    drop(package);
+    assert_eq!(storage.live(), 0);
 }
 
-/// Two reads, each affordable alone, composed on one budget below their sum:
-/// the first admits and the second stops at its first unpaid charge.
-#[trace("TC-472", "FR-038-AC-496")]
+/// Two reads on one owner: while the first package is held its storage stays
+/// live, so a bound that fits one read beside it but not both stops the
+/// second with the typed storage stop; dropping the first lets it admit.
+#[trace("TC-472", "FR-038-AC-496", "FR-358-AC-9")]
 #[test]
-fn composed_reads_stop_the_second_at_its_first_unpaid_charge() {
-    let mut measure = NativeJoinBudget::unlimited();
-    assert!(matches!(
-        read_with(&mut measure),
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    let one = measure.read_storage_consumed();
-    let mut budget = NativeJoinBudget::new(u64::MAX, one + one / 2);
+fn a_held_package_keeps_its_storage_live_for_a_later_read() {
+    let least = least_storage_bound(u64::from(u32::MAX), |bound| {
+        matches!(
+            read_with(&mut owned(u64::MAX, bound).0),
+            CheckedPackageV2BudgetedReadResult::Admitted(_)
+        )
+    });
+    let (mut probe, probe_storage) = owned(u64::MAX, u64::MAX);
+    let CheckedPackageV2BudgetedReadResult::Admitted(held) = read_with(&mut probe) else {
+        panic!("the fixture admits");
+    };
+    let retained = probe_storage.live();
+    drop(held);
+
+    let (mut budget, storage) = owned(u64::MAX, least + retained - 1);
+    let CheckedPackageV2BudgetedReadResult::Admitted(first) = read_with(&mut budget) else {
+        panic!("the first read fits its bound");
+    };
+    assert_eq!(storage.live(), retained);
+    let second = read_with(&mut budget);
+    assert!(storage_stop(&second).is_some(), "{second:?}");
+    drop(second);
+    assert_eq!(storage.live(), retained);
+    drop(first);
     assert!(matches!(
         read_with(&mut budget),
         CheckedPackageV2BudgetedReadResult::Admitted(_)
     ));
-    assert_eq!(budget.read_storage_consumed(), one);
-    let second = read_with(&mut budget);
-    assert!(!matches!(
-        second,
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    assert_eq!(budget.last_success_read_storage_delta(), None);
-    assert!(budget.first_unpaid_read_storage().is_some());
+    assert_eq!(storage.live(), 0);
 }
 
 fn small_package() -> Value {
@@ -321,108 +314,54 @@ fn read_bytes(bytes: &[u8], budget: &mut NativeJoinBudget) -> CheckedPackageV2Bu
     )
 }
 
-fn storage_budget(limit: u64) -> NativeJoinBudget {
-    NativeJoinBudget::new(u64::MAX, limit)
-}
-
-/// Every reservation of the envelope and the canonical comparison is exact:
-/// with the limit one byte short of any request boundary, the read is denied
-/// at that request, the consumption is the previous boundary and the amount
-/// asked is the difference, so each reader list class is the denied class at
-/// the boundary where it is asked.
+/// Every reservation that raises the read's live peak is made only after its
+/// storage is admitted. Walking the bound up from zero through each stop's
+/// need visits them in runtime order: each stop names a need past its bound,
+/// at a package read locus, in non-decreasing stage order, and the walk ends
+/// in admission. The first is the operation catalog of the envelope stage.
 #[trace("TC-472", "FR-038-AC-497")]
 #[test]
-fn each_envelope_and_canonical_request_is_denied_exactly_one_byte_below() {
+fn each_peak_raising_envelope_and_canonical_reservation_stops_one_byte_below() {
     let bytes = serde_json::to_vec(&small_package()).unwrap();
-    let mut measure = NativeJoinBudget::unlimited();
-    assert!(matches!(
-        read_bytes(&bytes, &mut measure),
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    let required = measure.read_storage_consumed();
-    assert!(required > 0);
-    let mut previous: Option<(u64, u64, PackageReadStage)> = None;
-    let mut boundaries = std::collections::BTreeSet::new();
-    let mut envelope_end = 0;
-    for limit in 0..required {
-        let mut budget = storage_budget(limit);
+    let mut bound = 0_u64;
+    let mut stages = Vec::new();
+    loop {
+        let (mut budget, storage) = owned(u64::MAX, bound);
         let result = read_bytes(&bytes, &mut budget);
-        assert!(
-            !matches!(result, CheckedPackageV2BudgetedReadResult::Admitted(_)),
-            "limit {limit}"
-        );
-        let asked = u64::try_from(
-            budget
-                .first_unpaid_read_storage()
-                .unwrap_or_else(|| panic!("limit {limit}: a denial is recorded")),
-        )
-        .unwrap();
-        // A denial inside the decode or a validator names the value it was
-        // decoding or checking, and that pointer is an owned diagnostic. If it
-        // is affordable it is charged after the denied request and the outcome
-        // is `BudgetIncomplete`; if it is not, the outcome is `Exhausted` and
-        // consumption stops at the request boundary.
-        let consumed = match &result {
-            CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) => {
-                let pointer = incomplete
-                    .path
-                    .as_ref()
-                    .map_or(0, |path| path.as_str().len() as u64);
-                let boundary = budget.read_storage_consumed() - pointer;
-                assert!(boundary + pointer <= limit, "limit {limit}: pointer paid");
-                boundary
-            }
-            CheckedPackageV2BudgetedReadResult::Exhausted(_) => budget.read_storage_consumed(),
-            other => panic!("limit {limit}: {other:?}"),
+        let Some((stopped_at, needed)) = storage_stop(&result) else {
+            assert!(
+                matches!(result, CheckedPackageV2BudgetedReadResult::Admitted(_)),
+                "bound {bound}: {result:?}"
+            );
+            break;
         };
-        assert!(
-            consumed <= limit && consumed + asked > limit,
-            "limit {limit}"
-        );
+        assert_eq!(stopped_at, bound);
+        assert!(needed > bound, "bound {bound}: the need is past the bound");
         let stage = match budget.denial_locus().expect("denial locus").source {
             NativeJoinLocusSource::PackageRead(stage, _) => stage,
-            other => panic!("limit {limit}: {other:?}"),
+            other => panic!("bound {bound}: {other:?}"),
         };
-        if let Some((last_consumed, last_end, last_stage)) = previous {
-            if consumed == last_consumed {
-                assert_eq!(consumed + asked, last_end, "limit {limit}: same request");
-            } else {
-                assert_eq!(consumed, last_end, "limit {limit}: next request follows");
-            }
+        if let Some(last) = stages.last() {
             assert!(
-                stage >= last_stage,
-                "limit {limit}: stages are ordered: {last_stage:?} then {stage:?}"
+                stage >= *last,
+                "bound {bound}: stages are ordered: {last:?} then {stage:?}"
             );
         }
-        if stage == PackageReadStage::Envelope {
-            envelope_end = consumed + asked;
-        }
-        boundaries.insert(consumed + asked);
-        previous = Some((consumed, consumed + asked, stage));
+        stages.push(stage);
+        drop(result);
+        assert_eq!(storage.live(), 0, "bound {bound}: a stop leaves nothing live");
+        bound = needed;
     }
-    assert_eq!(previous.map(|(_, end, _)| end), Some(required));
-    assert!(envelope_end > 0 && envelope_end < required);
-    // The envelope's last package-bytes request: one below its end is denied
-    // there, at the envelope's locus.
-    let mut budget = storage_budget(envelope_end - 1);
-    let _ = read_bytes(&bytes, &mut budget);
-    assert_eq!(
-        budget.denial_locus(),
-        Some(envelope_locus(PackageReadStage::Envelope, "package_bytes"))
-    );
-    assert_eq!(
-        u128::from(budget.read_storage_consumed())
-            + budget.first_unpaid_read_storage().expect("denial"),
-        u128::from(envelope_end)
-    );
-    assert!(boundaries.len() >= 6, "{boundaries:?}");
+    assert_eq!(stages.first(), Some(&PackageReadStage::Envelope));
+    assert!(stages.len() >= 2, "{stages:?}");
 }
 
 /// The pointer of a duplicate-name refusal and the lexeme of a number outside
-/// the double range are charged before the refusal is returned.
+/// the double range are reserved before the refusal is returned: one byte
+/// below the refusal's live need stops on storage instead of refusing.
 #[trace("TC-472", "FR-038-AC-497")]
 #[test]
-fn duplicate_name_and_out_of_range_number_diagnostics_are_charged_before_return() {
+fn duplicate_name_and_out_of_range_number_diagnostics_are_reserved_before_return() {
     for (bytes, code) in [
         (
             br#"{"a":1,"a":2}"#.as_slice(),
@@ -433,58 +372,43 @@ fn duplicate_name_and_out_of_range_number_diagnostics_are_charged_before_return(
             filament_contract_model::CheckedPackageRefusalCode::MalformedWire,
         ),
     ] {
-        let mut measure = NativeJoinBudget::unlimited();
-        let CheckedPackageV2BudgetedReadResult::Refused(refusal) = read_bytes(bytes, &mut measure)
-        else {
-            panic!("{code:?} refuses");
+        let refuses = |bound: u64| {
+            matches!(
+                read_bytes(bytes, &mut owned(u64::MAX, bound).0),
+                CheckedPackageV2BudgetedReadResult::Refused(refusal) if refusal.code == code
+            )
         };
-        assert_eq!(refusal.code, code);
-        let required = measure.read_storage_consumed();
-        let mut exact = storage_budget(required);
-        assert!(matches!(
-            read_bytes(bytes, &mut exact),
-            CheckedPackageV2BudgetedReadResult::Refused(_)
-        ));
-        assert_eq!(exact.read_storage_consumed(), required);
-        let mut short = storage_budget(required - 1);
-        assert!(
-            !matches!(
-                read_bytes(bytes, &mut short),
-                CheckedPackageV2BudgetedReadResult::Refused(_)
-            ),
-            "{code:?}: one byte below is a budget denial"
-        );
-        assert!(short.first_unpaid_read_storage().is_some());
+        let least = least_storage_bound(1 << 20, refuses);
+        assert!(least > 0, "{code:?}: the refusal holds storage");
+        let (mut short, storage) = owned(u64::MAX, least - 1);
+        let result = read_bytes(bytes, &mut short);
+        assert!(storage_stop(&result).is_some(), "{code:?}: {result:?}");
+        drop(result);
+        assert_eq!(storage.live(), 0);
     }
 }
 
-/// Each read charges its fresh owned catalog, so explicit validation of the
-/// catalog does not change either read's request sequence or deltas.
+/// Each read reserves its fresh owned catalog, so explicit validation of the
+/// catalog does not change either read's visits or retained storage, and a
+/// zero bound stops at the catalog.
 #[trace("TC-472", "FR-038-AC-515")]
 #[test]
-fn every_read_charges_its_owned_catalog_independently() {
+fn every_read_reserves_its_owned_catalog_independently() {
     assert!(initialize_operation_catalog().is_ok());
-    let mut first = NativeJoinBudget::unlimited();
-    let mut later = NativeJoinBudget::unlimited();
-    assert!(matches!(
-        read_with(&mut first),
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    assert!(matches!(
-        read_with(&mut later),
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    assert_eq!(first.last_success_delta(), later.last_success_delta());
-    assert_eq!(
-        first.last_success_read_storage_delta(),
-        later.last_success_read_storage_delta()
-    );
-    assert_eq!(first.consumed(), later.consumed());
-    let mut denied = storage_budget(0);
-    assert!(matches!(
-        read_with(&mut denied),
-        CheckedPackageV2BudgetedReadResult::BudgetIncomplete(_)
-    ));
+    let (mut first, first_storage) = owned(u64::MAX, u64::MAX);
+    let (mut later, later_storage) = owned(u64::MAX, u64::MAX);
+    let CheckedPackageV2BudgetedReadResult::Admitted(one) = read_with(&mut first) else {
+        panic!("the fixture admits");
+    };
+    let CheckedPackageV2BudgetedReadResult::Admitted(two) = read_with(&mut later) else {
+        panic!("the fixture admits");
+    };
+    assert_eq!(first.visits(), later.visits());
+    assert_eq!(first_storage.live(), later_storage.live());
+    drop((one, two));
+    let (mut denied, storage) = owned(u64::MAX, 0);
+    let result = read_with(&mut denied);
+    assert!(storage_stop(&result).is_some(), "{result:?}");
     assert_eq!(
         denied.denial_locus(),
         Some(envelope_locus(
@@ -492,15 +416,16 @@ fn every_read_charges_its_owned_catalog_independently() {
             "operation_catalog"
         ))
     );
-    assert_eq!(denied.read_storage_consumed(), 0);
+    drop(result);
+    assert_eq!(storage.live(), 0);
 }
 
-/// A refusal's record, location and owned pointer are paid diagnostics. Exactly paid,
-/// the refusal is returned; one byte short, the read is `Exhausted` with the
-/// request that was denied, its bound, locus and pending refusal.
+/// A refusal's record, location and owned pointer are leased diagnostics.
+/// At its least bound the refusal is returned with its retained storage; one
+/// byte short the read stops on storage and returns no refusal.
 #[trace("TC-472", "FR-038-AC-510")]
 #[test]
-fn an_unaffordable_refusal_diagnostic_is_exhausted_with_the_pending_refusal() {
+fn an_unaffordable_refusal_diagnostic_is_the_typed_storage_stop() {
     let mut package = small_package();
     package["unknown_member"] = json!(1);
     let bytes = serde_json::to_vec(&package).unwrap();
@@ -524,69 +449,46 @@ fn an_unaffordable_refusal_diagnostic_is_exhausted_with_the_pending_refusal() {
         .as_str()
         .len() as u64;
     assert!(pointer > 0);
-    // The public outcome moves the record out of its read-time box. Its
-    // layout and the one owned location still determine that allocation.
-    let diagnostic =
-        u64::try_from(std::mem::size_of_val(&refusal) + std::mem::size_of_val(&refusal.loci[0]))
-            .expect("diagnostic layout fits u64")
-            + pointer;
-    let paid = measure.read_storage_consumed() - diagnostic;
-    let mut exact = storage_budget(paid + diagnostic);
-    assert!(matches!(
-        read_bytes(&bytes, &mut exact),
-        CheckedPackageV2BudgetedReadResult::Refused(_)
-    ));
-    let mut short = storage_budget(paid + diagnostic - 1);
-    let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = read_bytes(&bytes, &mut short)
-    else {
-        panic!("an unaffordable refusal diagnostic is exhausted");
-    };
-    assert_eq!(exhausted.denied.resource, PackageReadResource::ReadStorage);
-    assert_eq!(exhausted.denied.amount, u128::from(diagnostic));
-    assert_eq!(exhausted.configured_bound, paid + diagnostic - 1);
-    assert_eq!(
-        exhausted.locus,
-        NativeJoinLocus {
-            source: NativeJoinLocusSource::PackageRead(PackageReadStage::WireDecode, 0),
-            form: "diagnostic"
-        }
-    );
-    assert_eq!(
-        exhausted.pending,
-        Some(CheckedPackagePendingOutcome::Refused(refusal.code))
-    );
+    let retained = measure.storage().live();
+    assert!(retained >= pointer, "the refusal leases its pointer");
+    let least = least_storage_bound(1 << 20, |bound| {
+        matches!(
+            read_bytes(&bytes, &mut owned(u64::MAX, bound).0),
+            CheckedPackageV2BudgetedReadResult::Refused(_)
+        )
+    });
+    assert!(least >= retained);
+    let (mut short, storage) = owned(u64::MAX, least - 1);
+    let result = read_bytes(&bytes, &mut short);
+    assert!(storage_stop(&result).is_some(), "{result:?}");
+    drop(result);
+    assert_eq!(storage.live(), 0);
 }
 
-/// A work denial records the stage it happened in; when its pointer diagnostic
-/// is unaffordable the read is `Exhausted` at that `PackageRead` locus, with no
-/// pending refusal.
+/// A visit-limit stop names the value it was checking, and that pointer is a
+/// leased diagnostic: under a storage bound too small for it the read stops
+/// on storage instead, with nothing live.
 #[trace("TC-472", "FR-038-AC-510")]
 #[test]
-fn an_unaffordable_work_denial_diagnostic_is_exhausted_at_its_package_read_locus() {
+fn an_unaffordable_visit_limit_diagnostic_is_the_typed_storage_stop() {
     let work = all_families_read_work();
     let mut measure = NativeJoinBudget::new(work - 1, u64::MAX);
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(denied) = read_with(&mut measure)
-    else {
-        panic!("one below the work requirement is a budget denial");
+    let CheckedPackageV2BudgetedReadResult::Incomplete(denied) = read_with(&mut measure) else {
+        panic!("one below the visit requirement is incomplete");
     };
     let pointer = denied.path.as_ref().expect("a pointer").as_str().len() as u64;
     assert!(pointer > 0);
-    let before_diagnostic = measure.read_storage_consumed() - pointer;
-    let mut starved = NativeJoinBudget::new(work - 1, before_diagnostic);
-    let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = read_with(&mut starved) else {
-        panic!("an unaffordable work-denial diagnostic is exhausted");
-    };
-    assert_eq!(exhausted.denied.resource, PackageReadResource::Work);
-    assert_eq!(exhausted.configured_bound, work - 1);
-    assert!(
+    let least = least_storage_bound(u64::from(u32::MAX), |bound| {
         matches!(
-            exhausted.locus.source,
-            NativeJoinLocusSource::PackageRead(stage, _) if stage > PackageReadStage::Canonical
-        ),
-        "{:?}",
-        exhausted.locus
-    );
-    assert_eq!(exhausted.pending, None);
+            read_with(&mut owned(work - 1, bound).0),
+            CheckedPackageV2BudgetedReadResult::Incomplete(_)
+        )
+    });
+    let (mut starved, storage) = owned(work - 1, least - 1);
+    let result = read_with(&mut starved);
+    assert!(storage_stop(&result).is_some(), "{result:?}");
+    drop(result);
+    assert_eq!(storage.live(), 0);
 }
 
 /// serde_json reads an object whose first member is its private number name as
@@ -661,33 +563,33 @@ fn the_shared_reader_orders_first_faults_on_the_v2_envelope() {
 }
 
 /// The exact reader's counting pass finds a syntax fault before it reserves a
-/// document list, so an unterminated string costs the same read storage
+/// document list, so an unterminated string needs the same live storage
 /// whatever its length. A reader that grows its text list while it reads
-/// charges more for the longer string and fails this.
+/// needs more for the longer string and fails this.
 #[trace("TC-472", "FR-038-AC-648")]
 #[test]
-fn an_unterminated_string_is_refused_at_a_charge_independent_of_its_length() {
+fn an_unterminated_string_is_refused_at_a_storage_need_independent_of_its_length() {
     use filament_contract_model::CheckedPackageRefusalCode as Code;
 
-    // The refusal and charge of an unterminated string of `length` bytes,
-    // under `limit` bytes of read storage.
-    let refused = |length: usize, limit: u64| {
+    // Whether an unterminated string of `length` bytes is refused, without a
+    // pointer, under a storage bound of `bound` bytes.
+    let refused = |length: usize, bound: u64| {
         let bytes = format!("\"{}", "x".repeat(length));
-        let mut budget = storage_budget(limit);
-        let refusal = match read_bytes(bytes.as_bytes(), &mut budget) {
-            CheckedPackageV2BudgetedReadResult::Refused(refusal) => refusal,
+        match read_bytes(bytes.as_bytes(), &mut owned(u64::MAX, bound).0) {
+            CheckedPackageV2BudgetedReadResult::Refused(refusal) => {
+                assert_eq!(refusal.code, Code::MalformedWire, "{length}");
+                assert_eq!(refusal.loci[0].path, None, "{length}");
+                true
+            }
+            CheckedPackageV2BudgetedReadResult::Stopped(_) => false,
             other => panic!("{length}: pass 1 refuses before any list: {other:?}"),
-        };
-        assert_eq!(refusal.code, Code::MalformedWire, "{length}");
-        assert_eq!(refusal.loci[0].path, None, "{length}");
-        assert_eq!(budget.first_unpaid_read_storage(), None, "{length}");
-        budget.read_storage_consumed()
+        }
     };
 
     // One byte of string: the operation-catalog read and the diagnostic.
-    let baseline = refused(1, u64::MAX);
+    let baseline = least_storage_bound(1 << 24, |bound| refused(1, bound));
     for length in [16_384, 262_144] {
-        assert_eq!(refused(length, u64::MAX), baseline, "{length}");
-        assert_eq!(refused(length, baseline), baseline, "{length}");
+        assert!(refused(length, baseline), "{length}");
+        assert!(!refused(length, baseline - 1), "{length}");
     }
 }

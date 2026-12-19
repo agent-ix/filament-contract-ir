@@ -150,9 +150,6 @@ fn derived_range_binding_name_is_validated_independently_of_its_id() {
             panic!("the operation catalog is unreadable: {error}")
         }
         CheckedPackageV2ReadResult::Stopped(stop) => panic!("bounded read stopped: {stop:?}"),
-        CheckedPackageV2ReadResult::HostAllocationFailed(failure) => {
-            panic!("the host refused an allocation: {failure:?}")
-        }
     };
     assert_eq!(
         refusal.code,

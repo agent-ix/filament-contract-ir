@@ -147,12 +147,8 @@ fn exact_scalar_projection_uses_publicly_admitted_package() {
     assert_eq!(exhausted.requested, None);
     assert_eq!(exhausted.at, None);
     assert_eq!(exhausted.form, None);
-    assert_eq!(exhausted.denied, exhausted_budget.visit_denial());
-    assert_eq!(
-        exhausted.denied.unwrap().kind,
-        filament_contract_model::NativeJoinChargeKind::Work
-    );
-    assert_eq!(exhausted.work, 1);
+    assert!(exhausted_budget.visit_denial().is_some());
+    assert_eq!(exhausted_budget.visits(), 1);
 }
 
 /// Reader-only FR-038-AC-4 subcase: the fixture supplies the ordinal and

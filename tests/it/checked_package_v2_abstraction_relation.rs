@@ -1244,15 +1244,13 @@ fn model_correspondence_large_member_table_obeys_read_work_budget() {
         &evidence,
         &mut budget,
     );
-    let filament_contract_model::CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) =
+    let filament_contract_model::CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) =
         result
     else {
-        panic!("member validation must stop on budget work without a package: {result:?}");
+        panic!("member validation must stop on its visit limit without a package: {result:?}");
     };
-    assert_eq!(
-        incomplete.denied.resource,
-        filament_contract_model::PackageReadResource::Work
-    );
+    assert_eq!(incomplete.limit_kind, filament_contract_model::CheckedPackageLimit::Work);
+    assert_eq!(incomplete.limit, 128);
     assert_eq!(budget.visits(), 128);
     assert!(incomplete.path.as_ref().is_some_and(|path| {
         path.as_str()
@@ -1296,15 +1294,13 @@ fn model_correspondence_large_type_table_obeys_read_work_budget() {
         &evidence,
         &mut budget,
     );
-    let filament_contract_model::CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) =
+    let filament_contract_model::CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) =
         result
     else {
-        panic!("type-table scan must stop on budget work without a package: {result:?}");
+        panic!("type-table scan must stop on its visit limit without a package: {result:?}");
     };
-    assert_eq!(
-        incomplete.denied.resource,
-        filament_contract_model::PackageReadResource::Work
-    );
+    assert_eq!(incomplete.limit_kind, filament_contract_model::CheckedPackageLimit::Work);
+    assert_eq!(incomplete.limit, 128);
     assert_eq!(budget.visits(), 128);
     assert!(incomplete.path.as_ref().is_some_and(|path| {
         path.as_str()

@@ -2107,15 +2107,14 @@ fn tc495_probabilistic_formula_and_guard_roots_keep_the_claim_owner() {
     let at = claim_at(&value, "Extra");
     let owner: CheckedNodeId =
         serde_json::from_value(value["semantic_graph"]["nodes"][at]["node_id"].clone()).unwrap();
+    let mut use_budget_1 = filament_contract_model::NativeJoinBudget::unlimited();
     let mut formula = read
-        .use_locations(
+        .use_locations_with_budget(
             &CheckedUseLocationRoot {
                 declaration: owner.clone(),
                 occurrence: 0,
                 slot: Slot::Formula,
-            },
-            u64::MAX,
-        )
+            }, &mut use_budget_1)
         .unwrap();
     let mut visits = 0;
     while let Some(view) = formula.next_location().unwrap() {
@@ -2123,15 +2122,14 @@ fn tc495_probabilistic_formula_and_guard_roots_keep_the_claim_owner() {
         visits += 1;
     }
     assert!(visits >= 2);
+    let mut use_budget_2 = filament_contract_model::NativeJoinBudget::unlimited();
     let mut guard = read
-        .use_locations(
+        .use_locations_with_budget(
             &CheckedUseLocationRoot {
                 declaration: owner,
                 occurrence: 0,
                 slot: Slot::ActivationGuard,
-            },
-            u64::MAX,
-        )
+            }, &mut use_budget_2)
         .unwrap();
     assert!(guard.next_location().unwrap().is_none());
 }
@@ -2301,29 +2299,41 @@ fn longrun_selected_profiles_keep_exact_caller_work_and_storage_limits() {
         panic!("selected claims admit with sufficient budget");
     };
     let work = measured.visits();
-    let storage = measured.read_storage_consumed();
-    let mut exact = NativeJoinBudget::new(work, storage);
+    drop(expected);
+    let mut exact = NativeJoinBudget::new(work, u64::MAX);
     let CheckedPackageV2BudgetedReadResult::Admitted(actual) = read(&mut exact) else {
-        panic!("exact selected-profile work/storage must admit");
+        panic!("the exact selected-profile visit count must admit");
+    };
+    let mut reference = NativeJoinBudget::unlimited();
+    let CheckedPackageV2BudgetedReadResult::Admitted(expected) = read(&mut reference) else {
+        panic!("selected claims admit with sufficient budget");
     };
     assert_eq!(
         actual.probabilistic_claims(),
         expected.probabilistic_claims()
     );
     assert_eq!(exact.visits(), work);
-    assert_eq!(exact.read_storage_consumed(), storage);
-    for (work, storage) in [(work - 1, storage), (work, storage - 1)] {
-        let mut short = NativeJoinBudget::new(work, storage);
-        let result = read(&mut short);
-        assert!(
-            matches!(
-                result,
-                CheckedPackageV2BudgetedReadResult::BudgetIncomplete(_)
-                    | CheckedPackageV2BudgetedReadResult::Exhausted(_)
-            ),
-            "one-less caller allowance must stop without a partial package: {result:?}"
-        );
-    }
+    let mut short = NativeJoinBudget::new(work - 1, u64::MAX);
+    let result = read(&mut short);
+    assert!(
+        matches!(result, CheckedPackageV2BudgetedReadResult::Incomplete(_)),
+        "one visit short stops without a partial package: {result:?}"
+    );
+    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let mut no_storage = NativeJoinBudget::new(work, 0).with_execution(&bounds, &storage);
+    let result = read(&mut no_storage);
+    assert!(
+        matches!(
+            result,
+            CheckedPackageV2BudgetedReadResult::Stopped(filament_exact::Stop::Physical(
+                filament_exact::PhysicalStop::WorkspaceLimit { .. }
+            ))
+        ),
+        "a storage bound below the live need stops without a partial package: {result:?}"
+    );
+    drop(result);
+    assert_eq!(storage.live(), 0);
 }
 
 #[trace("FR-377-AC-5", "FR-377-AC-2")]

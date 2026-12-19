@@ -37,9 +37,6 @@ fn read(package: &Value, evidence: &CheckedPackageEvidence) -> CheckedPackageV2R
         CheckedPackageV2ReadResult::Stopped(stop) => {
             CheckedPackageDispatchResult::Stopped(stop.clone())
         }
-        CheckedPackageV2ReadResult::HostAllocationFailed(failure) => {
-            CheckedPackageDispatchResult::HostAllocationFailed(*failure)
-        }
     };
     assert_eq!(dispatched, expected);
     direct

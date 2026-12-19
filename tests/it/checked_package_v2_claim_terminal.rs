@@ -13,7 +13,7 @@ use filament_contract_model::{
     CheckedOccurrence, CheckedPackageLimit, CheckedPackageLockV2, CheckedPackageReadLimits,
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code, CheckedPackageV2,
     CheckedPackageV2BudgetedReadResult, CheckedPackageV2ReadResult, CheckedSemanticGraphV2,
-    CheckedSourceMapEntry, CheckedTermDataV2, NativeJoinBudget, PackageReadResource,
+    CheckedSourceMapEntry, CheckedTermDataV2, NativeJoinBudget,
     TerminalDeclaration, TerminalRow,
 };
 use ix_trace_rs::trace;
@@ -1817,7 +1817,7 @@ fn terminal_self_population_scan_obeys_work_limit() {
     let evidence = evidence_with_document(&wrong_self, "test/families", &population_document());
     for work in [upper - 1, upper - 2] {
         let CheckedPackageV2ReadResult::Incomplete(incomplete) = wrong_at(work) else {
-            panic!("each population/member charge must be funded before the self refusal");
+            panic!("each population/member visit is admitted before the self refusal");
         };
         assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
         assert_eq!(incomplete.limit, work);
@@ -1828,7 +1828,7 @@ fn terminal_self_population_scan_obeys_work_limit() {
         );
 
         let mut budget = NativeJoinBudget::new(work, u64::MAX);
-        let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(denied) =
+        let CheckedPackageV2BudgetedReadResult::Incomplete(denied) =
             CheckedPackageV2::read_with_budget(
                 &canonical(&wrong_self),
                 CheckedPackageReadLimits::bounded(),
@@ -1836,10 +1836,9 @@ fn terminal_self_population_scan_obeys_work_limit() {
                 &mut budget,
             )
         else {
-            panic!("the original caller budget must stop at the same population/member charge");
+            panic!("the caller visit limit stops at the same population/member visit");
         };
-        assert_eq!(denied.denied.resource, PackageReadResource::Work);
-        assert_eq!(denied.denied.amount, 1);
+        assert_eq!(denied.limit_kind, CheckedPackageLimit::Work);
         assert_eq!(denied.limit, work);
         assert_eq!(denied.consumed, work + 1);
         assert_eq!(denied.path, incomplete.path);

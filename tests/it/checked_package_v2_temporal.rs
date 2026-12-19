@@ -7184,7 +7184,8 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         occurrence: 0,
         slot: Slot::Formula,
     };
-    let mut cursor = read.use_locations(&root, u64::MAX).unwrap();
+    let mut use_budget_1 = filament_contract_model::NativeJoinBudget::unlimited();
+    let mut cursor = read.use_locations_with_budget(&root, &mut use_budget_1).unwrap();
     let mut count = 0;
     while let Some(view) = cursor.next_location().unwrap() {
         assert_eq!(view.row.root.declaration, hyper_id);
@@ -7204,8 +7205,9 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         occurrence: 0,
         slot: Slot::Formula,
     };
+    let mut use_budget_2 = filament_contract_model::NativeJoinBudget::unlimited();
     assert!(matches!(
-        read.use_locations(&wrapper_root, u64::MAX),
+        read.use_locations_with_budget(&wrapper_root, &mut use_budget_2),
         Err(filament_contract_model::CheckedUseLocationReadError::MissingRoot)
     ));
     let (mut finite, at) = finite_hyper(|_| {});
@@ -7217,7 +7219,8 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         occurrence: 0,
         slot: Slot::HyperBody,
     };
-    let mut body = finite_read.use_locations(&finite_root, u64::MAX).unwrap();
+    let mut use_budget_3 = filament_contract_model::NativeJoinBudget::unlimited();
+    let mut body = finite_read.use_locations_with_budget(&finite_root, &mut use_budget_3).unwrap();
     assert!(body.next_location().unwrap().is_none());
     for kind in ["fraction", "sum"] {
         let mut terms = count_members(
@@ -7384,7 +7387,8 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
             other => panic!("distinct aggregate component associations must admit: {other:?}"),
         };
         for (root, application, region, coordinate) in associations {
-            let mut cursor = aggregate_read.use_locations(&root, u64::MAX).unwrap();
+            let mut use_budget_4 = filament_contract_model::NativeJoinBudget::unlimited();
+            let mut cursor = aggregate_read.use_locations_with_budget(&root, &mut use_budget_4).unwrap();
             let selected = cursor.next_location().unwrap().unwrap();
             assert_eq!(
                 serde_json::to_value(&selected.row.application).unwrap(),
@@ -7434,15 +7438,14 @@ fn tc495_temporal_guard_capture_and_both_hyper_match_domains_have_exact_slots() 
     let owner: CheckedNodeId =
         serde_json::from_value(nodes(&package)[at]["node_id"].clone()).unwrap();
     for slot in [Slot::ActivationGuard, Slot::Capture { index: 0 }] {
+        let mut use_budget_5 = filament_contract_model::NativeJoinBudget::unlimited();
         let mut cursor = read
-            .use_locations(
+            .use_locations_with_budget(
                 &CheckedUseLocationRoot {
                     declaration: owner.clone(),
                     occurrence: 0,
                     slot,
-                },
-                u64::MAX,
-            )
+                }, &mut use_budget_5)
             .unwrap();
         assert!(cursor.next_location().unwrap().is_some());
         assert!(cursor.next_location().unwrap().is_none());
@@ -7517,15 +7520,14 @@ fn tc495_temporal_guard_capture_and_both_hyper_match_domains_have_exact_slots() 
         for slot in
             std::iter::once(Slot::HyperMatch { index: 0 }).chain(finite.then_some(Slot::HyperBody))
         {
+            let mut use_budget_6 = filament_contract_model::NativeJoinBudget::unlimited();
             let mut cursor = read
-                .use_locations(
+                .use_locations_with_budget(
                     &CheckedUseLocationRoot {
                         declaration: owner.clone(),
                         occurrence: 0,
                         slot,
-                    },
-                    u64::MAX,
-                )
+                    }, &mut use_budget_6)
                 .unwrap();
             assert_eq!(cursor.next_location().unwrap().unwrap().row.visit, 0);
             assert!(cursor.next_location().unwrap().is_none());

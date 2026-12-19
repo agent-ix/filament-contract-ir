@@ -111,11 +111,8 @@ fn ledger_own_operations_preserve_signature_and_witnessed_effect() {
     let projected = admitted
         .project_selected_type_declarations(&witnessed, &[], &[], &mut measured_budget)
         .expect("witnessed Ledger type environment");
-    let measured = measured_budget
-        .last_success_delta()
-        .expect("successful projection records its native budget delta");
-    let mut exact_budget =
-        filament_contract_model::NativeJoinBudget::new(measured.work, measured.storage);
+    let measured = measured_budget.visits();
+    let mut exact_budget = filament_contract_model::NativeJoinBudget::new(measured, u64::MAX);
     assert_eq!(
         admitted.clone().project_selected_type_declarations(
             &witnessed,
@@ -125,19 +122,27 @@ fn ledger_own_operations_preserve_signature_and_witnessed_effect() {
         ),
         Ok(projected.clone()),
     );
-    assert_eq!(exact_budget.last_success_delta(), Some(measured));
-    let mut short_storage =
-        filament_contract_model::NativeJoinBudget::new(measured.work, measured.storage - 1);
+    assert_eq!(exact_budget.visits(), measured);
+    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let mut no_storage = filament_contract_model::NativeJoinBudget::new(measured, 0)
+        .with_execution(&bounds, &storage);
     let denied = admitted
         .clone()
-        .project_selected_type_declarations(&witnessed, &[], &[], &mut short_storage)
-        .expect_err("one below the measured helper storage refuses");
+        .project_selected_type_declarations(&witnessed, &[], &[], &mut no_storage)
+        .expect_err("a storage bound below the live need refuses");
     assert_eq!(
         denied.code,
-        filament_contract_model::ExactTypeProjectionErrorCode::ExhaustedStorage
+        filament_contract_model::ExactTypeProjectionErrorCode::Stopped
     );
-    assert_eq!(denied.denied, short_storage.visit_denial());
-    assert_eq!(short_storage.last_success_delta(), None);
+    assert!(matches!(
+        denied.stop,
+        Some(filament_exact::Stop::Physical(
+            filament_exact::PhysicalStop::WorkspaceLimit { .. }
+        ))
+    ));
+    drop(denied);
+    assert_eq!(storage.live(), 0);
     let object = &projected.objects()[0];
     assert_eq!(object.original_identity(), orders("Ledger"));
     assert_eq!(object.operations().len(), 2);
@@ -166,7 +171,7 @@ fn ledger_own_operations_preserve_signature_and_witnessed_effect() {
             &witnessed,
             &[],
             &[],
-            &mut filament_contract_model::NativeJoinBudget::new(projected.work() - 1, u64::MAX),
+            &mut filament_contract_model::NativeJoinBudget::new(measured - 1, u64::MAX),
         )
         .expect_err("finite work refuses before exposing a partial view");
     assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);

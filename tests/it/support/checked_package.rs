@@ -1485,8 +1485,7 @@ impl PartialEq<ExpectedRefusal> for CheckedPackageV2ReadResult {
             Self::Admitted(_)
             | Self::Incomplete(_)
             | Self::Stopped(_)
-            | Self::CatalogUnavailable(_)
-            | Self::HostAllocationFailed(_) => false,
+            | Self::CatalogUnavailable(_) => false,
         }
     }
 }
@@ -4208,4 +4207,67 @@ pub fn minimal_probabilistic_claim_body(package: &mut Value) -> (Value, Vec<Valu
         binding("confidence", aggregate(vec![])),
     ]);
     (body, vec![root, formula])
+}
+
+/// The smallest live-storage bound at which `fits` holds, searched over
+/// `0..=ceiling`. A read's storage need is monotonic in its bound: every
+/// smaller bound stops on the bound before the outcome `fits` accepts.
+pub fn least_storage_bound(ceiling: u64, mut fits: impl FnMut(u64) -> bool) -> u64 {
+    assert!(fits(ceiling), "the read fits its ceiling");
+    let (mut low, mut high) = (0_u64, ceiling);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if fits(mid) {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    low
+}
+
+/// Reads `bytes` under the least live-storage bound that completes the read
+/// and under seven bounds below it. Each smaller bound stops with the typed
+/// storage stop, never a refusal or `Incomplete`, and every read leaves no
+/// live storage once its outcome drops. Returns the complete outcome.
+pub fn read_under_storage_steps(
+    bytes: &[u8],
+    evidence: &CheckedPackageEvidence,
+    limits: CheckedPackageReadLimits,
+) -> filament_contract_model::CheckedPackageV2BudgetedReadResult {
+    use filament_contract_model::{CheckedPackageV2BudgetedReadResult as Budgeted, NativeJoinBudget};
+    let read = |bound: u64| {
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
+        let bounds = filament_contract_model::exact_fixture::bounds();
+        let mut budget = NativeJoinBudget::new(u64::MAX, bound).with_execution(&bounds, &storage);
+        let result = CheckedPackageV2::read_with_budget(bytes, limits, evidence, &mut budget);
+        (result, storage)
+    };
+    let completes = |result: &Budgeted| !matches!(result, Budgeted::Stopped(_));
+    let least = least_storage_bound(u64::from(u32::MAX), |bound| completes(&read(bound).0));
+    for numerator in 0..8 {
+        let bound = least / 8 * numerator;
+        if bound >= least {
+            continue;
+        }
+        let (result, storage) = read(bound);
+        assert!(
+            matches!(
+                result,
+                Budgeted::Stopped(filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                ))
+            ),
+            "a bound of {bound} below the live need {least} stops on storage: {result:?}"
+        );
+        drop(result);
+        assert_eq!(storage.live(), 0, "a stopped read leaves nothing live");
+    }
+    let (result, storage) = read(least);
+    let complete = read(u64::MAX).0;
+    assert_eq!(result, complete, "the least bound reads like an ample one");
+    drop(result);
+    assert_eq!(storage.live(), 0, "a dropped outcome leaves nothing live");
+    complete
 }

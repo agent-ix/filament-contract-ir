@@ -2981,10 +2981,9 @@ fn tc_492_one_hundred_thousand_nested_lets_share_the_binder_walk() {
 
 #[trace("TC-492", "FR-038-AC-595")]
 #[test]
-fn tc_492_linked_let_read_storage_is_accounted_at_exact_and_one_short() {
+fn tc_492_linked_let_read_storage_admits_at_its_live_need_and_stops_below() {
     use filament_contract_model::{
         initialize_operation_catalog, CheckedPackageV2BudgetedReadResult as Outcome,
-        NativeJoinBudget,
     };
     initialize_operation_catalog().expect("operation catalog");
     let mut missing = ic_14_let();
@@ -3018,21 +3017,11 @@ fn tc_492_linked_let_read_storage_is_accounted_at_exact_and_one_short() {
         let mut wire = case.package;
         index_fixture_node_ids(&mut wire);
         let bytes = canonical(&wire);
-        let read = |budget: &mut NativeJoinBudget| {
-            CheckedPackageV2::read_with_budget(
-                &bytes,
-                CheckedPackageReadLimits::bounded(),
-                &case.evidence,
-                budget,
-            )
-        };
-        let mut measure = NativeJoinBudget::unlimited();
-        let mut result = None;
-        let allocated = allocation_counter::measure(|| {
-            result = Some(read(&mut measure));
-        })
-        .bytes_total;
-        let reference = result.expect("read ran");
+        let reference = crate::support::checked_package::read_under_storage_steps(
+            &bytes,
+            &case.evidence,
+            CheckedPackageReadLimits::bounded(),
+        );
         assert_eq!(
             matches!(reference, Outcome::Admitted(_)),
             admitted,
@@ -3041,33 +3030,6 @@ fn tc_492_linked_let_read_storage_is_accounted_at_exact_and_one_short() {
         assert!(
             matches!(reference, Outcome::Admitted(_) | Outcome::Refused(_)),
             "{label}: {reference:?}"
-        );
-        let required = measure.read_storage_consumed();
-        assert!(
-            allocated <= required + 4096,
-            "{label}: {allocated} requested, {required} charged"
-        );
-        let mut exact = NativeJoinBudget::new(u64::MAX, required);
-        let exact_result = read(&mut exact);
-        assert_eq!(
-            exact_result, reference,
-            "{label}: exact storage changes outcome"
-        );
-        assert_eq!(exact.read_storage_consumed(), required);
-        let mut short = NativeJoinBudget::new(u64::MAX, required - 1);
-        let mut denied = None;
-        let allocated = allocation_counter::measure(|| {
-            denied = Some(read(&mut short));
-        })
-        .bytes_total;
-        assert!(
-            matches!(denied, Some(Outcome::BudgetIncomplete(_))),
-            "{label}: {denied:?}"
-        );
-        assert!(short.first_unpaid_read_storage().is_some(), "{label}");
-        assert!(
-            allocated <= short.read_storage_consumed() + 4096,
-            "{label}: short read allocated {allocated} bytes"
         );
     }
 }

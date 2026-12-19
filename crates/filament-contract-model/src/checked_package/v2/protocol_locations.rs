@@ -409,8 +409,8 @@ fn intake_protocol_origin(
     Ok(())
 }
 
-/// Check the body origin wire grammar: a non-empty name, charged by length, and
-/// a safe function index.
+/// Check the body origin wire grammar: a non-empty name, read as one visit,
+/// and a safe function index.
 #[ix_trace_rs::string_edge]
 fn intake_body_origin(
     origin_value: &CheckedBodyLocationOrigin,
@@ -424,12 +424,7 @@ fn intake_body_origin(
         ..
     } = origin_value;
     let origin = at(array, index).key("location").key("origin");
-    work(
-        meter,
-        index,
-        origin.key("name"),
-        u64::try_from(name.len()).unwrap_or(u64::MAX),
-    )?;
+    work(meter, index, origin.key("name"), 1)?;
     if name.is_empty() {
         return Err(malformed(meter, index, origin.key("name")));
     }
