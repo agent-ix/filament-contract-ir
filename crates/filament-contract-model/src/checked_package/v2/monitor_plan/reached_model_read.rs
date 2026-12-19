@@ -49,15 +49,15 @@ pub(super) enum ReachedModelError {
     Walk(RuntimeWalkError),
     Exact {
         prior_work: u64,
-        error: ExactTypeProjectionError,
+        error: Box<ExactTypeProjectionError>,
     },
-    Types(SelectedTypeDeclarationsError),
+    Types(Box<SelectedTypeDeclarationsError>),
     Enum {
         prior_work: u64,
         error: SelectedModelEnumError,
     },
     Native(NativeReadDenied),
-    Accounting(GrantStop),
+    Accounting(Box<GrantStop>),
     UnresolvedDependency {
         at: CheckedNodeId,
         work: u64,
@@ -106,7 +106,7 @@ fn enum_error(error: RuntimeEnumError, work: u64) -> ReachedModelError {
         RuntimeEnumError::Native(error) => error.into(),
         RuntimeEnumError::Accounting(error) => ReachedModelError::Exact {
             prior_work: work,
-            error,
+            error: Box::new(error),
         },
     }
 }
@@ -133,7 +133,7 @@ fn preflight_declarations(
             storage::preflight_unit(id, budget, &row.structural_node).map_err(|error| {
                 ReachedModelError::Exact {
                     prior_work: 0,
-                    error,
+                    error: Box::new(error),
                 }
             })?;
         }
@@ -384,7 +384,7 @@ impl CheckedMonitorPlanRef<'_> {
                         .element_type_with_cost(position, budget)
                         .map_err(|error| ReachedModelError::Exact {
                             prior_work: budget.current(),
-                            error,
+                            error: Box::new(error),
                         })?
                         .ok_or_else(|| unresolved(budget, &id))?;
                     self.follow_member_type(&member, &mut pending, budget, &id)?;
@@ -403,7 +403,7 @@ impl CheckedMonitorPlanRef<'_> {
                             .element_type_with_cost(payload, budget)
                             .map_err(|error| ReachedModelError::Exact {
                                 prior_work: budget.current(),
-                                error,
+                                error: Box::new(error),
                             })?
                             .ok_or_else(|| unresolved(budget, &id))?;
                         self.follow_member_type(&member, &mut pending, budget, &id)?;
@@ -461,7 +461,7 @@ impl CheckedMonitorPlanRef<'_> {
                                 .slot_type_with_cost(parameter, budget)
                                 .map_err(|error| ReachedModelError::Exact {
                                     prior_work: budget.current(),
-                                    error,
+                                    error: Box::new(error),
                                 })?
                             {
                                 self.follow_member_type(&member, &mut pending, budget, &id)?;
@@ -472,7 +472,7 @@ impl CheckedMonitorPlanRef<'_> {
                                 .slot_type_with_cost(result, budget)
                                 .map_err(|error| ReachedModelError::Exact {
                                     prior_work: budget.current(),
-                                    error,
+                                    error: Box::new(error),
                                 })?
                             {
                                 self.follow_member_type(&member, &mut pending, budget, &id)?;
@@ -707,7 +707,7 @@ impl CheckedMonitorPlanRef<'_> {
             )
             .map_err(|error| ReachedModelError::Exact {
                 prior_work: budget.current(),
-                error,
+                error: Box::new(error),
             })?;
             let selected_enums =
                 crate::checked_package::v2::model_enum_witness::join_shapes_runtime(
@@ -725,7 +725,7 @@ impl CheckedMonitorPlanRef<'_> {
                 .with_model_enum_shapes(&selected_enums, budget)
                 .map_err(|error| ReachedModelError::Exact {
                     prior_work: budget.current(),
-                    error,
+                    error: Box::new(error),
                 })?;
             let identities = identities
                 .with_model_union_rows_over(
@@ -737,7 +737,7 @@ impl CheckedMonitorPlanRef<'_> {
                 )
                 .map_err(|error| ReachedModelError::Exact {
                     prior_work: budget.current(),
-                    error,
+                    error: Box::new(error),
                 })?;
             let prior_projection_work = budget.consumed().work - before.work;
             let types = self
@@ -833,9 +833,9 @@ mod tests {
     fn reached_accounting(error: &ReachedModelError) -> Option<&GrantStop> {
         match error {
             ReachedModelError::Accounting(cause)
-            | ReachedModelError::Walk(RuntimeWalkError::Accounting(cause)) => Some(cause),
-            ReachedModelError::Exact { error, .. } => error.accounting.as_ref(),
-            ReachedModelError::Types(error) => error.accounting.as_ref(),
+            | ReachedModelError::Walk(RuntimeWalkError::Accounting(cause)) => Some(cause.as_ref()),
+            ReachedModelError::Exact { error, .. } => error.accounting.as_deref(),
+            ReachedModelError::Types(error) => error.accounting.as_deref(),
             _ => None,
         }
     }
@@ -1450,7 +1450,7 @@ mod tests {
         wrappers: Vec<crate::SelectedSourceCollectionRow>,
     ) -> Result<
         (Vec<crate::CheckedOccurrence>, Vec<ValueType>),
-        super::super::selected_type_closure::SelectedMonitorTypeClosureError,
+        Box<super::super::selected_type_closure::SelectedMonitorTypeClosureError>,
     > {
         let equality_apps = equality_rows(package);
         let (declarations, fields, source_units) = producer_rows(package);
@@ -1643,7 +1643,7 @@ mod tests {
             let mut measured_native = NativeJoinBudget::new(0, u64::MAX);
             let mut measured_account = crate::reader_test_account::read_account_with_work(u64::MAX);
             let mut measured_cursor = measured_account.cursor();
-            let mut measured = ProjectionRead::new(&mut measured_native, &mut measured_cursor);
+            let measured = ProjectionRead::new(&mut measured_native, &mut measured_cursor);
             let closure = plan
                 .project_selected_type_closure(rows, measured.native, measured.cursor)
                 .unwrap_or_else(|error| panic!("model={model}: {error:?}"));
@@ -1943,7 +1943,7 @@ mod tests {
     /// `consumed + amount` pays it, so the walk moves to the next charge.
     fn each_charge_refuses_exactly_one_below<T: std::fmt::Debug>(
         kind: NativeJoinChargeKind,
-        read: impl Fn(&mut ProjectionRead<'_, '_>) -> Result<T, SelectedMonitorTypeClosureError>,
+        read: impl Fn(&mut ProjectionRead<'_, '_>) -> Result<T, Box<SelectedMonitorTypeClosureError>>,
     ) -> Vec<(crate::NativeJoinLocus, u128)> {
         use super::super::selected_type_closure::MonitorReadFixture;
         let budget_for = |allowance: u64| match kind {
@@ -1958,7 +1958,7 @@ mod tests {
             NativeJoinChargeKind::Work => {
                 let denied = error
                     .accounting
-                    .as_ref()
+                    .as_deref()
                     .and_then(crate::checked_package::v2::equality_projection::denied_counter)
                     .expect("the Cursor reported its denied counter");
                 assert_eq!(denied.counter, filament_exact::accounting_v2::Counter::Work);
@@ -2014,7 +2014,7 @@ mod tests {
         let mut measured_native = NativeJoinBudget::new(0, u64::MAX);
         let mut measured_account = crate::reader_test_account::read_account_with_work(u64::MAX);
         let mut measured_cursor = measured_account.cursor();
-        let mut measured = ProjectionRead::new(&mut measured_native, &mut measured_cursor);
+        let measured = ProjectionRead::new(&mut measured_native, &mut measured_cursor);
         let closure = plan
             .project_selected_type_closure(parts.view(&authority), measured.native, measured.cursor)
             .unwrap();
@@ -2024,8 +2024,7 @@ mod tests {
         let mut clone_budget_account =
             crate::reader_test_account::read_account_with_work(spent.work);
         let mut clone_budget_cursor = clone_budget_account.cursor();
-        let mut clone_budget =
-            ProjectionRead::new(&mut clone_budget_native, &mut clone_budget_cursor);
+        let clone_budget = ProjectionRead::new(&mut clone_budget_native, &mut clone_budget_cursor);
         let cloned = plan_for(&again)
             .project_selected_type_closure(
                 parts.view(&authority),
@@ -2803,7 +2802,7 @@ mod tests {
         let mut budget_native = NativeJoinBudget::new(0, u64::MAX);
         let mut budget_account = crate::reader_test_account::read_account_with_work(u64::MAX);
         let mut budget_cursor = budget_account.cursor();
-        let mut budget = ProjectionRead::new(&mut budget_native, &mut budget_cursor);
+        let budget = ProjectionRead::new(&mut budget_native, &mut budget_cursor);
         let closure = plan
             .project_selected_type_closure(rows, budget.native, budget.cursor)
             .unwrap();
@@ -2882,7 +2881,7 @@ mod tests {
         let mut source_budget_account =
             crate::reader_test_account::read_account_with_work(u64::MAX);
         let mut source_budget_cursor = source_budget_account.cursor();
-        let mut source_budget =
+        let source_budget =
             ProjectionRead::new(&mut source_budget_native, &mut source_budget_cursor);
         SelectedExactIdentities::empty()
             .with_source_record_rows(
@@ -2896,7 +2895,7 @@ mod tests {
         let mut equality_budget_account =
             crate::reader_test_account::read_account_with_work(u64::MAX);
         let mut equality_budget_cursor = equality_budget_account.cursor();
-        let mut equality_budget =
+        let equality_budget =
             ProjectionRead::new(&mut equality_budget_native, &mut equality_budget_cursor);
         let native_equality = package
             .admitted_equality(
@@ -2920,7 +2919,7 @@ mod tests {
         let mut combined_budget_account =
             crate::reader_test_account::read_account_with_work(combined_short);
         let mut combined_budget_cursor = combined_budget_account.cursor();
-        let mut combined_budget =
+        let combined_budget =
             ProjectionRead::new(&mut combined_budget_native, &mut combined_budget_cursor);
         assert_eq!(
             plan.project_selected_type_closure(
@@ -2935,7 +2934,7 @@ mod tests {
         let mut exact_native = NativeJoinBudget::new(0, used.storage);
         let mut exact_account = crate::reader_test_account::read_account_with_work(used.work);
         let mut exact_cursor = exact_account.cursor();
-        let mut exact = ProjectionRead::new(&mut exact_native, &mut exact_cursor);
+        let exact = ProjectionRead::new(&mut exact_native, &mut exact_cursor);
         assert_eq!(
             plan.project_selected_type_closure(rows, exact.native, exact.cursor)
                 .unwrap()
@@ -2946,19 +2945,19 @@ mod tests {
         let mut short_native = NativeJoinBudget::new(0, used.storage);
         let mut short_account = crate::reader_test_account::read_account_with_work(used.work - 1);
         let mut short_cursor = short_account.cursor();
-        let mut short = ProjectionRead::new(&mut short_native, &mut short_cursor);
+        let short = ProjectionRead::new(&mut short_native, &mut short_cursor);
         assert_eq!(
             plan.project_selected_type_closure(rows, short.native, short.cursor)
                 .expect_err("work refusal")
                 .code,
             super::super::selected_type_closure::SelectedMonitorTypeClosureErrorCode::WorkLimit
         );
-        assert!(short.consumed().work <= used.work - 1);
+        assert!(short.consumed().work < used.work);
         let mut short_storage_native = NativeJoinBudget::new(0, used.storage - 1);
         let mut short_storage_account =
             crate::reader_test_account::read_account_with_work(used.work);
         let mut short_storage_cursor = short_storage_account.cursor();
-        let mut short_storage =
+        let short_storage =
             ProjectionRead::new(&mut short_storage_native, &mut short_storage_cursor);
         assert_eq!(
             plan.project_selected_type_closure(rows, short_storage.native, short_storage.cursor)
@@ -2971,8 +2970,7 @@ mod tests {
         let mut zero_storage_account =
             crate::reader_test_account::read_account_with_work(used.work);
         let mut zero_storage_cursor = zero_storage_account.cursor();
-        let mut zero_storage =
-            ProjectionRead::new(&mut zero_storage_native, &mut zero_storage_cursor);
+        let zero_storage = ProjectionRead::new(&mut zero_storage_native, &mut zero_storage_cursor);
         let compact = plan
             .project_selected_type_closure(rows, zero_storage.native, zero_storage.cursor)
             .expect_err("zero storage refusal");
@@ -2987,7 +2985,7 @@ mod tests {
         let mut cloned_budget_account =
             crate::reader_test_account::read_account_with_work(used.work);
         let mut cloned_budget_cursor = cloned_budget_account.cursor();
-        let mut cloned_budget =
+        let cloned_budget =
             ProjectionRead::new(&mut cloned_budget_native, &mut cloned_budget_cursor);
         let cloned_closure = cloned
             .monitor_plans()
@@ -3250,7 +3248,7 @@ mod tests {
         let mut diagnostic_budget_account =
             crate::reader_test_account::read_account_with_work(u64::MAX);
         let mut diagnostic_budget_cursor = diagnostic_budget_account.cursor();
-        let mut diagnostic_budget =
+        let diagnostic_budget =
             ProjectionRead::new(&mut diagnostic_budget_native, &mut diagnostic_budget_cursor);
         let semantic = plan
             .project_selected_type_closure(
@@ -3268,7 +3266,7 @@ mod tests {
         let mut short_diagnostic_account =
             crate::reader_test_account::read_account_with_work(u64::MAX);
         let mut short_diagnostic_cursor = short_diagnostic_account.cursor();
-        let mut short_diagnostic =
+        let short_diagnostic =
             ProjectionRead::new(&mut short_diagnostic_native, &mut short_diagnostic_cursor);
         let compact = plan
             .project_selected_type_closure(
@@ -4302,7 +4300,7 @@ mod tests {
             let mut ample_native = NativeJoinBudget::new(0, u64::MAX);
             let mut ample_account = crate::reader_test_account::read_account_with_work(u64::MAX);
             let mut ample_cursor = ample_account.cursor();
-            let mut ample = ProjectionRead::new(&mut ample_native, &mut ample_cursor);
+            let ample = ProjectionRead::new(&mut ample_native, &mut ample_cursor);
             let closure = plan
                 .project_selected_type_closure(rows.view(), ample.native, ample.cursor)
                 .expect("reached map closure");
@@ -4351,7 +4349,7 @@ mod tests {
             let mut exact_native = NativeJoinBudget::new(0, used.storage);
             let mut exact_account = crate::reader_test_account::read_account_with_work(used.work);
             let mut exact_cursor = exact_account.cursor();
-            let mut exact = ProjectionRead::new(&mut exact_native, &mut exact_cursor);
+            let exact = ProjectionRead::new(&mut exact_native, &mut exact_cursor);
             let exact_closure = plan
                 .project_selected_type_closure(rows.view(), exact.native, exact.cursor)
                 .expect("exact map closure");
@@ -4367,7 +4365,7 @@ mod tests {
                 let mut short_account =
                     crate::reader_test_account::read_account_with_work(limits.0);
                 let mut short_cursor = short_account.cursor();
-                let mut short = ProjectionRead::new(&mut short_native, &mut short_cursor);
+                let short = ProjectionRead::new(&mut short_native, &mut short_cursor);
                 let error = plan
                     .project_selected_type_closure(rows.view(), short.native, short.cursor)
                     .expect_err("one under map closure");
@@ -4408,7 +4406,7 @@ mod tests {
                 let mut budget_account =
                     crate::reader_test_account::read_account_with_work(u64::MAX);
                 let mut budget_cursor = budget_account.cursor();
-                let mut budget = ProjectionRead::new(&mut budget_native, &mut budget_cursor);
+                let budget = ProjectionRead::new(&mut budget_native, &mut budget_cursor);
                 let error = plan
                     .project_selected_type_closure(rows.view(), budget.native, budget.cursor)
                     .expect_err("malformed reached key");
@@ -4426,7 +4424,7 @@ mod tests {
             let mut budget_native = NativeJoinBudget::new(0, u64::MAX);
             let mut budget_account = crate::reader_test_account::read_account_with_work(u64::MAX);
             let mut budget_cursor = budget_account.cursor();
-            let mut budget = ProjectionRead::new(&mut budget_native, &mut budget_cursor);
+            let budget = ProjectionRead::new(&mut budget_native, &mut budget_cursor);
             let closure = plan
                 .project_selected_type_closure(rows.view(), budget.native, budget.cursor)
                 .expect("unreached malformed map does not refuse");
@@ -4477,8 +4475,7 @@ mod tests {
             let mut diagnostic_account =
                 crate::reader_test_account::read_account_with_work(u64::MAX);
             let mut diagnostic_cursor = diagnostic_account.cursor();
-            let mut diagnostic =
-                ProjectionRead::new(&mut diagnostic_native, &mut diagnostic_cursor);
+            let diagnostic = ProjectionRead::new(&mut diagnostic_native, &mut diagnostic_cursor);
             let error = plan
                 .project_selected_type_closure(
                     malformed.view(),
@@ -4495,7 +4492,7 @@ mod tests {
             let mut diagnostic_short_account =
                 crate::reader_test_account::read_account_with_work(u64::MAX);
             let mut diagnostic_short_cursor = diagnostic_short_account.cursor();
-            let mut diagnostic_short =
+            let diagnostic_short =
                 ProjectionRead::new(&mut diagnostic_short_native, &mut diagnostic_short_cursor);
             plan.project_selected_type_closure(
                 malformed.view(),
@@ -4507,7 +4504,7 @@ mod tests {
             let mut at_copy_native = NativeJoinBudget::new(0, prefix);
             let mut at_copy_account = crate::reader_test_account::read_account_with_work(u64::MAX);
             let mut at_copy_cursor = at_copy_account.cursor();
-            let mut at_copy = ProjectionRead::new(&mut at_copy_native, &mut at_copy_cursor);
+            let at_copy = ProjectionRead::new(&mut at_copy_native, &mut at_copy_cursor);
             plan.project_selected_type_closure(rows.view(), at_copy.native, at_copy.cursor)
                 .unwrap_err();
             let copy_charge = at_copy.first_unpaid().expect("map row retention charge");
@@ -4523,7 +4520,7 @@ mod tests {
             let mut short_native = NativeJoinBudget::new(0, exact_copy - 1);
             let mut short_account = crate::reader_test_account::read_account_with_work(u64::MAX);
             let mut short_cursor = short_account.cursor();
-            let mut short = ProjectionRead::new(&mut short_native, &mut short_cursor);
+            let short = ProjectionRead::new(&mut short_native, &mut short_cursor);
             let mut result = None;
             let unpaid = allocation_counter::measure(|| {
                 result = Some(plan.project_selected_type_closure(
@@ -4547,7 +4544,7 @@ mod tests {
             let mut paid_native = NativeJoinBudget::new(0, exact_copy);
             let mut paid_account = crate::reader_test_account::read_account_with_work(u64::MAX);
             let mut paid_cursor = paid_account.cursor();
-            let mut paid = ProjectionRead::new(&mut paid_native, &mut paid_cursor);
+            let paid = ProjectionRead::new(&mut paid_native, &mut paid_cursor);
             let mut paid_result = None;
             let admitted = allocation_counter::measure(|| {
                 paid_result =
@@ -4563,7 +4560,7 @@ mod tests {
             let mut zero_native = NativeJoinBudget::new(0, 0);
             let mut zero_account = crate::reader_test_account::read_account_with_work(u64::MAX);
             let mut zero_cursor = zero_account.cursor();
-            let mut zero = ProjectionRead::new(&mut zero_native, &mut zero_cursor);
+            let zero = ProjectionRead::new(&mut zero_native, &mut zero_cursor);
             let mut zero_result = None;
             let zero_allocations = allocation_counter::measure(|| {
                 zero_result =
@@ -4863,7 +4860,7 @@ mod tests {
         let mut budget_native = NativeJoinBudget::new(0, u64::MAX);
         let mut budget_account = crate::reader_test_account::read_account_with_work(u64::MAX);
         let mut budget_cursor = budget_account.cursor();
-        let mut budget = ProjectionRead::new(&mut budget_native, &mut budget_cursor);
+        let budget = ProjectionRead::new(&mut budget_native, &mut budget_cursor);
         let refusal = tampered
             .validate_and_rebind(&second, budget.native, budget.cursor)
             .expect_err("a wrong union row fails content re-validation");

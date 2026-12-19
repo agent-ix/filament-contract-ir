@@ -2768,17 +2768,23 @@ pub struct ExactTypeProjectionError {
     /// Absent for a semantic refusal that did not exhaust a resource.
     pub configured_bound: Option<u64>,
     /// Original caller Cursor refusal, including its pending event and paid prefix.
-    pub accounting: Option<GrantStop>,
+    pub accounting: Option<Box<GrantStop>>,
     /// Exact numeric ordering stopped, preserving its pending event and paid prefix.
-    pub order_stop: Option<(
-        filament_exact::OrderNumbersV2Error,
-        EventDescriptor,
-        PaidSnapshot,
-    )>,
+    pub order_stop: Option<
+        Box<(
+            filament_exact::OrderNumbersV2Error,
+            EventDescriptor,
+            PaidSnapshot,
+        )>,
+    >,
 }
 
 impl ExactTypeProjectionError {
-    pub(super) fn accounting(read: &ProjectionRead<'_, '_>, cause: GrantStop) -> Self {
+    pub(super) fn accounting(
+        read: &ProjectionRead<'_, '_>,
+        cause: impl Into<Box<GrantStop>>,
+    ) -> Self {
+        let cause = cause.into();
         let denied = denied_counter(&cause).filter(|denied| denied.counter == Counter::Work);
         Self {
             code: ExactTypeProjectionErrorCode::ExhaustedWork,
@@ -3130,7 +3136,8 @@ impl<'a, 'account> ProjectionRead<'a, 'account> {
         self.native.charge(NativeJoinChargeKind::Storage, amount)
     }
 
-    pub(super) fn grant_work(&mut self, amount: u128) -> Result<(), GrantStop> {
+    #[implements("FR-352-AC-25")]
+    pub(super) fn grant_work(&mut self, amount: u128) -> Result<(), Box<GrantStop>> {
         filament_semantic_value::accounting::check_cancellation(self.cursor)?;
         let amount = u64::try_from(amount).map_err(|_| GrantStop::AmountOverflow {
             event: self.cursor.pending().clone(),
@@ -3778,7 +3785,7 @@ fn compare_source_numeric(
         };
         if let Some(cause) = accounting {
             let mut refusal = ExactTypeProjectionError::accounting(read, cause);
-            refusal.order_stop = Some((error, pending, paid));
+            refusal.order_stop = Some(Box::new((error, pending, paid)));
             refusal
         } else {
             ExactTypeProjectionError {
@@ -3790,7 +3797,7 @@ fn compare_source_numeric(
                 denied: None,
                 configured_bound: None,
                 accounting: None,
-                order_stop: Some((error, pending, paid)),
+                order_stop: Some(Box::new((error, pending, paid))),
             }
         }
     }

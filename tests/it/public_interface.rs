@@ -1117,7 +1117,7 @@ fn exact_projection_public_surface_and_dependencies_remain_model_owned() {
     let _: fn(&ExactTypeProjection) -> &filament_exact::ValueType = ExactTypeProjection::value_type;
     type RuntimeProjectionResult = Result<
         filament_contract_model::SelectedTypeDeclarations,
-        filament_contract_model::SelectedTypeDeclarationsError,
+        Box<filament_contract_model::SelectedTypeDeclarationsError>,
     >;
     let _: fn(
         &CheckedPackageV2,

@@ -3365,6 +3365,7 @@ impl DomainModel {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn slot_type_runtime(
         &self,
         slot: &TypedSlot,

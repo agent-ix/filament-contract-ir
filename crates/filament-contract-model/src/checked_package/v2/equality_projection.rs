@@ -619,9 +619,9 @@ pub struct AdmittedEqualityReadError {
     /// First refused work charge; storage denial details live in the budget.
     pub attempted_work: u64,
     /// First ordered Cursor refusal during the native witness join.
-    pub accounting: Option<GrantStop>,
+    pub accounting: Option<Box<GrantStop>>,
     /// Original Exact failure while normalizing a checked unit edge.
-    pub normalization: Option<RationalV2Error>,
+    pub normalization: Option<Box<RationalV2Error>>,
     /// FSV's stable typed materialization cause, including compact refusals.
     pub materialization_code: Option<EqualityMaterializationCode>,
     /// FSV's first materialization locus, including compact refusals.
@@ -651,7 +651,7 @@ pub(super) fn read_event(template: &EventDescriptor, ordinal: u64) -> EventDescr
     }
 }
 
-pub(super) fn grant_read_work(cursor: &mut Cursor<'_>, amount: u64) -> Result<(), GrantStop> {
+pub(super) fn grant_read_work(cursor: &mut Cursor<'_>, amount: u64) -> Result<(), Box<GrantStop>> {
     filament_semantic_value::accounting::check_cancellation(cursor)?;
     let mut event = cursor.pending().clone();
     event.kind = EventKind::CollectionVisit;
@@ -676,6 +676,7 @@ pub(super) fn grant_read_work(cursor: &mut Cursor<'_>, amount: u64) -> Result<()
             sizes: Vec::new(),
         },
     )
+    .map_err(Box::new)
 }
 
 fn charge_work(
@@ -1435,7 +1436,7 @@ fn materialization_refusal(
                 witness: None,
                 consumed_work: cursor_work(budget.cursor),
                 attempted_work,
-                accounting,
+                accounting: accounting.map(Box::new),
                 normalization: None,
                 materialization_code: Some(materialization_code),
                 materialization_locus: Some(materialization_locus),
@@ -1444,7 +1445,7 @@ fn materialization_refusal(
         }
     }
     let mut error = read_error(budget, code, application, application, attempted_work);
-    error.accounting = accounting;
+    error.accounting = accounting.map(Box::new);
     error.materialization_code = Some(materialization_code);
     error.materialization_locus = Some(materialization_locus);
     error
@@ -1720,8 +1721,8 @@ fn rational_refusal(
         _ => (AdmittedEqualityReadErrorCode::Materialization, 0),
     };
     let mut error = read_error(work, code, application, at, attempted_work);
-    error.accounting = accounting;
-    error.normalization = Some(cause);
+    error.accounting = accounting.map(Box::new);
+    error.normalization = Some(Box::new(cause));
     error
 }
 
@@ -2981,7 +2982,7 @@ mod tests {
         assert_eq!(refused.attempted_work, 2);
         assert_eq!(refused.materialization.as_deref(), Some(&cause));
         assert_eq!(
-            refused.accounting.as_ref(),
+            refused.accounting.as_deref(),
             match &cause {
                 EqualityMaterializationError::Accounting { cause, .. } => Some(cause),
                 _ => None,

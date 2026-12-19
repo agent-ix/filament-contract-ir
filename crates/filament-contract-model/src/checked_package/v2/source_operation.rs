@@ -343,18 +343,17 @@ impl CheckedPackageV2 {
                 });
             };
             meter_charge(meter, &mut work, limit, context)?;
-            if anchor.context == context {
-                if anchors
+            if anchor.context == context
+                && anchors
                     .insert(witness.source_identity.as_ref(), witness)
                     .is_some()
-                {
-                    return Err(CheckedSourceOperationReadError {
-                        code: ErrorCode::MismatchedWitness,
-                        context: context.clone(),
-                        work,
-                        limit,
-                    });
-                }
+            {
+                return Err(CheckedSourceOperationReadError {
+                    code: ErrorCode::MismatchedWitness,
+                    context: context.clone(),
+                    work,
+                    limit,
+                });
             }
         }
 

@@ -49,7 +49,7 @@ pub(super) struct SelectedGraphWalkError {
 pub(super) enum RuntimeWalkError {
     Semantic(SelectedGraphWalkError),
     Native(NativeReadDenied),
-    Accounting(GrantStop),
+    Accounting(Box<GrantStop>),
 }
 impl From<NativeReadDenied> for RuntimeWalkError {
     fn from(error: NativeReadDenied) -> Self {

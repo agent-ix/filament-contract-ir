@@ -3007,6 +3007,12 @@ impl CheckedPackageV2 {
     }
 }
 
+/// Whether the wire spelling names the one accounting this reader admits.
+#[ix_trace_rs::string_edge]
+fn is_package_accounting(text: &str) -> bool {
+    matches!(text, CHECKED_PACKAGE_ACCOUNTING)
+}
+
 /// Checks the fixed package bindings and nonempty package name.
 #[implements("FR-038-AC-1", "FSpec-FR-322-AC-684")]
 fn check_package_header(
@@ -3018,7 +3024,7 @@ fn check_package_header(
             &wire.contract_version,
         ));
     }
-    if wire.accounting_policy.as_ref() != CHECKED_PACKAGE_ACCOUNTING {
+    if !is_package_accounting(&wire.accounting_policy) {
         let path = stage_storage::Path::root().key("accounting_policy");
         return Err(stage_storage::refuse(
             meter,

@@ -211,11 +211,11 @@ pub struct SelectedMonitorTypeClosureError {
     /// Fixed-size first native row, node, or seed location.
     pub denied_locus: Option<NativeJoinLocus>,
     /// Original accounting stop and paid prefix on the caller's Cursor.
-    pub accounting: Option<GrantStop>,
+    pub accounting: Option<Box<GrantStop>>,
     /// Original Exact ordering stop and paid prefix.
-    pub order_stop: Option<(OrderNumbersV2Error, EventDescriptor, PaidSnapshot)>,
+    pub order_stop: Option<Box<(OrderNumbersV2Error, EventDescriptor, PaidSnapshot)>>,
     /// Original Exact normalization failure within admitted equality.
-    pub normalization: Option<RationalV2Error>,
+    pub normalization: Option<Box<RationalV2Error>>,
     /// Original Semantic Value materialization error when available.
     pub materialization: Option<Box<EqualityMaterializationError>>,
 }
@@ -223,7 +223,7 @@ pub struct SelectedMonitorTypeClosureError {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum MonitorReadStop {
     Native(NativeReadDenied),
-    Accounting(GrantStop),
+    Accounting(Box<GrantStop>),
 }
 
 pub(super) fn read_charge(
@@ -272,7 +272,7 @@ pub(super) fn read_node_storage(
 pub(super) fn read_error(
     error: MonitorReadStop,
     budget: &ProjectionRead<'_, '_>,
-) -> SelectedMonitorTypeClosureError {
+) -> Box<SelectedMonitorTypeClosureError> {
     match error {
         MonitorReadStop::Native(_) => native_error(budget),
         MonitorReadStop::Accounting(cause) => accounting_error(cause, budget),
@@ -280,9 +280,9 @@ pub(super) fn read_error(
 }
 
 fn accounting_error(
-    cause: GrantStop,
+    cause: Box<GrantStop>,
     budget: &ProjectionRead<'_, '_>,
-) -> SelectedMonitorTypeClosureError {
+) -> Box<SelectedMonitorTypeClosureError> {
     let code = if denied_counter(&cause).is_some_and(|denied| denied.counter == Counter::Work) {
         SelectedMonitorTypeClosureErrorCode::WorkLimit
     } else {
@@ -294,9 +294,11 @@ fn accounting_error(
     error
 }
 
-pub(super) fn native_error(budget: &ProjectionRead<'_, '_>) -> SelectedMonitorTypeClosureError {
+pub(super) fn native_error(
+    budget: &ProjectionRead<'_, '_>,
+) -> Box<SelectedMonitorTypeClosureError> {
     let denied = budget.first_unpaid();
-    SelectedMonitorTypeClosureError {
+    Box::new(SelectedMonitorTypeClosureError {
         code: match denied.map(|charge| charge.kind) {
             Some(NativeJoinChargeKind::Storage) => {
                 SelectedMonitorTypeClosureErrorCode::StorageLimit
@@ -312,15 +314,15 @@ pub(super) fn native_error(budget: &ProjectionRead<'_, '_>) -> SelectedMonitorTy
         order_stop: None,
         normalization: None,
         materialization: None,
-    }
+    })
 }
 
 pub(super) fn semantic_error(
     code: SelectedMonitorTypeClosureErrorCode,
     at: Option<Box<CheckedNodeId>>,
     budget: &ProjectionRead<'_, '_>,
-) -> SelectedMonitorTypeClosureError {
-    SelectedMonitorTypeClosureError {
+) -> Box<SelectedMonitorTypeClosureError> {
+    Box::new(SelectedMonitorTypeClosureError {
         code,
         at,
         occurrence: None,
@@ -331,13 +333,13 @@ pub(super) fn semantic_error(
         order_stop: None,
         normalization: None,
         materialization: None,
-    }
+    })
 }
 
 fn exact_error(
     error: ExactTypeProjectionError,
     budget: &ProjectionRead<'_, '_>,
-) -> SelectedMonitorTypeClosureError {
+) -> Box<SelectedMonitorTypeClosureError> {
     let at = error.at.or(error.requested);
     let mut result = semantic_error(
         SelectedMonitorTypeClosureErrorCode::Exact(error.code),
@@ -352,7 +354,7 @@ fn exact_error(
 fn reached_error(
     error: ReachedModelError,
     budget: &ProjectionRead<'_, '_>,
-) -> SelectedMonitorTypeClosureError {
+) -> Box<SelectedMonitorTypeClosureError> {
     match error {
         ReachedModelError::Walk(RuntimeWalkError::Semantic(error)) => semantic_error(
             match error.code {
@@ -374,8 +376,8 @@ fn reached_error(
         }
         ReachedModelError::Walk(RuntimeWalkError::Accounting(cause))
         | ReachedModelError::Accounting(cause) => accounting_error(cause, budget),
-        ReachedModelError::Exact { error, .. } => exact_error(error, budget),
-        ReachedModelError::Types(error) => runtime_error(error, budget),
+        ReachedModelError::Exact { error, .. } => exact_error(*error, budget),
+        ReachedModelError::Types(error) => runtime_error(*error, budget),
         ReachedModelError::Enum { error, .. } => semantic_error(
             SelectedMonitorTypeClosureErrorCode::ModelEnum(error.code),
             Some(Box::new(error.node)),
@@ -392,7 +394,7 @@ fn reached_error(
 fn runtime_error(
     error: SelectedTypeDeclarationsError,
     budget: &ProjectionRead<'_, '_>,
-) -> SelectedMonitorTypeClosureError {
+) -> Box<SelectedMonitorTypeClosureError> {
     let mut result = semantic_error(
         SelectedMonitorTypeClosureErrorCode::TypeDeclaration(error.code),
         error.at,
@@ -406,8 +408,8 @@ fn runtime_error(
 fn clock_error(
     error: CheckedMonitorClockReadError,
     budget: &ProjectionRead<'_, '_>,
-) -> SelectedMonitorTypeClosureError {
-    SelectedMonitorTypeClosureError {
+) -> Box<SelectedMonitorTypeClosureError> {
+    Box::new(SelectedMonitorTypeClosureError {
         code: SelectedMonitorTypeClosureErrorCode::Clock(error.code),
         at: error.at,
         occurrence: error.occurrence,
@@ -418,15 +420,15 @@ fn clock_error(
         order_stop: None,
         normalization: None,
         materialization: None,
-    }
+    })
 }
 
 fn equality_error(
     error: AdmittedEqualityReadError,
     occurrence: &CheckedOccurrence,
     budget: &ProjectionRead<'_, '_>,
-) -> SelectedMonitorTypeClosureError {
-    SelectedMonitorTypeClosureError {
+) -> Box<SelectedMonitorTypeClosureError> {
+    Box::new(SelectedMonitorTypeClosureError {
         code: SelectedMonitorTypeClosureErrorCode::Equality(error.code),
         at: error.at.or(error.application),
         occurrence: Some(occurrence.clone()),
@@ -437,7 +439,7 @@ fn equality_error(
         order_stop: None,
         normalization: error.normalization,
         materialization: error.materialization,
-    }
+    })
 }
 
 fn source_map_storage(entry: &crate::CheckedSourceMapEntry) -> u128 {
@@ -524,7 +526,7 @@ fn equality_fact_storage(row: &SelectedEqualityFactRow) -> u128 {
 fn preflight_work(
     budget: &mut ProjectionRead<'_, '_>,
     count: usize,
-) -> Result<(), SelectedMonitorTypeClosureError> {
+) -> Result<(), Box<SelectedMonitorTypeClosureError>> {
     read_charge(budget, NativeJoinChargeKind::Work, count as u128)
         .map_err(|error| read_error(error, budget))
 }
@@ -532,7 +534,7 @@ fn preflight_work(
 fn charge_opaque_key(
     key: &NodeKey,
     budget: &mut ProjectionRead<'_, '_>,
-) -> Result<(), SelectedMonitorTypeClosureError> {
+) -> Result<(), Box<SelectedMonitorTypeClosureError>> {
     read_charge(budget, NativeJoinChargeKind::Storage, 1)
         .map_err(|error| read_error(error, budget))?;
     let mut pending = vec![key.view()];
@@ -574,7 +576,7 @@ fn charge_opaque_key(
 fn preflight_equality_application(
     row: &SelectedEqualityApplicationRow,
     budget: &mut ProjectionRead<'_, '_>,
-) -> Result<(), SelectedMonitorTypeClosureError> {
+) -> Result<(), Box<SelectedMonitorTypeClosureError>> {
     preflight_work(budget, row.source_map_entry.regions.len())?;
     charge_opaque_key(&row.node_key, budget)?;
     charge_opaque_key(row.location.node(), budget)
@@ -583,7 +585,7 @@ fn preflight_equality_application(
 fn preflight_source_record(
     row: &SelectedSourceRecordRow,
     budget: &mut ProjectionRead<'_, '_>,
-) -> Result<(), SelectedMonitorTypeClosureError> {
+) -> Result<(), Box<SelectedMonitorTypeClosureError>> {
     preflight_work(
         budget,
         row.qualified_declaration
@@ -602,7 +604,7 @@ fn preflight_source_record(
 fn preflight_source_tuple(
     row: &SelectedSourceTupleRow,
     budget: &mut ProjectionRead<'_, '_>,
-) -> Result<(), SelectedMonitorTypeClosureError> {
+) -> Result<(), Box<SelectedMonitorTypeClosureError>> {
     preflight_work(
         budget,
         row.qualified_declaration
@@ -621,7 +623,7 @@ fn preflight_source_tuple(
 fn preflight_source_union(
     row: &SelectedSourceUnionRow,
     budget: &mut ProjectionRead<'_, '_>,
-) -> Result<(), SelectedMonitorTypeClosureError> {
+) -> Result<(), Box<SelectedMonitorTypeClosureError>> {
     preflight_work(
         budget,
         row.qualified_declaration
@@ -647,7 +649,7 @@ fn preflight_source_union(
 fn preflight_source_enum(
     row: &SelectedSourceEnumRow,
     budget: &mut ProjectionRead<'_, '_>,
-) -> Result<(), SelectedMonitorTypeClosureError> {
+) -> Result<(), Box<SelectedMonitorTypeClosureError>> {
     preflight_work(
         budget,
         row.declaration
@@ -671,7 +673,7 @@ fn preflight_source_collection(
     package: &super::super::CheckedPackageV2,
     row: &SelectedSourceCollectionRow,
     budget: &mut ProjectionRead<'_, '_>,
-) -> Result<(), SelectedMonitorTypeClosureError> {
+) -> Result<(), Box<SelectedMonitorTypeClosureError>> {
     read_charge(budget, NativeJoinChargeKind::Work, 1)
         .map_err(|error| read_error(error, budget))?;
     let map = package.node_kind(&row.base_node)
@@ -700,7 +702,7 @@ fn preflight_source_collection(
 fn preflight_source_unit(
     row: &SelectedSourceUnitRow,
     budget: &mut ProjectionRead<'_, '_>,
-) -> Result<(), SelectedMonitorTypeClosureError> {
+) -> Result<(), Box<SelectedMonitorTypeClosureError>> {
     preflight_work(budget, row.qualified_declaration.len())?;
     storage::preflight_unit(&row.unit_id, budget, &row.structural_node)
         .map_err(|error| exact_error(error, budget))
@@ -713,8 +715,11 @@ fn select_rows<T: Clone>(
     form: &'static str,
     node: impl Fn(&T) -> &CheckedNodeId,
     storage_units: impl Fn(&T) -> u128,
-    preflight: impl Fn(&T, &mut ProjectionRead<'_, '_>) -> Result<(), SelectedMonitorTypeClosureError>,
-) -> Result<Vec<T>, SelectedMonitorTypeClosureError> {
+    preflight: impl Fn(
+        &T,
+        &mut ProjectionRead<'_, '_>,
+    ) -> Result<(), Box<SelectedMonitorTypeClosureError>>,
+) -> Result<Vec<T>, Box<SelectedMonitorTypeClosureError>> {
     budget.set_locus_form(form);
     read_charge(budget, NativeJoinChargeKind::Storage, 1)
         .map_err(|error| read_error(error, budget))?;
@@ -742,7 +747,7 @@ fn select_source_collections(
     rows: &[SelectedSourceCollectionRow],
     reached: &BTreeSet<CheckedNodeId>,
     budget: &mut ProjectionRead<'_, '_>,
-) -> Result<Vec<(usize, SelectedSourceCollectionRow)>, SelectedMonitorTypeClosureError> {
+) -> Result<Vec<(usize, SelectedSourceCollectionRow)>, Box<SelectedMonitorTypeClosureError>> {
     budget.set_locus_form("source_collection_selection");
     read_charge(budget, NativeJoinChargeKind::Storage, 1)
         .map_err(|error| read_error(error, budget))?;
@@ -773,7 +778,7 @@ fn select_equality_facts(
     rows: &[SelectedEqualityFactRow],
     reached: &BTreeSet<CheckedNodeId>,
     budget: &mut ProjectionRead<'_, '_>,
-) -> Result<Vec<SelectedEqualityFactRow>, SelectedMonitorTypeClosureError> {
+) -> Result<Vec<SelectedEqualityFactRow>, Box<SelectedMonitorTypeClosureError>> {
     budget.set_locus_form("equality_fact_selection");
     read_charge(budget, NativeJoinChargeKind::Storage, 1)
         .map_err(|error| read_error(error, budget))?;
@@ -825,7 +830,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         rows: SelectedMonitorClosureRows<'a>,
         budget: &mut NativeJoinBudget,
         cursor: &mut Cursor<'_>,
-    ) -> Result<SelectedMonitorTypeClosure<'a>, SelectedMonitorTypeClosureError> {
+    ) -> Result<SelectedMonitorTypeClosure<'a>, Box<SelectedMonitorTypeClosureError>> {
         let budget = &mut ProjectionRead::new(budget, cursor);
         let before = budget.begin();
         let result = (|| {

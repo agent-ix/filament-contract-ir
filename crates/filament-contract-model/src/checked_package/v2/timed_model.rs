@@ -1266,21 +1266,31 @@ fn selector_fits(
         RenderedCollectionType::Map(inner) if collection == "map" => {
             inner.split_once(", ").is_some_and(|(key, value)| {
                 value == member_type
-                    && match (key, selector_kind) {
-                        ("Text", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text)))
-                        | ("String", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text)))
-                        | ("Integer", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Integer)))
-                        | ("Boolean", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean)))
-                        | ("UUID", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Uuid)))
-                        | (
+                    && matches!(
+                        (key, selector_kind),
+                        (
+                            "Text",
+                            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text))
+                        ) | (
+                            "String",
+                            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text))
+                        ) | (
+                            "Integer",
+                            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Integer))
+                        ) | (
+                            "Boolean",
+                            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean))
+                        ) | (
+                            "UUID",
+                            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Uuid))
+                        ) | (
                             "Timestamp",
                             Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Timestamp)),
+                        ) | (
+                            "Bytes",
+                            Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Bytes))
                         )
-                        | ("Bytes", Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Bytes))) => {
-                            true
-                        }
-                        _ => false,
-                    }
+                    )
             })
         }
         RenderedCollectionType::OtherCollection(inner, kind) if collection == kind => {

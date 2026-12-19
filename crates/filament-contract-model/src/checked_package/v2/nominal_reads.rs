@@ -84,7 +84,7 @@ pub struct NominalReadError<'a> {
     /// Caller-supplied work allowance.
     pub limit: u64,
     /// Original caller Cursor stop, when a runtime read was refused.
-    pub accounting: Option<GrantStop>,
+    pub accounting: Option<Box<GrantStop>>,
 }
 
 struct Budget<'b, 'read, 'account> {
@@ -136,7 +136,7 @@ impl<'b, 'read, 'account> Budget<'b, 'read, 'account> {
                     node,
                     work: budget.current() - self.before.work,
                     limit: self.limit,
-                    accounting: Some(cause),
+                    accounting: Some(Box::new(cause)),
                 },
             )?;
             if !budget.admit_native_storage(amount) {
@@ -368,7 +368,7 @@ impl CheckedPackageV2 {
         )
     }
 
-    pub(crate) fn read_unit_definition_runtime<'a>(
+    pub(in crate::checked_package::v2) fn read_unit_definition_runtime<'a>(
         &'a self,
         requested: &'a [CheckedNodeId],
         rows: &'a [NominalDeclarationRow<'a>],

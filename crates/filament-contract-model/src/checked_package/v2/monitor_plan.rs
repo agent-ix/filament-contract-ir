@@ -272,7 +272,7 @@ pub struct CheckedMonitorClockReadError {
     /// The denied resource and its full attempted amount, if any.
     pub denied: Option<NativeJoinDeniedCharge>,
     /// Original accounting stop and paid prefix on the caller's Cursor.
-    pub accounting: Option<GrantStop>,
+    pub accounting: Option<Box<GrantStop>>,
 }
 
 struct ClockBudget<'a, 'account> {

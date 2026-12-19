@@ -8,9 +8,9 @@ use crate::support::checked_package::{
     all_families_read_work, canonical, evidence_for, v2_all_families,
 };
 use filament_contract_model::{
-    initialize_operation_catalog, read_checked_package_with_budget,
-    CheckedPackageBudgetedDispatchResult, CheckedPackageEvidence, CheckedPackageLimit,
-    CheckedPackagePendingOutcome, CheckedPackageReadLimits, CheckedPackageV2,
+    initialize_operation_catalog, read_checked_package, read_checked_package_with_budget,
+    CheckedPackageBudgetedDispatchResult, CheckedPackageDispatchResult, CheckedPackageEvidence,
+    CheckedPackageLimit, CheckedPackagePendingOutcome, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2BudgetedReadResult, CheckedPackageV2ReadResult, NativeJoinBudget,
     NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource, PackageReadResource,
     PackageReadStage,
@@ -281,10 +281,86 @@ fn composed_reads_stop_the_second_at_its_first_unpaid_charge() {
     assert!(budget.first_unpaid_read_storage().is_some());
 }
 
+/// The unbudgeted result, the plain dispatch and the budgeted dispatch each
+/// keep the first unpaid read charge, and the budgeted entries add the
+/// `BudgetIncomplete` and `Exhausted` outcomes to the unbudgeted variants.
+#[trace("TC-472", "FR-038-AC-517")]
+#[test]
+fn every_entry_keeps_the_first_unpaid_read_charge() {
+    let value = v2_all_families();
+    let evidence = evidence_for(&value);
+    let work = all_families_read_work();
+    let mut limits = CheckedPackageReadLimits::bounded();
+    limits.work = work - 1;
+
+    let CheckedPackageV2ReadResult::Incomplete(plain) =
+        CheckedPackageV2::read(&bytes(), limits, &evidence)
+    else {
+        panic!("one below the requirement is incomplete");
+    };
+    let denied = plain
+        .denied
+        .expect("the plain read keeps the unpaid charge");
+    assert_eq!(denied.resource, PackageReadResource::Work);
+
+    let CheckedPackageDispatchResult::Incomplete(dispatched) =
+        read_checked_package(&bytes(), limits, &evidence)
+    else {
+        panic!("the plain dispatch is incomplete");
+    };
+    assert_eq!(dispatched.denied, Some(denied));
+
+    let mut budget = NativeJoinBudget::new(work - 1, 0).with_read_storage_limit(u64::MAX);
+    let CheckedPackageBudgetedDispatchResult::BudgetIncomplete(budgeted) =
+        read_checked_package_with_budget(
+            &bytes(),
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+            &mut budget,
+        )
+    else {
+        panic!("the budgeted dispatch is a budget denial");
+    };
+    assert_eq!(budgeted.denied, denied);
+}
+
+/// A work denial prepays its pointer once. One byte short of that prepayment
+/// the read is `Exhausted` with the original first unpaid charge and the
+/// storage before the prepayment.
+#[trace("TC-472", "FR-038-AC-679")]
+#[test]
+fn a_denial_prepays_its_pointer_once_and_a_denied_prepayment_is_exhausted() {
+    let work = all_families_read_work();
+    let mut measure = NativeJoinBudget::new(work - 1, 0).with_read_storage_limit(u64::MAX);
+    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(denied) = read_with(&mut measure)
+    else {
+        panic!("one below the work requirement is a budget denial");
+    };
+    let pointer = denied.path.as_ref().expect("a pointer").as_str().len() as u64;
+    let after_prepayment = measure.read_storage_consumed();
+    assert_eq!(denied.consumed, measure.consumed().work);
+
+    let mut exact = NativeJoinBudget::new(work - 1, 0).with_read_storage_limit(after_prepayment);
+    assert!(matches!(
+        read_with(&mut exact),
+        CheckedPackageV2BudgetedReadResult::BudgetIncomplete(_)
+    ));
+    assert_eq!(exact.read_storage_consumed(), after_prepayment);
+
+    let mut short =
+        NativeJoinBudget::new(work - 1, 0).with_read_storage_limit(after_prepayment - 1);
+    let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = read_with(&mut short) else {
+        panic!("a denied prepayment is exhausted");
+    };
+    assert_eq!(exhausted.denied, denied.denied);
+    assert_eq!(exhausted.consumed, short.consumed().work);
+    assert_eq!(short.read_storage_consumed(), after_prepayment - pointer);
+}
+
 /// A document cut short refuses as malformed wire; a budget that already paid
 /// for an earlier read keeps those charges and gains the refused read's own
 /// admitted charges, with no unpaid amount recorded.
-#[trace("TC-472", "FR-038-AC-510")]
+#[trace("TC-472", "FR-038-AC-496")]
 #[test]
 fn a_truncated_document_refuses_and_keeps_the_paid_prefix() {
     use filament_contract_model::CheckedPackageRefusalCode as Code;

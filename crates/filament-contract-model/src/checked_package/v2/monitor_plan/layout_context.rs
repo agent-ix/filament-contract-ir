@@ -203,7 +203,7 @@ impl Encode for Binding<'_> {
 fn work(
     budget: &mut ProjectionRead<'_, '_>,
     amount: u128,
-) -> Result<(), SelectedMonitorTypeClosureError> {
+) -> Result<(), Box<SelectedMonitorTypeClosureError>> {
     read_charge(budget, NativeJoinChargeKind::Work, amount)
         .map_err(|error| read_error(error, budget))
 }
@@ -212,7 +212,7 @@ fn work(
 fn owned_bytes(
     budget: &mut ProjectionRead<'_, '_>,
     length: u64,
-) -> Result<Vec<u8>, SelectedMonitorTypeClosureError> {
+) -> Result<Vec<u8>, Box<SelectedMonitorTypeClosureError>> {
     read_charge(
         budget,
         NativeJoinChargeKind::Storage,
@@ -228,7 +228,7 @@ fn owned_bytes(
 fn encoded<T: Encode + ?Sized>(
     value: &T,
     budget: &mut ProjectionRead<'_, '_>,
-) -> Result<Vec<u8>, SelectedMonitorTypeClosureError> {
+) -> Result<Vec<u8>, Box<SelectedMonitorTypeClosureError>> {
     let limits = filament_canonical::Limits::new(u64::MAX);
     let mut count = Count(0);
     filament_canonical::encode_with_reservation(&mut count, value, limits, &mut Pay(budget.native))
@@ -273,7 +273,7 @@ pub(super) fn hex_text(
     identity: &impl std::fmt::Display,
     at: &CheckedNodeId,
     budget: &mut ProjectionRead<'_, '_>,
-) -> Result<String, SelectedMonitorTypeClosureError> {
+) -> Result<String, Box<SelectedMonitorTypeClosureError>> {
     use std::fmt::Write as _;
     let mut measure = Measure(0);
     let unavailable = |budget: &mut ProjectionRead<'_, '_>| {
@@ -300,7 +300,7 @@ pub(super) fn declared_name<'p>(
     package: &'p crate::CheckedPackageV2,
     node: &CheckedNodeId,
     budget: &mut ProjectionRead<'_, '_>,
-) -> Result<std::borrow::Cow<'p, str>, SelectedMonitorTypeClosureError> {
+) -> Result<std::borrow::Cow<'p, str>, Box<SelectedMonitorTypeClosureError>> {
     work(budget, 1)?;
     let Some(admitted) = package.node(node) else {
         return Err(refusal(
@@ -349,7 +349,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         clock: &CheckedMonitorClockRead<'a>,
         index: usize,
         budget: &mut ProjectionRead<'_, '_>,
-    ) -> Result<SelectedMonitorLayoutContext<'a>, SelectedMonitorTypeClosureError> {
+    ) -> Result<SelectedMonitorLayoutContext<'a>, Box<SelectedMonitorTypeClosureError>> {
         budget.set_active_locus(Some(NativeJoinLocus {
             source: NativeJoinLocusSource::MonitorSeed(index),
             form: FORM,

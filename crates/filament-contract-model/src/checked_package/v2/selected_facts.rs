@@ -185,7 +185,7 @@ pub struct SelectedFactsError {
     /// First refused charge, zero for a semantic refusal.
     pub attempted_work: u64,
     /// The original ordered Cursor refusal, where a selected visit stopped.
-    pub accounting: Option<GrantStop>,
+    pub accounting: Option<Box<GrantStop>>,
     /// Native Exact refusal, when one occurred.
     pub exact: Option<Box<ExactTypeProjectionError>>,
     /// Exact type or identity code returned by the selected field type helper.
@@ -305,7 +305,7 @@ fn exact_error(
         work: prior,
         attempted_work: error
             .accounting
-            .as_ref()
+            .as_deref()
             .and_then(denied_counter)
             .filter(|denied| denied.counter == Counter::Work)
             .map_or(0, |denied| denied.next),

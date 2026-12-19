@@ -359,10 +359,6 @@ impl NativeJoinBudget {
         }
     }
 
-    pub(super) fn remaining_work(&self) -> u64 {
-        self.work_limit - self.consumed.work
-    }
-
     pub(super) fn exact_diagnostics(&self) -> bool {
         self.exact_diagnostics
     }
@@ -557,38 +553,6 @@ pub(super) fn read_charge(
     } else {
         Err(NativeReadDenied)
     }
-}
-
-/// Admit the identity walk before computing its shared footprint or using it as a key.
-pub(super) fn read_node_work(
-    budget: &mut NativeJoinBudget,
-    node: &super::CheckedNodeId,
-) -> Result<(), NativeReadDenied> {
-    read_charge(budget, NativeJoinChargeKind::Work, 1)?;
-    read_charge(
-        budget,
-        NativeJoinChargeKind::Work,
-        node.package.len() as u128,
-    )?;
-    for segment in &node.path {
-        read_charge(budget, NativeJoinChargeKind::Work, 1)?;
-        if let super::CheckedNodePathSegment::Name(name) = segment {
-            read_charge(budget, NativeJoinChargeKind::Work, name.len() as u128)?;
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn read_node_storage(
-    budget: &mut NativeJoinBudget,
-    node: &super::CheckedNodeId,
-) -> Result<(), NativeReadDenied> {
-    read_node_work(budget, node)?;
-    read_charge(
-        budget,
-        NativeJoinChargeKind::Storage,
-        super::native_join_storage::node(node),
-    )
 }
 
 #[cfg(test)]

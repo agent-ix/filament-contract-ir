@@ -162,7 +162,7 @@ fn locus(source: NativeJoinLocusSource, budget: &mut ProjectionRead<'_, '_>) {
     budget.set_active_locus(Some(NativeJoinLocus { source, form: FORM }));
 }
 
-fn work(budget: &mut ProjectionRead<'_, '_>) -> Result<(), SelectedMonitorTypeClosureError> {
+fn work(budget: &mut ProjectionRead<'_, '_>) -> Result<(), Box<SelectedMonitorTypeClosureError>> {
     read_charge(budget, NativeJoinChargeKind::Work, 1).map_err(|error| read_error(error, budget))
 }
 
@@ -171,7 +171,7 @@ pub(super) fn refusal(
     at: &CheckedNodeId,
     occurrence: Option<&CheckedOccurrence>,
     budget: &mut ProjectionRead<'_, '_>,
-) -> SelectedMonitorTypeClosureError {
+) -> Box<SelectedMonitorTypeClosureError> {
     // The cloned outer ID owns its package, path and Arc handles; the Box
     // and optional fixed-size occurrence are additional owned containers.
     if let Err(error) = read_node_work(budget, at) {
@@ -205,7 +205,7 @@ fn same_period(
     admitted: &str,
     row: &CheckedRational,
     budget: &mut ProjectionRead<'_, '_>,
-) -> Result<bool, SelectedMonitorTypeClosureError> {
+) -> Result<bool, Box<SelectedMonitorTypeClosureError>> {
     // Length reads do not scan the input. Include the implicit denominator
     // before admitting every separator, digit and arithmetic inspection.
     let width = (admitted.len() as u128)
@@ -252,7 +252,7 @@ fn same_period(
 fn identity_work(
     node: &CheckedNodeId,
     budget: &mut ProjectionRead<'_, '_>,
-) -> Result<(), SelectedMonitorTypeClosureError> {
+) -> Result<(), Box<SelectedMonitorTypeClosureError>> {
     let mut pending = Vec::new();
     let mut current = Some(node);
     while let Some(node) = current {
@@ -286,7 +286,7 @@ fn same_clause(
     left: &CheckedNodeId,
     right: &CheckedNodeId,
     budget: &mut ProjectionRead<'_, '_>,
-) -> Result<bool, SelectedMonitorTypeClosureError> {
+) -> Result<bool, Box<SelectedMonitorTypeClosureError>> {
     identity_work(left, budget)?;
     identity_work(right, budget)?;
     left.cmp_growing(right, &mut |bytes| {
@@ -310,7 +310,8 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         row: &'a SelectedMonitorAuthorityRow<'a>,
         clocks: &[CheckedMonitorClockRead<'a>],
         budget: &mut ProjectionRead<'_, '_>,
-    ) -> Result<(SelectedMonitorAuthorityReceipt<'a>, usize), SelectedMonitorTypeClosureError> {
+    ) -> Result<(SelectedMonitorAuthorityReceipt<'a>, usize), Box<SelectedMonitorTypeClosureError>>
+    {
         let root = self.node_id();
         locus(NativeJoinLocusSource::MonitorAuthority, budget);
         work(budget)?;
@@ -522,7 +523,7 @@ mod tests {
         assert!(
             error
                 .accounting
-                .as_ref()
+                .as_deref()
                 .and_then(crate::checked_package::v2::equality_projection::denied_counter)
                 .unwrap()
                 .next
@@ -645,7 +646,7 @@ mod tests {
                 assert_eq!(
                     error
                         .accounting
-                        .as_ref()
+                        .as_deref()
                         .and_then(crate::checked_package::v2::equality_projection::denied_counter)
                         .unwrap()
                         .next as u128,
