@@ -239,7 +239,7 @@ pub struct SelectedSourceObjects<'a> {
 
 impl<'a> SelectedSourceObjects<'a> {
     /// Classify every row, then join the complete supply to the package. Nothing
-    /// is charged to a work or storage meter.
+    /// is charged to a work or storage read context.
     pub fn from_stage_rows(
         package: &'a super::CheckedPackageV2,
         rows: impl IntoIterator<Item = SelectedSourceObjectRow>,

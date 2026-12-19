@@ -38,9 +38,9 @@ fn run(document: &Value, allowance: u64) -> Outcome {
     let mut admitted = false;
     let mut storage_stopped = false;
     let measured = allocation_counter::measure(|| {
-        let mut meter = WorkMeter::over(&mut budget);
+        let mut cx = ReadContext::over(&mut budget);
         let mut read =
-            Budget::new(&mut meter, 0, u64::MAX).at(PackageReadStage::ModelDocument, POSITION);
+            Budget::new(&mut cx, 0, u64::MAX).at(PackageReadStage::ModelDocument, POSITION);
         match admit_selection("acme/orders", "checked", &evidence, &mut read, &unit_refs) {
             Ok(_) => admitted = true,
             Err(SelectionFailure::Limit(ValidationFailure::Stopped(Stop::Physical(
@@ -248,7 +248,7 @@ fn run_population_fault(document: &Value, allowance: u64) -> PopulationFaultOutc
         &roots,
         "checked",
         &evidence,
-        &mut WorkMeter::over(&mut budget),
+        &mut ReadContext::over(&mut budget),
         u64::MAX,
         &unit_refs,
     )
@@ -457,9 +457,9 @@ fn budget_denial_places_name_owned_paths_for_visit_denials() {
         for visit in [true, false] {
             let mut native = NativeJoinBudget::new(0, if visit { u64::MAX } else { 0 });
             let result = {
-                let mut meter = WorkMeter::over(&mut native);
+                let mut cx = ReadContext::over(&mut native);
                 let mut read = Budget {
-                    meter: &mut meter,
+                    cx: &mut cx,
                     root,
                     bytes: 0,
                     stage,

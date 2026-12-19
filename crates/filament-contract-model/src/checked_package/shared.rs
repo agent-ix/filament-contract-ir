@@ -1855,9 +1855,9 @@ impl Ord for CheckedNodeId {
     /// operand IDs, so flat IDs (names, indices and slots only) compare
     /// without allocating.
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        // Without a meter nothing refuses a spill, so the comparison cannot
+        // Without a read context nothing refuses a spill, so the comparison cannot
         // fail. The read path charges its comparisons (`cmp_growing` through
-        // the meter) or compares graph ranks; this plain order serves keys
+        // the read context) or compares graph ranks; this plain order serves keys
         // after admission, and a debug build can be told to refuse a frame
         // allocation on one thread so a test proves a read never reaches it.
         match self.cmp_growing(other, &mut |_| {
@@ -2244,7 +2244,7 @@ impl CheckedNodeId {
     /// Existing strict-reader allocation policy with complete comparison work
     /// events. Native caller-funded APIs use the fallible allocation entry.
     #[implements("FR-038-AC-663", "FR-038-AC-669")]
-    pub(crate) fn cmp_metered<E>(
+    pub(crate) fn cmp_bounded<E>(
         &self,
         other: &Self,
         charge: &mut dyn FnMut(NodeComparisonEvent) -> Result<(), E>,
@@ -2279,7 +2279,7 @@ impl Encode for CheckedNodeId {
             EndNode(u64),
         }
         // Every stack allocation and growth is asked of the writer's
-        // reservation first, so a metered writer charges and refuses it.
+        // reservation first, so a bounded writer charges and refuses it.
         let mut pending = Vec::new();
         writer.reserve_list(&mut pending, 1)?;
         pending.push(Event::Node(self));

@@ -41,7 +41,7 @@ use super::read_charge::ReadStorage;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     CheckedDependencySelection, CheckedNodeKind, CheckedNodeTag, CheckedPackageV2, CheckedTerm,
-    RawSemanticNodeV2 as CheckedSemanticNodeV2, ValueForm, WorkMeter,
+    RawSemanticNodeV2 as CheckedSemanticNodeV2, ValueForm, ReadContext,
 };
 use crate::checked_package::common::{
     count, Step as PointerStep, Trail, ValidationFailure,
@@ -164,9 +164,9 @@ impl<'e> StructuralImportIndex<'e> {
 impl<'e> SuppliedDependencies<'e> {
     pub(super) fn packages(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Vec<&'e CheckedPackageV2>, ValidationFailure> {
-        let mut packages = meter.vec(self.packages.len())?;
+        let mut packages = cx.vec(self.packages.len())?;
         packages.extend(self.packages.iter().map(|entry| entry.package));
         Ok(packages)
     }
@@ -199,23 +199,23 @@ impl<'e> SuppliedDependencies<'e> {
     pub(super) fn structural_import_index(
         &self,
         importer_keys: &[std::sync::Arc<CheckedNodeId>],
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<StructuralImportIndex<'e>, ValidationFailure> {
         // One order over the importer and every selected graph, so equal keys
         // of different documents share a token. The tables below are plain
         // integers, so the order itself ends with this call.
         let mut lists: Vec<&[std::sync::Arc<CheckedNodeId>]> =
-            meter.vec(self.packages.len() + 1)?;
+            cx.vec(self.packages.len() + 1)?;
         lists.push(importer_keys);
         lists.extend(
             self.packages
                 .iter()
                 .map(|package| package.package.structural_keys.as_slice()),
         );
-        let ranks = meter
+        let ranks = cx
             .structural_ranks(&lists)?
             .expect("reader rebuilt each key of every selected graph");
-        let mut importer = meter.vec(importer_keys.len())?;
+        let mut importer = cx.vec(importer_keys.len())?;
         for key in importer_keys {
             importer.push(
                 ranks
@@ -223,13 +223,13 @@ impl<'e> SuppliedDependencies<'e> {
                     .expect("reader rebuilt each importer key"),
             );
         }
-        meter.charge(count(importer.len()), || {
+        cx.charge(count(importer.len()), || {
             JsonPointer::root().key("semantic_graph").key("nodes")
         })?;
-        let mut selected = meter.vec(self.packages.len())?;
+        let mut selected = cx.vec(self.packages.len())?;
         for package in &self.packages {
             let keys = &package.package.structural_keys;
-            let mut positions = meter.vec(keys.len())?;
+            let mut positions = cx.vec(keys.len())?;
             for (position, key) in keys.iter().enumerate() {
                 let token = ranks
                     .rank_index(key)
@@ -237,7 +237,7 @@ impl<'e> SuppliedDependencies<'e> {
                 positions.push((token, position));
             }
             positions.sort_unstable();
-            meter.charge(count(positions.len()), || {
+            cx.charge(count(positions.len()), || {
                 JsonPointer::root().key("lock").key("dependency_selections")
             })?;
             selected.push((package.identity, package.package, positions));
@@ -309,9 +309,9 @@ pub(super) fn check_derived_closure<'a>(
     selections: &'a [CheckedDependencySelection],
     packages: &[&'a CheckedPackageV2],
     root: Path<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let mut budget = Budget::lock(meter, "dependency_selections");
+    let mut budget = Budget::lock(cx, "dependency_selections");
     if let ([selection], [package]) = (selections, packages) {
         if selection.identity.as_ref() != importer && package.closure_index.get(importer).is_none()
         {
@@ -410,12 +410,12 @@ pub(super) fn check_derived_closure<'a>(
 
 /// Binds every selection entry to the package `evidence` supplies for its
 /// identity. The first entry, in lock order, that is unsupplied or does not
-/// bind refuses. Indexing each bound package's graph is charged to `meter`
+/// bind refuses. Indexing each bound package's graph is charged to `cx`
 /// once, at the entry, one unit per node.
 pub(super) fn admit_dependencies<'e>(
     selections: &'e [CheckedDependencySelection],
     evidence: &'e CheckedPackageEvidence,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<SuppliedDependencies<'e>, ValidationFailure> {
     let at = |index: usize| {
         Path::root()
@@ -423,21 +423,21 @@ pub(super) fn admit_dependencies<'e>(
             .key("dependency_selections")
             .index(index)
     };
-    let mut packages = Budget::lock(meter, "dependency_selections").vec(selections.len(), F)?;
+    let mut packages = Budget::lock(cx, "dependency_selections").vec(selections.len(), F)?;
     for (index, entry) in selections.iter().enumerate() {
         let package = match evidence.dependency_package(&entry.identity) {
             Some(package) if package.name() == entry.identity.as_ref() => package,
             _ => {
                 let path = at(index);
                 return Err(stage_storage::refuse(
-                    meter,
+                    cx,
                     &Site::new(PackageReadStage::Lock, index, F, path),
                     Refusal::new(CheckedPackageRefusalCode::MissingImport, path)
                         .because(CheckedPackageRefusalCause::MissingSelection),
                 ));
             }
         };
-        let mut budget = Budget::lock(meter, "dependency_selections");
+        let mut budget = Budget::lock(cx, "dependency_selections");
         let nodes = &package.resolved_graph().nodes;
         budget.set_index(index);
         budget.charge_at_position(count(nodes.len()), F, at(index))?;
@@ -485,9 +485,9 @@ impl Referrer<'_> {
         let path = super::stage_storage::Position::from(Trail::Base(&steps));
         // `over` only borrows the read's context for the diagnostic factory,
         // which makes no visit.
-        let mut meter = WorkMeter::over(budget.reader_budget(form));
+        let mut cx = ReadContext::over(budget.reader_budget(form));
         stage_storage::refuse(
-            &mut meter,
+            &mut cx,
             &Site::new(PackageReadStage::Graph, self.position, form, path),
             Refusal::new(code, path)
                 .because(cause)
@@ -513,9 +513,9 @@ impl<'a> DependencyReferences<'a> {
         self,
         referrer: Referrer<'_>,
         root: &CheckedTerm,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<(), ValidationFailure> {
-        walk_body(referrer, root, meter, |term, at, callee, budget, form| {
+        walk_body(referrer, root, cx, |term, at, callee, budget, form| {
             if let CheckedTerm::DependencyReference { package, node } = term {
                 self.check_parts(referrer, package, node, at, callee, budget, form)?;
             }
@@ -527,7 +527,7 @@ impl<'a> DependencyReferences<'a> {
 fn walk_body(
     referrer: Referrer<'_>,
     root: &CheckedTerm,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     mut visit: impl FnMut(
         &CheckedTerm,
         &Place<'_>,
@@ -538,7 +538,7 @@ fn walk_body(
 ) -> Result<(), ValidationFailure> {
     let form =
         CheckedNodeTag::from_wire(&referrer.node.node_tag).map_or("", CheckedNodeTag::as_wire);
-    let mut budget = Budget::node(meter, referrer.position);
+    let mut budget = Budget::node(cx, referrer.position);
     // A term stands at a step of a chain that leads back to the node's
     // body; the pointer is built from it only when a refusal needs it.
     let mut steps: Vec<Step> = budget.vec(1, form)?;
@@ -629,9 +629,9 @@ pub(super) fn walk_slot_uses(
     root: &CheckedTerm,
     operation_accepts_slots: bool,
     mut eligible: impl FnMut(&CheckedNodeId, bool) -> Option<bool>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    walk_body(referrer, root, meter, |term, at, _, budget, form| {
+    walk_body(referrer, root, cx, |term, at, _, budget, form| {
         let CheckedTerm::Reference { target } = term else {
             return Ok(());
         };
@@ -1043,13 +1043,13 @@ mod tests {
 
     pub(super) fn run(
         allowance: u64,
-        body: impl FnOnce(&mut WorkMeter) -> Result<(), ValidationFailure>,
+        body: impl FnOnce(&mut ReadContext) -> Result<(), ValidationFailure>,
     ) -> Run {
         let mut budget = NativeJoinBudget::new(u64::MAX, allowance);
         let storage = budget.storage().clone();
         let failure = {
-            let mut meter = WorkMeter::over(&mut budget);
-            body(&mut meter).err()
+            let mut cx = ReadContext::over(&mut budget);
+            body(&mut cx).err()
         };
         let locus = budget.denial_locus();
         drop(budget);
@@ -1062,7 +1062,7 @@ mod tests {
     /// bound at `locus` with nothing left live.
     fn assert_bounded(
         locus: impl Fn(&NativeJoinLocus) -> bool,
-        body: impl Fn(&mut WorkMeter) -> Result<(), ValidationFailure>,
+        body: impl Fn(&mut ReadContext) -> Result<(), ValidationFailure>,
     ) {
         assert!(run(u64::MAX, &body).ok(), "the run succeeds without a limit");
         let needed = smallest_allowance(|allowance| run(allowance, &body).ok());
@@ -1110,8 +1110,8 @@ mod tests {
             .insert_dependency_package(name.as_str(), dependency)
             .expect("supplied");
         let selections = [selection(&name)];
-        assert_bounded(lock_locus, |meter| {
-            admit_dependencies(&selections, &evidence, meter).map(drop)
+        assert_bounded(lock_locus, |cx| {
+            admit_dependencies(&selections, &evidence, cx).map(drop)
         });
     }
 
@@ -1124,8 +1124,8 @@ mod tests {
         let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
         let selections: Vec<_> = names.iter().map(|name| selection(name)).collect();
         let packages: Vec<&CheckedPackageV2> = names.iter().map(|_| &dependency).collect();
-        assert_bounded(lock_locus, |meter| {
-            check_derived_closure("importer", &selections, &packages, Path::root(), meter)
+        assert_bounded(lock_locus, |cx| {
+            check_derived_closure("importer", &selections, &packages, Path::root(), cx)
         });
     }
 
@@ -1145,7 +1145,7 @@ mod tests {
                 &selections,
                 &packages,
                 root,
-                &mut WorkMeter::over(&mut budget),
+                &mut ReadContext::over(&mut budget),
             )
             .expect_err("the first visit is denied");
             (failure, budget)
@@ -1194,14 +1194,14 @@ mod tests {
         let mut walked = 0;
         for function in 0..nodes {
             let supplied = {
-                let mut meter = WorkMeter::new(u64::MAX);
-                admit_dependencies(&selections, &evidence, &mut meter).expect("admits")
+                let mut cx = ReadContext::new(u64::MAX);
+                admit_dependencies(&selections, &evidence, &mut cx).expect("admits")
             };
             let Some(entry) = supplied.packages.first() else {
                 panic!("one package is supplied");
             };
-            let closure = |meter: &mut WorkMeter| {
-                let mut budget = Budget::node(meter, 3);
+            let closure = |cx: &mut ReadContext| {
+                let mut budget = Budget::node(cx, 3);
                 signature_closure(entry, function, &mut budget, "dependency").map(drop)
             };
             assert!(run(u64::MAX, &closure).ok(), "node {function}");
@@ -1252,14 +1252,14 @@ mod tests {
                     NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 5)
                 )
             },
-            |meter| {
+            |cx| {
                 DependencyReferences::new(&supplied).walk_admitted(
                     Referrer {
                         node: &node,
                         position: 5,
                     },
                     &term,
-                    meter,
+                    cx,
                 )
             },
         );
@@ -1270,7 +1270,7 @@ mod tests {
 mod allocation_tests {
     use crate::checked_package::v2::{smallest_allowance, workspace_limited};
     use super::{
-        admit_dependencies, CheckedDependencySelection, CheckedPackageEvidence, WorkMeter,
+        admit_dependencies, CheckedDependencySelection, CheckedPackageEvidence, ReadContext,
     };
     use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::{
@@ -1290,8 +1290,8 @@ mod allocation_tests {
         let observe = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let failure = {
-                let mut meter = WorkMeter::over(&mut budget);
-                admit_dependencies(&selections, &evidence, &mut meter)
+                let mut cx = ReadContext::over(&mut budget);
+                admit_dependencies(&selections, &evidence, &mut cx)
                     .expect_err("the first dependency is absent")
             };
             let storage = budget.storage().clone();
@@ -1352,7 +1352,7 @@ mod allocation_tests {
             assert!(budget.visit(3), "prior visits");
             let visits = budget.visits();
             let failure = {
-                let mut meter = WorkMeter::over(&mut budget);
+                let mut cx = ReadContext::over(&mut budget);
                 DependencyReferences::new(&supplied)
                     .walk_admitted(
                         Referrer {
@@ -1360,7 +1360,7 @@ mod allocation_tests {
                             position: 5,
                         },
                         &term,
-                        &mut meter,
+                        &mut cx,
                     )
                     .expect_err("the package was not selected")
             };
@@ -1436,8 +1436,8 @@ mod allocation_tests {
         let observe = |limit| {
             let mut budget = NativeJoinBudget::new(0, limit);
             let failure = {
-                let mut meter = WorkMeter::over(&mut budget);
-                let mut source = Budget::node(&mut meter, 5);
+                let mut cx = ReadContext::over(&mut budget);
+                let mut source = Budget::node(&mut cx, 5);
                 at.charge(7, &mut source, "expression")
                     .expect_err("the visit limit is exhausted")
             };

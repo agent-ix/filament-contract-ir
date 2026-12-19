@@ -395,7 +395,7 @@ fn direct_narrow_of(term: &CheckedTerm, expression: &CheckedNodeId) -> bool {
     };
     let Ok(Some(operation)) = super::super::operations::OperationWire::from_record(
         operation.record(),
-        &mut super::super::WorkMeter::new(u64::MAX),
+        &mut super::super::ReadContext::new(u64::MAX),
     ) else {
         return false;
     };

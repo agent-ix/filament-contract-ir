@@ -7,7 +7,7 @@ use super::stage_storage::{self, Path, Refusal, Site as StageSite};
 use super::{
     CheckedDeclaration, CheckedNodeKind, CheckedNodeOwner, CheckedNodeTag, CheckedTerm,
     DomainModel, LiteralKind, ProtocolForm, RawCheckedPackageWireV2 as CheckedPackageWireV2,
-    RawSemanticNodeV2 as CheckedSemanticNodeV2, TermItems, TermNode, TermView, WorkMeter,
+    RawSemanticNodeV2 as CheckedSemanticNodeV2, TermItems, TermNode, TermView, ReadContext,
 };
 use crate::checked_package::common::{ValidationFailure, node_pointer};
 use crate::checked_package::shared::CheckedOperandEntry;
@@ -23,7 +23,7 @@ fn node_path(position: usize) -> Path<'static> {
         .index(position)
 }
 fn owner_failure(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     position: usize,
     path: Path<'_>,
     code: CheckedPackageRefusalCode,
@@ -38,7 +38,7 @@ fn owner_failure(
     if let Some(node) = node {
         refusal = refusal.at_node(node);
     }
-    stage_storage::refuse(meter, &site, refusal)
+    stage_storage::refuse(cx, &site, refusal)
 }
 
 /// Whether a node is a standalone `relation`/`membership` node. Checked-package
@@ -153,9 +153,9 @@ fn check_one(
     } else {
         let at = node_path(position);
         let at = if owner.is_some() { at.key("owner") } else { at };
-        let mut meter = WorkMeter::over(budget);
+        let mut cx = ReadContext::over(budget);
         Err(owner_failure(
-            &mut meter,
+            &mut cx,
             position,
             at,
             CheckedPackageRefusalCode::MalformedWire,
@@ -603,10 +603,10 @@ fn missing_owner(
     node: &CheckedSemanticNodeV2,
     position: usize,
     at: Path<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
     owner_failure(
-        meter,
+        cx,
         position,
         at,
         CheckedPackageRefusalCode::MissingDeclaration,
@@ -621,10 +621,10 @@ pub(super) fn validate_owner_joins(
     kinds: &[CheckedNodeKind],
     terms: &[Option<CheckedTerm>],
     models: &[DomainModel],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    meter.at_node(0, "owner");
-    let mut selected_sources = meter.vec(wire.lock.sources.len())?;
+    cx.at_node(0, "owner");
+    let mut selected_sources = cx.vec(wire.lock.sources.len())?;
     selected_sources.extend(
         wire.lock
             .sources
@@ -632,8 +632,8 @@ pub(super) fn validate_owner_joins(
             .map(|source| (source.authority.as_ref(), source.identity.as_ref())),
     );
     selected_sources.sort_unstable();
-    let mut selected_models = meter.vec(models.len())?;
-    let mut model_operations = meter.vec(models.len())?;
+    let mut selected_models = cx.vec(models.len())?;
+    let mut model_operations = cx.vec(models.len())?;
     for (model_index, model) in models.iter().enumerate() {
         selected_models.push((model.identity.as_ref(), model_index, model));
         let count = model
@@ -641,7 +641,7 @@ pub(super) fn validate_owner_joins(
             .values()
             .map(|object| object.operations.len())
             .sum();
-        let mut operations = meter.vec(count)?;
+        let mut operations = cx.vec(count)?;
         operations.extend(
             model
                 .object_types
@@ -662,7 +662,7 @@ pub(super) fn validate_owner_joins(
     model_operations.reverse();
     model_operations.dedup_by_key(|row| row.0);
     model_operations.reverse();
-    let mut source_entries = meter.vec(
+    let mut source_entries = cx.vec(
         wire.source_map
             .iter()
             .filter(|entry| entry.role == CheckedOccurrenceRole::Declaration)
@@ -676,7 +676,7 @@ pub(super) fn validate_owner_joins(
             .map(|(i, entry)| (&entry.node_id, i, entry)),
     );
     source_entries.sort_unstable_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
-    let mut positions = meter.vec(wire.semantic_graph.nodes.len())?;
+    let mut positions = cx.vec(wire.semantic_graph.nodes.len())?;
     positions.extend(0..wire.semantic_graph.nodes.len());
     positions.sort_unstable_by(|&left, &right| {
         wire.semantic_graph.nodes[left]
@@ -704,7 +704,7 @@ pub(super) fn validate_owner_joins(
                     .binary_search(&(authority.as_ref(), identity.as_ref()))
                     .is_err()
                 {
-                    return Err(missing_owner(node, position, at, meter));
+                    return Err(missing_owner(node, position, at, cx));
                 }
                 let start = source_entries.partition_point(|entry| entry.0 < &node.node_id);
                 let end = source_entries.partition_point(|entry| entry.0 <= &node.node_id);
@@ -718,7 +718,7 @@ pub(super) fn validate_owner_joins(
                                     || region.source.identity != *identity
                                 {
                                     return Err(owner_failure(
-                                        meter,
+                                        cx,
                                         position,
                                         Path::root().key("source_map").index(entry_index),
                                         CheckedPackageRefusalCode::InvalidPackage,
@@ -740,10 +740,10 @@ pub(super) fn validate_owner_joins(
                     .ok()
                     .map(|i| &selected_models[i])
                 else {
-                    return Err(missing_owner(node, position, at, meter));
+                    return Err(missing_owner(node, position, at, cx));
                 };
                 stage_storage::work(
-                    meter,
+                    cx,
                     &StageSite::new(PackageReadStage::Graph, position, "owner", at),
                     1,
                 )?;
@@ -761,7 +761,7 @@ pub(super) fn validate_owner_joins(
                             })
                     })
                 }) {
-                    return Err(missing_owner(node, position, at, meter));
+                    return Err(missing_owner(node, position, at, cx));
                 }
                 // A declared clause is always checked as linked.
                 if node.check_mode == Some(super::CheckMode::Kernel)
@@ -781,7 +781,7 @@ pub(super) fn validate_owner_joins(
                         })
                 {
                     return Err(owner_failure(
-                        meter,
+                        cx,
                         position,
                         node_path(position).key("check_mode"),
                         CheckedPackageRefusalCode::InvalidPackage,
@@ -804,7 +804,7 @@ pub(super) fn validate_owner_joins(
                         |term| matches!(term, CheckedTerm::Aggregate { members, .. } if members.is_empty()),
                     ))
                 {
-                    return Err(owner_failure(meter,position,node_path(position).key("node_id"),CheckedPackageRefusalCode::InvalidPackage,Some(CheckedPackageRefusalCause::InvalidDerivedShape),Some(&node.node_id)));
+                    return Err(owner_failure(cx,position,node_path(position).key("node_id"),CheckedPackageRefusalCode::InvalidPackage,Some(CheckedPackageRefusalCause::InvalidDerivedShape),Some(&node.node_id)));
                 }
             }
             Some(CheckedNodeOwner::ModelRoot { .. }) | None => {}
@@ -979,7 +979,7 @@ mod anonymous_lookup_tests {
                 &kinds,
                 &terms,
                 &models,
-                &mut WorkMeter::new(u64::MAX)
+                &mut ReadContext::new(u64::MAX)
             )
             .is_ok()
         );
@@ -989,7 +989,7 @@ mod anonymous_lookup_tests {
             &kinds,
             &terms,
             &[widget, gadget],
-            &mut WorkMeter::new(u64::MAX),
+            &mut ReadContext::new(u64::MAX),
         )
         .unwrap_err();
         let ValidationFailure::Refused(refusal) = failure else {

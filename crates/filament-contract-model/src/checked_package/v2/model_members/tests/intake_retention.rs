@@ -24,18 +24,18 @@ fn selected(document: Value, work: u64) -> (Result<DomainModel, SelectionFailure
     evidence
         .insert_domain_package_document("acme/orders", bytes)
         .expect("first domain evidence insertion succeeds");
-    let mut meter = WorkMeter::new(work);
+    let mut cx = ReadContext::new(work);
     let result = admit_selection(
         "acme/orders",
         "checked",
         &evidence,
-        &mut Budget::new(&mut meter, 3, BYTES),
+        &mut Budget::new(&mut cx, 3, BYTES),
         &crate::checked_package::v2::model_members::UnitRefs::default(),
     )
     .map(|(model, _)| model);
     // Both this input and intake's own parsed document are gone before assertions.
     filament_canonical::drop_value(document);
-    (result, meter.consumed())
+    (result, cx.consumed())
 }
 
 fn refusal(document: Value) -> SelectionRefusal {
@@ -1029,16 +1029,16 @@ fn tc_048_intake_metadata_work_and_original_first_refusal_are_exact() {
         let expected = 1
             + u64::try_from("ix://acme/orders/bad-id".len()).expect("finite")
             + expected_origin_work;
-        let mut meter = WorkMeter::new(expected);
+        let mut cx = ReadContext::new(expected);
         let retained = SelectionRefusal::located(
             ModelRefusal::malformed(),
             Some(view_of(&node)),
-            &mut Budget::new(&mut meter, 3, BYTES),
+            &mut Budget::new(&mut cx, 3, BYTES),
         )
         .expect("exact independent budget");
-        assert_eq!(meter.consumed(), expected);
+        assert_eq!(cx.consumed(), expected);
         assert!(retained.declaration_origin.is_some());
-        let mut tight = WorkMeter::new(expected - 1);
+        let mut tight = ReadContext::new(expected - 1);
         let Err(failure) = SelectionRefusal::located(
             ModelRefusal::malformed(),
             Some(view_of(&node)),
@@ -1130,12 +1130,12 @@ fn tc_048_intake_predeclaration_failures_have_no_invented_metadata() {
                 )
                 .expect("first domain evidence insertion succeeds");
         }
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         let Err(SelectionFailure::Refused(retained)) = admit_selection(
             identity,
             "checked",
             &evidence,
-            &mut Budget::new(&mut meter, 0, BYTES),
+            &mut Budget::new(&mut cx, 0, BYTES),
             &crate::checked_package::v2::model_members::UnitRefs::default(),
         ) else {
             panic!("refusal");
@@ -1158,12 +1158,12 @@ fn tc_048_intake_predeclaration_failures_have_no_invented_metadata() {
         evidence
             .insert_domain_package_document("acme/orders", bytes.clone())
             .expect("first domain evidence insertion succeeds");
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         match admit_selection(
             "acme/orders",
             "checked",
             &evidence,
-            &mut Budget::new(&mut meter, 0, BYTES),
+            &mut Budget::new(&mut cx, 0, BYTES),
             &crate::checked_package::v2::model_members::UnitRefs::default(),
         ) {
             Err(SelectionFailure::InexactNumber {

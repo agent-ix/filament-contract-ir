@@ -145,11 +145,11 @@ fn record_wrong_kind_type_refs_retain_field_identity_and_type_ref_path() {
                 json!({"kind":{"module":"acme/orders","name":kind},
                 "construct":{"meaning":meaning}}),
             ]);
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         let Err(SelectionFailure::Refused(refusal)) = read_semantic_ir(
             view_of(&selected),
             "checked",
-            &mut Budget::new(&mut meter, 0, BYTES),
+            &mut Budget::new(&mut cx, 0, BYTES),
             &crate::checked_package::v2::model_members::UnitRefs::default(),
         ) else {
             panic!("{kind}: wrong record field type must refuse");
@@ -261,14 +261,14 @@ fn event_value_field_closure_uses_the_original_work_budget() {
     ]);
     let document = view_of(&selected);
     let read_at = |work| {
-        let mut meter = WorkMeter::new(work);
+        let mut cx = ReadContext::new(work);
         let result = read_semantic_ir(
             document,
             "checked",
-            &mut Budget::new(&mut meter, 2, BYTES),
+            &mut Budget::new(&mut cx, 2, BYTES),
             &UnitRefs::default(),
         );
-        (result, meter.consumed())
+        (result, cx.consumed())
     };
     let (result, used) = read_at(u64::MAX);
     result.expect("the named sequence holds no event");
@@ -381,12 +381,12 @@ fn tc_048_a_supertype_naming_a_value_definition_is_malformed_in_either_order() {
             specializing("Holder", kind, &["ix://acme/orders/Zeta"]),
             specializing("Zeta", kind, &[]),
         ]);
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         assert!(
             read_semantic_ir(
                 view_of(&admitted),
                 "checked",
-                &mut Budget::new(&mut meter, 0, BYTES),
+                &mut Budget::new(&mut cx, 0, BYTES),
                 &UnitRefs::default(),
             )
             .is_ok(),
@@ -491,11 +491,11 @@ fn tc_056_record_owner_index_uses_selected_row_work_budget() {
     let model = read(&selected).expect("selected object and record");
     let row = || crate::checked_package::common::node_pointer(0).key("owner");
     let index = |limit| {
-        let mut meter = WorkMeter::new(limit);
+        let mut cx = ReadContext::new(limit);
         ModelOwners::new(
             std::slice::from_ref(&model),
             &[] as &[CheckedSemanticNodeV2<Value>],
-            |_| meter.charge(1, row),
+            |_| cx.charge(1, row),
         )
     };
     assert!(index(2).is_ok(), "the two owner keys use exactly two units");
@@ -535,16 +535,16 @@ pub(in crate::checked_package::v2) fn read_with_unit_refs(
     document: &Value,
     unit_refs: &UnitRefs,
 ) -> Result<DomainModel, ModelRefusal> {
-    let mut meter = WorkMeter::new(u64::MAX);
+    let mut cx = ReadContext::new(u64::MAX);
     match read_semantic_ir(
         view_of(document),
         "checked",
-        &mut Budget::new(&mut meter, 0, BYTES),
+        &mut Budget::new(&mut cx, 0, BYTES),
         unit_refs,
     ) {
         Ok(model) => {
             let mut models = [model];
-            build_field_tables(&mut models, &mut meter).expect("no limit is reached");
+            build_field_tables(&mut models, &mut cx).expect("no limit is reached");
             let [model] = models;
             Ok(model)
         }
@@ -562,8 +562,8 @@ fn resolve<'m>(
     kind: MemberKind,
     name: &str,
 ) -> Result<Resolved<'m>, ModelRefusal> {
-    let mut meter = WorkMeter::new(u64::MAX);
-    match model.resolve(node, kind, name, &mut Budget::new(&mut meter, 0, BYTES)) {
+    let mut cx = ReadContext::new(u64::MAX);
+    match model.resolve(node, kind, name, &mut Budget::new(&mut cx, 0, BYTES)) {
         Ok(resolved) => Ok(resolved),
         Err(ModelFailure::Refused(refusal)) => Err(refusal),
         Err(ModelFailure::Limit(_)) => panic!("no limit is reached"),
@@ -747,13 +747,13 @@ fn inherited_operation_binders_use_named_receiver_and_retained_result() {
     }]);
     let child = object_type(GADGET, &[WIDGET], vec![]);
     let model = read(&document(vec![parent, child])).expect("selected model");
-    let mut meter = WorkMeter::new(u64::MAX);
+    let mut cx = ReadContext::new(u64::MAX);
     let signature = model
         .effective_operation_binder_types_with(
             GADGET,
             "act",
             true,
-            &mut Budget::new(&mut meter, 0, BYTES),
+            &mut Budget::new(&mut cx, 0, BYTES),
         )
         .expect("bounded resolution")
         .expect("inherited operation");
@@ -781,7 +781,7 @@ fn inherited_operation_binders_use_named_receiver_and_retained_result() {
             GADGET,
             "act",
             false,
-            &mut Budget::new(&mut WorkMeter::new(u64::MAX), 0, BYTES),
+            &mut Budget::new(&mut ReadContext::new(u64::MAX), 0, BYTES),
         )
         .expect("bounded resolution")
         .expect("inherited operation");
@@ -790,12 +790,12 @@ fn inherited_operation_binders_use_named_receiver_and_retained_result() {
         let mut native = NativeJoinBudget::new(u64::MAX, limit);
         let mut result = None;
         let measured = allocation_counter::measure(|| {
-            let mut meter = WorkMeter::over(&mut native);
+            let mut cx = ReadContext::over(&mut native);
             result = Some(model.effective_operation_binder_types_with(
                 GADGET,
                 "act",
                 true,
-                &mut Budget::new(&mut meter, 0, BYTES),
+                &mut Budget::new(&mut cx, 0, BYTES),
             ));
         });
         (
@@ -838,7 +838,7 @@ fn record_binders_keep_field_declaration_order() {
     let RecordBinderTypes::Known(binders) = model
         .record_binder_types(
             RECORD,
-            &mut Budget::new(&mut WorkMeter::new(u64::MAX), 0, BYTES),
+            &mut Budget::new(&mut ReadContext::new(u64::MAX), 0, BYTES),
         )
         .expect("budget")
         .expect("record signature")
@@ -923,11 +923,11 @@ fn operation_parameter_names_are_validated_at_selection() {
             Cause::ConflictingBinding
         ))
     );
-    let mut meter = WorkMeter::new(u64::MAX);
+    let mut cx = ReadContext::new(u64::MAX);
     let Err(SelectionFailure::Refused(refusal)) = read_semantic_ir(
         view_of(&repeated),
         "checked",
-        &mut Budget::new(&mut meter, 0, BYTES),
+        &mut Budget::new(&mut cx, 0, BYTES),
         &crate::checked_package::v2::model_members::UnitRefs::default(),
     ) else {
         panic!("expected repeated parameter identity refusal");
@@ -966,11 +966,11 @@ fn operation_parameter_name_refusal_retains_the_operation_origin() {
             "typeRef": "ix://filament/native/Integer",
             "multiplicity": multiplicity(1, Some(1))}]
     }]);
-    let mut meter = WorkMeter::new(u64::MAX);
+    let mut cx = ReadContext::new(u64::MAX);
     let selection = read_semantic_ir(
         view_of(&document(vec![object])),
         "checked",
-        &mut Budget::new(&mut meter, 0, BYTES),
+        &mut Budget::new(&mut cx, 0, BYTES),
         &crate::checked_package::v2::model_members::UnitRefs::default(),
     );
     let Err(SelectionFailure::Refused(refusal)) = selection else {
@@ -1296,11 +1296,11 @@ fn tc_048_relationship_destination_bounds_derive_the_canonical_navigation_type()
 fn tc_048_relationship_document_read_uses_the_exact_selected_row_work_budget() {
     let document = relationship_document(vec![relationship()]);
     let read_at = |work| {
-        let mut meter = WorkMeter::new(work);
+        let mut cx = ReadContext::new(work);
         read_semantic_ir(
             view_of(&document),
             "checked",
-            &mut Budget::new(&mut meter, 0, BYTES),
+            &mut Budget::new(&mut cx, 0, BYTES),
             &crate::checked_package::v2::model_members::UnitRefs::default(),
         )
     };
@@ -1356,9 +1356,9 @@ fn tc_048_a_semantic_ir_document_reads_inherited_members_and_conformance() {
         Some(MemberType::Integer)
     );
     let conforms = |a, b| {
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         model
-            .conforms(a, b, &mut Budget::new(&mut meter, 0, BYTES))
+            .conforms(a, b, &mut Budget::new(&mut cx, 0, BYTES))
             .expect("no limit is reached")
     };
     assert!(conforms(GADGET, WIDGET));
@@ -1514,12 +1514,12 @@ fn tc_048_a_selection_admits_only_the_document_it_names() {
         .insert_domain_package_document("acme/orders", bytes.clone())
         .expect("first domain evidence insertion succeeds");
     let admit = |identity: &str, evidence: &CheckedPackageEvidence| {
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         admit_selection(
             identity,
             "checked",
             evidence,
-            &mut Budget::new(&mut meter, 0, BYTES),
+            &mut Budget::new(&mut cx, 0, BYTES),
             &crate::checked_package::v2::model_members::UnitRefs::default(),
         )
     };
@@ -1722,7 +1722,7 @@ fn tc_048_reading_and_resolving_are_charged_to_the_work_limit() {
     };
     // The read: exact work admits, one less is incomplete at the row.
     let document = document(types());
-    let mut unlimited = WorkMeter::new(u64::MAX);
+    let mut unlimited = ReadContext::new(u64::MAX);
     read_semantic_ir(
         view_of(&document),
         "checked",
@@ -1732,7 +1732,7 @@ fn tc_048_reading_and_resolving_are_charged_to_the_work_limit() {
     .expect("reads");
     let used = unlimited.consumed();
     assert!(used > 0, "a read is charged");
-    let mut exact = WorkMeter::new(used);
+    let mut exact = ReadContext::new(used);
     read_semantic_ir(
         view_of(&document),
         "checked",
@@ -1740,7 +1740,7 @@ fn tc_048_reading_and_resolving_are_charged_to_the_work_limit() {
         &crate::checked_package::v2::model_members::UnitRefs::default(),
     )
     .expect("exact work admits");
-    let mut tight = WorkMeter::new(used - 1);
+    let mut tight = ReadContext::new(used - 1);
     let Err(SelectionFailure::Limit(failure)) = read_semantic_ir(
         view_of(&document),
         "checked",
@@ -1755,18 +1755,18 @@ fn tc_048_reading_and_resolving_are_charged_to_the_work_limit() {
     );
     // Resolution: the same.
     let model = read(&document).expect("reads");
-    let mut meter = WorkMeter::new(u64::MAX);
+    let mut cx = ReadContext::new(u64::MAX);
     model
         .resolve(
             GADGET,
             MemberKind::Field,
             "code",
-            &mut Budget::new(&mut meter, 1, BYTES),
+            &mut Budget::new(&mut cx, 1, BYTES),
         )
         .expect("resolves");
-    let used = meter.consumed();
+    let used = cx.consumed();
     assert!(used > 0, "a resolution is charged");
-    let mut tight = WorkMeter::new(used - 1);
+    let mut tight = ReadContext::new(used - 1);
     let Err(ModelFailure::Limit(failure)) = model.resolve(
         GADGET,
         MemberKind::Field,
@@ -2263,8 +2263,8 @@ fn selected_member_type_parsers_reserve_every_owned_byte() {
             let mut native = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut native);
-                let mut budget = Budget::new(&mut meter, 0, u64::MAX);
+                let mut cx = ReadContext::over(&mut native);
+                let mut budget = Budget::new(&mut cx, 0, u64::MAX);
                 result = Some(match case {
                     0 | 1 => model.element_type_in(&references[case], &mut budget),
                     2 => model.slot_type_charged(&field.slot, false, &mut budget, "member_type"),
@@ -2330,12 +2330,12 @@ fn selected_type_bounds_allocate_only_reserved_storage() {
         let mut native = NativeJoinBudget::new(u64::MAX, limit);
         let mut result = None;
         let measured = allocation_counter::measure(|| {
-            let mut meter = WorkMeter::over(&mut native);
+            let mut cx = ReadContext::over(&mut native);
             result = Some(super::super::structural::validate_selected_type_bounds(
                 std::slice::from_ref(&model),
                 &terms,
                 &keys,
-                &mut meter,
+                &mut cx,
             ));
         });
         (
@@ -2382,8 +2382,8 @@ fn selected_clock_rendering_and_duration_lookup_reserve_owned_storage() {
             let mut native = NativeJoinBudget::new(u64::MAX, limit);
             let mut outcome = None;
             let measured = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut native);
-                let mut budget = Budget::new(&mut meter, 0, BYTES);
+                let mut cx = ReadContext::over(&mut native);
+                let mut budget = Budget::new(&mut cx, 0, BYTES);
                 outcome = Some(if case == 2 {
                     model
                         .duration_unit_absent(&refs[case], &mut budget)
@@ -2479,21 +2479,21 @@ fn tc_234_a_reference_to_clock_is_a_data_member() {
         else {
             panic!("expected a field");
         };
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         let charged = model
             .field_type_charged(
                 field.declaration,
-                &mut Budget::new(&mut meter, 0, BYTES),
+                &mut Budget::new(&mut cx, 0, BYTES),
                 "member_type",
             )
             .expect("no limit is reached");
         assert_eq!(charged, model.field_type(field.declaration), "{name}");
     }
-    let mut meter = WorkMeter::new(u64::MAX);
+    let mut cx = ReadContext::new(u64::MAX);
     let id = MemberType::ClockReference
         .node_id_in(
             &model.checked_package,
-            &mut Budget::new(&mut meter, 0, BYTES),
+            &mut Budget::new(&mut cx, 0, BYTES),
         )
         .expect("no limit is reached");
     let expected = Some(CheckedNodeId {
@@ -2536,11 +2536,11 @@ fn tc_234_a_reference_to_clock_is_a_data_member() {
 }
 
 fn located_refusal(document: &Value) -> (ModelRefusal, String) {
-    let mut meter = WorkMeter::new(u64::MAX);
+    let mut cx = ReadContext::new(u64::MAX);
     match read_semantic_ir(
         view_of(document),
         "checked",
-        &mut Budget::new(&mut meter, 0, BYTES),
+        &mut Budget::new(&mut cx, 0, BYTES),
         &UnitRefs::default(),
     ) {
         Err(SelectionFailure::Refused(refusal)) => (
@@ -2693,12 +2693,12 @@ fn tc_234_bound_value_type_refusals_and_option_over_a_reference() {
         row
     };
     let pointer_of = |row: Value| {
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         let document = document(vec![object_type(WIDGET, &[], vec![]), row]);
         match read_semantic_ir(
             view_of(&document),
             "checked",
-            &mut Budget::new(&mut meter, 0, BYTES),
+            &mut Budget::new(&mut cx, 0, BYTES),
             &UnitRefs::default(),
         ) {
             Err(SelectionFailure::Refused(refusal)) => (
@@ -2839,11 +2839,11 @@ fn a_decimal_alias_with_its_own_policy_or_bounds_derives_its_member_type() {
         else {
             panic!("expected a field");
         };
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         let charged = model
             .field_type_charged(
                 field.declaration,
-                &mut Budget::new(&mut meter, 0, BYTES),
+                &mut Budget::new(&mut cx, 0, BYTES),
                 "member_type",
             )
             .expect("no limit is reached");
@@ -2903,11 +2903,11 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
         else {
             panic!("expected a field");
         };
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         let charged = model
             .field_type_charged(
                 field.declaration,
-                &mut Budget::new(&mut meter, 0, BYTES),
+                &mut Budget::new(&mut cx, 0, BYTES),
                 "member_type",
             )
             .expect("no limit is reached");
@@ -2967,8 +2967,8 @@ fn clock_map_type_walk_charges_every_named_layer_on_clock_and_data_exit() {
             let model = read(&document(types)).expect("selected map model");
             let selected = SelectedTypeRef::Declared(map.into());
             let run = |limit| {
-                let mut meter = WorkMeter::new(limit);
-                let mut budget = Budget::new(&mut meter, 0, BYTES);
+                let mut cx = ReadContext::new(limit);
+                let mut budget = Budget::new(&mut cx, 0, BYTES);
                 let result = model
                     .bottom(&selected, &mut budget, "member_type")
                     .map(|_| ());
@@ -3036,11 +3036,11 @@ fn operation_parameter_presence_is_retained_and_reports_after_name_and_type() {
         parameter["presence"] = json!("maybe");
         parameter["name"] = json!(name);
         parameter["typeRef"] = json!(type_ref);
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         let Err(SelectionFailure::Refused(refusal)) = read_semantic_ir(
             view_of(&doc),
             "checked",
-            &mut Budget::new(&mut meter, 0, BYTES),
+            &mut Budget::new(&mut cx, 0, BYTES),
             &UnitRefs::default(),
         ) else {
             panic!("invalid original parameter must refuse")

@@ -11,7 +11,7 @@
 
 use super::native_join_budget::PackageReadStage;
 use super::stage_storage::{self, Path, Refusal, Site};
-use super::{CheckedNodeKind, CheckedNodeOwner, GraphIndex, RawSemanticNodeV2, WorkMeter};
+use super::{CheckedNodeKind, CheckedNodeOwner, GraphIndex, RawSemanticNodeV2, ReadContext};
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
     CheckedOccurrenceRole, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
@@ -36,7 +36,7 @@ pub(super) fn validate(
     kinds: &[CheckedNodeKind],
     source_map: &[CheckedSourceMapEntry],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
     let root = Path::root().key("source_map");
     let site = |at: Path<'static>| Site::new(PackageReadStage::Graph, 0, "model_occurrence", at);
@@ -54,10 +54,10 @@ pub(super) fn validate(
         .count();
     // One flag per graph node: a model root whose entry is already collected,
     // then a model declaration node whose entry has been seen.
-    let mut seen = meter.filled(nodes.len(), false)?;
+    let mut seen = cx.filled(nodes.len(), false)?;
     // The first `generated` ordinal-zero entry of each model root, by identity
     // and entry position. A repeated entry of a root fills no further slot.
-    let mut roots: stage_storage::ScratchVec<Root<'_>> = stage_storage::scratch_vec(meter, &site(root), model_roots)?;
+    let mut roots: stage_storage::ScratchVec<Root<'_>> = stage_storage::scratch_vec(cx, &site(root), model_roots)?;
     for (entry_index, entry) in source_map.iter().enumerate() {
         if entry.role != CheckedOccurrenceRole::Generated || entry.ordinal != 0 {
             continue;
@@ -75,16 +75,16 @@ pub(super) fn validate(
             seen[position],
         ) {
             seen[position] = true;
-            stage_storage::work(meter, &site(root), 1)?;
+            stage_storage::work(cx, &site(root), 1)?;
             roots.push((identity.as_ref(), entry_index, entry.regions.as_slice()));
         }
     }
     // Unstable sorts allocate nothing; the entry position makes the order total.
     roots.sort_unstable_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)));
     let invalid = CheckedPackageRefusalCause::InvalidValue;
-    let refuse = |meter: &mut WorkMeter<'_>, at: Path<'_>, id| {
+    let refuse = |cx: &mut ReadContext<'_>, at: Path<'_>, id| {
         stage_storage::refuse(
-            meter,
+            cx,
             &Site::new(PackageReadStage::Graph, 0, "model_occurrence", at),
             Refusal::new(CheckedPackageRefusalCode::InvalidPackage, at)
                 .because(invalid)
@@ -102,7 +102,7 @@ pub(super) fn validate(
         let Some(CheckedNodeOwner::Model { identity, .. }) = node.owner.as_ref() else {
             continue;
         };
-        stage_storage::work(meter, &site(root.index(entry_index)), 1)?;
+        stage_storage::work(cx, &site(root.index(entry_index)), 1)?;
         let start = roots.partition_point(|(held, _, _)| *held < identity.as_ref());
         let selecting = roots
             .get(start)
@@ -115,16 +115,16 @@ pub(super) fn validate(
             || repeated
             || selecting != Some(entry.regions.as_slice())
         {
-            return Err(refuse(meter, root.index(entry_index), &entry.node_id));
+            return Err(refuse(cx, root.index(entry_index), &entry.node_id));
         }
     }
     for (position, node) in nodes.iter().enumerate() {
         if !is_declaration(node, kinds.get(position)) {
             continue;
         }
-        stage_storage::work(meter, &site(root), 1)?;
+        stage_storage::work(cx, &site(root), 1)?;
         if !seen[position] {
-            return Err(refuse(meter, root, &node.node_id));
+            return Err(refuse(cx, root, &node.node_id));
         }
     }
     Ok(())
@@ -214,7 +214,7 @@ mod tests {
             kinds,
             entries,
             &index,
-            &mut WorkMeter::over(&mut budget),
+            &mut ReadContext::over(&mut budget),
         );
         (result, budget)
     }
@@ -319,7 +319,7 @@ mod tests {
                 &kinds,
                 &entries,
                 &index,
-                &mut WorkMeter::over(&mut budget),
+                &mut ReadContext::over(&mut budget),
             )
             .as_ref()
             .is_err_and(is_storage_failure)

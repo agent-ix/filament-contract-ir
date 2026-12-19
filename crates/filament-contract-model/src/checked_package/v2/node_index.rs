@@ -182,7 +182,7 @@ fn malformed_path(
     path: super::stage_storage::Path<'_>,
 ) -> ValidationFailure {
     super::stage_storage::refuse(
-        &mut super::WorkMeter::over(budget),
+        &mut super::ReadContext::over(budget),
         &super::stage_storage::Site::new(PackageReadStage::NodeIndex, index, "node_index", path),
         super::stage_storage::Refusal::new(CheckedPackageRefusalCode::MalformedWire, path),
     )
@@ -665,14 +665,14 @@ pub fn resolve_held_id(
 pub(super) fn resolve_id_charged(
     wire: &super::CheckedNodeId,
     keys: &[Arc<super::CheckedNodeId>],
-    meter: &mut super::WorkMeter,
+    cx: &mut super::ReadContext,
 ) -> Result<Option<super::CheckedNodeId>, ValidationFailure> {
     // Only the path is new: the texts are shared with `wire`.
     let bytes = wire
         .path
         .len()
         .saturating_mul(std::mem::size_of::<CheckedNodePathSegment>());
-    meter.reserve(bytes)?;
+    cx.reserve(bytes)?;
     Ok(resolve_id(wire, keys))
 }
 
@@ -697,11 +697,11 @@ pub(super) fn equivalent_values(
     right_keys: &[Arc<super::CheckedNodeId>],
     left_row: &[CheckedOperandEntry],
     right_row: &[CheckedOperandEntry],
-    meter: &mut super::WorkMeter,
+    cx: &mut super::ReadContext,
 ) -> Result<bool, ValidationFailure> {
     use filament_canonical::Node;
     let site = super::read_charge::Site::new(super::PackageReadStage::Graph, 0, "import_body");
-    let mut pending = meter.vec(1)?;
+    let mut pending = cx.vec(1)?;
     pending.push((left, right));
     while let Some((left, right)) = pending.pop() {
         if left.is_object() && right.is_object() {
@@ -720,28 +720,28 @@ pub(super) fn equivalent_values(
                 let (Some(a), Some(b)) = (left.get("node"), right.get("node")) else {
                     return Ok(false);
                 };
-                super::read_charge::push_charged(meter, site, &mut pending, (a, b))?;
+                super::read_charge::push_charged(cx, site, &mut pending, (a, b))?;
                 continue;
             }
             let a_shape = left.exact_members(&["package", "path", "ordinal"]);
             let b_shape = right.exact_members(&["package", "path", "ordinal"]);
             if a_shape || b_shape {
                 let a = left
-                    .node_id_in(&mut *meter, site, left_row)
-                    .map_err(|_| super::read_charge::ReadStorage::denial(meter))?
+                    .node_id_in(&mut *cx, site, left_row)
+                    .map_err(|_| super::read_charge::ReadStorage::denial(cx))?
                     .valid();
                 let b = right
-                    .node_id_in(&mut *meter, site, right_row)
-                    .map_err(|_| super::read_charge::ReadStorage::denial(meter))?
+                    .node_id_in(&mut *cx, site, right_row)
+                    .map_err(|_| super::read_charge::ReadStorage::denial(cx))?
                     .valid();
                 let (Some(a), Some(b)) = (a, b) else {
                     return Ok(false);
                 };
                 let same = match (
-                    resolve_id_charged(&a, left_keys, meter)?,
-                    resolve_id_charged(&b, right_keys, meter)?,
+                    resolve_id_charged(&a, left_keys, cx)?,
+                    resolve_id_charged(&b, right_keys, cx)?,
                 ) {
-                    (Some(a), Some(b)) => meter.compare_ids(&a, &b)?.is_eq(),
+                    (Some(a), Some(b)) => cx.compare_ids(&a, &b)?.is_eq(),
                     (None, None) => true,
                     _ => false,
                 };
@@ -759,7 +759,7 @@ pub(super) fn equivalent_values(
                     let Some(other) = right.get(name) else {
                         return Ok(false);
                     };
-                    super::read_charge::push_charged(meter, site, &mut pending, (value, other))?;
+                    super::read_charge::push_charged(cx, site, &mut pending, (value, other))?;
                 }
             }
         } else if left.is_array() && right.is_array() {
@@ -770,7 +770,7 @@ pub(super) fn equivalent_values(
                 return Ok(false);
             }
             for pair in a.zip(b) {
-                super::read_charge::push_charged(meter, site, &mut pending, pair)?;
+                super::read_charge::push_charged(cx, site, &mut pending, pair)?;
             }
         } else {
             let same = match (left.node_ref().node(), right.node_ref().node()) {
@@ -2054,7 +2054,7 @@ mod tests {
 #[cfg(test)]
 mod imported_body_storage_tests {
     use super::*;
-    use crate::checked_package::v2::{CheckedJson, NativeJoinBudget, TermNode, WorkMeter};
+    use crate::checked_package::v2::{CheckedJson, NativeJoinBudget, TermNode, ReadContext};
     use ix_trace_rs::trace;
     #[test]
     #[trace("TC-472", "FR-038-AC-511")]
@@ -2083,8 +2083,8 @@ mod imported_body_storage_tests {
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let result = {
-                let mut meter = WorkMeter::over(&mut budget);
-                meter.at_node(0, "import_body");
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(0, "import_body");
                 equivalent_values(
                     TermNode::of(&left),
                     TermNode::of(&right),
@@ -2092,7 +2092,7 @@ mod imported_body_storage_tests {
                     &right_keys,
                     &[crate::CheckedOperandEntry::Node(0)],
                     &[crate::CheckedOperandEntry::Node(0)],
-                    &mut meter,
+                    &mut cx,
                 )
             };
             (result, budget)

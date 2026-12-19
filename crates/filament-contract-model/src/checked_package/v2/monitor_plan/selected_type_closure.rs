@@ -744,7 +744,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             for &(id, occurrence) in &equality_occurrences {
                 let decision = self
                     .package
-                    .admitted_equality_metered(
+                    .admitted_equality_in(
                         id,
                         occurrence,
                         EqualityRows::Selected(&equality_applications),

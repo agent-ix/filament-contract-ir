@@ -133,16 +133,16 @@ impl<'a, V: FnMut(&'a CheckedNodeId)> Cost<'a> for Legacy<'_, V> {
     }
 }
 
-/// The strict reader leases physical worklist blocks through its own meter.
+/// The strict reader leases physical worklist blocks through its own read context.
 struct ReadOwned<'m, 'b, V> {
-    meter: &'m mut super::super::WorkMeter<'b>,
+    cx: &'m mut super::super::ReadContext<'b>,
     visitor: V,
 }
 impl<'a, 'b, V> Cost<'a> for ReadOwned<'_, 'b, V>
 where
     V: FnMut(
         &'a CheckedNodeId,
-        &mut super::super::WorkMeter<'b>,
+        &mut super::super::ReadContext<'b>,
     ) -> Result<(), crate::checked_package::common::ValidationFailure>,
 {
     type Error = crate::checked_package::common::ValidationFailure;
@@ -150,27 +150,27 @@ where
     #[implements("FR-038-AC-508", "FR-038-AC-667")]
     fn event(&mut self, event: SelectedTermVisit<'a>) -> Result<(), Self::Error> {
         if let SelectedTermVisit::Edge(SelectedTermEdge::Reference, target) = event {
-            (self.visitor)(target, self.meter)?;
+            (self.visitor)(target, self.cx)?;
         }
         Ok(())
     }
 
     #[implements("FR-038-AC-511", "FR-358-AC-12", "FR-358-AC-13")]
     fn push(&mut self, stack: &mut Vec<Pending<'a>>, next: Pending<'a>) -> Result<(), Self::Error> {
-        self.meter.push(stack, next)
+        self.cx.push(stack, next)
     }
 }
 
 #[implements("FR-038-AC-511", "FR-038-AC-667", "FR-358-AC-13")]
 pub(super) fn read_owned<'a, 'b>(
     term: &'a CheckedTerm,
-    meter: &mut super::super::WorkMeter<'b>,
+    cx: &mut super::super::ReadContext<'b>,
     visitor: impl FnMut(
         &'a CheckedNodeId,
-        &mut super::super::WorkMeter<'b>,
+        &mut super::super::ReadContext<'b>,
     ) -> Result<(), crate::checked_package::common::ValidationFailure>,
 ) -> Result<(), crate::checked_package::common::ValidationFailure> {
-    walk(term, Mode::References, &mut ReadOwned { meter, visitor })
+    walk(term, Mode::References, &mut ReadOwned { cx, visitor })
 }
 
 struct Funded<'b, B: CheckedTraversalBudget + ?Sized, V> {
@@ -576,7 +576,7 @@ mod tests {
     )]
     #[test]
     fn strict_reference_worklist_reserves_growth_and_stops_before_unreserved_callbacks() {
-        use super::super::super::{NativeJoinBudget, WorkMeter};
+        use super::super::super::{NativeJoinBudget, ReadContext};
         let id = CheckedNodeId {
             package: "read".into(),
             path: vec![],
@@ -591,9 +591,9 @@ mod tests {
             let mut budget = NativeJoinBudget::new(0, limit);
             let mut calls = 0;
             let result = {
-                let mut meter = WorkMeter::over(&mut budget);
-                meter.at_node(17, "refinement");
-                term.visit_reference_targets_in(&mut meter, |_, _| {
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(17, "refinement");
+                term.visit_reference_targets_in(&mut cx, |_, _| {
                     calls += 1;
                     Ok(())
                 })
@@ -636,7 +636,7 @@ mod tests {
     #[trace("FR-038-AC-511", "FR-038-AC-667", "FR-358-AC-13")]
     #[test]
     fn strict_reference_callback_denial_preserves_original_failure_and_reserved_prefix() {
-        use super::super::super::{NativeJoinBudget, WorkMeter};
+        use super::super::super::{NativeJoinBudget, ReadContext};
         let id = CheckedNodeId {
             package: "read".into(),
             path: vec![],
@@ -647,12 +647,12 @@ mod tests {
             CheckedTerm::reference(id),
         ]);
         let mut budget = NativeJoinBudget::new(0, u64::MAX);
-        let mut meter = WorkMeter::over(&mut budget);
-        meter.at_node(19, "protocol");
+        let mut cx = ReadContext::over(&mut budget);
+        cx.at_node(19, "protocol");
         let mut calls = 0;
-        let result = term.visit_reference_targets_in(&mut meter, |_, meter| {
+        let result = term.visit_reference_targets_in(&mut cx, |_, cx| {
             calls += 1;
-            meter.charge(1, || {
+            cx.charge(1, || {
                 crate::checked_package::shared::JsonPointer::root().key("callback")
             })
         });

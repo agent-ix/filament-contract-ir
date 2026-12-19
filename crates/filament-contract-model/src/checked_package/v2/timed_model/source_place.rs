@@ -9,7 +9,7 @@
 use super::super::source_rendering::{self as rendering, TypeGraph};
 use super::{CheckedNodeKind, CheckedNodeOwner, CheckedTerm};
 use super::{Graph, PathStepKind, Word, decimal_is, text_member, typed_members, work};
-use super::{ValidationFailure, WorkMeter};
+use super::{ValidationFailure, ReadContext};
 
 impl TypeGraph for Graph<'_> {
     fn kind(&self, position: usize) -> Option<CheckedNodeKind> {
@@ -50,7 +50,7 @@ pub(super) fn source_root_identity(node: &super::CheckedSemanticNodeV2) -> Optio
 pub(super) fn root_rendering(
     node: &super::CheckedSemanticNodeV2,
     identity: &str,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<Word<'static>>, ValidationFailure> {
     let Some(declaration) = node.declaration.as_ref() else {
         return Ok(None);
@@ -59,7 +59,7 @@ pub(super) fn root_rendering(
         return Ok(None);
     };
     Ok(Some(Word::Owned(
-        meter.formatted(format_args!("ix://{identity}/{name}"))?,
+        cx.formatted(format_args!("ix://{identity}/{name}"))?,
     )))
 }
 
@@ -92,14 +92,14 @@ pub(super) fn check_row(
     member_type: &str,
     after_union: bool,
     slot: Option<(&str, &str, &str)>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let product = after_union && kind == PathStepKind::Tuple && declaring.starts_with('(');
     let node = if product {
         None
     } else {
         work(
-            meter,
+            cx,
             super::Path::root(),
             u64::try_from(graph.nodes.len()).unwrap_or(u64::MAX),
         )?;
@@ -132,11 +132,11 @@ pub(super) fn check_row(
     let Some(target) = graph.index.get(target).copied() else {
         return Ok(false);
     };
-    let mut tick = || work(meter, super::Path::root(), 1);
+    let mut tick = || work(cx, super::Path::root(), 1);
     match rendering::render(graph, target, &mut tick)? {
         rendering::Rendered::Known(rendered) => {
             let expected = if optional {
-                meter.formatted(format_args!("Option<{rendered}>"))?
+                cx.formatted(format_args!("Option<{rendered}>"))?
             } else {
                 rendered.into_boxed_str()
             };

@@ -294,7 +294,7 @@ pub(super) fn node_position<B: CheckedTraversalBudget + ?Sized>(
 }
 
 impl super::CheckedPackageV2 {
-    /// Inspect the original retained node kind under the caller's meter.
+    /// Inspect the original retained node kind under the caller's read context.
     /// Canonical, dependency and wire-slot probes preserve `node_kind` rules.
     #[implements("FR-038-AC-666", "FR-038-AC-669")]
     pub fn node_kind_with_budget<B: CheckedTraversalBudget + ?Sized>(

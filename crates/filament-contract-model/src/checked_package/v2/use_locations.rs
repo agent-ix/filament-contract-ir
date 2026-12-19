@@ -13,7 +13,7 @@ use super::use_location_walk::{
 };
 use super::{
     CheckedNodeKind, CheckedOccurrenceRole, CheckedPackageRefusalCode as Code,
-    CheckedPackageWireV2, CheckedTerm, ClaimForm, StateForm, TemporalForm, WorkMeter,
+    CheckedPackageWireV2, CheckedTerm, ClaimForm, StateForm, TemporalForm, ReadContext,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedSourceMapEntry, CheckedSourceRegion};
@@ -91,22 +91,22 @@ pub(super) fn array() -> Path<'static> {
 }
 
 pub(super) struct Admission<'a, 'b> {
-    pub(super) meter: &'a mut WorkMeter<'b>,
+    pub(super) cx: &'a mut ReadContext<'b>,
 }
 impl Charge for Admission<'_, '_> {
     type Error = ValidationFailure;
     #[implements("FR-038-AC-659")]
     #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn visit(&mut self, at: Locus, visits: u64) -> Result<(), Self::Error> {
-        stage_storage::work(self.meter, &admission_site(at), visits)
+        stage_storage::work(self.cx, &admission_site(at), visits)
     }
     #[implements("FR-038-AC-659")]
     #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn storage(&mut self, at: Locus, bytes: usize) -> Result<(), Self::Error> {
-        stage_storage::reserve(self.meter, &admission_site(at), bytes)
+        stage_storage::reserve(self.cx, &admission_site(at), bytes)
     }
     fn release(&mut self, bytes: usize) {
-        self.meter
+        self.cx
             .budget_mut()
             .release_read_allocation(bytes as u64);
     }
@@ -173,22 +173,22 @@ pub(super) fn names<'a, Body>(
 }
 
 #[implements("FR-038-AC-659")]
-pub(super) fn cycle(meter: &mut WorkMeter, position: usize) -> ValidationFailure {
+pub(super) fn cycle(cx: &mut ReadContext, position: usize) -> ValidationFailure {
     let at = Path::root()
         .key("semantic_graph")
         .key("nodes")
         .index(position);
     stage_storage::refuse(
-        meter,
+        cx,
         &data_site(position, at),
         Refusal::new(Code::InvalidSemanticGraph, at),
     )
 }
 
 #[implements("FR-038-AC-656")]
-fn malformed(meter: &mut WorkMeter, row: usize, at: Path<'static>) -> ValidationFailure {
+fn malformed(cx: &mut ReadContext, row: usize, at: Path<'static>) -> ValidationFailure {
     stage_storage::refuse(
-        meter,
+        cx,
         &data_site(row, at),
         Refusal::new(Code::MalformedWire, at),
     )
@@ -198,18 +198,18 @@ fn malformed(meter: &mut WorkMeter, row: usize, at: Path<'static>) -> Validation
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-662")]
 pub(super) fn shape(
     rows: &[CheckedUseSemanticLocation],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     for (index, row) in rows.iter().enumerate() {
         let at = array().index(index);
-        stage_storage::work(meter, &data_site(index, at), 1)?;
+        stage_storage::work(cx, &data_site(index, at), 1)?;
         for (value, path) in [
             (row.visit, at.key("visit")),
             (row.term_ordinal, at.key("term_ordinal")),
             (row.location.up, at.key("location").key("up")),
         ] {
             if value > MAX_SAFE {
-                return Err(malformed(meter, index, path));
+                return Err(malformed(cx, index, path));
             }
         }
         let coordinate = match row.root.slot {
@@ -227,18 +227,18 @@ pub(super) fn shape(
         if let Some((value, field)) = coordinate {
             if value > MAX_SAFE {
                 return Err(malformed(
-                    meter,
+                    cx,
                     index,
                     at.key("root").key("slot").key(field),
                 ));
             }
         }
         if row.occurrence.role != CheckedOccurrenceRole::Expression {
-            return Err(malformed(meter, index, at.key("occurrence").key("role")));
+            return Err(malformed(cx, index, at.key("occurrence").key("role")));
         }
         for (entry, ordinal) in row.location.down.iter().enumerate() {
             let at = at.key("location").key("down").index(entry);
-            stage_storage::work(meter, &data_site(index, at), 1)?;
+            stage_storage::work(cx, &data_site(index, at), 1)?;
             let valid = match ordinal {
                 CheckedKeyOrdinal::Safe(value) => *value <= MAX_SAFE,
                 CheckedKeyOrdinal::BeyondSafe(text) => {
@@ -246,7 +246,7 @@ pub(super) fn shape(
                 }
             };
             if !valid {
-                return Err(malformed(meter, index, at));
+                return Err(malformed(cx, index, at));
             }
         }
     }
@@ -597,7 +597,7 @@ fn has_captured_interval<C: Charge>(
 #[implements("FSpec-FR-341-AC-25")]
 pub(super) fn validate<Body>(
     input: ValidationInput<'_, '_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Retained, ValidationFailure> {
     let ValidationInput {
         wire,
@@ -609,8 +609,8 @@ pub(super) fn validate<Body>(
         own_claim_rows,
         imported,
     } = input;
-    let scratch_mark = meter.budget_mut().read_allocation_mark();
-    let mut cost = Admission { meter };
+    let scratch_mark = cx.budget_mut().read_allocation_mark();
+    let mut cost = Admission { cx };
     cost.visit(
         Locus::Root,
         walk::count(
@@ -678,7 +678,7 @@ pub(super) fn validate<Body>(
             let source = &wire.source_map[source_index];
             let [region] = source.regions.as_slice() else {
                 return Err(invalid(
-                    cost.meter,
+                    cost.cx,
                     source_index,
                     Path::root().key("source_map").index(source_index),
                 ));
@@ -733,7 +733,7 @@ pub(super) fn validate<Body>(
     ) {
         Ok(roots) => roots,
         Err(RootsError::Budget(error)) => return Err(error),
-        Err(RootsError::Cycle(at)) => return Err(cycle(cost.meter, at)),
+        Err(RootsError::Cycle(at)) => return Err(cycle(cost.cx, at)),
     };
     let formula_order = walk::sort_indices(rows.len(), &mut cost, |a, b, cost| {
         cost.visit(Locus::Root, 1)?;
@@ -849,7 +849,7 @@ pub(super) fn validate<Body>(
             Some(owner) if valid_owner => owner,
             _ => {
                 return Err(invalid(
-                    cost.meter,
+                    cost.cx,
                     row_index,
                     at.key("root").key("declaration"),
                 ))
@@ -860,27 +860,27 @@ pub(super) fn validate<Body>(
             && !any_owner
         {
             return Err(invalid(
-                cost.meter,
+                cost.cx,
                 row_index,
                 at.key("root").key("declaration"),
             ));
         }
         let Some(selected) = selected else {
             return Err(invalid(
-                cost.meter,
+                cost.cx,
                 row_index,
                 at.key("root").key("occurrence"),
             ));
         };
         if !selected.eligible {
             return Err(invalid(
-                cost.meter,
+                cost.cx,
                 row_index,
                 at.key("root").key("declaration"),
             ));
         }
         let Some(root_index) = find_root(&roots, row, owner, &graph, &mut cost)? else {
-            return Err(invalid(cost.meter, row_index, at.key("root").key("slot")));
+            return Err(invalid(cost.cx, row_index, at.key("root").key("slot")));
         };
         let root = &roots[root_index];
         cost.visit(Locus::Row(row_index), 1)?;
@@ -891,28 +891,28 @@ pub(super) fn validate<Body>(
         if let Some(held) = previous {
             let order = (root_index, row.visit).cmp(&held);
             if order == Ordering::Equal {
-                return Err(conflicting(cost.meter, row_index, at));
+                return Err(conflicting(cost.cx, row_index, at));
             }
             if order == Ordering::Less {
-                return Err(invalid(cost.meter, row_index, at));
+                return Err(invalid(cost.cx, row_index, at));
             }
         }
         previous = Some((root_index, row.visit));
         cost.visit(Locus::Row(row_index), 1)?;
         let Some(application) = resolved[row_index].application else {
-            return Err(invalid(cost.meter, row_index, at.key("application")));
+            return Err(invalid(cost.cx, row_index, at.key("application")));
         };
         let node = &graph.nodes[application];
         let local = graph.local(&row.application, Locus::Row(row_index), &mut cost)?;
         let row_bearing = node.kind == CheckedNodeKind::Temporal(TemporalForm::Formula)
             || walk::expression_term(node.kind, node.term, Locus::Row(row_index), &mut cost)?;
         if !local || !row_bearing {
-            return Err(invalid(cost.meter, row_index, at.key("application")));
+            return Err(invalid(cost.cx, row_index, at.key("application")));
         }
         let (occurrence, region) =
             source_region(&wire.source_map, indexes.sources, row, &mut cost)?;
         if !occurrence {
-            return Err(invalid(cost.meter, row_index, at.key("occurrence")));
+            return Err(invalid(cost.cx, row_index, at.key("occurrence")));
         }
         cost.visit(Locus::Row(row_index), 1)?;
         if !region
@@ -920,7 +920,7 @@ pub(super) fn validate<Body>(
             || row.region.start < root.region.start
             || row.region.end > root.region.end
         {
-            return Err(invalid(cost.meter, row_index, at.key("region")));
+            return Err(invalid(cost.cx, row_index, at.key("region")));
         }
         if active
             .as_ref()
@@ -932,7 +932,7 @@ pub(super) fn validate<Body>(
                 match walking.next(&graph, &mut cost)? {
                     Step::Node(_) => missing = true,
                     Step::End => {}
-                    Step::Cycle(node) => return Err(cycle(cost.meter, node)),
+                    Step::Cycle(node) => return Err(cycle(cost.cx, node)),
                 }
             }
             walking.reset(root.start, root.mode, &mut cost)?;
@@ -946,7 +946,7 @@ pub(super) fn validate<Body>(
             ));
         }
         let Some((_, state)) = active.as_mut() else {
-            return Err(invalid(cost.meter, row_index, at));
+            return Err(invalid(cost.cx, row_index, at));
         };
         // A missing visit is an array-level coverage defect; an excess visit
         // names the supplied visit. Do not relabel it as a wrong application.
@@ -956,28 +956,28 @@ pub(super) fn validate<Body>(
         while state.visits < row.visit {
             match walking.next(&graph, &mut cost)? {
                 Step::Node(_) => state.visits += 1,
-                Step::End => return Err(invalid(cost.meter, row_index, at.key("visit"))),
-                Step::Cycle(node) => return Err(cycle(cost.meter, node)),
+                Step::End => return Err(invalid(cost.cx, row_index, at.key("visit"))),
+                Step::Cycle(node) => return Err(cycle(cost.cx, node)),
             }
         }
         let reached = match walking.next(&graph, &mut cost)? {
             Step::Node(node) => node,
-            Step::End => return Err(invalid(cost.meter, row_index, at.key("visit"))),
-            Step::Cycle(node) => return Err(cycle(cost.meter, node)),
+            Step::End => return Err(invalid(cost.cx, row_index, at.key("visit"))),
+            Step::Cycle(node) => return Err(cycle(cost.cx, node)),
         };
         state.visits += 1;
         if reached != application {
-            return Err(invalid(cost.meter, row_index, at.key("application")));
+            return Err(invalid(cost.cx, row_index, at.key("application")));
         }
         if matches!(row.root.slot, Slot::TemporalInterval { .. }) {
             if let Some(formula_index) = joins[root_index] {
                 let formula = &rows[formula_index];
                 cost.visit(Locus::Row(row_index), 1)?;
                 if resolved[formula_index].application != Some(application) {
-                    return Err(invalid(cost.meter, row_index, at.key("application")));
+                    return Err(invalid(cost.cx, row_index, at.key("application")));
                 }
                 if row.occurrence != formula.occurrence {
-                    return Err(invalid(cost.meter, row_index, at.key("occurrence")));
+                    return Err(invalid(cost.cx, row_index, at.key("occurrence")));
                 }
                 let (source, pair) = selected_pair(
                     &wire.source_map,
@@ -993,7 +993,7 @@ pub(super) fn validate<Body>(
                         .key("temporal_intervals");
                     let Some(pair) = pair else {
                         return Err(super::temporal_intervals::invalid(
-                            cost.meter, source, pair_at,
+                            cost.cx, source, pair_at,
                         ));
                     };
                     let captured = &wire.source_map[source]
@@ -1006,7 +1006,7 @@ pub(super) fn validate<Body>(
                         Locus::Row(row_index),
                         &mut cost,
                     )? {
-                        return Err(invalid(cost.meter, row_index, at.key("region")));
+                        return Err(invalid(cost.cx, row_index, at.key("region")));
                     }
                     cost.visit(Locus::Source(source), 1)?;
                     let source_ordinal = captured.source_ordinal;
@@ -1029,7 +1029,7 @@ pub(super) fn validate<Body>(
                     {
                         if (held.3, held.4) != (source, pair) {
                             return Err(super::temporal_intervals::invalid(
-                                cost.meter,
+                                cost.cx,
                                 source,
                                 pair_at.index(pair).key("source_ordinal"),
                             ));
@@ -1054,10 +1054,10 @@ pub(super) fn validate<Body>(
         }
         cost.visit(Locus::Row(row_index), 1)?;
         if row.term_ordinal != expected[row_index] {
-            return Err(invalid(cost.meter, row_index, at.key("term_ordinal")));
+            return Err(invalid(cost.cx, row_index, at.key("term_ordinal")));
         }
         if !delta(&mut state.path, &row.location, row_index, &mut cost)? {
-            return Err(invalid(cost.meter, row_index, at.key("location").key("up")));
+            return Err(invalid(cost.cx, row_index, at.key("location").key("up")));
         }
     }
     // Missing coverage is reported only after all supplied rows pass. Only
@@ -1068,7 +1068,7 @@ pub(super) fn validate<Body>(
         match walking.next(&graph, &mut cost)? {
             Step::Node(_) => missing = true,
             Step::End => {}
-            Step::Cycle(node) => return Err(cycle(cost.meter, node)),
+            Step::Cycle(node) => return Err(cycle(cost.cx, node)),
         }
     }
     for (index, root) in roots.iter().enumerate() {
@@ -1080,11 +1080,11 @@ pub(super) fn validate<Body>(
         match walking.next(&graph, &mut cost)? {
             Step::Node(_) => missing = true,
             Step::End => {}
-            Step::Cycle(node) => return Err(cycle(cost.meter, node)),
+            Step::Cycle(node) => return Err(cycle(cost.cx, node)),
         }
     }
     if missing {
-        return Err(invalid(cost.meter, 0, array()));
+        return Err(invalid(cost.cx, 0, array()));
     }
     for root in &mut retained {
         cost.visit(Locus::Root, 1)?;
@@ -1106,7 +1106,7 @@ pub(super) fn validate<Body>(
             intervals.capacity(),
             std::mem::size_of::<Option<(usize, usize)>>(),
         );
-    let budget = cost.meter.budget_mut();
+    let budget = cost.cx.budget_mut();
     budget.release_read_scratch(scratch_mark + kept);
     let storage = budget.take_read_allocation(kept);
     Ok(Retained {
@@ -1178,8 +1178,8 @@ mod count_tests {
                     assert!(budget.reserve_read(7));
                     let owner = budget.storage().clone();
                     let result = {
-                        let mut meter = WorkMeter::over(&mut budget);
-                        let mut admission = Admission { meter: &mut meter };
+                        let mut cx = ReadContext::over(&mut budget);
+                        let mut admission = Admission { cx: &mut cx };
                         if storage {
                             admission.storage(at, 64)
                         } else {
@@ -1237,8 +1237,8 @@ mod count_tests {
                 let owner = budget.storage().clone();
                 budget.bounds().cancel().cancel(CancelCause::Deadline);
                 let result = {
-                    let mut meter = WorkMeter::over(&mut budget);
-                    let mut admission = Admission { meter: &mut meter };
+                    let mut cx = ReadContext::over(&mut budget);
+                    let mut admission = Admission { cx: &mut cx };
                     if storage {
                         admission.storage(at, 64)
                     } else {

@@ -20,7 +20,7 @@ use super::native_join_budget::{
     NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
     PackageReadStage,
 };
-use super::WorkMeter;
+use super::ReadContext;
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedNodePathSegment, CheckedPackageIncomplete, CheckedPackageLimit,
@@ -314,9 +314,9 @@ impl<'a> Site<'a> {
     }
 }
 
-/// The context behind a meter.
-fn budget<'m>(meter: &'m mut WorkMeter<'_>) -> &'m mut NativeJoinBudget {
-    meter.budget_mut()
+/// The context behind a read context.
+fn budget<'m>(cx: &'m mut ReadContext<'_>) -> &'m mut NativeJoinBudget {
+    cx.budget_mut()
 }
 
 /// The failure of a request of `bytes` that the allocator could not provide.
@@ -328,14 +328,14 @@ pub(super) fn unavailable(bytes: usize) -> ValidationFailure {
 
 /// Admits `bytes` of heap at `site` before it is requested.
 pub(super) fn reserve(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     site: &Site<'_>,
     bytes: usize,
 ) -> Result<(), ValidationFailure> {
     if bytes == 0 {
         return Ok(());
     }
-    let budget = budget(meter);
+    let budget = budget(cx);
     let previous = budget.active_locus();
     budget.set_active_locus(Some(site.locus(site.form)));
     let admitted = budget.reserve_read(bytes as u128);
@@ -349,20 +349,20 @@ pub(super) fn reserve(
 
 /// Admits `count` items of `T` before a block for them is requested.
 pub(super) fn reserve_items<T>(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     site: &Site<'_>,
     count: usize,
 ) -> Result<(), ValidationFailure> {
-    reserve(meter, site, count.saturating_mul(size_of::<T>()))
+    reserve(cx, site, count.saturating_mul(size_of::<T>()))
 }
 
 /// An empty vector with room for exactly `capacity` items, charged first.
 pub(super) fn vec<T>(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     site: &Site<'_>,
     capacity: usize,
 ) -> Result<Vec<T>, ValidationFailure> {
-    reserve_items::<T>(meter, site, capacity)?;
+    reserve_items::<T>(cx, site, capacity)?;
     Ok(Vec::with_capacity(capacity))
 }
 
@@ -447,7 +447,7 @@ impl<T> ScratchVec<T> {
 }
 
 pub(super) fn scratch_vec<T>(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     site: &Site<'_>,
     capacity: usize,
 ) -> Result<ScratchVec<T>, ValidationFailure> {
@@ -455,8 +455,8 @@ pub(super) fn scratch_vec<T>(
         .map_err(|_| ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Capacity {
             requested: Needed::from_size((capacity as u128).saturating_mul(size_of::<T>() as u128)),
         })))?.size();
-    reserve(meter, site, bytes)?;
-    let lease = Some(budget(meter).take_read_allocation(bytes as u64));
+    reserve(cx, site, bytes)?;
+    let lease = Some(budget(cx).take_read_allocation(bytes as u64));
     let mut items = Vec::new();
     items.try_reserve_exact(capacity).map_err(|_| ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Allocation {
         requested_bytes: bytes,
@@ -467,11 +467,11 @@ pub(super) fn scratch_vec<T>(
 /// The position of the first of `keys` that repeats an earlier one, found on a
 /// sorted table of exactly `keys.len()` entries charged at `site` first.
 pub(super) fn first_repeat<K: Ord>(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     site: &Site<'_>,
     keys: impl ExactSizeIterator<Item = K>,
 ) -> Result<Option<usize>, ValidationFailure> {
-    let mut table: ScratchVec<(K, usize)> = scratch_vec(meter, site, keys.len())?;
+    let mut table: ScratchVec<(K, usize)> = scratch_vec(cx, site, keys.len())?;
     table.extend(keys.enumerate().map(|(position, key)| (key, position)));
     table.sort_unstable();
     Ok(table
@@ -484,26 +484,26 @@ pub(super) fn first_repeat<K: Ord>(
 /// Admits `work` discrete visits for the value at `site`. A denial is the
 /// visit limit's `incomplete` at the site's pointer.
 pub(super) fn work(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     site: &Site<'_>,
     work: u64,
 ) -> Result<(), ValidationFailure> {
-    let context = budget(meter);
+    let context = budget(cx);
     let previous = context.active_locus();
     context.set_active_locus(Some(site.locus(site.form)));
-    let charged = meter.charge(work, || site.at.build());
-    budget(meter).set_active_locus(previous);
+    let charged = cx.charge(work, || site.at.build());
+    budget(cx).set_active_locus(previous);
     charged
 }
 
 /// Reserves the owned diagnostic of an outcome: `bytes` at `site`, form
 /// `"diagnostic"`. A refusal is the read's stop.
 fn diagnostic(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     site: &Site<'_>,
     bytes: usize,
 ) -> Result<(), ValidationFailure> {
-    let budget = budget(meter);
+    let budget = budget(cx);
     let previous = budget.active_locus();
     budget.set_active_locus(Some(site.locus(DIAGNOSTIC_FORM)));
     let admitted = budget.reserve_read(bytes as u128);
@@ -523,18 +523,18 @@ pub(super) fn node_id_clone_bytes(id: &CheckedNodeId) -> usize {
         .saturating_mul(size_of::<CheckedNodePathSegment>())
 }
 
-/// The canonical writer's reservation, charged to a meter at one site. A
+/// The canonical writer's reservation, charged to a read context at one site. A
 /// denial leaves its failure here for the caller.
 pub(super) struct WriterCharges<'a, 'm, 'b> {
-    meter: &'a mut WorkMeter<'b>,
+    cx: &'a mut ReadContext<'b>,
     site: Site<'m>,
     pub(super) failure: Option<ValidationFailure>,
 }
 
 impl<'a, 'm, 'b> WriterCharges<'a, 'm, 'b> {
-    pub(super) fn new(meter: &'a mut WorkMeter<'b>, site: Site<'m>) -> Self {
+    pub(super) fn new(cx: &'a mut ReadContext<'b>, site: Site<'m>) -> Self {
         Self {
-            meter,
+            cx,
             site,
             failure: None,
         }
@@ -543,7 +543,7 @@ impl<'a, 'm, 'b> WriterCharges<'a, 'm, 'b> {
 
 impl filament_canonical::Reservation for WriterCharges<'_, '_, '_> {
     fn reserve(&mut self, bytes: usize) -> Result<(), filament_canonical::ReservationDenied> {
-        match reserve(self.meter, &self.site, bytes) {
+        match reserve(self.cx, &self.site, bytes) {
             Ok(()) => Ok(()),
             Err(failure) => {
                 self.failure = Some(failure);
@@ -672,12 +672,12 @@ impl<'a> Refusal<'a> {
 /// The refusal, its owned diagnostic charged to the budget before any of it is
 /// built.
 pub(super) fn refuse(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     site: &Site<'_>,
     refusal: Refusal<'_>,
 ) -> ValidationFailure {
     if let Err(stop) = diagnostic(
-        meter,
+        cx,
         site,
         refusal.bytes(),
     ) {
@@ -689,15 +689,15 @@ pub(super) fn refuse(
 /// A walk's refusal, paid through its existing caller-owned diagnostic sink
 /// before the pointer, record, location or node clone is built.
 pub(super) fn refuse_charged(
-    meter: &dyn super::read_charge::ChargeAt,
+    cx: &dyn super::read_charge::ChargeAt,
     site: super::read_charge::Site,
     refusal: Refusal<'_>,
 ) -> ValidationFailure {
-    if meter
+    if cx
         .charge(site.form(DIAGNOSTIC_FORM), refusal.bytes() as u128)
         .is_err()
     {
-        return meter.denial();
+        return cx.denial();
     }
     refusal.build()
 }
@@ -713,50 +713,50 @@ pub(super) fn node_path(position: usize) -> Path<'static> {
 /// A refusal located at `node`, its whole owned diagnostic charged before any
 /// of it is built.
 pub(super) fn refuse_at<'a>(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     code: CheckedPackageRefusalCode,
     cause: Option<CheckedPackageRefusalCause>,
     at: impl Into<Position<'a>>,
     node: &'a CheckedNodeId,
 ) -> ValidationFailure {
     let at = at.into();
-    let site = super::natural::site(meter, at);
+    let site = super::natural::site(cx, at);
     let mut refusal = Refusal::new(code, at).at_node(node);
     refusal.cause = cause;
-    refuse(meter, &site, refusal)
+    refuse(cx, &site, refusal)
 }
 
 /// A refusal about the value at `at`, not located at any node.
 pub(super) fn refuse_unlocated<'a>(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     code: CheckedPackageRefusalCode,
     at: impl Into<Position<'a>>,
 ) -> ValidationFailure {
     let at = at.into();
-    let site = super::natural::site(meter, at);
-    refuse(meter, &site, Refusal::new(code, at))
+    let site = super::natural::site(cx, at);
+    refuse(cx, &site, Refusal::new(code, at))
 }
 
 /// Charges one unit of work at `at`; a denial pays for its pointer first.
-pub(super) fn charge_at(meter: &mut WorkMeter<'_>, at: Path<'_>) -> Result<(), ValidationFailure> {
-    charge_amount_at(meter, at, 1)
+pub(super) fn charge_at(cx: &mut ReadContext<'_>, at: Path<'_>) -> Result<(), ValidationFailure> {
+    charge_amount_at(cx, at, 1)
 }
 
 /// Charges `amount` units of work at `at`; a denial pays for its pointer first.
 pub(super) fn charge_amount_at(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     at: Path<'_>,
     amount: u64,
 ) -> Result<(), ValidationFailure> {
-    let site = super::natural::site(meter, at);
-    super::natural::work_at(meter, site, amount)
+    let site = super::natural::site(cx, at);
+    super::natural::work_at(cx, site, amount)
 }
 
 /// Moves a pointer whose String buffer was already paid by the canonical
 /// reader. Only new record/location storage and an actual String-to-Box shrink
 /// request are charged here; the original buffer is never charged twice.
 pub(super) fn refuse_held_pointer(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     site: &Site<'_>,
     code: CheckedPackageRefusalCode,
     pointer: String,
@@ -770,7 +770,7 @@ pub(super) fn refuse_held_pointer(
         .saturating_add(size_of::<CheckedPackageRefusalLocation>())
         .saturating_add(shrink);
     if let Err(stop) = diagnostic(
-        meter,
+        cx,
         site,
         bytes,
     ) {
@@ -781,7 +781,7 @@ pub(super) fn refuse_held_pointer(
 
 /// A structural `incomplete` at `path`, its pointer charged before it is built.
 pub(super) fn incomplete(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     site: &Site<'_>,
     limit_kind: CheckedPackageLimit,
     limit: u64,
@@ -789,7 +789,7 @@ pub(super) fn incomplete(
     path: Path<'_>,
 ) -> ValidationFailure {
     if let Err(stop) = diagnostic(
-        meter,
+        cx,
         site,
         path.pointer_len(),
     ) {
@@ -805,12 +805,12 @@ pub(super) fn incomplete(
 
 /// Pays the boxed byte-stream refusal before constructing it, without a path.
 pub(super) fn refuse_bytes(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     site: &Site<'_>,
     code: CheckedPackageRefusalCode,
 ) -> ValidationFailure {
     if let Err(stop) = diagnostic(
-        meter,
+        cx,
         site,
         size_of::<CheckedPackageRefusal>() + size_of::<CheckedPackageRefusalLocation>(),
     ) {
@@ -949,8 +949,8 @@ mod tests {
         let wire = wire(&["b", "a", "c"], &[]);
         let mut budget = budget(u64::MAX);
         let result = {
-            let mut meter = WorkMeter::over(&mut budget);
-            super::super::validate_capabilities(&wire, &CheckedPackageEvidence::new(), &mut meter)
+            let mut cx = ReadContext::over(&mut budget);
+            super::super::validate_capabilities(&wire, &CheckedPackageEvidence::new(), &mut cx)
         };
         assert!(result.is_ok());
         let storage = budget.storage().clone();
@@ -966,11 +966,11 @@ mod tests {
         let run = |limit: u64| {
             let mut budget = budget(limit);
             let result = {
-                let mut meter = WorkMeter::over(&mut budget);
+                let mut cx = ReadContext::over(&mut budget);
                 super::super::validate_capabilities(
                     &wire,
                     &CheckedPackageEvidence::new(),
-                    &mut meter,
+                    &mut cx,
                 )
             };
             (result, budget)
@@ -1002,11 +1002,11 @@ mod tests {
         let run = |limit: u64| {
             let mut budget = budget(limit);
             let result = {
-                let mut meter = WorkMeter::over(&mut budget);
+                let mut cx = ReadContext::over(&mut budget);
                 super::super::validate_capabilities(
                     &wire,
                     &CheckedPackageEvidence::new(),
-                    &mut meter,
+                    &mut cx,
                 )
             };
             (result, budget)
@@ -1059,8 +1059,8 @@ mod tests {
         for storage in [0, u64::MAX] {
             let mut budget = NativeJoinBudget::new(0, storage);
             let stop = {
-                let mut meter = WorkMeter::over(&mut budget);
-                work(&mut meter, &site, 1).expect_err("no work is allowed")
+                let mut cx = ReadContext::over(&mut budget);
+                work(&mut cx, &site, 1).expect_err("no work is allowed")
             };
             let ValidationFailure::Incomplete(incomplete) = stop else {
                 panic!("a visit denial: {stop:?}");
@@ -1109,8 +1109,8 @@ mod tests {
         let run = |limit: u64| {
             let mut budget = budget(limit);
             let result = {
-                let mut meter = WorkMeter::over(&mut budget);
-                super::super::extension::validate_source_regions(&wire, &kinds, &mut meter)
+                let mut cx = ReadContext::over(&mut budget);
+                super::super::extension::validate_source_regions(&wire, &kinds, &mut cx)
             };
             (result, budget)
         };
@@ -1155,8 +1155,8 @@ mod tests {
         let run = |limit: u64| {
             let mut budget = budget(limit);
             let result = {
-                let mut meter = WorkMeter::over(&mut budget);
-                super::super::extension::validate_source_regions(&wire, &kinds, &mut meter)
+                let mut cx = ReadContext::over(&mut budget);
+                super::super::extension::validate_source_regions(&wire, &kinds, &mut cx)
             };
             (result, budget)
         };

@@ -111,7 +111,7 @@ pub(super) fn cmp_ids<C: Charge>(
     cost: &mut C,
 ) -> Result<Ordering, C::Error> {
     use crate::checked_package::shared::NodeComparisonEvent;
-    a.cmp_metered(b, &mut |event| match event {
+    a.cmp_bounded(b, &mut |event| match event {
         NodeComparisonEvent::Step => cost.poll(at),
         NodeComparisonEvent::Reserve(bytes) => cost.storage(at, bytes),
     })
@@ -910,7 +910,7 @@ fn ordered_run_end<T: Copy, C: Charge>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ExpressionForm, WorkMeter};
+    use super::super::{ExpressionForm, ReadContext};
     use super::*;
     use ix_trace_rs::trace;
 
@@ -1126,8 +1126,8 @@ mod tests {
         use crate::checked_package::common::ValidationFailure;
         use filament_exact::{CancelCause, PhysicalStop, Stop};
         let compare = |budget: &mut NativeJoinBudget| {
-            let mut meter = WorkMeter::over(budget);
-            let mut admission = super::super::use_locations::Admission { meter: &mut meter };
+            let mut cx = ReadContext::over(budget);
+            let mut admission = super::super::use_locations::Admission { cx: &mut cx };
             cmp_ids(&left, &right, at, &mut admission)
         };
         let needed = measured.reserved() as u64;
@@ -1288,9 +1288,9 @@ mod tests {
             target: ids[0].clone(),
         };
         let mut budget = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut meter = WorkMeter::over(&mut budget);
-        let index = super::super::graph_storage::GraphIndex::build(ids.iter(), &mut meter).unwrap();
-        let mut cost = super::super::use_locations::Admission { meter: &mut meter };
+        let mut cx = ReadContext::over(&mut budget);
+        let index = super::super::graph_storage::GraphIndex::build(ids.iter(), &mut cx).unwrap();
+        let mut cost = super::super::use_locations::Admission { cx: &mut cx };
         let graph = Graph::new(
             "local",
             ids.iter().map(|id| Node {
@@ -1311,8 +1311,8 @@ mod tests {
             walk.next(&graph, &mut cost).unwrap(),
             Step::Cycle(0)
         ));
-        let stored = cost.meter.budget_mut().read_allocation_mark();
-        let paid = cost.meter.consumed();
+        let stored = cost.cx.budget_mut().read_allocation_mark();
+        let paid = cost.cx.consumed();
         for _ in 0..256 {
             walk.reset(&term, Mode::Expression, &mut cost).unwrap();
             assert!(
@@ -1325,20 +1325,20 @@ mod tests {
             ));
         }
         assert_eq!(
-            cost.meter.budget_mut().read_allocation_mark(),
+            cost.cx.budget_mut().read_allocation_mark(),
             stored,
             "one live workspace block serves every reset; none reserves another graph block"
         );
-        assert!(cost.meter.consumed() > paid);
-        assert!(cost.meter.consumed() - paid < 256 * 1024,
+        assert!(cost.cx.consumed() > paid);
+        assert!(cost.cx.consumed() - paid < 256 * 1024,
             "each real reset/walk pays scalar lookup/traversal work, not 1001 stamp initializations");
         // Epoch wrap is the only full stamp clear, and pays that whole scan
         // before making an old generation current again.
         walk.epoch = u64::MAX;
         walk.active[0] = 1;
-        let paid = cost.meter.consumed();
+        let paid = cost.cx.consumed();
         walk.reset(&term, Mode::Expression, &mut cost).unwrap();
-        assert!(cost.meter.consumed() - paid >= graph.nodes.len() as u64);
+        assert!(cost.cx.consumed() - paid >= graph.nodes.len() as u64);
         assert!(matches!(
             walk.next(&graph, &mut cost).unwrap(),
             Step::Node(0)
@@ -1384,9 +1384,9 @@ mod tests {
             TemporalForm::TemporalClause,
             TemporalForm::Formula,
         ];
-        let mut meter = WorkMeter::new(u64::MAX);
-        let index = super::super::graph_storage::GraphIndex::build(ids.iter(), &mut meter).unwrap();
-        let mut cost = super::super::use_locations::Admission { meter: &mut meter };
+        let mut cx = ReadContext::new(u64::MAX);
+        let index = super::super::graph_storage::GraphIndex::build(ids.iter(), &mut cx).unwrap();
+        let mut cost = super::super::use_locations::Admission { cx: &mut cx };
         let graph = Graph::new(
             "local",
             ids.iter()
@@ -1417,8 +1417,8 @@ mod tests {
     #[trace("TC-495", "FR-038-AC-659")]
     fn tc495_a_hundred_thousand_deltas_retain_one_current_path() {
         use super::super::{CheckedKeyOrdinal, CheckedUseLocation};
-        let mut meter = WorkMeter::new(u64::MAX);
-        let mut cost = super::super::use_locations::Admission { meter: &mut meter };
+        let mut cx = ReadContext::new(u64::MAX);
+        let mut cost = super::super::use_locations::Admission { cx: &mut cx };
         let empty = CheckedUseLocation {
             up: 0,
             down: Vec::new(),

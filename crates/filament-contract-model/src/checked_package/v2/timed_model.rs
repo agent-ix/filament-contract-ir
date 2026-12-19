@@ -420,7 +420,7 @@ pub(super) fn check_wire(
     {
         WireFailure::Storage(failure) => failure,
         WireFailure::Malformed => stage_storage::refuse(
-            &mut WorkMeter::over(budget),
+            &mut ReadContext::over(budget),
             &failure_at.site(),
             Refusal::new(CheckedPackageRefusalCode::MalformedWire, failure_at.trail()),
         ),
@@ -453,7 +453,7 @@ pub(super) fn check_clock_predicate_wire(
     outcome.map_err(|(at, failure)| match failure {
         WireFailure::Storage(failure) => failure,
         WireFailure::Malformed => stage_storage::refuse(
-            &mut WorkMeter::over(budget),
+            &mut ReadContext::over(budget),
             &at.site(),
             Refusal::new(CheckedPackageRefusalCode::MalformedWire, at.trail()),
         ),
@@ -953,20 +953,20 @@ impl<'a> From<stage_storage::Site<'a>> for WorkAt<'a> {
 }
 #[implements("FR-038-AC-26", "FR-038-AC-508")]
 fn work<'a>(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: impl Into<WorkAt<'a>>,
     amount: u64,
 ) -> Result<(), ValidationFailure> {
     match at.into() {
-        WorkAt::Fixed(at) => super::natural::work_at(meter, at.site(), amount),
-        WorkAt::Scoped(at) => stage_storage::work(meter, &at, amount),
-        WorkAt::Legacy(at) => super::natural::work_at(meter, at, amount),
+        WorkAt::Fixed(at) => super::natural::work_at(cx, at.site(), amount),
+        WorkAt::Scoped(at) => stage_storage::work(cx, &at, amount),
+        WorkAt::Legacy(at) => super::natural::work_at(cx, at, amount),
     }
 }
 
 use super::{
     CheckedFrameModification, CheckedNodeKind, CompositeTypeForm, ExpressionForm, ScalarTypeForm,
-    StateForm, TemporalForm, TemporalProfile, ValueForm, WorkMeter,
+    StateForm, TemporalForm, TemporalProfile, ValueForm, ReadContext,
 };
 use crate::checked_package::shared::CheckedPackageRefusalCause;
 use ix_trace_rs::implements;
@@ -1202,7 +1202,7 @@ impl<'a> RenderedCollectionType<'a> {
 fn declared_field_type(
     field: &FieldDecl,
     render: impl FnOnce(&SelectedTypeRef) -> Option<String>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<String>, ValidationFailure> {
     let Some(element) = field.slot.type_ref.as_ref().and_then(render) else {
         return Ok(None);
@@ -1217,7 +1217,7 @@ fn declared_field_type(
         )
         && (multiplicity.lower, multiplicity.upper) != (1, Some(1));
     let element = if optional_clock_element {
-        meter
+        cx
             .formatted(format_args!("Option<{element}>"))?
             .into_string()
     } else {
@@ -1232,12 +1232,12 @@ fn declared_field_type(
             CollectionKind::Sequence => "Sequence",
             CollectionKind::OrderedSet => "OrderedSet",
         };
-        meter
+        cx
             .formatted(format_args!("{kind}<{element}>"))?
             .into_string()
     };
     Ok(Some(if field.optional && !optional_clock_element {
-        meter
+        cx
             .formatted(format_args!("Option<{value}>"))?
             .into_string()
     } else {
@@ -1298,32 +1298,32 @@ fn check_resolved_path(
     place: &CheckedTerm,
     root_model: usize,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     use CheckedPackageRefusalCause as Cause;
     let rows_at = binding_at(position, 2);
     let steps = bound(place, 1).map(typed_members).unwrap_or_default();
     let rows = bound(place, 2).map(typed_members).unwrap_or_default();
     let fail =
-        |meter: &mut WorkMeter, at| graph.issue(meter, position, Cause::MalformedClockPlace, at);
+        |cx: &mut ReadContext, at| graph.issue(cx, position, Cause::MalformedClockPlace, at);
     if steps.first().and_then(path_step_kind) == Some(PathStepKind::Slot) {
         return Err(fail(
-            meter,
+            cx,
             node_path(position).key("body").key("members").index(1),
         ));
     }
     if rows.len() != steps.len() {
-        return Err(fail(meter, rows_at.key("members")));
+        return Err(fail(cx, rows_at.key("members")));
     }
     let model_node = &graph.nodes[root_model];
     let source_identity = source_place::source_root_identity(model_node);
     let model_name: Option<Word<'_>> = if let Some(identity) = source_identity {
-        source_place::root_rendering(model_node, identity, meter)?
+        source_place::root_rendering(model_node, identity, cx)?
     } else {
         match model_node.declaration.as_ref() {
             Some(declaration) => Some(match declaration.qualified_name.as_slice() {
                 [only] => Word::Borrowed(only),
-                parts => Word::Owned(meter.formatted(format_args!("{}", Slashed(parts)))?),
+                parts => Word::Owned(cx.formatted(format_args!("{}", Slashed(parts)))?),
             }),
             None => match model_node.owner.as_ref() {
                 Some(CheckedNodeOwner::Model { node, .. }) => Some(Word::Borrowed(node)),
@@ -1335,7 +1335,7 @@ fn check_resolved_path(
     let mut previous_kind: Option<PathStepKind> = None;
     for (index, (step, row)) in steps.iter().zip(rows).enumerate() {
         let at = rows_at.key("members").index(index);
-        work(meter, at, 1)?;
+        work(cx, at, 1)?;
         let step_kind = path_step_kind(step);
         let parent_type = expected_declaring.as_ref().map(Word::as_str);
         let declaring_expected = if step_kind == Some(PathStepKind::Slot) {
@@ -1362,7 +1362,7 @@ fn check_resolved_path(
             || minimum.is_none()
             || maximum.is_none()
         {
-            return Err(fail(meter, at));
+            return Err(fail(cx, at));
         }
         let declared = declaring.unwrap_or_default();
         let identity_matches = identity.is_some_and(|identity| match step_kind {
@@ -1403,19 +1403,19 @@ fn check_resolved_path(
                     member_type.unwrap_or_default(),
                     previous_kind == Some(PathStepKind::Union),
                     next_slot,
-                    meter,
+                    cx,
                 )? {
-                    return Err(fail(meter, at));
+                    return Err(fail(cx, at));
                 }
             }
         } else if step_kind == Some(PathStepKind::Field) {
             let path_at = binding_at(position, 1).key("members").index(index);
             let model_owner = owners
                 .recover(model_node)
-                .map_err(|_| fail(meter, path_at))?;
+                .map_err(|_| fail(cx, path_at))?;
             let declaration = parent_type.unwrap_or_default();
             let mut budget =
-                Budget::new(meter, model_owner.package.root, model_owner.package.bytes);
+                Budget::new(cx, model_owner.package.root, model_owner.package.bytes);
             let resolved = model_owner
                 .package
                 .resolve(
@@ -1425,28 +1425,28 @@ fn check_resolved_path(
                     &mut budget,
                 )
                 .map_err(|failure| match failure {
-                    ModelFailure::Refused(_) => fail(meter, path_at),
+                    ModelFailure::Refused(_) => fail(cx, path_at),
                     ModelFailure::Limit(failure) => failure,
                 })?;
             let Resolved::Field(field) = resolved else {
-                return Err(fail(meter, at));
+                return Err(fail(cx, at));
             };
             let actual_declaring = field.identity.rsplit_once('/').map(|(owner, _)| owner);
             let rendered = if let Some(reference) = field.slot.type_ref.as_ref() {
                 model_owner.package.clock_type_name_in(
                     reference,
-                    &mut Budget::new(meter, model_owner.package.root, model_owner.package.bytes),
+                    &mut Budget::new(cx, model_owner.package.root, model_owner.package.bytes),
                 )?
             } else {
                 None
             };
-            let actual_type = declared_field_type(field.declaration, |_| rendered, meter)?
-                .ok_or_else(|| fail(meter, at))?;
+            let actual_type = declared_field_type(field.declaration, |_| rendered, cx)?
+                .ok_or_else(|| fail(cx, at))?;
             if actual_declaring != declaring
                 || Some(field.identity.as_ref()) != identity
                 || actual_type != member_type.unwrap_or_default()
             {
-                return Err(fail(meter, at));
+                return Err(fail(cx, at));
             }
             if steps.get(index + 1).and_then(path_step_kind) == Some(PathStepKind::Slot) {
                 let multiplicity = field.slot.multiplicity;
@@ -1485,7 +1485,7 @@ fn check_resolved_path(
                             Some(upper) => maximum.is_some_and(|text| decimal_is(text, upper)),
                         }
                 }) {
-                    return Err(fail(meter, at));
+                    return Err(fail(cx, at));
                 }
             }
         }
@@ -1495,14 +1495,14 @@ fn check_resolved_path(
             let path_at = binding_at(position, 1).key("members").index(index);
             let model_owner = owners
                 .recover(model_node)
-                .map_err(|_| fail(meter, path_at))?;
+                .map_err(|_| fail(cx, path_at))?;
             let (tuple_index, case) = if step_kind == Some(PathStepKind::Tuple) {
                 (bound(step, 1).and_then(integer_value), None)
             } else {
                 (None, text_member(step, 1))
             };
             let mut budget =
-                Budget::new(meter, model_owner.package.root, model_owner.package.bytes);
+                Budget::new(cx, model_owner.package.root, model_owner.package.bytes);
             let joined = model_owner.package.aggregate_step_member(
                 declared,
                 tuple_index,
@@ -1512,11 +1512,11 @@ fn check_resolved_path(
             if !joined.is_some_and(|(selected, rendered)| {
                 identity == Some(selected.as_str()) && member_type == Some(rendered.as_str())
             }) {
-                return Err(fail(meter, at));
+                return Err(fail(cx, at));
             }
         }
         if !identity_matches {
-            return Err(fail(meter, at));
+            return Err(fail(cx, at));
         }
         if step_kind == Some(PathStepKind::Slot) {
             let step_at = binding_at(position, 1).key("members").index(index);
@@ -1530,7 +1530,7 @@ fn check_resolved_path(
                 member_type.unwrap_or_default(),
                 selector_kind,
             ) {
-                return Err(fail(meter, step_at));
+                return Err(fail(cx, step_at));
             }
         }
         let next_kind = steps.get(index + 1).and_then(path_step_kind);
@@ -1541,10 +1541,10 @@ fn check_resolved_path(
                 || !scalar_matches(bound(next, 3), minimum)
                 || !scalar_matches(bound(next, 4), maximum)
             {
-                return Err(fail(meter, at));
+                return Err(fail(cx, at));
             }
         } else if collection != Some("none") || minimum != Some("") || maximum != Some("") {
-            return Err(fail(meter, at));
+            return Err(fail(cx, at));
         }
         expected_declaring = member_type.map(Word::Borrowed);
         previous_kind = step_kind;
@@ -1555,7 +1555,7 @@ fn check_resolved_path(
         .is_some_and(terminal_clock)
     {
         return Err(fail(
-            meter,
+            cx,
             rows_at.key("members").index(rows.len().saturating_sub(1)),
         ));
     }
@@ -1578,7 +1578,7 @@ struct PlaceBindings {
 impl Graph<'_> {
     fn issue(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         position: usize,
         cause: CheckedPackageRefusalCause,
         at: Path,
@@ -1589,7 +1589,7 @@ impl Graph<'_> {
             CheckedPackageRefusalCode::InvalidPackage
         };
         stage_storage::refuse(
-            meter,
+            cx,
             &at.site(),
             Refusal::new(code, at.trail())
                 .because(cause)
@@ -1599,7 +1599,7 @@ impl Graph<'_> {
 
     fn body(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         position: usize,
     ) -> Result<&CheckedTerm, ValidationFailure> {
         self.terms
@@ -1607,7 +1607,7 @@ impl Graph<'_> {
             .and_then(Option::as_ref)
             .ok_or_else(|| {
                 self.issue(
-                    meter,
+                    cx,
                     position,
                     CheckedPackageRefusalCause::TimedNodeReference,
                     node_path(position).key("body"),
@@ -1617,7 +1617,7 @@ impl Graph<'_> {
 
     fn target(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         position: usize,
         term: Option<&CheckedTerm>,
         at: Path,
@@ -1630,7 +1630,7 @@ impl Graph<'_> {
         match target {
             Some(target) if self.kinds.get(target).is_some_and(|kind| accepts(*kind)) => Ok(target),
             _ => Err(self.issue(
-                meter,
+                cx,
                 position,
                 CheckedPackageRefusalCause::TimedNodeReference,
                 at,
@@ -1644,19 +1644,19 @@ impl Graph<'_> {
     #[implements("FR-038-AC-652")]
     fn boolean(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         position: usize,
         term: Option<&CheckedTerm>,
         at: Path,
     ) -> Result<(), ValidationFailure> {
-        let target = self.target(meter, position, term, at, |kind| {
+        let target = self.target(cx, position, term, at, |kind| {
             matches!(kind, CheckedNodeKind::Expression(form) if form != ExpressionForm::ClockPredicate)
         })?;
         if self.is_boolean(target) {
             Ok(())
         } else {
             Err(self.issue(
-                meter,
+                cx,
                 position,
                 CheckedPackageRefusalCause::TimedNodeReference,
                 at,
@@ -1678,37 +1678,37 @@ impl Graph<'_> {
         term: Option<&CheckedTerm>,
         positive: bool,
         at: Path,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<(), ValidationFailure> {
-        let invalid = |meter: &mut WorkMeter| {
+        let invalid = |cx: &mut ReadContext| {
             self.issue(
-                meter,
+                cx,
                 position,
                 CheckedPackageRefusalCause::InvalidTimeQuantity,
                 at,
             )
         };
-        let value = term.and_then(spelling).ok_or_else(|| invalid(meter))?;
-        let exact = ExactMagnitude::from_wire(value).ok_or_else(|| invalid(meter))?;
+        let value = term.and_then(spelling).ok_or_else(|| invalid(cx))?;
+        let exact = ExactMagnitude::from_wire(value).ok_or_else(|| invalid(cx))?;
         // The strict shape has checked nonnegative decimal syntax. Shared
         // reserved arithmetic charges a conservative reduction-work bound.
         if positive && exact.zero
-            || !super::natural::coprime(exact.numerator, exact.denominator, meter, at.site())?
+            || !super::natural::coprime(exact.numerator, exact.denominator, cx, at.site())?
         {
-            return Err(invalid(meter));
+            return Err(invalid(cx));
         }
         Ok(())
     }
 
     fn type_issue(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         position: usize,
         cause: CheckedPackageRefusalCause,
         at: Path,
     ) -> ValidationFailure {
         stage_storage::refuse(
-            meter,
+            cx,
             &at.site(),
             Refusal::new(CheckedPackageRefusalCode::IllTyped, at.trail())
                 .because(cause)
@@ -1718,27 +1718,27 @@ impl Graph<'_> {
 
     fn anchor(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         position: usize,
         term: Option<&CheckedTerm>,
         at: Path,
         model: usize,
     ) -> Result<usize, ValidationFailure> {
-        let anchor = self.target(meter, position, term, at, |kind| {
+        let anchor = self.target(cx, position, term, at, |kind| {
             kind == CheckedNodeKind::State(StateForm::OperationAnchor)
         })?;
-        let body = self.body(meter, anchor)?;
+        let body = self.body(cx, anchor)?;
         if matches!(body, CheckedTerm::OperationAnchorBody(body) if body.execution_point.is_some())
         {
             return Err(self.issue(
-                meter,
+                cx,
                 position,
                 CheckedPackageRefusalCause::TimedNodeReference,
                 at,
             ));
         }
         let context = self.target(
-            meter,
+            cx,
             anchor,
             bound(body, 0),
             binding_at(anchor, 0).key("target"),
@@ -1746,7 +1746,7 @@ impl Graph<'_> {
         )?;
         if context != model {
             return Err(self.issue(
-                meter,
+                cx,
                 position,
                 CheckedPackageRefusalCause::TimedNodeReference,
                 at,
@@ -1757,7 +1757,7 @@ impl Graph<'_> {
 
     fn point_anchor(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         position: usize,
         term: Option<&CheckedTerm>,
         at: Path,
@@ -1765,14 +1765,14 @@ impl Graph<'_> {
         model: usize,
         pre: bool,
     ) -> Result<(), ValidationFailure> {
-        let point_anchor = self.target(meter, position, term, at, |kind| {
+        let point_anchor = self.target(cx, position, term, at, |kind| {
             kind == CheckedNodeKind::State(StateForm::OperationAnchor)
         })?;
-        let base_body = self.body(meter, base_anchor)?;
-        let point_body = self.body(meter, point_anchor)?;
+        let base_body = self.body(cx, base_anchor)?;
+        let point_body = self.body(cx, point_anchor)?;
         let Some(base) = super::structural::typed_anchor_body(base_body) else {
             return Err(self.issue(
-                meter,
+                cx,
                 position,
                 CheckedPackageRefusalCause::TimedNodeReference,
                 at,
@@ -1780,7 +1780,7 @@ impl Graph<'_> {
         };
         let Some(point) = super::structural::typed_anchor_body(point_body) else {
             return Err(self.issue(
-                meter,
+                cx,
                 position,
                 CheckedPackageRefusalCause::TimedNodeReference,
                 at,
@@ -1803,7 +1803,7 @@ impl Graph<'_> {
                 .is_none_or(|context| context != model)
         {
             return Err(self.issue(
-                meter,
+                cx,
                 position,
                 CheckedPackageRefusalCause::TimedNodeReference,
                 at,
@@ -1819,7 +1819,7 @@ impl Graph<'_> {
         bindings: PlaceBindings,
         model: usize,
         owners: &ModelOwners<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<usize, ValidationFailure> {
         use CheckedPackageRefusalCause as Cause;
         let PlaceBindings {
@@ -1828,15 +1828,15 @@ impl Graph<'_> {
             slots: slots_binding,
         } = bindings;
         let place = self.target(
-            meter,
+            cx,
             position,
             bound(body, place_binding),
             binding_at(position, place_binding).key("target"),
             |kind| kind == CheckedNodeKind::TimedModel(TimedModelForm::Place),
         )?;
-        let place_body = self.body(meter, place)?;
+        let place_body = self.body(cx, place)?;
         let place_model = self.target(
-            meter,
+            cx,
             place,
             bound(place_body, 0),
             binding_at(place, 0).key("target"),
@@ -1844,15 +1844,15 @@ impl Graph<'_> {
         )?;
         if place_model != model {
             return Err(self.issue(
-                meter,
+                cx,
                 position,
                 Cause::TimedNodeReference,
                 binding_at(position, place_binding).key("target"),
             ));
         }
-        check_resolved_path(self, place, place_body, model, owners, meter)?;
+        check_resolved_path(self, place, place_body, model, owners, cx)?;
         let owner = self.target(
-            meter,
+            cx,
             position,
             bound(body, owner_binding),
             binding_at(position, owner_binding).key("target"),
@@ -1870,11 +1870,11 @@ impl Graph<'_> {
                 .and_then(|body| typed_members(body).first())
                 .and_then(typed_target),
             &self.nodes[model].node_id,
-            meter,
+            cx,
         )?;
         if !correct_owner {
             return Err(self.type_issue(
-                meter,
+                cx,
                 position,
                 Cause::TypeMismatch,
                 binding_at(position, owner_binding),
@@ -1894,7 +1894,7 @@ impl Graph<'_> {
         };
         if slots.len() != selectors().count() {
             return Err(self.type_issue(
-                meter,
+                cx,
                 position,
                 Cause::OperatorIneligible,
                 binding_at(position, slots_binding),
@@ -1904,17 +1904,17 @@ impl Graph<'_> {
             let at = binding_at(position, slots_binding)
                 .key("members")
                 .index(index);
-            let target = self.target(meter, position, Some(slot), at, |kind| {
+            let target = self.target(cx, position, Some(slot), at, |kind| {
                 matches!(
                     kind,
                     CheckedNodeKind::Value(_) | CheckedNodeKind::Expression(_)
                 )
             })?;
-            if !meter
+            if !cx
                 .compare_ids(&self.nodes[target].semantic_type, selector)?
                 .is_eq()
             {
-                return Err(self.type_issue(meter, position, Cause::TypeMismatch, at));
+                return Err(self.type_issue(cx, position, Cause::TypeMismatch, at));
             }
         }
         Ok(place)
@@ -1922,7 +1922,7 @@ impl Graph<'_> {
 
     fn frame_writes_place(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         anchor: usize,
         place: usize,
         model: usize,
@@ -1954,7 +1954,7 @@ impl Graph<'_> {
                 declaration, name, ..
             } = entry
             {
-                if meter
+                if cx
                     .compare_ids(declaration, &self.nodes[model].node_id)?
                     .is_eq()
                     && Some(name.as_ref()) == field
@@ -1983,7 +1983,7 @@ fn point_anchor_bindings(body: &CheckedTerm) -> impl Iterator<Item = (usize, &Ch
 
 fn validate_point_anchor_placement(
     graph: &Graph<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     position: usize,
     body: &CheckedTerm,
     expected_index: Option<usize>,
@@ -1996,7 +1996,7 @@ fn validate_point_anchor_placement(
         let at = binding_at(position, index).key("target");
         if expected_index != Some(index) || found {
             return Err(graph.issue(
-                meter,
+                cx,
                 position,
                 CheckedPackageRefusalCause::TimedNodeReference,
                 at,
@@ -2005,13 +2005,13 @@ fn validate_point_anchor_placement(
         found = true;
         let Some(base_anchor) = base_anchor else {
             return Err(graph.issue(
-                meter,
+                cx,
                 position,
                 CheckedPackageRefusalCause::TimedNodeReference,
                 at,
             ));
         };
-        graph.point_anchor(meter, position, Some(term), at, base_anchor, model, pre)?;
+        graph.point_anchor(cx, position, Some(term), at, base_anchor, model, pre)?;
     }
     Ok(())
 }
@@ -2021,7 +2021,7 @@ fn frame_writes_clock(
     anchor: usize,
     model: usize,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let Some(body) = graph.terms.get(anchor).and_then(Option::as_ref) else {
         return Ok(false);
@@ -2047,7 +2047,7 @@ fn frame_writes_clock(
             else {
                 continue;
             };
-            if meter
+            if cx
                 .compare_ids(declaration, &graph.nodes[model].node_id)?
                 .is_eq()
                 && source_place::names_clock_field(graph, model, name)
@@ -2059,7 +2059,7 @@ fn frame_writes_clock(
     }
     let model_owner = owners.recover(&graph.nodes[model]).map_err(|_| {
         graph.issue(
-            meter,
+            cx,
             anchor,
             CheckedPackageRefusalCause::TimedNodeReference,
             binding_at(anchor, 0),
@@ -2072,13 +2072,13 @@ fn frame_writes_clock(
         else {
             continue;
         };
-        if !meter
+        if !cx
             .compare_ids(declaration, &graph.nodes[model].node_id)?
             .is_eq()
         {
             continue;
         }
-        let mut budget = Budget::new(meter, model_owner.package.root, model_owner.package.bytes);
+        let mut budget = Budget::new(cx, model_owner.package.root, model_owner.package.bytes);
         match model_owner
             .package
             .resolve(model_owner.node, MemberKind::Field, name, &mut budget)
@@ -2102,13 +2102,13 @@ fn frame_writes_clock(
 
 fn canonical_value_bytes(
     value: &super::CheckedJson,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: &Path,
 ) -> Result<Option<Vec<u8>>, ValidationFailure> {
     let site = at.site();
     let limits = filament_canonical::Limits::new(u64::MAX);
     let mut count = stage_storage::CountingSink::default();
-    let mut charges = stage_storage::WriterCharges::new(meter, site);
+    let mut charges = stage_storage::WriterCharges::new(cx, site);
     let encoded =
         filament_canonical::encode_with_reservation(&mut count, value, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
@@ -2117,8 +2117,8 @@ fn canonical_value_bytes(
     if encoded.is_err() {
         return Ok(None);
     }
-    let mut bytes: Vec<u8> = stage_storage::vec(meter, &site, count.0)?;
-    let mut charges = stage_storage::WriterCharges::new(meter, site);
+    let mut bytes: Vec<u8> = stage_storage::vec(cx, &site, count.0)?;
+    let mut charges = stage_storage::WriterCharges::new(cx, site);
     let encoded =
         filament_canonical::encode_with_reservation(&mut bytes, value, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
@@ -2133,7 +2133,7 @@ fn canonical_value_bytes(
 fn same_literal_value(
     left: &super::CheckedJson,
     right: &super::CheckedJson,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: &Path,
 ) -> Result<bool, ValidationFailure> {
     use filament_canonical::Node;
@@ -2157,8 +2157,8 @@ fn same_literal_value(
         (Node::String(left), Node::String(right)) => Ok(left == right),
         (Node::Array(_), Node::Array(_)) | (Node::Object(_), Node::Object(_)) => Ok(
             match (
-                canonical_value_bytes(left, meter, at)?,
-                canonical_value_bytes(right, meter, at)?,
+                canonical_value_bytes(left, cx, at)?,
+                canonical_value_bytes(right, cx, at)?,
             ) {
                 (Some(left), Some(right)) => left == right,
                 _ => false,
@@ -2172,13 +2172,13 @@ fn same_literal_value(
 fn same_place_path(
     left: &CheckedTerm,
     right: &CheckedTerm,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: &Path,
 ) -> Result<bool, ValidationFailure> {
-    let mut pending = meter.vec(1)?;
+    let mut pending = cx.vec(1)?;
     pending.push((left, right));
     while let Some((left, right)) = pending.pop() {
-        work(meter, at, 1)?;
+        work(cx, at, 1)?;
         match (left, right) {
             (
                 CheckedTerm::Aggregate { members: left, .. },
@@ -2187,7 +2187,7 @@ fn same_place_path(
                 if left.len() != right.len() {
                     return Ok(false);
                 }
-                meter.room(&mut pending, left.len())?;
+                cx.room(&mut pending, left.len())?;
                 pending.extend(left.iter().zip(right));
             }
             (
@@ -2205,10 +2205,10 @@ fn same_place_path(
                 if left_name != right_name {
                     return Ok(false);
                 }
-                meter.push(&mut pending, (&**left, &**right))?;
+                cx.push(&mut pending, (&**left, &**right))?;
             }
             (CheckedTerm::Reference { target: left }, CheckedTerm::Reference { target: right }) => {
-                if !meter.compare_ids(left, right)?.is_eq() {
+                if !cx.compare_ids(left, right)?.is_eq() {
                     return Ok(false);
                 }
             }
@@ -2224,9 +2224,9 @@ fn same_place_path(
                     value: right,
                 },
             ) => {
-                if !meter.compare_ids(left_type, right_type)?.is_eq()
+                if !cx.compare_ids(left_type, right_type)?.is_eq()
                     || left_kind != right_kind
-                    || !same_literal_value(left, right, meter, at)?
+                    || !same_literal_value(left, right, cx, at)?
                 {
                     return Ok(false);
                 }
@@ -2275,7 +2275,7 @@ fn guard_part_constraint_start(part: &CheckedTerm) -> usize {
 fn extend_place_slots<'a>(
     slots: &mut Vec<&'a CheckedNodeId>,
     constraint: &'a CheckedTerm,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     if bound(constraint, 0).and_then(spelling) == Some("place") {
         let more = bound(constraint, 3)
@@ -2283,7 +2283,7 @@ fn extend_place_slots<'a>(
             .unwrap_or_default()
             .iter()
             .filter_map(typed_target);
-        meter.room(slots, more.clone().count())?;
+        cx.room(slots, more.clone().count())?;
         slots.extend(more);
     }
     Ok(())
@@ -2294,7 +2294,7 @@ fn guard_part_binds_unbounded_slot(
     position: usize,
     part: &CheckedTerm,
     part_at: Path,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let members = typed_members(part);
     if !is_quantified_binders(members.get(1)) {
@@ -2305,21 +2305,21 @@ fn guard_part_binds_unbounded_slot(
     for (constraint_index, constraint) in members.iter().enumerate().skip(constraint_start) {
         let constraint_at = part_at.key("members").index(constraint_index).key("target");
         let constraint_position =
-            graph.target(meter, position, Some(constraint), constraint_at, |kind| {
+            graph.target(cx, position, Some(constraint), constraint_at, |kind| {
                 kind == CheckedNodeKind::TimedModel(TimedModelForm::Constraint)
             })?;
-        let constraint_body = graph.body(meter, constraint_position)?;
+        let constraint_body = graph.body(cx, constraint_position)?;
         if bound(constraint_body, 0).and_then(spelling) != Some("place") {
             continue;
         }
         let place_position = graph.target(
-            meter,
+            cx,
             position,
             bound(constraint_body, 1),
             constraint_at,
             |kind| kind == CheckedNodeKind::TimedModel(TimedModelForm::Place),
         )?;
-        let place_body = graph.body(meter, place_position)?;
+        let place_body = graph.body(cx, place_position)?;
         let steps = bound(place_body, 1).map(typed_members).unwrap_or_default();
         let rows = bound(place_body, 2).map(typed_members).unwrap_or_default();
         let slots = bound(constraint_body, 3)
@@ -2327,7 +2327,7 @@ fn guard_part_binds_unbounded_slot(
             .unwrap_or_default();
         let mut slot_index = 0;
         for (step_index, _) in steps.iter().enumerate() {
-            work(meter, part_at, 1)?;
+            work(cx, part_at, 1)?;
             if !steps
                 .get(step_index + 1)
                 .is_some_and(|next| path_step_kind(next) == Some(PathStepKind::Slot))
@@ -2344,9 +2344,9 @@ fn guard_part_binds_unbounded_slot(
                 continue;
             };
             for binder in binders {
-                work(meter, part_at, 1)?;
+                work(cx, part_at, 1)?;
                 if let Some(target) = typed_target(binder) {
-                    if meter.compare_ids(target, slot)?.is_eq() {
+                    if cx.compare_ids(target, slot)?.is_eq() {
                         return Ok(true);
                     }
                 }
@@ -2362,20 +2362,20 @@ fn check_quantified_binders(
     binders: Option<&CheckedTerm>,
     at: Path,
     slots: &[&CheckedNodeId],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let Some(binders) = binders else {
         return Ok(());
     };
-    work(meter, at, u64::try_from(slots.len()).unwrap_or(u64::MAX))?;
-    let mut slot_positions = meter.vec::<(&CheckedNodeId, usize)>(slots.len())?;
+    work(cx, at, u64::try_from(slots.len()).unwrap_or(u64::MAX))?;
+    let mut slot_positions = cx.vec::<(&CheckedNodeId, usize)>(slots.len())?;
     slot_positions.extend(
         slots
             .iter()
             .enumerate()
             .map(|(position, id)| (*id, position)),
     );
-    let mut order = paid_id_order(slots.iter().copied(), slots.len(), meter)?;
+    let mut order = paid_id_order(slots.iter().copied(), slots.len(), cx)?;
     slot_positions.sort_unstable_by(|left, right| {
         order
             .compare_bounded(left.0, right.0)
@@ -2385,13 +2385,13 @@ fn check_quantified_binders(
     let mut previous_slot = None;
     for (index, binder) in typed_members(binders).iter().enumerate() {
         let binder_at = at.key("members").index(index).key("target");
-        work(meter, binder_at, 1)?;
-        let target = graph.target(meter, position, Some(binder), binder_at, |kind| {
+        work(cx, binder_at, 1)?;
+        let target = graph.target(cx, position, Some(binder), binder_at, |kind| {
             kind == CheckedNodeKind::Value(ValueForm::Parameter)
         })?;
-        let Some(slot) = find_id(&slot_positions, &graph.nodes[target].node_id, meter)? else {
+        let Some(slot) = find_id(&slot_positions, &graph.nodes[target].node_id, cx)? else {
             return Err(graph.issue(
-                meter,
+                cx,
                 position,
                 CheckedPackageRefusalCause::TimedNodeReference,
                 binder_at,
@@ -2400,7 +2400,7 @@ fn check_quantified_binders(
         let slot_index = slot_positions[slot].1;
         if previous_slot.is_some_and(|previous| slot_index <= previous) {
             return Err(graph.issue(
-                meter,
+                cx,
                 position,
                 CheckedPackageRefusalCause::TimedNodeReference,
                 binder_at,
@@ -2454,15 +2454,15 @@ impl OrderPart<'_> {
 
     /// The order of two parts. Two ratios compare by cross multiplication,
     /// each product's limb blocks charged before they are requested.
-    fn compare(&self, other: &Self, meter: &mut WorkMeter) -> Result<Ordering, ValidationFailure> {
+    fn compare(&self, other: &Self, cx: &mut ReadContext) -> Result<Ordering, ValidationFailure> {
         Ok(match (self, other) {
             (Self::End, Self::End) | (Self::Start, Self::Start) => Ordering::Equal,
             (Self::Word(left), Self::Word(right)) => left.as_str().cmp(right.as_str()),
             (Self::Number(left), Self::Number(right)) => left.cmp(right),
             (Self::Infinity, Self::Infinity) => Ordering::Equal,
             (Self::Ratio(left_n, left_d), Self::Ratio(right_n, right_d)) => {
-                let left = meter.exact_mul(left_n, right_d)?;
-                let right = meter.exact_mul(right_n, left_d)?;
+                let left = cx.exact_mul(left_n, right_d)?;
+                let right = cx.exact_mul(right_n, left_d)?;
                 left.cmp(&right)
             }
             _ => self.rank().cmp(&other.rank()),
@@ -2474,10 +2474,10 @@ impl OrderPart<'_> {
 fn compare_keys(
     left: &[OrderPart<'_>],
     right: &[OrderPart<'_>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Ordering, ValidationFailure> {
     for (left, right) in left.iter().zip(right) {
-        match left.compare(right, meter)? {
+        match left.compare(right, cx)? {
             Ordering::Equal => {}
             order => return Ok(order),
         }
@@ -2488,7 +2488,7 @@ fn compare_keys(
 #[implements("FR-038-AC-26", "FR-038-AC-508")]
 fn quantity_key<'g>(
     term: Option<&CheckedTerm>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: WorkAt<'_>,
 ) -> Result<Option<OrderPart<'g>>, ValidationFailure> {
     let Some(value) = term.and_then(spelling) else {
@@ -2497,13 +2497,13 @@ fn quantity_key<'g>(
     // Cross multiplication compares two values of this size. Charge its
     // quadratic upper bound before either decimal parse or multiplication.
     let digits = u64::try_from(value.len()).unwrap_or(u64::MAX);
-    work(meter, at, digits.saturating_mul(digits))?;
+    work(cx, at, digits.saturating_mul(digits))?;
     let Some(exact) = ExactMagnitude::from_wire(value) else {
         return Ok(None);
     };
     let (Some(numerator), Some(denominator)) = (
-        meter.exact_integer(exact.numerator)?,
-        meter.exact_integer(exact.denominator)?,
+        cx.exact_integer(exact.numerator)?,
+        cx.exact_integer(exact.denominator)?,
     ) else {
         return Ok(None);
     };
@@ -2520,7 +2520,7 @@ fn term_key<'g>(
     graph: &Graph<'g>,
     term: Option<&'g CheckedTerm>,
     active: &mut [bool],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: WorkAt<'_>,
 ) -> Result<Option<Vec<OrderPart<'g>>>, ValidationFailure> {
     enum Visit<'g> {
@@ -2533,13 +2533,13 @@ fn term_key<'g>(
     };
     let terms: &'g [Option<CheckedTerm>] = graph.terms;
     let mut key: Vec<OrderPart<'g>> = Vec::new();
-    let mut pending: Vec<Visit<'g>> = meter.vec(1)?;
+    let mut pending: Vec<Visit<'g>> = cx.vec(1)?;
     pending.push(Visit::Term(term));
     let outcome = 'walk: {
         while let Some(visit) = pending.pop() {
-            work(meter, at, 1)?;
+            work(cx, at, 1)?;
             match visit {
-                Visit::Atom(atom) => meter.push(&mut key, atom)?,
+                Visit::Atom(atom) => cx.push(&mut key, atom)?,
                 Visit::Exit(position) => {
                     if let Some(mark) = active.get_mut(position) {
                         *mark = false;
@@ -2559,8 +2559,8 @@ fn term_key<'g>(
                     let Some(kind) = graph.kinds.get(position) else {
                         break 'walk None;
                     };
-                    let word = meter.formatted(format_args!("{kind:?}"))?;
-                    meter.room(&mut pending, 5)?;
+                    let word = cx.formatted(format_args!("{kind:?}"))?;
+                    cx.room(&mut pending, 5)?;
                     pending.push(Visit::Exit(position));
                     pending.push(Visit::Atom(OrderPart::End));
                     pending.push(Visit::Term(body));
@@ -2568,13 +2568,13 @@ fn term_key<'g>(
                     pending.push(Visit::Atom(OrderPart::Start));
                 }
                 Visit::Term(CheckedTerm::Aggregate { members, .. }) => {
-                    meter.room(&mut pending, members.len() + 2)?;
+                    cx.room(&mut pending, members.len() + 2)?;
                     pending.push(Visit::Atom(OrderPart::End));
                     pending.extend(members.iter().rev().map(Visit::Term));
                     pending.push(Visit::Atom(OrderPart::Start));
                 }
                 Visit::Term(CheckedTerm::Binding { name, value, .. }) => {
-                    meter.room(&mut pending, 4)?;
+                    cx.room(&mut pending, 4)?;
                     pending.push(Visit::Atom(OrderPart::End));
                     pending.push(Visit::Term(value));
                     pending.push(Visit::Atom(OrderPart::Word(Word::Borrowed(name))));
@@ -2592,11 +2592,11 @@ fn term_key<'g>(
                         }
                         (None, None, None) if value.is_null() => Word::Borrowed("null"),
                         (None, None, None) => {
-                            Word::Owned(meter.formatted(format_args!("{:?}", value))?)
+                            Word::Owned(cx.formatted(format_args!("{:?}", value))?)
                         }
                     };
-                    let kind = meter.formatted(format_args!("{value_kind:?}"))?;
-                    meter.room(&mut pending, 4)?;
+                    let kind = cx.formatted(format_args!("{value_kind:?}"))?;
+                    cx.room(&mut pending, 4)?;
                     pending.push(Visit::Atom(OrderPart::End));
                     pending.push(Visit::Atom(OrderPart::Word(spelled)));
                     pending.push(Visit::Atom(OrderPart::Word(Word::Owned(kind))));
@@ -2607,8 +2607,8 @@ fn term_key<'g>(
                     arguments,
                     ..
                 }) => {
-                    let word = meter.formatted(format_args!("{operator:?}"))?;
-                    meter.room(&mut pending, arguments.len() + 5)?;
+                    let word = cx.formatted(format_args!("{operator:?}"))?;
+                    cx.room(&mut pending, arguments.len() + 5)?;
                     pending.push(Visit::Atom(OrderPart::End));
                     pending.push(Visit::Atom(OrderPart::End));
                     pending.extend(arguments.iter().rev().map(Visit::Term));
@@ -2635,11 +2635,11 @@ fn term_key<'g>(
 
 /// Gives a key `more` parts, charged first.
 fn append<'g>(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     key: &mut Vec<OrderPart<'g>>,
     more: Vec<OrderPart<'g>>,
 ) -> Result<(), ValidationFailure> {
-    meter.room(key, more.len())?;
+    cx.room(key, more.len())?;
     key.extend(more);
     Ok(())
 }
@@ -2656,13 +2656,13 @@ macro_rules! need {
 fn place_path_key<'g>(
     graph: &Graph<'g>,
     place: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<Vec<OrderPart<'g>>>, ValidationFailure> {
     let terms: &'g [Option<CheckedTerm>] = graph.terms;
     let body = need!(terms.get(place).and_then(Option::as_ref));
     let steps = need!(bound(body, 1).map(typed_members));
     // At most five parts a step, between the opening and closing marks.
-    let mut key: Vec<OrderPart<'g>> = meter.vec(steps.len().saturating_mul(5).saturating_add(2))?;
+    let mut key: Vec<OrderPart<'g>> = cx.vec(steps.len().saturating_mul(5).saturating_add(2))?;
     key.push(OrderPart::Start);
     for step in steps {
         match need!(path_step_kind(step)) {
@@ -2712,11 +2712,11 @@ enum Shape {
 }
 
 /// What the key builders share: the graph, the path marks of the reference
-/// walk, the meter and where the work is charged.
+/// walk, the read context and where the work is charged.
 struct KeyWork<'w, 'g, 'b> {
     graph: &'w Graph<'g>,
     active: &'w mut [bool],
-    meter: &'w mut WorkMeter<'b>,
+    cx: &'w mut ReadContext<'b>,
     at: WorkAt<'w>,
 }
 
@@ -2727,10 +2727,10 @@ impl<'g> KeyWork<'_, 'g, '_> {
         shape: Shape,
     ) -> Result<Option<Vec<OrderPart<'g>>>, ValidationFailure> {
         match shape {
-            Shape::Term => term_key(self.graph, term, self.active, self.meter, self.at),
-            Shape::Quantity => match quantity_key(term, self.meter, self.at)? {
+            Shape::Term => term_key(self.graph, term, self.active, self.cx, self.at),
+            Shape::Quantity => match quantity_key(term, self.cx, self.at)? {
                 Some(part) => {
-                    let mut one = self.meter.vec(1)?;
+                    let mut one = self.cx.vec(1)?;
                     one.push(part);
                     Ok(Some(one))
                 }
@@ -2748,7 +2748,7 @@ impl<'g> KeyWork<'_, 'g, '_> {
     ) -> Result<bool, ValidationFailure> {
         match self.shape(term, shape)? {
             Some(more) => {
-                append(self.meter, key, more)?;
+                append(self.cx, key, more)?;
                 Ok(true)
             }
             None => Ok(false),
@@ -2760,7 +2760,7 @@ impl<'g> KeyWork<'_, 'g, '_> {
         key: &mut Vec<OrderPart<'g>>,
         part: OrderPart<'g>,
     ) -> Result<(), ValidationFailure> {
-        self.meter.push(key, part)
+        self.cx.push(key, part)
     }
 
     fn inner(&mut self, position: usize) -> Result<Option<Vec<OrderPart<'g>>>, ValidationFailure> {
@@ -2778,14 +2778,14 @@ impl<'g> KeyWork<'_, 'g, '_> {
         }
         match kind {
             CheckedNodeKind::TimedModel(TimedModelForm::Place) => {
-                return place_path_key(graph, position, self.meter);
+                return place_path_key(graph, position, self.cx);
             }
             CheckedNodeKind::TimedModel(TimedModelForm::Constraint) => {
                 if bound(body, 0).and_then(spelling) == Some("place") {
                     self.push(&mut key, OrderPart::Number(0))?;
                     let place = *need!(graph.index.get(need!(typed_target(need!(bound(body, 1))))));
-                    let path = need!(place_path_key(graph, place, self.meter)?);
-                    append(self.meter, &mut key, path)?;
+                    let path = need!(place_path_key(graph, place, self.cx)?);
+                    append(self.cx, &mut key, path)?;
                     got!(self.extend(&mut key, bound(body, 2), Shape::Term));
                     self.push(&mut key, OrderPart::Start)?;
                     for slot in need!(bound(body, 3).map(typed_members)) {
@@ -2810,8 +2810,8 @@ impl<'g> KeyWork<'_, 'g, '_> {
                 if bound(body, 0).and_then(spelling) == Some("place") {
                     self.push(&mut key, OrderPart::Number(0))?;
                     let place = *need!(graph.index.get(need!(typed_target(need!(bound(body, 2))))));
-                    let path = need!(place_path_key(graph, place, self.meter)?);
-                    append(self.meter, &mut key, path)?;
+                    let path = need!(place_path_key(graph, place, self.cx)?);
+                    append(self.cx, &mut key, path)?;
                     let name = need!(operation_name(graph, bound(body, 1)));
                     self.push(&mut key, OrderPart::Word(Word::Borrowed(name)))?;
                     got!(self.extend(&mut key, bound(body, 6), Shape::Term));
@@ -2871,7 +2871,7 @@ impl<'g> KeyWork<'_, 'g, '_> {
                 for bound_term in need!(bound(body, bounds_index).map(typed_members)) {
                     let bound_position = *need!(graph.index.get(need!(typed_target(bound_term))));
                     let inner = need!(self.inner(bound_position)?);
-                    append(self.meter, &mut key, inner)?;
+                    append(self.cx, &mut key, inner)?;
                 }
                 self.push(&mut key, OrderPart::End)?;
                 got!(self.extend(&mut key, bound(body, 0), Shape::Term));
@@ -2893,13 +2893,13 @@ fn structural_order_key<'g>(
     graph: &Graph<'g>,
     position: usize,
     active: &mut [bool],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: WorkAt<'_>,
 ) -> Result<Option<Vec<OrderPart<'g>>>, ValidationFailure> {
     KeyWork {
         graph,
         active,
-        meter,
+        cx,
         at,
     }
     .inner(position)
@@ -2922,13 +2922,13 @@ fn comparison_rank(value: &str) -> Option<u64> {
 fn search_id_refs(
     rows: &[&CheckedNodeId],
     target: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Result<usize, usize>, ValidationFailure> {
     let mut lower = 0;
     let mut upper = rows.len();
     while lower < upper {
         let middle = lower + (upper - lower) / 2;
-        match meter.compare_ids(rows[middle], target)? {
+        match cx.compare_ids(rows[middle], target)? {
             Ordering::Less => lower = middle + 1,
             Ordering::Equal => return Ok(Ok(middle)),
             Ordering::Greater => upper = middle,
@@ -2939,12 +2939,12 @@ fn search_id_refs(
 fn insert_id_ref<'a>(
     rows: &mut Vec<&'a CheckedNodeId>,
     target: &'a CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
-    match search_id_refs(rows, target, meter)? {
+    match search_id_refs(rows, target, cx)? {
         Ok(_) => Ok(false),
         Err(position) => {
-            meter.room(rows, 1)?;
+            cx.room(rows, 1)?;
             rows.insert(position, target);
             Ok(true)
         }
@@ -2954,10 +2954,10 @@ fn insert_id_ref<'a>(
 fn matches_id(
     actual: Option<&CheckedNodeId>,
     expected: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     match actual {
-        Some(actual) => Ok(meter.compare_ids(actual, expected)?.is_eq()),
+        Some(actual) => Ok(cx.compare_ids(actual, expected)?.is_eq()),
         None => Ok(false),
     }
 }
@@ -2965,20 +2965,20 @@ fn matches_id(
 fn find_id<T>(
     rows: &[(&CheckedNodeId, T)],
     target: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<usize>, ValidationFailure> {
     let mut lower = 0;
     let mut upper = rows.len();
     while lower < upper {
         let middle = lower + (upper - lower) / 2;
-        if meter.compare_ids(rows[middle].0, target)?.is_lt() {
+        if cx.compare_ids(rows[middle].0, target)?.is_lt() {
             lower = middle + 1;
         } else {
             upper = middle;
         }
     }
     match rows.get(lower) {
-        Some((id, _)) if meter.compare_ids(id, target)?.is_eq() => Ok(Some(lower)),
+        Some((id, _)) if cx.compare_ids(id, target)?.is_eq() => Ok(Some(lower)),
         _ => Ok(None),
     }
 }
@@ -2988,7 +2988,7 @@ fn find_id<T>(
 // only once; both traversal scratch vectors are paid before each growth.
 fn identity_depth<'a>(
     ids: impl Iterator<Item = &'a CheckedNodeId>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<usize, ValidationFailure> {
     struct Frame<'a> {
         id: &'a CheckedNodeId,
@@ -3003,7 +3003,7 @@ fn identity_depth<'a>(
             maximum = maximum.max(depths[position].1);
             continue;
         }
-        meter.push(
+        cx.push(
             &mut pending,
             Frame {
                 id,
@@ -3019,7 +3019,7 @@ fn identity_depth<'a>(
                         Ok(position) => {
                             frame.depth = frame.depth.max(depths[position].1.saturating_add(1))
                         }
-                        Err(_) => meter.push(
+                        Err(_) => cx.push(
                             &mut pending,
                             Frame {
                                 id: child,
@@ -3033,7 +3033,7 @@ fn identity_depth<'a>(
                 let Some(frame) = pending.pop() else { break };
                 let pointer = std::ptr::from_ref(frame.id);
                 if let Err(position) = depths.binary_search_by_key(&pointer, |row| row.0) {
-                    meter.room(&mut depths, 1)?;
+                    cx.room(&mut depths, 1)?;
                     depths.insert(position, (pointer, frame.depth));
                 }
                 maximum = maximum.max(frame.depth);
@@ -3049,7 +3049,7 @@ fn identity_depth<'a>(
 fn paid_id_order<'a>(
     ids: impl Iterator<Item = &'a CheckedNodeId> + Clone,
     count: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<CheckedNodeIdOrder<'a>, ValidationFailure> {
     let capacity = if count > 1
         && ids.clone().any(|id| {
@@ -3057,34 +3057,34 @@ fn paid_id_order<'a>(
                 .iter()
                 .any(|step| matches!(step, CheckedNodePathSegment::Node(_)))
         }) {
-        identity_depth(ids, meter)?
+        identity_depth(ids, cx)?
     } else {
         0
     };
-    meter.reserve(CheckedNodeIdOrder::bytes(capacity))?;
+    cx.reserve(CheckedNodeIdOrder::bytes(capacity))?;
     Ok(CheckedNodeIdOrder::with_capacity(capacity))
 }
 
 /// The result is one entry per node, in id order.
 fn source_order_keys<'a>(
     source_map: &'a [CheckedSourceMapEntry],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<(&'a CheckedNodeId, SourceOrderKey<'a>)>, ValidationFailure> {
     let regions = source_map.iter().fold(0_usize, |sum, entry| {
         sum.saturating_add(entry.regions.len())
     });
-    let mut keys: Vec<(&CheckedNodeId, SourceOrderKey<'_>)> = meter.vec(regions)?;
+    let mut keys: Vec<(&CheckedNodeId, SourceOrderKey<'_>)> = cx.vec(regions)?;
     for (at, entry) in source_map.iter().enumerate() {
-        meter.at_row("source_map", at);
+        cx.at_row("source_map", at);
         for region in &entry.regions {
-            work(meter, Path::root().key("source_map"), 1)?;
+            work(cx, Path::root().key("source_map"), 1)?;
             keys.push((
                 &entry.node_id,
                 (region.source.identity.as_ref(), region.start, region.end),
             ));
         }
     }
-    let mut order = paid_id_order(keys.iter().map(|row| row.0), keys.len(), meter)?;
+    let mut order = paid_id_order(keys.iter().map(|row| row.0), keys.len(), cx)?;
     keys.sort_unstable_by(|left, right| {
         order
             .compare_bounded(left.0, right.0)
@@ -3108,7 +3108,7 @@ fn check_reference_order<'g>(
     first_index: usize,
     keys: &[(&CheckedNodeId, SourceOrderKey<'_>)],
     active: &mut [bool],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let mut previous: Option<(SourceOrderKey<'_>, Vec<OrderPart<'g>>)> = None;
     for (index, member) in members.iter().enumerate() {
@@ -3133,15 +3133,15 @@ fn check_reference_order<'g>(
         } else {
             WorkAt::Legacy(site)
         };
-        work(meter, charge, 1)?;
+        work(cx, charge, 1)?;
         let Some(target) = typed_target(member) else {
             continue;
         };
         let member_key = match graph.index.get(target) {
-            Some(&target) => structural_order_key(graph, target, active, meter, charge)?,
+            Some(&target) => structural_order_key(graph, target, active, cx, charge)?,
             None => None,
         };
-        let source = find_id(keys, target, meter)?.map(|position| keys[position].1);
+        let source = find_id(keys, target, cx)?.map(|position| keys[position].1);
         let key = source.zip(member_key);
         // Graph-shape and source-map checks have already validated every
         // reference and region. Their refusal has precedence over this step.
@@ -3149,18 +3149,18 @@ fn check_reference_order<'g>(
             continue;
         };
         work(
-            meter,
+            cx,
             charge,
             u64::try_from(key.1.len()).unwrap_or(u64::MAX),
         )?;
         if let Some(before) = previous.as_ref() {
             let order = match key.0.cmp(&before.0) {
-                Ordering::Equal => compare_keys(&key.1, &before.1, meter)?,
+                Ordering::Equal => compare_keys(&key.1, &before.1, cx)?,
                 order => order,
             };
             if order != Ordering::Greater {
                 return Err(stage_storage::refuse(
-                    meter,
+                    cx,
                     &site,
                     Refusal::new(CheckedPackageRefusalCode::InvalidSemanticGraph, site.at),
                 ));
@@ -3175,11 +3175,11 @@ fn check_reference_order<'g>(
 fn check_timed_reference_order(
     graph: &Graph<'_>,
     source_map: &[CheckedSourceMapEntry],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let keys = source_order_keys(source_map, meter)?;
+    let keys = source_order_keys(source_map, cx)?;
     // The positions on the reference path the key walk is on.
-    let mut active = meter.filled(graph.nodes.len(), false)?;
+    let mut active = cx.filled(graph.nodes.len(), false)?;
     for position in 0..graph.nodes.len() {
         let Some(body) = graph.terms.get(position).and_then(Option::as_ref) else {
             continue;
@@ -3205,13 +3205,13 @@ fn check_timed_reference_order(
                 0,
                 &keys,
                 &mut active,
-                meter,
+                cx,
             )?;
         }
         if graph.kinds.get(position) != Some(&CheckedNodeKind::TimedModel(TimedModelForm::Guard)) {
             continue;
         }
-        scoped_guards::order(graph, position, body, &keys, &mut active, meter)?;
+        scoped_guards::order(graph, position, body, &keys, &mut active, cx)?;
         for (part_index, part) in bound(body, 1)
             .map(typed_members)
             .unwrap_or_default()
@@ -3231,7 +3231,7 @@ fn check_timed_reference_order(
                     first_constraint,
                     &keys,
                     &mut active,
-                    meter,
+                    cx,
                 )?;
             }
         }
@@ -3240,9 +3240,9 @@ fn check_timed_reference_order(
 }
 
 /// Refuses a list member that is not above its predecessor in structural order.
-fn not_above(meter: &mut WorkMeter, at: Path) -> ValidationFailure {
+fn not_above(cx: &mut ReadContext, at: Path) -> ValidationFailure {
     stage_storage::refuse(
-        meter,
+        cx,
         &at.site(),
         Refusal::new(CheckedPackageRefusalCode::InvalidSemanticGraph, at.trail()),
     )
@@ -3292,7 +3292,7 @@ fn part_order<K, E>(
 fn check_clock_predicates<'g>(
     graph: &Graph<'g>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<&'g CheckedNodeId>, ValidationFailure> {
     let terms: &'g [Option<CheckedTerm>] = graph.terms;
     let predicate_form = CheckedNodeKind::Expression(ExpressionForm::ClockPredicate);
@@ -3303,13 +3303,13 @@ fn check_clock_predicates<'g>(
         if graph.kinds.get(position) != Some(&predicate_form) {
             continue;
         }
-        work(meter, node_path(position), 1)?;
+        work(cx, node_path(position), 1)?;
         if active.is_empty() {
-            active = meter.filled(graph.nodes.len(), false)?;
+            active = cx.filled(graph.nodes.len(), false)?;
         }
         if !graph.is_boolean(position) {
             return Err(graph.issue(
-                meter,
+                cx,
                 position,
                 CheckedPackageRefusalCause::TimedNodeReference,
                 node_path(position).key("semantic_type"),
@@ -3326,10 +3326,10 @@ fn check_clock_predicates<'g>(
             .enumerate()
         {
             let part_at = binding_at(position, 0).key("members").index(part_index);
-            work(meter, part_at, 1)?;
+            work(cx, part_at, 1)?;
             let predicate_at = part_at.key("members").index(0).key("value").key("target");
             let predicate =
-                graph.target(meter, position, bound(part, 0), predicate_at, |kind| {
+                graph.target(cx, position, bound(part, 0), predicate_at, |kind| {
                     kind != predicate_form
                         && matches!(
                             kind,
@@ -3339,14 +3339,14 @@ fn check_clock_predicates<'g>(
                 })?;
             if !graph.is_boolean(predicate) {
                 return Err(graph.issue(
-                    meter,
+                    cx,
                     position,
                     CheckedPackageRefusalCause::TimedNodeReference,
                     predicate_at,
                 ));
             }
             let mut part_key = Vec::new();
-            meter.push(
+            cx.push(
                 &mut part_key,
                 graph.index.resolved_at(predicate, structural_keys),
             )?;
@@ -3354,14 +3354,14 @@ fn check_clock_predicates<'g>(
             for (index, member) in typed_members(part).iter().enumerate().skip(1) {
                 let member_at = part_at.key("members").index(index);
                 let target = graph.target(
-                    meter,
+                    cx,
                     position,
                     Some(member),
                     member_at.key("target"),
                     |kind| kind == CheckedNodeKind::TimedModel(TimedModelForm::Constraint),
                 )?;
-                insert_id_ref(&mut named, &graph.nodes[target].node_id, meter)?;
-                meter.push(
+                insert_id_ref(&mut named, &graph.nodes[target].node_id, cx)?;
+                cx.push(
                     &mut part_key,
                     graph.index.resolved_at(target, structural_keys),
                 )?;
@@ -3369,33 +3369,33 @@ fn check_clock_predicates<'g>(
                     graph,
                     target,
                     &mut active,
-                    meter,
+                    cx,
                     member_at.site().into(),
                 )?
                 else {
                     continue;
                 };
                 work(
-                    meter,
+                    cx,
                     member_at,
                     u64::try_from(next.len()).unwrap_or(u64::MAX),
                 )?;
                 if let Some(before) = previous_constraint.as_ref() {
-                    if compare_keys(&next, before, meter)? != Ordering::Greater {
-                        return Err(not_above(meter, member_at));
+                    if compare_keys(&next, before, cx)? != Ordering::Greater {
+                        return Err(not_above(cx, member_at));
                     }
                 }
                 previous_constraint = Some(next);
             }
             work(
-                meter,
+                cx,
                 part_at,
                 u64::try_from(part_key.len()).unwrap_or(u64::MAX),
             )?;
             if let Some(before) = previous_part.as_ref() {
-                let order = part_order(&part_key, before, |left, right| left.order(right, meter))?;
+                let order = part_order(&part_key, before, |left, right| left.order(right, cx))?;
                 if order != Ordering::Greater {
-                    return Err(not_above(meter, part_at));
+                    return Err(not_above(cx, part_at));
                 }
             }
             previous_part = Some(part_key);
@@ -3721,7 +3721,7 @@ pub(super) fn validate_models<'a>(
     source_map: &[CheckedSourceMapEntry],
     owners: &ModelOwners<'_>,
     models: &[DomainModel],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     use CheckedPackageRefusalCause as Cause;
     use TimedModelForm as Form;
@@ -3735,7 +3735,7 @@ pub(super) fn validate_models<'a>(
     // must not rescan every selected document.
     // Of two models with one identity the later one is kept, as a map built
     // by insertion would hold; the slice address orders them.
-    let mut identified = meter.vec::<(&str, &DomainModel)>(models.len())?;
+    let mut identified = cx.vec::<(&str, &DomainModel)>(models.len())?;
     identified.extend(models.iter().map(|model| (model.identity.as_ref(), model)));
     let models_by_identity = SortedTable::from_vec(identified, |left, right| {
         std::ptr::from_ref(*right).cmp(&std::ptr::from_ref(*left))
@@ -3744,14 +3744,14 @@ pub(super) fn validate_models<'a>(
         .values()
         .filter(|&&position| kinds.get(position) == Some(&CheckedNodeKind::TimedModel(Form::Model)))
         .count();
-    let mut roots: Vec<usize> = meter.vec(root_count)?;
+    let mut roots: Vec<usize> = cx.vec(root_count)?;
     // Each root names itself and every member node of its bindings.
     let mut named = root_count;
     for &position in index.values() {
         if kinds.get(position) != Some(&CheckedNodeKind::TimedModel(Form::Model)) {
             continue;
         }
-        for member in typed_members(graph.body(meter, position)?).iter().skip(2) {
+        for member in typed_members(graph.body(cx, position)?).iter().skip(2) {
             if let CheckedTerm::Binding { value, .. } = member {
                 named = named
                     .saturating_add(usize::from(typed_target(value).is_some()))
@@ -3759,19 +3759,19 @@ pub(super) fn validate_models<'a>(
             }
         }
     }
-    let mut represented = meter.vec::<&CheckedNodeId>(named)?;
+    let mut represented = cx.vec::<&CheckedNodeId>(named)?;
     // The root a node belongs to, by position; `usize::MAX` for none.
-    let mut root_of = meter.filled(nodes.len(), usize::MAX)?;
+    let mut root_of = cx.filled(nodes.len(), usize::MAX)?;
     for &position in index.values() {
         if kinds.get(position) != Some(&CheckedNodeKind::TimedModel(Form::Model)) {
             continue;
         }
-        let body = graph.body(meter, position)?;
+        let body = graph.body(cx, position)?;
         roots.push(position);
         represented.push(&nodes[position].node_id);
         root_of[position] = position;
         for (member_index, member) in typed_members(body).iter().enumerate().skip(2) {
-            work(meter, binding_at(position, member_index), 1)?;
+            work(cx, binding_at(position, member_index), 1)?;
             let CheckedTerm::Binding { value, .. } = member else {
                 continue;
             };
@@ -3791,11 +3791,11 @@ pub(super) fn validate_models<'a>(
             }
         }
     }
-    let mut order = paid_id_order(represented.iter().copied(), represented.len(), meter)?;
+    let mut order = paid_id_order(represented.iter().copied(), represented.len(), cx)?;
     represented.sort_unstable_by(|left, right| order.compare_bounded(left, right));
     represented.dedup_by(|left, right| order.compare_bounded(left, right).is_eq());
     if !roots.is_empty() {
-        check_timed_reference_order(&graph, source_map, meter)?;
+        check_timed_reference_order(&graph, source_map, cx)?;
     }
     for &position in index.values() {
         let Some(CheckedNodeKind::TimedModel(_)) = kinds.get(position).copied() else {
@@ -3803,15 +3803,15 @@ pub(super) fn validate_models<'a>(
         };
         if roots.is_empty() {
             return Err(graph.issue(
-                meter,
+                cx,
                 position,
                 Cause::MissingTimedModel,
                 Path::root().key("semantic_graph").key("nodes"),
             ));
         }
-        if search_id_refs(&represented, &nodes[position].node_id, meter)?.is_err() {
+        if search_id_refs(&represented, &nodes[position].node_id, cx)?.is_err() {
             return Err(graph.issue(
-                meter,
+                cx,
                 position,
                 Cause::TimedNodeReference,
                 node_path(position).key("body"),
@@ -3822,15 +3822,15 @@ pub(super) fn validate_models<'a>(
         let Some(CheckedNodeKind::TimedModel(form)) = kinds.get(position).copied() else {
             continue;
         };
-        work(meter, node_path(position), 1)?;
-        let body = graph.body(meter, position)?;
+        work(cx, node_path(position), 1)?;
+        let body = graph.body(cx, position)?;
         let root = match root_of[position] {
             usize::MAX => position,
             root => root,
         };
-        let root_body = graph.body(meter, root)?;
+        let root_body = graph.body(cx, root)?;
         let root_model = graph.target(
-            meter,
+            cx,
             root,
             bound(root_body, 0),
             binding_at(root, 0).key("target"),
@@ -3839,29 +3839,29 @@ pub(super) fn validate_models<'a>(
         match form {
             Form::Model => {
                 let model = graph.target(
-                    meter,
+                    cx,
                     position,
                     bound(body, 0),
                     binding_at(position, 0),
                     |kind| matches!(kind, CheckedNodeKind::Model(_)),
                 )?;
                 let dimension = graph.target(
-                    meter,
+                    cx,
                     position,
                     bound(body, 1),
                     binding_at(position, 1),
                     |kind| kind == CheckedNodeKind::ScalarType(ScalarTypeForm::Dimension),
                 )?;
                 let source = graph.target(
-                    meter,
+                    cx,
                     position,
                     bound(body, 2),
                     binding_at(position, 2),
                     |kind| kind == CheckedNodeKind::TimedModel(Form::Source),
                 )?;
-                let source_body = graph.body(meter, source)?;
+                let source_body = graph.body(cx, source)?;
                 let unit = graph.target(
-                    meter,
+                    cx,
                     source,
                     bound(source_body, 1),
                     binding_at(source, 1),
@@ -3873,12 +3873,12 @@ pub(super) fn validate_models<'a>(
                     &models_by_identity,
                 );
                 if !is_base_time
-                    || !meter
+                    || !cx
                         .compare_ids(&nodes[unit].semantic_type, &nodes[dimension].node_id)?
                         .is_eq()
                 {
                     return Err(graph.issue(
-                        meter,
+                        cx,
                         source,
                         Cause::InvalidTimeQuantity,
                         binding_at(source, 1).key("target"),
@@ -3886,7 +3886,7 @@ pub(super) fn validate_models<'a>(
                 }
                 if bound(source_body, 0).and_then(spelling) == Some("tick") {
                     let source_model = graph.target(
-                        meter,
+                        cx,
                         source,
                         bound(source_body, 2),
                         binding_at(source, 2).key("target"),
@@ -3894,22 +3894,22 @@ pub(super) fn validate_models<'a>(
                     )?;
                     if source_model != model {
                         return Err(graph.issue(
-                            meter,
+                            cx,
                             source,
                             Cause::TimedNodeReference,
                             binding_at(source, 2).key("target"),
                         ));
                     }
                     let operation = graph.target(
-                        meter,
+                        cx,
                         source,
                         bound(source_body, 3),
                         binding_at(source, 3).key("target"),
                         |kind| kind == CheckedNodeKind::State(super::StateForm::OperationAnchor),
                     )?;
-                    let operation_body = graph.body(meter, operation)?;
+                    let operation_body = graph.body(cx, operation)?;
                     let context = graph.target(
-                        meter,
+                        cx,
                         operation,
                         bound(operation_body, 0),
                         binding_at(operation, 0).key("target"),
@@ -3917,7 +3917,7 @@ pub(super) fn validate_models<'a>(
                     )?;
                     if context != source_model {
                         return Err(graph.issue(
-                            meter,
+                            cx,
                             source,
                             Cause::TimedNodeReference,
                             binding_at(source, 3).key("target"),
@@ -3940,31 +3940,31 @@ pub(super) fn validate_models<'a>(
                         .map(typed_members)
                         .unwrap_or_default();
                     let mut seen_places: Vec<(&CheckedNodeId, &CheckedTerm)> =
-                        meter.vec(children.len())?;
+                        cx.vec(children.len())?;
                     for (child_index, child) in children.iter().enumerate() {
                         let at = binding_at(position, member_index)
                             .key("members")
                             .index(child_index);
-                        work(meter, at, 1)?;
-                        let target = graph.target(meter, position, Some(child), at, |kind| {
+                        work(cx, at, 1)?;
+                        let target = graph.target(cx, position, Some(child), at, |kind| {
                             kind == CheckedNodeKind::TimedModel(expected)
                         })?;
                         if expected == Form::Place
                             && bound(source_body, 0).and_then(spelling) == Some("tick")
                         {
                             return Err(graph.issue(
-                                meter,
+                                cx,
                                 target,
                                 Cause::ClockWithoutDenseTime,
                                 binding_at(target, 0).key("target"),
                             ));
                         }
                         if expected == Form::Place {
-                            let place = graph.body(meter, target)?;
+                            let place = graph.body(cx, target)?;
                             let place_model =
                                 bound(place, 0).and_then(typed_target).ok_or_else(|| {
                                     graph.issue(
-                                        meter,
+                                        cx,
                                         target,
                                         Cause::TimedNodeReference,
                                         binding_at(target, 0),
@@ -3972,7 +3972,7 @@ pub(super) fn validate_models<'a>(
                                 })?;
                             let place_model = index.get(place_model).copied().ok_or_else(|| {
                                 graph.issue(
-                                    meter,
+                                    cx,
                                     target,
                                     Cause::TimedNodeReference,
                                     binding_at(target, 0),
@@ -3980,7 +3980,7 @@ pub(super) fn validate_models<'a>(
                             })?;
                             if place_model != model {
                                 return Err(graph.issue(
-                                    meter,
+                                    cx,
                                     target,
                                     Cause::TimedNodeReference,
                                     binding_at(target, 0),
@@ -3988,22 +3988,22 @@ pub(super) fn validate_models<'a>(
                             }
                             let path = bound(place, 1).ok_or_else(|| {
                                 graph.issue(
-                                    meter,
+                                    cx,
                                     target,
                                     Cause::MalformedClockPlace,
                                     binding_at(target, 1),
                                 )
                             })?;
-                            check_resolved_path(&graph, target, place, model, owners, meter)?;
+                            check_resolved_path(&graph, target, place, model, owners, cx)?;
                             for (seen_model, seen_path) in &seen_places {
-                                work(meter, at, 1)?;
-                                if meter
+                                work(cx, at, 1)?;
+                                if cx
                                     .compare_ids(seen_model, &nodes[model].node_id)?
                                     .is_eq()
-                                    && same_place_path(seen_path, path, meter, &at)?
+                                    && same_place_path(seen_path, path, cx, &at)?
                                 {
                                     return Err(graph.issue(
-                                        meter,
+                                        cx,
                                         position,
                                         Cause::DuplicateClockPlace,
                                         at,
@@ -4017,7 +4017,7 @@ pub(super) fn validate_models<'a>(
             }
             Form::Source => {
                 graph.target(
-                    meter,
+                    cx,
                     position,
                     bound(body, 1),
                     binding_at(position, 1),
@@ -4025,7 +4025,7 @@ pub(super) fn validate_models<'a>(
                 )?;
                 if bound(body, 0).and_then(spelling) == Some("tick") {
                     graph.target(
-                        meter,
+                        cx,
                         position,
                         bound(body, 3),
                         binding_at(position, 3).key("target"),
@@ -4036,13 +4036,13 @@ pub(super) fn validate_models<'a>(
                         bound(body, 4),
                         true,
                         binding_at(position, 4).key("value"),
-                        meter,
+                        cx,
                     )?;
                 }
             }
             Form::Place => {
                 graph.target(
-                    meter,
+                    cx,
                     position,
                     bound(body, 0),
                     binding_at(position, 0),
@@ -4052,7 +4052,7 @@ pub(super) fn validate_models<'a>(
             Form::Reset | Form::Constraint => {
                 if form == Form::Constraint {
                     validate_point_anchor_placement(
-                        &graph, meter, position, body, None, None, root_model, false,
+                        &graph, cx, position, body, None, None, root_model, false,
                     )?;
                 }
                 let place = bound(body, 0).and_then(spelling) == Some("place");
@@ -4062,7 +4062,7 @@ pub(super) fn validate_models<'a>(
                         if form == Form::Reset { (3, 4) } else { (2, 3) };
                     let anchor = if form == Form::Reset {
                         Some(graph.anchor(
-                            meter,
+                            cx,
                             position,
                             bound(body, 1),
                             binding_at(position, 1).key("target"),
@@ -4074,7 +4074,7 @@ pub(super) fn validate_models<'a>(
                     if let Some(anchor) = anchor {
                         validate_point_anchor_placement(
                             &graph,
-                            meter,
+                            cx,
                             position,
                             body,
                             Some(8),
@@ -4093,12 +4093,12 @@ pub(super) fn validate_models<'a>(
                         },
                         root_model,
                         owners,
-                        meter,
+                        cx,
                     )?;
                     if let Some(anchor) = anchor {
-                        if !graph.frame_writes_place(meter, anchor, place_position, root_model)? {
+                        if !graph.frame_writes_place(cx, anchor, place_position, root_model)? {
                             return Err(graph.issue(
-                                meter,
+                                cx,
                                 position,
                                 Cause::TimedNodeReference,
                                 binding_at(position, place_index).key("target"),
@@ -4113,7 +4113,7 @@ pub(super) fn validate_models<'a>(
                                 .index(binder_index)
                                 .key("target");
                             let binder_target =
-                                graph.target(meter, position, Some(binder), at, |kind| {
+                                graph.target(cx, position, Some(binder), at, |kind| {
                                     kind == CheckedNodeKind::Value(ValueForm::Parameter)
                                 })?;
                             let mut slot_index = None;
@@ -4121,7 +4121,7 @@ pub(super) fn validate_models<'a>(
                                 if matches_id(
                                     typed_target(slot),
                                     &nodes[binder_target].node_id,
-                                    meter,
+                                    cx,
                                 )? {
                                     slot_index = Some(index);
                                     break;
@@ -4129,7 +4129,7 @@ pub(super) fn validate_models<'a>(
                             }
                             let Some(slot_index) = slot_index else {
                                 return Err(graph.issue(
-                                    meter,
+                                    cx,
                                     position,
                                     Cause::TimedNodeReference,
                                     at,
@@ -4138,7 +4138,7 @@ pub(super) fn validate_models<'a>(
 
                             if previous_slot.is_some_and(|previous| slot_index <= previous) {
                                 return Err(graph.issue(
-                                    meter,
+                                    cx,
                                     position,
                                     Cause::TimedNodeReference,
                                     at,
@@ -4147,7 +4147,7 @@ pub(super) fn validate_models<'a>(
                             previous_slot = Some(slot_index);
                         }
                         graph.boolean(
-                            meter,
+                            cx,
                             position,
                             bound(body, 6),
                             binding_at(position, 6).key("target"),
@@ -4155,7 +4155,7 @@ pub(super) fn validate_models<'a>(
                     }
                 } else {
                     let anchor = graph.anchor(
-                        meter,
+                        cx,
                         position,
                         bound(body, 1),
                         binding_at(position, 1).key("target"),
@@ -4164,7 +4164,7 @@ pub(super) fn validate_models<'a>(
                     if form == Form::Reset {
                         validate_point_anchor_placement(
                             &graph,
-                            meter,
+                            cx,
                             position,
                             body,
                             Some(4),
@@ -4188,14 +4188,14 @@ pub(super) fn validate_models<'a>(
                     let parameter_is_clock = source_root || {
                         let model_owner = owners.recover(&nodes[root_model]).map_err(|_| {
                             graph.issue(
-                                meter,
+                                cx,
                                 position,
                                 Cause::TimedNodeReference,
                                 binding_at(position, 2),
                             )
                         })?;
                         let mut budget =
-                            Budget::new(meter, model_owner.package.root, model_owner.package.bytes);
+                            Budget::new(cx, model_owner.package.root, model_owner.package.bytes);
                         let declared = model_owner.package.resolve(
                             model_owner.node,
                             MemberKind::Operation,
@@ -4222,17 +4222,17 @@ pub(super) fn validate_models<'a>(
                     };
                     if !parameter_is_clock {
                         return Err(graph.issue(
-                            meter,
+                            cx,
                             position,
                             Cause::TimedNodeReference,
                             binding_at(position, 2),
                         ));
                     }
                     if form == Form::Reset
-                        && !frame_writes_clock(&graph, anchor, root_model, owners, meter)?
+                        && !frame_writes_clock(&graph, anchor, root_model, owners, cx)?
                     {
                         return Err(graph.issue(
-                            meter,
+                            cx,
                             position,
                             Cause::TimedNodeReference,
                             binding_at(position, 1).key("target"),
@@ -4251,7 +4251,7 @@ pub(super) fn validate_models<'a>(
                     bound(body, amount),
                     false,
                     binding_at(position, amount),
-                    meter,
+                    cx,
                 )?;
                 let unit = match bound(body, amount) {
                     Some(CheckedTerm::Literal {
@@ -4267,7 +4267,7 @@ pub(super) fn validate_models<'a>(
                     .is_some_and(|kind| *kind == CheckedNodeKind::ScalarType(ScalarTypeForm::Unit))
                 {
                     return Err(graph.issue(
-                        meter,
+                        cx,
                         position,
                         Cause::InvalidTimeQuantity,
                         binding_at(position, amount).key("type"),
@@ -4276,7 +4276,7 @@ pub(super) fn validate_models<'a>(
             }
             Form::Guard => {
                 let anchor = graph.anchor(
-                    meter,
+                    cx,
                     position,
                     bound(body, 0),
                     binding_at(position, 0).key("target"),
@@ -4284,7 +4284,7 @@ pub(super) fn validate_models<'a>(
                 )?;
                 validate_point_anchor_placement(
                     &graph,
-                    meter,
+                    cx,
                     position,
                     body,
                     Some(2),
@@ -4292,7 +4292,7 @@ pub(super) fn validate_models<'a>(
                     root_model,
                     true,
                 )?;
-                scoped_guards::validate(&graph, position, body, anchor, owners, meter)?;
+                scoped_guards::validate(&graph, position, body, anchor, owners, cx)?;
                 for (part_index, part) in bound(body, 1)
                     .map(typed_members)
                     .unwrap_or_default()
@@ -4304,7 +4304,7 @@ pub(super) fn validate_models<'a>(
                         continue;
                     }
                     graph.boolean(
-                        meter,
+                        cx,
                         position,
                         bound(part, 0),
                         at.key("members").index(0).key("value").key("target"),
@@ -4319,20 +4319,20 @@ pub(super) fn validate_models<'a>(
                     {
                         let at = at.key("members").index(constraint_index).key("target");
                         let target =
-                            graph.target(meter, position, Some(constraint), at, |kind| {
+                            graph.target(cx, position, Some(constraint), at, |kind| {
                                 kind == CheckedNodeKind::TimedModel(Form::Constraint)
                             })?;
-                        let constraint_body = graph.body(meter, target)?;
-                        extend_place_slots(&mut slots, constraint_body, meter)?;
+                        let constraint_body = graph.body(cx, target)?;
+                        extend_place_slots(&mut slots, constraint_body, cx)?;
                         if bound(constraint_body, 0).and_then(spelling) == Some("parameter")
                             && !matches_id(
                                 bound(constraint_body, 1).and_then(typed_target),
                                 &nodes[anchor].node_id,
-                                meter,
+                                cx,
                             )?
                         {
                             return Err(graph.issue(
-                                meter,
+                                cx,
                                 position,
                                 Cause::TimedNodeReference,
                                 at,
@@ -4346,18 +4346,18 @@ pub(super) fn validate_models<'a>(
                             bound(part, 1),
                             at.key("members").index(1).key("value"),
                             &slots,
-                            meter,
+                            cx,
                         )?;
                     }
                     let family =
-                        guard_part_binds_unbounded_slot(&graph, position, part, at, meter)?;
+                        guard_part_binds_unbounded_slot(&graph, position, part, at, cx)?;
                     let has_quantifier = is_guard_part_quantifier(typed_members(part).get(2));
                     if family && !has_quantifier {
-                        return Err(graph.issue(meter, position, Cause::TimedNodeReference, at));
+                        return Err(graph.issue(cx, position, Cause::TimedNodeReference, at));
                     }
                     if !family && has_quantifier {
                         return Err(graph.issue(
-                            meter,
+                            cx,
                             position,
                             Cause::TimedNodeReference,
                             at.key("members").index(2).key("value"),
@@ -4367,10 +4367,10 @@ pub(super) fn validate_models<'a>(
             }
             Form::Invariant => {
                 validate_point_anchor_placement(
-                    &graph, meter, position, body, None, None, root_model, false,
+                    &graph, cx, position, body, None, None, root_model, false,
                 )?;
                 graph.boolean(
-                    meter,
+                    cx,
                     position,
                     bound(body, 0),
                     binding_at(position, 0).key("target"),
@@ -4392,18 +4392,18 @@ pub(super) fn validate_models<'a>(
                         .key("members")
                         .index(bound_index)
                         .key("target");
-                    let target = graph.target(meter, position, Some(constraint), at, |kind| {
+                    let target = graph.target(cx, position, Some(constraint), at, |kind| {
                         kind == CheckedNodeKind::TimedModel(Form::Constraint)
                     })?;
-                    let constraint_body = graph.body(meter, target)?;
-                    extend_place_slots(&mut slots, constraint_body, meter)?;
+                    let constraint_body = graph.body(cx, target)?;
+                    extend_place_slots(&mut slots, constraint_body, cx)?;
                     if bound(constraint_body, 0).and_then(spelling) != Some("place")
                         || !matches!(
                             bound(constraint_body, 4).and_then(spelling),
                             Some("lt" | "le")
                         )
                     {
-                        return Err(graph.issue(meter, position, Cause::TimedNodeReference, at));
+                        return Err(graph.issue(cx, position, Cause::TimedNodeReference, at));
                     }
                 }
                 if bounds_index == 2 {
@@ -4413,19 +4413,19 @@ pub(super) fn validate_models<'a>(
                         bound(body, 1),
                         binding_at(position, 1),
                         &slots,
-                        meter,
+                        cx,
                     )?;
                 }
             }
             Form::Urgency => {
                 validate_point_anchor_placement(
-                    &graph, meter, position, body, None, None, root_model, false,
+                    &graph, cx, position, body, None, None, root_model, false,
                 )?;
                 if bound(body, 0).and_then(spelling) == Some("when") {
-                    graph.boolean(meter, position, bound(body, 1), binding_at(position, 1))?;
+                    graph.boolean(cx, position, bound(body, 1), binding_at(position, 1))?;
                 } else {
                     graph.target(
-                        meter,
+                        cx,
                         position,
                         bound(body, 1),
                         binding_at(position, 1),
@@ -4435,20 +4435,20 @@ pub(super) fn validate_models<'a>(
             }
         }
     }
-    let predicate_constraints = check_clock_predicates(&graph, structural_keys, meter)?;
+    let predicate_constraints = check_clock_predicates(&graph, structural_keys, cx)?;
     for &root in &roots {
-        let body = graph.body(meter, root)?;
+        let body = graph.body(cx, root)?;
         let guards = bound(body, 5).map(typed_members).unwrap_or_default();
-        let mut anchors: Vec<&CheckedNodeId> = meter.vec(guards.len())?;
+        let mut anchors: Vec<&CheckedNodeId> = cx.vec(guards.len())?;
         let mut used_constraints: Vec<&CheckedNodeId> = Vec::new();
         let listed = bound(body, 8).map(typed_members).unwrap_or_default();
         let mut listed_constraints: Vec<&CheckedNodeId> =
-            meter.vec(listed.iter().filter_map(typed_target).count())?;
+            cx.vec(listed.iter().filter_map(typed_target).count())?;
         listed_constraints.extend(listed.iter().filter_map(typed_target));
         let mut listed_order = paid_id_order(
             listed_constraints.iter().copied(),
             listed_constraints.len(),
-            meter,
+            cx,
         )?;
         listed_constraints
             .sort_unstable_by(|left, right| listed_order.compare_bounded(left, right));
@@ -4458,28 +4458,28 @@ pub(super) fn validate_models<'a>(
             let Some(&guard) = typed_target(guard).and_then(|id| index.get(id)) else {
                 continue;
             };
-            let guard_body = graph.body(meter, guard)?;
+            let guard_body = graph.body(cx, guard)?;
             if let Some(anchor) = bound(guard_body, 0).and_then(typed_target) {
-                if !insert_id_ref(&mut anchors, anchor, meter)? {
+                if !insert_id_ref(&mut anchors, anchor, cx)? {
                     return Err(graph.issue(
-                        meter,
+                        cx,
                         guard,
                         Cause::TimedNodeReference,
                         binding_at(guard, 0).key("target"),
                     ));
                 }
             }
-            for member in scoped_guards::constraints(guard_body, guard, meter)? {
+            for member in scoped_guards::constraints(guard_body, guard, cx)? {
                 if let Some(target) = typed_target(member) {
-                    if search_id_refs(&listed_constraints, target, meter)?.is_err() {
+                    if search_id_refs(&listed_constraints, target, cx)?.is_err() {
                         return Err(graph.issue(
-                            meter,
+                            cx,
                             guard,
                             Cause::TimedNodeReference,
                             binding_at(guard, 1),
                         ));
                     }
-                    insert_id_ref(&mut used_constraints, target, meter)?;
+                    insert_id_ref(&mut used_constraints, target, cx)?;
                 }
             }
             for (part_index, part) in bound(guard_body, 1)
@@ -4495,9 +4495,9 @@ pub(super) fn validate_models<'a>(
                     .skip(first_constraint)
                 {
                     if let Some(target) = typed_target(member) {
-                        if search_id_refs(&listed_constraints, target, meter)?.is_err() {
+                        if search_id_refs(&listed_constraints, target, cx)?.is_err() {
                             return Err(graph.issue(
-                                meter,
+                                cx,
                                 guard,
                                 Cause::TimedNodeReference,
                                 binding_at(guard, 1)
@@ -4508,7 +4508,7 @@ pub(super) fn validate_models<'a>(
                                     .key("target"),
                             ));
                         }
-                        insert_id_ref(&mut used_constraints, target, meter)?;
+                        insert_id_ref(&mut used_constraints, target, cx)?;
                     }
                 }
             }
@@ -4517,7 +4517,7 @@ pub(super) fn validate_models<'a>(
             let Some(&invariant) = typed_target(invariant).and_then(|id| index.get(id)) else {
                 continue;
             };
-            let invariant_body = graph.body(meter, invariant)?;
+            let invariant_body = graph.body(cx, invariant)?;
             let bounds_index = if is_quantified_binders(typed_members(invariant_body).get(1)) {
                 2
             } else {
@@ -4530,9 +4530,9 @@ pub(super) fn validate_models<'a>(
                 .enumerate()
             {
                 if let Some(target) = typed_target(member) {
-                    if search_id_refs(&listed_constraints, target, meter)?.is_err() {
+                    if search_id_refs(&listed_constraints, target, cx)?.is_err() {
                         return Err(graph.issue(
-                            meter,
+                            cx,
                             invariant,
                             Cause::TimedNodeReference,
                             binding_at(invariant, bounds_index)
@@ -4541,13 +4541,13 @@ pub(super) fn validate_models<'a>(
                                 .key("target"),
                         ));
                     }
-                    insert_id_ref(&mut used_constraints, target, meter)?;
+                    insert_id_ref(&mut used_constraints, target, cx)?;
                 }
             }
         }
         // A constraint a `clock_predicate` part names is a named member too.
         for &target in &predicate_constraints {
-            insert_id_ref(&mut used_constraints, target, meter)?;
+            insert_id_ref(&mut used_constraints, target, cx)?;
         }
         for (position, constraint) in bound(body, 8)
             .map(typed_members)
@@ -4556,12 +4556,12 @@ pub(super) fn validate_models<'a>(
             .enumerate()
         {
             let unused = match typed_target(constraint) {
-                Some(target) => search_id_refs(&used_constraints, target, meter)?.is_err(),
+                Some(target) => search_id_refs(&used_constraints, target, cx)?.is_err(),
                 None => false,
             };
             if unused {
                 return Err(graph.issue(
-                    meter,
+                    cx,
                     root,
                     Cause::TimedNodeReference,
                     binding_at(root, 8)
@@ -4574,7 +4574,7 @@ pub(super) fn validate_models<'a>(
     }
     for (position, _) in nodes.iter().enumerate() {
         if kinds.get(position) != Some(&CheckedNodeKind::Temporal(TemporalForm::TemporalClause))
-            || super::temporal_binding::profile_law(position, meter)?
+            || super::temporal_binding::profile_law(position, cx)?
                 .as_ref()
                 .and_then(|law| TemporalProfile::from_wire(&law.identity))
                 != Some(TemporalProfile::Timed)
@@ -4582,22 +4582,22 @@ pub(super) fn validate_models<'a>(
             continue;
         }
         let at = node_path(position).key("body");
-        work(meter, at, 1)?;
+        work(cx, at, 1)?;
         if !is_model_subject_clause(nodes, kinds, terms, index, position) {
             // A trace subject takes its clock from its `temporal_bindings` row.
             continue;
         }
-        if super::temporal_binding::clock_name(meter, position, 1) != Some("model-time") {
-            return Err(graph.issue(meter, position, Cause::TimedNodeReference, at));
+        if super::temporal_binding::clock_name(cx, position, 1) != Some("model-time") {
+            return Err(graph.issue(cx, position, Cause::TimedNodeReference, at));
         }
         let Some(subject) = clause_model_subject(&graph, position) else {
             continue;
         };
         let mut matched = false;
         for &root in &roots {
-            work(meter, at, 1)?;
-            let root_body = graph.body(meter, root)?;
-            if matches_id(bound(root_body, 0).and_then(typed_target), subject, meter)?
+            work(cx, at, 1)?;
+            let root_body = graph.body(cx, root)?;
+            if matches_id(bound(root_body, 0).and_then(typed_target), subject, cx)?
                 && bound(root_body, 2)
                     .and_then(typed_target)
                     .and_then(|source| index.get(source))
@@ -4610,7 +4610,7 @@ pub(super) fn validate_models<'a>(
             }
         }
         if !matched {
-            return Err(graph.issue(meter, position, Cause::TimedNodeReference, at));
+            return Err(graph.issue(cx, position, Cause::TimedNodeReference, at));
         }
     }
     Ok(())
@@ -4773,7 +4773,7 @@ mod tests {
         assert_eq!(
             validate_point_anchor_placement(
                 &graph,
-                &mut WorkMeter::new(100),
+                &mut ReadContext::new(100),
                 4,
                 &clause_body,
                 Some(2),
@@ -4787,7 +4787,7 @@ mod tests {
         assert!(matches!(
             validate_point_anchor_placement(
                 &graph,
-                &mut WorkMeter::new(100),
+                &mut ReadContext::new(100),
                 4,
                 &clause_body,
                 Some(1),
@@ -4837,7 +4837,7 @@ mod tests {
             assert_eq!(
                 validate_point_anchor_placement(
                     &graph,
-                    &mut WorkMeter::new(100),
+                    &mut ReadContext::new(100),
                     position,
                     &body,
                     Some(expected_index),
@@ -5004,7 +5004,7 @@ mod tests {
                         .get(position)
                         .map_or(&[][..], Vec::as_slice),
                     position,
-                    &mut WorkMeter::over(&mut setup),
+                    &mut ReadContext::over(&mut setup),
                 )
                 .ok()
             })
@@ -5041,7 +5041,7 @@ mod tests {
                 place,
                 model,
                 &owners,
-                &mut WorkMeter::over(&mut budget),
+                &mut ReadContext::over(&mut budget),
             );
             assert!(result.is_ok(), "published place {position}");
         }
@@ -5054,8 +5054,8 @@ mod tests {
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let result = {
-                let mut meter = WorkMeter::over(&mut budget);
-                meter.attach_bodies(&bodies, &wire.semantic_graph.operand_rows);
+                let mut cx = ReadContext::over(&mut budget);
+                cx.attach_bodies(&bodies, &wire.semantic_graph.operand_rows);
                 validate_models(
                     nodes,
                     &kinds,
@@ -5065,7 +5065,7 @@ mod tests {
                     &wire.source_map,
                     &owners,
                     &models,
-                    &mut meter,
+                    &mut cx,
                 )
             };
             (result, budget)
@@ -5193,7 +5193,7 @@ mod tests {
                         .get(at)
                         .map_or(&[][..], Vec::as_slice),
                     at,
-                    &mut WorkMeter::over(&mut setup),
+                    &mut ReadContext::over(&mut setup),
                 )
                 .ok()
             })
@@ -5224,7 +5224,7 @@ mod tests {
             place,
             model,
             &owners,
-            &mut WorkMeter::over(&mut budget),
+            &mut ReadContext::over(&mut budget),
         )
     }
 
@@ -5311,9 +5311,9 @@ mod tests {
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let outcome = {
-                let mut meter = WorkMeter::over(&mut budget);
+                let mut cx = ReadContext::over(&mut budget);
                 let mut ids = [&right, &left];
-                paid_id_order(ids.iter().copied(), ids.len(), &mut meter).map(|mut order| {
+                paid_id_order(ids.iter().copied(), ids.len(), &mut cx).map(|mut order| {
                     ids.sort_unstable_by(|left, right| order.compare_bounded(left, right));
                     assert!(std::ptr::eq(ids[0], &left));
                 })
@@ -5345,7 +5345,7 @@ mod tests {
         let rows = [&left];
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let result = search_id_refs(&rows, &needle, &mut WorkMeter::over(&mut budget));
+            let result = search_id_refs(&rows, &needle, &mut ReadContext::over(&mut budget));
             (result, budget)
         };
         let (result, _) = run(u64::MAX);
@@ -5393,7 +5393,7 @@ mod tests {
                 result = Some(same_literal_value(
                     &left,
                     &right,
-                    &mut WorkMeter::over(&mut budget),
+                    &mut ReadContext::over(&mut budget),
                     &node_path(17).key("body"),
                 ))
             });
@@ -5415,7 +5415,7 @@ mod tests {
             let result = same_literal_value(
                 &left,
                 &right,
-                &mut WorkMeter::over(&mut budget),
+                &mut ReadContext::over(&mut budget),
                 &node_path(17).key("body"),
             );
             (result, budget)
@@ -5447,8 +5447,8 @@ mod tests {
                 {"identity":"ix://acme/rpc/dimension/Length","name":"Length","base":true,"terms":[]}
             ]
         });
-        let mut meter = WorkMeter::new(u64::MAX);
-        let mut budget = Budget::new(&mut meter, 0, 1 << 20);
+        let mut cx = ReadContext::new(u64::MAX);
+        let mut budget = Budget::new(&mut cx, 0, 1 << 20);
         let model = super::super::model_members::read_semantic_ir(
             super::super::model_members::view_of(&document),
             "example",
@@ -5667,7 +5667,7 @@ mod tests {
                     }
                     _ => None,
                 },
-                &mut WorkMeter::new(u64::MAX)
+                &mut ReadContext::new(u64::MAX)
             )
             .unwrap()
             .as_deref(),
@@ -5689,7 +5689,7 @@ mod tests {
                     }
                     _ => None,
                 },
-                &mut WorkMeter::new(u64::MAX)
+                &mut ReadContext::new(u64::MAX)
             )
             .unwrap()
             .as_deref(),
@@ -5744,14 +5744,14 @@ mod tests {
             index: &index,
         };
         let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-        let mut meter = WorkMeter::over(&mut budget);
+        let mut cx = ReadContext::over(&mut budget);
         let mut active = vec![false; 2];
         let at = Path::root();
         let key = term_key(
             &graph,
             terms[0].as_ref(),
             &mut active,
-            &mut meter,
+            &mut cx,
             at.site().into(),
         );
         let stopped = matches!(&key, Err(failure) if workspace_limited(failure));
@@ -5815,9 +5815,9 @@ mod tests {
             };
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let result = {
-                let mut meter = WorkMeter::over(&mut budget);
-                meter.at_node(0, "timed_model");
-                graph.exact(0, Some(&term), true, node_path(0).key("body"), &mut meter)
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(0, "timed_model");
+                graph.exact(0, Some(&term), true, node_path(0).key("body"), &mut cx)
             };
             (result, budget)
         };
@@ -5865,10 +5865,10 @@ mod tests {
         );
     }
 
-    fn ratio(meter: &mut WorkMeter, numerator: &str, denominator: &str) -> OrderPart<'static> {
+    fn ratio(cx: &mut ReadContext, numerator: &str, denominator: &str) -> OrderPart<'static> {
         OrderPart::Ratio(
-            meter.exact_integer(numerator).unwrap().unwrap(),
-            meter.exact_integer(denominator).unwrap().unwrap(),
+            cx.exact_integer(numerator).unwrap().unwrap(),
+            cx.exact_integer(denominator).unwrap().unwrap(),
         )
     }
 
@@ -5877,19 +5877,19 @@ mod tests {
     fn compare_under(limit: u64, compare: bool) -> Result<Ordering, ValidationFailure> {
         let wide = "9".repeat(80);
         let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-        let mut meter = WorkMeter::over(&mut budget);
-        let parse = |meter: &mut WorkMeter| -> Result<OrderPart<'static>, ValidationFailure> {
-            match (meter.exact_integer(&wide)?, meter.exact_integer("1")?) {
+        let mut cx = ReadContext::over(&mut budget);
+        let parse = |cx: &mut ReadContext| -> Result<OrderPart<'static>, ValidationFailure> {
+            match (cx.exact_integer(&wide)?, cx.exact_integer("1")?) {
                 (Some(numerator), Some(denominator)) => {
                     Ok(OrderPart::Ratio(numerator, denominator))
                 }
                 _ => panic!("canonical spellings"),
             }
         };
-        let big = parse(&mut meter)?;
-        let bigger = parse(&mut meter)?;
+        let big = parse(&mut cx)?;
+        let bigger = parse(&mut cx)?;
         if compare {
-            big.compare(&bigger, &mut meter)
+            big.compare(&bigger, &mut cx)
         } else {
             Ok(Ordering::Equal)
         }
@@ -5902,16 +5902,16 @@ mod tests {
     #[test]
     fn ratio_parts_compare_exactly_and_reserve_the_products() {
         let mut budget = NativeJoinBudget::new(u64::MAX, 0);
-        let mut meter = WorkMeter::over(&mut budget);
-        let third = ratio(&mut meter, "1", "3");
-        let two_sixths = ratio(&mut meter, "2", "6");
-        let half = ratio(&mut meter, "1", "2");
+        let mut cx = ReadContext::over(&mut budget);
+        let third = ratio(&mut cx, "1", "3");
+        let two_sixths = ratio(&mut cx, "2", "6");
+        let half = ratio(&mut cx, "1", "2");
         assert_eq!(
-            third.compare(&two_sixths, &mut meter).unwrap(),
+            third.compare(&two_sixths, &mut cx).unwrap(),
             Ordering::Equal
         );
-        assert_eq!(third.compare(&half, &mut meter).unwrap(), Ordering::Less);
-        assert_eq!(half.compare(&third, &mut meter).unwrap(), Ordering::Greater);
+        assert_eq!(third.compare(&half, &mut cx).unwrap(), Ordering::Less);
+        assert_eq!(half.compare(&third, &mut cx).unwrap(), Ordering::Greater);
 
         assert!(compare_under(u64::MAX, false).is_ok());
         assert_eq!(compare_under(u64::MAX, true).unwrap(), Ordering::Equal);
@@ -5949,11 +5949,11 @@ mod tests {
         };
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut meter = WorkMeter::over(&mut budget);
+            let mut cx = ReadContext::over(&mut budget);
             declared_field_type(
                 &field,
                 |_| Some("ix://filament/native/Clock".to_owned()),
-                &mut meter,
+                &mut cx,
             )
         };
         assert_eq!(

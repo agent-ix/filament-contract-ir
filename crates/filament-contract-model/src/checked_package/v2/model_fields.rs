@@ -28,7 +28,7 @@ use super::model_members::{
 use super::traversal_budget::{self, CheckedTraversalBudget};
 use super::native_join_storage::{DiagnosticText, Leased, LeasedVec};
 use super::NativeJoinLocus;
-use super::{CheckedNodeId, CheckedPackageV2, CheckedTerm, PackageReadStage, WorkMeter};
+use super::{CheckedNodeId, CheckedPackageV2, CheckedTerm, PackageReadStage, ReadContext};
 use crate::checked_package::common::ValidationFailure;
 use ix_trace_rs::implements;
 use filament_exact::{Needed, PhysicalStop, Stop, StorageBox, StorageLease};
@@ -235,11 +235,11 @@ impl FieldTables {
 /// every row's step 1 has already admitted.
 pub(super) fn build_field_tables(
     models: &mut [DomainModel],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     for (position, model) in models.iter_mut().enumerate() {
         let mut budget =
-            Budget::new(meter, model.root, model.bytes).at(PackageReadStage::Lock, position);
+            Budget::new(cx, model.root, model.bytes).at(PackageReadStage::Lock, position);
         let tables = tables_of(model, &mut budget)?;
         model.fields = tables;
     }
@@ -1152,7 +1152,7 @@ impl RetainedModels {
     /// Charges the selected-owner visits after the package graph validates.
     pub(super) fn charge_selected_owner_visits(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<(), ValidationFailure> {
         for model in &self.models {
             let visits = model.object_types.len()
@@ -1163,7 +1163,7 @@ impl RetainedModels {
                 + model.variant_types.len()
                 + model.populations.len()
                 + model.persistence_interfaces.len();
-            let mut budget = Budget::new(meter, model.root, model.bytes);
+            let mut budget = Budget::new(cx, model.root, model.bytes);
             for _ in 0..visits {
                 budget.charge(1)?;
             }
@@ -1360,7 +1360,7 @@ impl RetainedModels {
     pub(super) fn operation_classes(
         &self,
         identity: &str,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Vec<ModelOperationClass>, ValidationFailure> {
         let mut classes = Vec::new();
         for (id, declared) in self.index.0.iter() {
@@ -1378,7 +1378,7 @@ impl RetainedModels {
             {
                 continue;
             }
-            let mut budget = Budget::new(meter, model.root, model.bytes);
+            let mut budget = Budget::new(cx, model.root, model.bytes);
             for operation in model.effective_operation_names(&declared.node, &mut budget)? {
                 let binder_types =
                     model.model_operation_binder_types(&declared.node, &operation, &mut budget)?;
@@ -1499,8 +1499,8 @@ impl RetainedModels {
     /// The retained tables of `models` with nothing charged to a read-storage
     /// budget.
     pub(super) fn new(index: DeclarationIndex, models: Vec<DomainModel>) -> Self {
-        let mut meter = WorkMeter::new(u64::MAX);
-        let mut budget = Budget::node(&mut meter, 0);
+        let mut cx = ReadContext::new(u64::MAX);
+        let mut budget = Budget::node(&mut cx, 0);
         Self::build(index, models, &mut budget)
             .unwrap_or_else(|_| unreachable!("an unmetered budget admits every request"))
     }
@@ -1610,7 +1610,7 @@ impl RetainedModels {
     pub(super) fn record_binder_types(
         &self,
         key: &CheckedNodeId,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Option<RecordBinderTypes>, ValidationFailure> {
         let Some(declared) = self.index.0.get(key) else {
             return Ok(None);
@@ -1621,7 +1621,7 @@ impl RetainedModels {
         let Some(model) = self.models.get(declared.selection) else {
             return Ok(None);
         };
-        let mut budget = Budget::new(meter, model.root, model.bytes);
+        let mut budget = Budget::new(cx, model.root, model.bytes);
         model.record_binder_types(&declared.node, &mut budget)
     }
 
@@ -1637,7 +1637,7 @@ impl RetainedModels {
         context: &CheckedNodeId,
         name: &str,
         with_result: bool,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Option<Vec<CheckedNodeId>>, ValidationFailure> {
         let Some(declared) = self.index.0.get(context) else {
             return Ok(None);
@@ -1645,7 +1645,7 @@ impl RetainedModels {
         let Some(model) = self.models.get(declared.selection) else {
             return Ok(None);
         };
-        let mut budget = Budget::new(meter, model.root, model.bytes);
+        let mut budget = Budget::new(cx, model.root, model.bytes);
         model.effective_operation_binder_types_with(&declared.node, name, with_result, &mut budget)
     }
 

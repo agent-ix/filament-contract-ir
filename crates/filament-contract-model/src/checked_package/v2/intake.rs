@@ -244,8 +244,8 @@ pub(super) fn decode_borrowed_wire(
     budget: &mut NativeJoinBudget,
 ) -> Result<(RawCheckedPackageWireV2, Vec<CheckedJson>), ValidationFailure> {
     let wire: BorrowedWire =
-        decode_closed_document_with_classifier(document, budget, |code, steps, meter| {
-            classify_wire_fault(document, code, steps, meter)
+        decode_closed_document_with_classifier(document, budget, |code, steps, cx| {
+            classify_wire_fault(document, code, steps, cx)
         })?;
     if wire
         .schedulability_claims
@@ -254,7 +254,7 @@ pub(super) fn decode_borrowed_wire(
     {
         return Err(malformed(
             super::stage_storage::Path::root().key("schedulability_claims"),
-            &mut super::WorkMeter::over(budget),
+            &mut super::ReadContext::over(budget),
         ));
     }
     let graph = wire.semantic_graph;
@@ -382,7 +382,7 @@ fn classify_wire_fault(
     document: &Document,
     mut code: CheckedPackageRefusalCode,
     original: &[Step<'_>],
-    meter: &mut super::WorkMeter,
+    cx: &mut super::ReadContext,
 ) -> ValidationFailure {
     use CheckedPackageRefusalCode::{MalformedWire, UnknownMember};
     const EXTRA: usize = 2;
@@ -522,7 +522,7 @@ fn classify_wire_fault(
         length = 4;
     }
     super::stage_storage::refuse(
-        meter,
+        cx,
         &super::stage_storage::Site::new(
             super::PackageReadStage::WireDecode,
             index,
@@ -721,10 +721,10 @@ fn term_at_steps<'d>(document: &'d Document, steps: &[Step<'_>]) -> Option<TermN
 /// `malformed_wire` at `at`.
 fn malformed(
     at: super::stage_storage::Path<'static>,
-    meter: &mut super::WorkMeter,
+    cx: &mut super::ReadContext,
 ) -> ValidationFailure {
     super::stage_storage::refuse(
-        meter,
+        cx,
         &super::stage_storage::Site::new(
             super::PackageReadStage::WireDecode,
             at.steps()
@@ -751,8 +751,8 @@ pub(super) fn check_lossless_source(
     wire: &RawCheckedPackageWireV2,
     budget: &mut NativeJoinBudget,
 ) -> Result<(), ValidationFailure> {
-    let mut meter = super::WorkMeter::over(budget);
-    let meter = &mut meter;
+    let mut cx = super::ReadContext::over(budget);
+    let cx = &mut cx;
     let root = TermNode::from_ref(document.root());
     let root_at = super::stage_storage::Path::root();
     compare_root(
@@ -760,18 +760,18 @@ pub(super) fn check_lossless_source(
         "capability_report",
         &wire.capability_report,
         &[],
-        meter,
+        cx,
     )?;
-    compare_root(root, "contract_version", &wire.contract_version, &[], meter)?;
-    compare_root(root, "diagnostics", &wire.diagnostics, &["entries"], meter)?;
-    compare_root(root, "lock", &wire.lock, &[], meter)?;
-    compare_root(root, "name", &wire.name, &[], meter)?;
+    compare_root(root, "contract_version", &wire.contract_version, &[], cx)?;
+    compare_root(root, "diagnostics", &wire.diagnostics, &["entries"], cx)?;
+    compare_root(root, "lock", &wire.lock, &[], cx)?;
+    compare_root(root, "name", &wire.name, &[], cx)?;
     compare_root(
         root,
         "semantic_graph",
         &wire.semantic_graph,
         &["nodes"],
-        meter,
+        cx,
     )?;
 
     let nodes_at = root_at.key("semantic_graph").key("nodes");
@@ -779,9 +779,9 @@ pub(super) fn check_lossless_source(
         .get("semantic_graph")
         .and_then(|graph| graph.get("nodes"))
         .and_then(TermNode::items)
-        .ok_or_else(|| malformed(nodes_at, meter))?;
+        .ok_or_else(|| malformed(nodes_at, cx))?;
     if nodes.len() != wire.semantic_graph.nodes.len() {
-        return Err(malformed(nodes_at, meter));
+        return Err(malformed(nodes_at, cx));
     }
     for (index, (original, node)) in nodes.zip(&wire.semantic_graph.nodes).enumerate() {
         let at = root_at.key("semantic_graph").key("nodes").index(index);
@@ -796,72 +796,72 @@ pub(super) fn check_lossless_source(
                 "dependencies",
                 "owner_model",
             ],
-            meter,
+            cx,
         )?;
         for key in ["node_id", "semantic_type"] {
             let locus = at.key(key);
-            let source = original.get(key).ok_or_else(|| malformed(locus, meter))?;
+            let source = original.get(key).ok_or_else(|| malformed(locus, cx))?;
             let typed = if key == "node_id" {
                 &node.node_id
             } else {
                 &node.semantic_type
             };
-            super::lossless::compare(source, typed, locus, &[], meter)?;
+            super::lossless::compare(source, typed, locus, &[], cx)?;
         }
         let dependencies_at = at.key("dependencies");
         let dependencies = original
             .get("dependencies")
             .and_then(TermNode::items)
-            .ok_or_else(|| malformed(dependencies_at, meter))?;
+            .ok_or_else(|| malformed(dependencies_at, cx))?;
         if dependencies.len() != node.dependencies.len() {
-            return Err(malformed(dependencies_at, meter));
+            return Err(malformed(dependencies_at, cx));
         }
         for (index, (source, id)) in dependencies.zip(&node.dependencies).enumerate() {
-            super::lossless::compare(source, id, at.key("dependencies").index(index), &[], meter)?;
+            super::lossless::compare(source, id, at.key("dependencies").index(index), &[], cx)?;
         }
         match (&node.owner_model, original.get("owner_model")) {
             (Some(id), Some(source)) => {
-                super::lossless::compare(source, id, at.key("owner_model"), &[], meter)?
+                super::lossless::compare(source, id, at.key("owner_model"), &[], cx)?
             }
             (None, None) => {}
-            _ => return Err(malformed(at.key("owner_model"), meter)),
+            _ => return Err(malformed(at.key("owner_model"), cx)),
         }
     }
 
-    compare_row_collection(root, "source_map", &wire.source_map, &[], meter)?;
+    compare_row_collection(root, "source_map", &wire.source_map, &[], cx)?;
     if let Some(rows) = &wire.refinement_step_rows {
-        compare_row_collection(root, "refinement_step_rows", rows, &[], meter)?;
+        compare_row_collection(root, "refinement_step_rows", rows, &[], cx)?;
     } else if root.get("refinement_step_rows").is_some() {
-        return Err(malformed(root_at.key("refinement_step_rows"), meter));
+        return Err(malformed(root_at.key("refinement_step_rows"), cx));
     }
     if let Some(data) = &wire.checked_term_data {
-        compare_root(root, "checked_term_data", data, &[], meter)?;
+        compare_root(root, "checked_term_data", data, &[], cx)?;
     } else if root.get("checked_term_data").is_some() {
-        return Err(malformed(root_at.key("checked_term_data"), meter));
+        return Err(malformed(root_at.key("checked_term_data"), cx));
     }
     compare_optional_rows(
         root,
         "temporal_bindings",
         wire.temporal_bindings.as_deref(),
-        meter,
+        cx,
     )?;
     compare_optional_rows(
         root,
         "temporal_clause_names",
         wire.temporal_clause_names.as_deref(),
-        meter,
+        cx,
     )?;
-    compare_optional_rows(root, "claim_names", wire.claim_names.as_deref(), meter)?;
+    compare_optional_rows(root, "claim_names", wire.claim_names.as_deref(), cx)?;
     // An empty member is a complete empty provenance (FR-831), so unlike the
     // other row members it is compared, not refused.
     match wire.protocol_correlation_occurrences.as_deref() {
         Some(rows) => {
-            compare_row_collection(root, "protocol_correlation_occurrences", rows, &[], meter)?;
+            compare_row_collection(root, "protocol_correlation_occurrences", rows, &[], cx)?;
         }
         None if root.get("protocol_correlation_occurrences").is_some() => {
             return Err(malformed(
                 root_at.key("protocol_correlation_occurrences"),
-                meter,
+                cx,
             ));
         }
         None => {}
@@ -872,38 +872,38 @@ pub(super) fn check_lossless_source(
             super::protocol_requirement_occurrences::MEMBER,
             rows,
             &[],
-            meter,
+            cx,
         )?;
     }
     compare_optional_rows(
         root,
         "schedulability_claims",
         wire.schedulability_claims.as_deref(),
-        meter,
+        cx,
     )?;
     compare_optional_rows(
         root,
         "requirement_items",
         wire.requirement_items.as_deref(),
-        meter,
+        cx,
     )?;
     compare_optional_rows(
         root,
         "path_condition_frames",
         wire.path_condition_frames.as_deref(),
-        meter,
+        cx,
     )?;
     let entries = root
         .get("diagnostics")
         .and_then(|value| value.get("entries"))
         .and_then(TermNode::items)
-        .ok_or_else(|| malformed(root_at.key("diagnostics").key("entries"), meter))?;
+        .ok_or_else(|| malformed(root_at.key("diagnostics").key("entries"), cx))?;
     compare_terms(
         root_at.key("diagnostics").key("entries"),
         entries,
         &wire.diagnostics.entries,
         &["details"],
-        meter,
+        cx,
     )
 }
 
@@ -912,14 +912,14 @@ fn compare_row_collection<T: serde::Serialize>(
     key: &'static str,
     typed: &[T],
     skipped: &'static [&'static str],
-    meter: &mut super::WorkMeter,
+    cx: &mut super::ReadContext,
 ) -> Result<(), ValidationFailure> {
     let at = super::stage_storage::Path::root().key(key);
     let rows = root
         .get(key)
         .and_then(TermNode::items)
-        .ok_or_else(|| malformed(at, meter))?;
-    compare_terms(at, rows, typed, skipped, meter)
+        .ok_or_else(|| malformed(at, cx))?;
+    compare_terms(at, rows, typed, skipped, cx)
 }
 
 fn compare_root<T: serde::Serialize>(
@@ -927,24 +927,24 @@ fn compare_root<T: serde::Serialize>(
     key: &'static str,
     typed: &T,
     skipped: &'static [&'static str],
-    meter: &mut super::WorkMeter,
+    cx: &mut super::ReadContext,
 ) -> Result<(), ValidationFailure> {
     let at = super::stage_storage::Path::root().key(key);
-    let raw = root.get(key).ok_or_else(|| malformed(at, meter))?;
-    super::lossless::compare(raw, typed, at, skipped, meter)
+    let raw = root.get(key).ok_or_else(|| malformed(at, cx))?;
+    super::lossless::compare(raw, typed, at, skipped, cx)
 }
 
 fn compare_optional_rows<T: serde::Serialize>(
     root: TermNode<'_>,
     key: &'static str,
     typed: Option<&[T]>,
-    meter: &mut super::WorkMeter,
+    cx: &mut super::ReadContext,
 ) -> Result<(), ValidationFailure> {
     let Some(typed) = typed else {
         return if root.get(key).is_some() {
             Err(malformed(
                 super::stage_storage::Path::root().key(key),
-                meter,
+                cx,
             ))
         } else {
             Ok(())
@@ -953,10 +953,10 @@ fn compare_optional_rows<T: serde::Serialize>(
     if typed.is_empty() {
         return Err(malformed(
             super::stage_storage::Path::root().key(key),
-            meter,
+            cx,
         ));
     }
-    compare_row_collection(root, key, typed, &[], meter)
+    compare_row_collection(root, key, typed, &[], cx)
 }
 
 fn compare_terms<T: serde::Serialize>(
@@ -964,13 +964,13 @@ fn compare_terms<T: serde::Serialize>(
     terms: super::TermItems<'_>,
     typed: &[T],
     skipped: &'static [&'static str],
-    meter: &mut super::WorkMeter,
+    cx: &mut super::ReadContext,
 ) -> Result<(), ValidationFailure> {
     if terms.len() != typed.len() {
-        return Err(malformed(at, meter));
+        return Err(malformed(at, cx));
     }
     for (index, (source, value)) in terms.zip(typed).enumerate() {
-        super::lossless::compare(source, value, at.index(index), skipped, meter)?;
+        super::lossless::compare(source, value, at.index(index), skipped, cx)?;
     }
     Ok(())
 }
@@ -1165,7 +1165,7 @@ mod schema_policy_tests {
                 document,
                 code,
                 steps,
-                &mut super::super::WorkMeter::over(&mut budget),
+                &mut super::super::ReadContext::over(&mut budget),
             );
             (failure, budget)
         };
@@ -1324,7 +1324,7 @@ mod schema_policy_tests {
                 &document,
                 UnknownMember,
                 &steps,
-                &mut super::super::WorkMeter::over(&mut budget),
+                &mut super::super::ReadContext::over(&mut budget),
             );
             assert!(workspace_limited(&stopped), "{stopped:?}");
         }

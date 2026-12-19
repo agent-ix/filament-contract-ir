@@ -9,7 +9,7 @@ use super::super::stage_storage::{self, Path};
 use super::super::structural::typed_aggregate;
 use super::super::ApplicationOperator;
 use super::super::{
-    CheckedNodeId, CheckedNodeKind, CheckedPackageWireV2, CheckedTerm, ValueForm, WorkMeter,
+    CheckedNodeId, CheckedNodeKind, CheckedPackageWireV2, CheckedTerm, ValueForm, ReadContext,
 };
 use super::{
     at, id_visits, malformed, parameter_binding, position, site, work, TypeInvariantFormRow,
@@ -27,7 +27,7 @@ pub(super) struct Graph<'a, 'g, Body> {
 }
 
 struct Cost<'m, 'b> {
-    meter: &'m mut WorkMeter<'b>,
+    cx: &'m mut ReadContext<'b>,
     row: usize,
     path: Path<'static>,
 }
@@ -35,7 +35,7 @@ struct Cost<'m, 'b> {
 impl Cost<'_, '_> {
     #[implements("FR-379-AC-4")]
     fn visits(&mut self, visits: usize) -> Result<(), ValidationFailure> {
-        work(self.meter, self.row, self.path, visits)
+        work(self.cx, self.row, self.path, visits)
     }
 
     fn visit(&mut self) -> Result<(), ValidationFailure> {
@@ -47,7 +47,7 @@ impl Cost<'_, '_> {
     fn push<T>(&mut self, values: &mut Vec<T>, value: T) -> Result<(), ValidationFailure> {
         if values.len() == values.capacity() {
             let capacity = values.capacity().saturating_mul(2).max(1);
-            stage_storage::reserve_items::<T>(self.meter, &site(self.row, self.path), capacity)?;
+            stage_storage::reserve_items::<T>(self.cx, &site(self.row, self.path), capacity)?;
             values
                 .try_reserve_exact(capacity - values.len())
                 .map_err(|_| {
@@ -61,7 +61,7 @@ impl Cost<'_, '_> {
 
     #[implements("FR-379-AC-3")]
     fn invalid(&mut self) -> ValidationFailure {
-        malformed(self.meter, self.row, self.path)
+        malformed(self.cx, self.row, self.path)
     }
 }
 
@@ -277,11 +277,11 @@ pub(super) fn validate<'a, Body>(
     graph: Graph<'a, '_, Body>,
     form: &'a TypeInvariantFormRow,
     root: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     row: usize,
 ) -> Result<(), ValidationFailure> {
     let mut cost = Cost {
-        meter,
+        cx,
         row,
         path: at().index(row).key("self_parameter"),
     };
@@ -298,7 +298,7 @@ pub(super) fn validate<'a, Body>(
     let mut pending = Vec::new();
     cost.push(&mut pending, Pending::Node(root, 0))?;
     let mut seen: Vec<usize> =
-        stage_storage::vec(cost.meter, &site(row, cost.path), graph.terms.len())?;
+        stage_storage::vec(cost.cx, &site(row, cost.path), graph.terms.len())?;
     cost.visits(graph.terms.len())?;
     seen.resize(graph.terms.len(), usize::MAX);
     while let Some(next) = pending.pop() {

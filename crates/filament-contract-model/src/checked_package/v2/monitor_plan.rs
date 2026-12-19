@@ -11,7 +11,7 @@ use super::stage_storage::{self, Path, Refusal, Site as StorageSite};
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2,
     CheckedRational, CheckedSemanticNodeV2, CheckedTerm, ClockConfiguration, CompositeTypeForm,
-    FunctionForm, LiteralKind, NativeJoinBudget, ScalarTypeForm, TemporalForm, TemporalProfile, ValueForm, WorkMeter,
+    FunctionForm, LiteralKind, NativeJoinBudget, ScalarTypeForm, TemporalForm, TemporalProfile, ValueForm, ReadContext,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -698,7 +698,7 @@ impl<Body> Graph<'_, Body> {
     fn parameters(
         &self,
         position: usize,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Option<Vec<usize>>, ValidationFailure> {
         let prepared = || -> Option<&[CheckedTerm]> {
             let (parameters, body, measure) = match members(self.term(position)?)? {
@@ -721,7 +721,7 @@ impl<Body> Graph<'_, Body> {
         let Some(parameters) = prepared() else {
             return Ok(None);
         };
-        let mut positions = meter.vec(parameters.len())?;
+        let mut positions = cx.vec(parameters.len())?;
         for parameter in parameters {
             let Some(p) = self
                 .resolve(parameter)
@@ -743,9 +743,9 @@ struct Site<'a> {
     id: &'a CheckedNodeId,
 }
 impl Site<'_> {
-    fn work(&self, meter: &mut WorkMeter, at: Path<'_>) -> Result<(), ValidationFailure> {
+    fn work(&self, cx: &mut ReadContext, at: Path<'_>) -> Result<(), ValidationFailure> {
         stage_storage::work(
-            meter,
+            cx,
             &StorageSite::new(PackageReadStage::Graph, self.position, "temporal", at),
             1,
         )
@@ -765,7 +765,7 @@ impl Site<'_> {
         code: Code,
         cause: Option<Cause>,
         at: Path<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> ValidationFailure {
         let refusal = Refusal::new(code, at).at_node(self.id);
         let refusal = if let Some(cause) = cause {
@@ -774,24 +774,24 @@ impl Site<'_> {
             refusal
         };
         stage_storage::refuse(
-            meter,
+            cx,
             &StorageSite::new(PackageReadStage::Graph, self.position, "temporal", at),
             refusal,
         )
     }
-    fn shape(&self, slot: usize, meter: &mut WorkMeter) -> ValidationFailure {
-        self.refusal(Code::InvalidSemanticGraph, None, self.at(slot), meter)
+    fn shape(&self, slot: usize, cx: &mut ReadContext) -> ValidationFailure {
+        self.refusal(Code::InvalidSemanticGraph, None, self.at(slot), cx)
     }
-    fn typed(&self, slot: usize, meter: &mut WorkMeter) -> ValidationFailure {
+    fn typed(&self, slot: usize, cx: &mut ReadContext) -> ValidationFailure {
         self.refusal(
             Code::IllTyped,
             Some(Cause::TypeMismatch),
             self.at(slot),
-            meter,
+            cx,
         )
     }
-    fn premise(&self, at: Path<'_>, meter: &mut WorkMeter) -> ValidationFailure {
-        self.refusal(Code::InvalidPackage, Some(Cause::InvalidValue), at, meter)
+    fn premise(&self, at: Path<'_>, cx: &mut ReadContext) -> ValidationFailure {
+        self.refusal(Code::InvalidPackage, Some(Cause::InvalidValue), at, cx)
     }
 }
 
@@ -801,10 +801,10 @@ fn rational(
     allow_zero: bool,
     site: &Site<'_>,
     slot: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<CheckedRational, ValidationFailure> {
     let at = site.at(slot).key("value");
-    let raw = text(term).ok_or_else(|| site.premise(at, meter))?;
+    let raw = text(term).ok_or_else(|| site.premise(at, cx))?;
     let (numerator, denominator) = raw.split_once('/').unwrap_or((raw, "1"));
     if !(if allow_zero {
         natural(numerator)
@@ -813,19 +813,19 @@ fn rational(
     }) || !positive(denominator)
         || (raw.contains('/') && denominator == "1")
     {
-        return Err(site.premise(at, meter));
+        return Err(site.premise(at, cx));
     }
     if !super::schedulability::rational_parts_are_canonical(
         numerator,
         denominator,
-        meter,
+        cx,
         StorageSite::new(PackageReadStage::Graph, site.position, "temporal", at),
     )? {
-        return Err(site.premise(at, meter));
+        return Err(site.premise(at, cx));
     }
     Ok(CheckedRational {
-        numerator: meter.boxed_str(numerator)?,
-        denominator: meter.boxed_str(denominator)?,
+        numerator: cx.boxed_str(numerator)?,
+        denominator: cx.boxed_str(denominator)?,
     })
 }
 
@@ -833,7 +833,7 @@ fn rational(
 fn outcome<Body>(
     graph: &Graph<'_, Body>,
     results: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     site: &Site<'_>,
 ) -> Result<bool, ValidationFailure> {
     let valid = || -> Option<bool> {
@@ -925,17 +925,17 @@ fn outcome<Body>(
         }
         Some(true)
     };
-    site.work(meter, site.at(4))?;
+    site.work(cx, site.at(4))?;
     Ok(valid().unwrap_or(false))
 }
 
 fn activation_type<Body>(
     graph: &Graph<'_, Body>,
     sequence: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     site: &Site<'_>,
 ) -> Result<bool, ValidationFailure> {
-    site.work(meter, site.at(1))?;
+    site.work(cx, site.at(1))?;
     let valid = || -> Option<bool> {
         if !graph.composite(sequence, CompositeTypeForm::Sequence) {
             return Some(false);
@@ -972,9 +972,9 @@ pub(super) fn validate<Body>(
     index: &GraphIndex<'_>,
     keys: &[Arc<CheckedNodeId>],
     models: &[DomainModel],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<Plan>, ValidationFailure> {
-    meter.at_node(0, "temporal");
+    cx.at_node(0, "temporal");
     let graph = Graph {
         nodes,
         kinds,
@@ -984,7 +984,7 @@ pub(super) fn validate<Body>(
     };
     // Of two models with one identity the later one is kept, as a map built
     // by insertion would hold; the slice address orders them.
-    let mut identified = meter.vec::<(&str, &DomainModel)>(models.len())?;
+    let mut identified = cx.vec::<(&str, &DomainModel)>(models.len())?;
     identified.extend(models.iter().map(|model| (model.identity.as_ref(), model)));
     let model_index = super::graph_storage::SortedTable::from_vec(identified, |left, right| {
         std::ptr::from_ref(*right).cmp(&std::ptr::from_ref(*left))
@@ -993,7 +993,7 @@ pub(super) fn validate<Body>(
         .values()
         .filter(|&&p| graph.kind(p, CheckedNodeKind::Temporal(TemporalForm::MonitorPlan)))
         .count();
-    let mut positions = meter.vec(count)?;
+    let mut positions = cx.vec(count)?;
     positions.extend(
         index
             .values()
@@ -1001,44 +1001,44 @@ pub(super) fn validate<Body>(
             .filter(|&p| graph.kind(p, CheckedNodeKind::Temporal(TemporalForm::MonitorPlan))),
     );
     positions.sort_unstable_by(|&a, &b| keys[a].cmp(&keys[b]));
-    let mut plans = meter.vec(positions.len())?;
+    let mut plans = cx.vec(positions.len())?;
     for position in positions {
-        meter.at_node(position, "temporal");
+        cx.at_node(position, "temporal");
         let node = &nodes[position];
         let site = Site {
             position,
             id: &node.node_id,
         };
         site.work(
-            meter,
+            cx,
             Path::root()
                 .key("semantic_graph")
                 .key("nodes")
                 .index(position)
                 .key("body"),
         )?;
-        let body = graph.term(position).ok_or_else(|| site.shape(0, meter))?;
-        let body_members = members(body).ok_or_else(|| site.shape(0, meter))?;
-        let mut values = meter.vec(NAMES.len())?;
+        let body = graph.term(position).ok_or_else(|| site.shape(0, cx))?;
+        let body_members = members(body).ok_or_else(|| site.shape(0, cx))?;
+        let mut values = cx.vec(NAMES.len())?;
         // Complete shape precedes all reference-kind and signature checks.
         for (slot, name) in NAMES.iter().enumerate() {
-            site.work(meter, site.at(slot))?;
+            site.work(cx, site.at(slot))?;
             let value = body_members
                 .get(slot)
                 .and_then(|member| named(member, name))
-                .ok_or_else(|| site.shape(slot, meter))?;
+                .ok_or_else(|| site.shape(slot, cx))?;
             let valid = match slot {
                 8 | 9 | 16 => literal(value, LiteralKind::Integer),
                 10 | 14 => literal(value, LiteralKind::Rational),
                 12 => literal(value, LiteralKind::Text),
                 11 => {
-                    let buffers = members(value).ok_or_else(|| site.shape(slot, meter))?;
+                    let buffers = members(value).ok_or_else(|| site.shape(slot, cx))?;
                     for (i, buffer) in buffers.iter().enumerate() {
-                        site.work(meter, site.at(slot).key("value").key("members").index(i))?;
+                        site.work(cx, site.at(slot).key("value").key("members").index(i))?;
                         if !matches!(members(buffer), Some([subformula, capacity]) if named(subformula, "subformula").and_then(reference).is_some()
                             && named(capacity, "capacity").is_some_and(|t| literal(t, LiteralKind::Integer)))
                         {
-                            return Err(site.shape(slot, meter));
+                            return Err(site.shape(slot, cx));
                         }
                     }
                     true
@@ -1046,16 +1046,16 @@ pub(super) fn validate<Body>(
                 _ => reference(value).is_some(),
             };
             if !valid {
-                return Err(site.shape(slot, meter));
+                return Err(site.shape(slot, cx));
             }
             values.push(value);
         }
         if body_members.len() != NAMES.len() {
-            return Err(site.shape(NAMES.len(), meter));
+            return Err(site.shape(NAMES.len(), cx));
         }
         let slots = [0, 1, 2, 3, 4, 5, 6, 7, 13, 15];
         let mut references = [0; 10];
-        let mut buffers = meter.vec(members(values[11]).expect("checked buffers").len())?;
+        let mut buffers = cx.vec(members(values[11]).expect("checked buffers").len())?;
         for (i, slot) in slots.into_iter().enumerate() {
             if slot == 13 {
                 for (i, buffer) in members(values[11])
@@ -1063,25 +1063,25 @@ pub(super) fn validate<Body>(
                     .iter()
                     .enumerate()
                 {
-                    site.work(meter, site.at(11).key("value").key("members").index(i))?;
+                    site.work(cx, site.at(11).key("value").key("members").index(i))?;
                     let subformula = graph
                         .resolve(bound(buffer, 0).expect("checked buffer"))
                         .filter(|&p| {
                             graph.kind(p, CheckedNodeKind::Temporal(TemporalForm::Formula))
                         })
-                        .ok_or_else(|| site.shape(11, meter))?;
+                        .ok_or_else(|| site.shape(11, cx))?;
                     let capacity = integer(bound(buffer, 1).expect("checked capacity"))
-                        .ok_or_else(|| site.shape(11, meter))?;
+                        .ok_or_else(|| site.shape(11, cx))?;
                     buffers.push(Buffer {
                         subformula,
-                        capacity: meter.boxed_str(capacity)?,
+                        capacity: cx.boxed_str(capacity)?,
                     });
                 }
             }
-            site.work(meter, site.at(slot))?;
+            site.work(cx, site.at(slot))?;
             let p = graph
                 .resolve(values[slot])
-                .ok_or_else(|| site.shape(slot, meter))?;
+                .ok_or_else(|| site.shape(slot, cx))?;
             let valid = match slot {
                 0 => graph.kind(p, CheckedNodeKind::Temporal(TemporalForm::TemporalClause)),
                 1..=3 => graph.composite(p, CompositeTypeForm::Record),
@@ -1108,7 +1108,7 @@ pub(super) fn validate<Body>(
                 _ => unreachable!("closed reference slots"),
             };
             if !valid {
-                return Err(site.shape(slot, meter));
+                return Err(site.shape(slot, cx));
             }
             references[i] = p;
         }
@@ -1122,20 +1122,20 @@ pub(super) fn validate<Body>(
                     .key("nodes")
                     .index(position)
                     .key("semantic_type"),
-                meter,
+                cx,
             ));
         }
-        let mut entries = meter.vec(4)?;
+        let mut entries = cx.vec(4)?;
         for (entry_index, slot) in ENTRY_SLOTS.into_iter().enumerate() {
-            site.work(meter, site.at(slot))?;
+            site.work(cx, site.at(slot))?;
             let p = references[if entry_index == 3 { 9 } else { 5 + entry_index }];
             let parameters = graph
-                .parameters(p, meter)?
-                .ok_or_else(|| site.typed(slot, meter))?;
+                .parameters(p, cx)?
+                .ok_or_else(|| site.typed(slot, cx))?;
             let result = index
                 .get(&nodes[p].semantic_type)
                 .copied()
-                .ok_or_else(|| site.typed(slot, meter))?;
+                .ok_or_else(|| site.typed(slot, cx))?;
             let signature = match entry_index {
                 0 => parameters.is_empty() && result == state,
                 1 | 2 => {
@@ -1150,7 +1150,7 @@ pub(super) fn validate<Body>(
                 || (graph.composite(result, CompositeTypeForm::Tuple)
                     && graph.positional::<2>(result) == Some([state, references[4]]));
             if !signature || !result_valid {
-                return Err(site.typed(slot, meter));
+                return Err(site.typed(slot, cx));
             }
             entries.push(Entry {
                 position: p,
@@ -1158,20 +1158,20 @@ pub(super) fn validate<Body>(
                 result,
             });
         }
-        if !outcome(&graph, references[4], meter, &site)? {
-            return Err(site.typed(4, meter));
+        if !outcome(&graph, references[4], cx, &site)? {
+            return Err(site.typed(4, cx));
         }
         let width = integer(values[8])
             .filter(|s| natural(s))
             .and_then(|s| s.parse::<u8>().ok())
             .filter(|&w| (1..=64).contains(&w))
-            .ok_or_else(|| site.premise(site.at(8).key("value"), meter))?;
+            .ok_or_else(|| site.premise(site.at(8).key("value"), cx))?;
         let gap = integer(values[9])
             .filter(|s| natural(s))
             .and_then(|s| s.parse::<u64>().ok())
             .filter(|&g| width == 64 || g < (1_u64 << width))
-            .ok_or_else(|| site.premise(site.at(9).key("value"), meter))?;
-        let rate = rational(values[10], false, &site, 10, meter)?;
+            .ok_or_else(|| site.premise(site.at(9).key("value"), cx))?;
+        let rate = rational(values[10], false, &site, 10, cx)?;
         for (i, buffer) in buffers.iter().enumerate() {
             if !positive(&buffer.capacity) {
                 return Err(site.premise(
@@ -1182,22 +1182,22 @@ pub(super) fn validate<Body>(
                         .key("members")
                         .index(1)
                         .key("value"),
-                    meter,
+                    cx,
                 ));
             }
         }
         if text(values[12]).is_none_or(str::is_empty) {
-            return Err(site.premise(site.at(12).key("value"), meter));
+            return Err(site.premise(site.at(12).key("value"), cx));
         }
-        let uncertainty = rational(values[14], true, &site, 14, meter)?;
+        let uncertainty = rational(values[14], true, &site, 14, cx)?;
         let activation_capacity = integer(values[16])
             .filter(|value| natural(value))
-            .ok_or_else(|| site.premise(site.at(16).key("value"), meter))?;
-        let mut reached = meter.filled(nodes.len(), false)?;
-        let mut pending = meter.vec(1)?;
+            .ok_or_else(|| site.premise(site.at(16).key("value"), cx))?;
+        let mut reached = cx.filled(nodes.len(), false)?;
+        let mut pending = cx.vec(1)?;
         pending.push(references[0]);
         while let Some(p) = pending.pop() {
-            site.work(meter, site.at(11))?;
+            site.work(cx, site.at(11))?;
             if reached[p] {
                 continue;
             }
@@ -1206,7 +1206,7 @@ pub(super) fn validate<Body>(
                 for argument in arguments {
                     if let Some(target) = graph.resolve(argument) {
                         if graph.kind(target, CheckedNodeKind::Temporal(TemporalForm::Formula)) {
-                            meter.push(&mut pending, target)?;
+                            cx.push(&mut pending, target)?;
                         }
                     }
                 }
@@ -1219,34 +1219,34 @@ pub(super) fn validate<Body>(
                 .get(buffer.subformula)
                 .expect("resolved buffer key");
             if !reached[buffer.subformula] || previous.is_some_and(|last| last >= key) {
-                return Err(site.shape(11, meter));
+                return Err(site.shape(11, cx));
             }
             previous = Some(key);
         }
         let fields = graph
             .term(state)
             .and_then(members)
-            .ok_or_else(|| site.shape(1, meter))?;
+            .ok_or_else(|| site.shape(1, cx))?;
         if fields.iter().any(|field| match field {
             CheckedTerm::Binding { value, .. } => graph.resolve(value).is_none(),
             _ => true,
         }) {
-            return Err(site.shape(1, meter));
+            return Err(site.shape(1, cx));
         }
         if fields.len() != buffers.len() + 4 {
-            return Err(site.shape(1, meter));
+            return Err(site.shape(1, cx));
         }
         for (i, field) in fields.iter().enumerate() {
             let CheckedTerm::Binding { name, value, .. } = field else {
-                return Err(site.shape(1, meter));
+                return Err(site.shape(1, cx));
             };
-            let ty = graph.resolve(value).ok_or_else(|| site.shape(1, meter))?;
-            site.work(meter, site.at(1))?;
+            let ty = graph.resolve(value).ok_or_else(|| site.shape(1, cx))?;
+            site.work(cx, site.at(1))?;
             let valid = match i {
                 0 => name.as_ref() == "now" && graph.scalar(ty, ScalarTypeForm::Integer),
                 1 => name.as_ref() == "history_start" && graph.scalar(ty, ScalarTypeForm::Integer),
                 i if i == fields.len() - 2 => {
-                    name.as_ref() == "activations" && activation_type(&graph, ty, meter, &site)?
+                    name.as_ref() == "activations" && activation_type(&graph, ty, cx, &site)?
                 }
                 i if i == fields.len() - 1 => {
                     name.as_ref() == "event_position" && graph.scalar(ty, ScalarTypeForm::Integer)
@@ -1259,7 +1259,7 @@ pub(super) fn validate<Body>(
                 }
             };
             if !valid {
-                return Err(site.shape(1, meter));
+                return Err(site.shape(1, cx));
             }
         }
         let entries = entries
@@ -1274,7 +1274,7 @@ pub(super) fn validate<Body>(
             rate,
             uncertainty,
             buffers,
-            activation_capacity: meter.boxed_str(activation_capacity)?,
+            activation_capacity: cx.boxed_str(activation_capacity)?,
         });
     }
     Ok(plans)
@@ -1287,15 +1287,15 @@ pub(super) fn validate_dependencies<Body>(
     references: &[Vec<super::BodyReference>],
     index: &GraphIndex<'_>,
     keys: &[Arc<CheckedNodeId>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     for (position, node) in nodes.iter().enumerate() {
         if kinds[position] != CheckedNodeKind::Temporal(TemporalForm::MonitorPlan) {
             continue;
         }
         let key = |id: &CheckedNodeId| index.get(id).and_then(|&p| keys.get(p)).map(Arc::as_ref);
-        meter.at_node(position, "temporal");
-        let mut expected = meter.vec(references[position].len().saturating_add(1))?;
+        cx.at_node(position, "temporal");
+        let mut expected = cx.vec(references[position].len().saturating_add(1))?;
         expected.extend(
             references[position]
                 .iter()
@@ -1306,7 +1306,7 @@ pub(super) fn validate_dependencies<Body>(
         );
         expected.sort_unstable();
         expected.dedup();
-        let mut actual = meter.vec(node.dependencies.len())?;
+        let mut actual = cx.vec(node.dependencies.len())?;
         actual.extend(node.dependencies.iter().filter_map(key));
         if actual != expected {
             let site = Site {
@@ -1321,7 +1321,7 @@ pub(super) fn validate_dependencies<Body>(
                     .key("nodes")
                     .index(position)
                     .key("dependencies"),
-                meter,
+                cx,
             ));
         }
     }
@@ -1371,7 +1371,7 @@ mod admission_storage_tests {
                     &index,
                     &keys,
                     &[],
-                    &mut WorkMeter::over(&mut budget),
+                    &mut ReadContext::over(&mut budget),
                 ));
             });
             (
@@ -1453,7 +1453,7 @@ mod admission_storage_tests {
                     &references,
                     &index,
                     &keys,
-                    &mut WorkMeter::over(&mut budget),
+                    &mut ReadContext::over(&mut budget),
                 ));
             });
             (

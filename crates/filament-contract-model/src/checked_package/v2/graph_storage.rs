@@ -12,7 +12,7 @@ use super::checked_json::CheckedJson;
 use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
 use super::read_charge::{self, Denied, ReadStorage, Site};
 use super::term_view::{NodeIdRead, TermNode};
-use super::WorkMeter;
+use super::ReadContext;
 use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
@@ -57,27 +57,27 @@ pub(super) struct BodyTable<'b> {
     rows: &'b [Vec<CheckedOperandEntry>],
 }
 
-/// A meter as the sink the node views charge their heap requests to.
-struct MeterSink<'a, 'b> {
-    meter: &'a mut WorkMeter<'b>,
+/// A read context as the sink the node views charge their heap requests to.
+struct ContextSink<'a, 'b> {
+    cx: &'a mut ReadContext<'b>,
     failure: Option<ValidationFailure>,
 }
 
-impl ReadStorage for MeterSink<'_, '_> {
+impl ReadStorage for ContextSink<'_, '_> {
 
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
-        ReadStorage::known_name(&*self.meter, text)
+        ReadStorage::known_name(&*self.cx, text)
     }
 
     fn reserve(&mut self, bytes: u128, _site: Site) -> Result<(), Denied> {
-        self.meter.reserve_as(bytes, None).map_err(|failure| {
+        self.cx.reserve_as(bytes, None).map_err(|failure| {
             self.failure = Some(failure);
             Denied
         })
     }
 
     fn release(&mut self, bytes: u64) {
-        self.meter.release(bytes);
+        self.cx.release(bytes);
     }
 
     #[implements("FR-038-AC-504")]
@@ -87,16 +87,16 @@ impl ReadStorage for MeterSink<'_, '_> {
         site: Site,
         at: &mut dyn FnMut() -> crate::checked_package::shared::JsonPointer,
     ) -> Result<(), ValidationFailure> {
-        self.meter.charge_work(work, site, at)
+        self.cx.charge_work(work, site, at)
     }
 
     fn denial(&self) -> ValidationFailure {
-        ReadStorage::denial(&*self.meter)
+        ReadStorage::denial(&*self.cx)
     }
 }
 
-impl<'b> WorkMeter<'b> {
-    /// Gives the meter the node bodies, so a check reads graph node
+impl<'b> ReadContext<'b> {
+    /// Gives the read context the node bodies, so a check reads graph node
     /// `position` through [`Self::body`].
     pub(super) fn attach_bodies(
         &mut self,
@@ -154,8 +154,8 @@ impl<'b> WorkMeter<'b> {
         row: &[CheckedOperandEntry],
     ) -> Result<NodeIdRead, ValidationFailure> {
         let site = Site::new(PackageReadStage::Graph, 0, "node_id");
-        let mut sink = MeterSink {
-            meter: self,
+        let mut sink = ContextSink {
+            cx: self,
             failure: None,
         };
         match term.node_id_in(&mut sink, site, row) {
@@ -196,12 +196,12 @@ impl OwnedBodies {
         Self { handles, rows }
     }
 
-    pub(super) fn attach<'b>(&'b self, meter: &mut WorkMeter<'b>) {
-        meter.attach_bodies(&self.handles, &self.rows);
+    pub(super) fn attach<'b>(&'b self, cx: &mut ReadContext<'b>) {
+        cx.attach_bodies(&self.handles, &self.rows);
     }
 }
 
-impl<'b> WorkMeter<'b> {
+impl<'b> ReadContext<'b> {
     /// Charges the requests that follow to graph node `position`, whose wire
     /// `node_tag` is `form`.
     pub(super) fn at_node(&mut self, position: usize, form: &'static str) {
@@ -356,7 +356,7 @@ impl<'b> WorkMeter<'b> {
     }
 
     /// Puts `item` into the sorted `items`, growing a full vector under the
-    /// meter; `false` when an equal item was already there.
+    /// read context; `false` when an equal item was already there.
     pub(super) fn insert_sorted<T: Ord>(
         &mut self,
         items: &mut Vec<T>,
@@ -381,7 +381,7 @@ impl<'b> WorkMeter<'b> {
         right: &CheckedNodeId,
     ) -> Result<Ordering, ValidationFailure> {
         use crate::checked_package::shared::NodeComparisonEvent;
-        left.cmp_metered(right, &mut |event| match event {
+        left.cmp_bounded(right, &mut |event| match event {
             NodeComparisonEvent::Reserve(bytes) => self.reserve(bytes),
             NodeComparisonEvent::Step => {
                 self.budget_mut().bounds().poll().map_err(ValidationFailure::Stopped)
@@ -513,12 +513,12 @@ impl<'b> WorkMeter<'b> {
     }
 
     /// The reservation a term walk asks before each growth of its lists.
-    pub(super) fn walk_reservation<'m>(&'m mut self) -> MeterReservation<'m, 'b> {
-        MeterReservation::new(self.reborrow_for_reservation(), Some("walk"))
+    pub(super) fn walk_reservation<'m>(&'m mut self) -> ContextReservation<'m, 'b> {
+        ContextReservation::new(self.reborrow_for_reservation(), Some("walk"))
     }
 
     /// Runs `walker` over `root` on a walk whose list growths are charged to
-    /// the meter, form `"walk"`.
+    /// the read context, form `"walk"`.
     pub(super) fn walk<W: filament_walk::Walk + ?Sized>(
         &mut self,
         walker: &mut W,
@@ -681,19 +681,19 @@ impl<'b> WorkMeter<'b> {
     }
 }
 
-/// A reservation over the meter's read storage, remembering the denial it
+/// A reservation over the read context's read storage, remembering the denial it
 /// returned so the check can end its read with it.
-pub(super) struct MeterReservation<'m, 'b> {
-    meter: &'m mut WorkMeter<'b>,
+pub(super) struct ContextReservation<'m, 'b> {
+    cx: &'m mut ReadContext<'b>,
     form: Option<&'static str>,
     denial: Option<ValidationFailure>,
     scratch_bytes: u64,
 }
 
-impl<'m, 'b> MeterReservation<'m, 'b> {
-    fn new(meter: &'m mut WorkMeter<'b>, form: Option<&'static str>) -> Self {
+impl<'m, 'b> ContextReservation<'m, 'b> {
+    fn new(cx: &'m mut ReadContext<'b>, form: Option<&'static str>) -> Self {
         Self {
-            meter,
+            cx,
             form,
             denial: None,
             scratch_bytes: 0,
@@ -706,7 +706,7 @@ impl<'m, 'b> MeterReservation<'m, 'b> {
     }
 
     fn ask(&mut self, bytes: usize) -> Result<(), ()> {
-        match self.meter.reserve_as(bytes as u128, self.form) {
+        match self.cx.reserve_as(bytes as u128, self.form) {
             Ok(()) => {
                 self.scratch_bytes = self.scratch_bytes.saturating_add(bytes as u64);
                 Ok(())
@@ -719,20 +719,20 @@ impl<'m, 'b> MeterReservation<'m, 'b> {
     }
 }
 
-impl Drop for MeterReservation<'_, '_> {
+impl Drop for ContextReservation<'_, '_> {
     fn drop(&mut self) {
-        self.meter.release(self.scratch_bytes);
+        self.cx.release(self.scratch_bytes);
     }
 }
 
-impl filament_walk::Reservation for MeterReservation<'_, '_> {
+impl filament_walk::Reservation for ContextReservation<'_, '_> {
     fn reserve(&mut self, bytes: usize) -> Result<(), filament_walk::Denied> {
         self.ask(bytes).map_err(|()| filament_walk::Denied)
     }
 }
 
 struct IndexSort<'m, 'b> {
-    meter: &'m mut WorkMeter<'b>,
+    cx: &'m mut ReadContext<'b>,
 }
 impl super::use_location_walk::Charge for IndexSort<'_, '_> {
     type Error = ValidationFailure;
@@ -740,7 +740,7 @@ impl super::use_location_walk::Charge for IndexSort<'_, '_> {
     /// observes cancellation.
     #[implements("FR-038-AC-508")]
     fn visit(&mut self, _: super::CheckedUseLocationLocus, _: u64) -> Result<(), Self::Error> {
-        self.meter
+        self.cx
             .budget_mut()
             .bounds()
             .poll()
@@ -751,10 +751,10 @@ impl super::use_location_walk::Charge for IndexSort<'_, '_> {
         _: super::CheckedUseLocationLocus,
         bytes: usize,
     ) -> Result<(), Self::Error> {
-        self.meter.reserve(bytes)
+        self.cx.reserve(bytes)
     }
     fn release(&mut self, bytes: usize) {
-        self.meter.release(bytes as u64);
+        self.cx.release(bytes as u64);
     }
     fn unavailable(&mut self, bytes: usize) -> Self::Error {
         read_charge::allocation_failed(bytes)
@@ -787,38 +787,38 @@ impl<'g> GraphIndex<'g> {
     #[implements("FR-038-AC-508", "FR-038-AC-597", "FR-038-AC-663", "FR-358-AC-13")]
     pub(super) fn build(
         ids: impl ExactSizeIterator<Item = &'g CheckedNodeId>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Self, ValidationFailure> {
-        let mut entries = meter.vec::<(&CheckedNodeId, usize)>(ids.len())?;
+        let mut entries = cx.vec::<(&CheckedNodeId, usize)>(ids.len())?;
         entries.extend(ids.enumerate().map(|(position, id)| (id, position)));
         // Native-ordered input needs no second ordering pass. Prove that
         // once, retaining the same native comparator and scratch owner.
         let mut sorted = true;
         for pair in entries.windows(2) {
-            if meter.compare_ids(pair[0].0, pair[1].0)?.is_gt() {
+            if cx.compare_ids(pair[0].0, pair[1].0)?.is_gt() {
                 sorted = false;
                 break;
             }
         }
         if !sorted {
-            let buffer = meter.vec::<(&CheckedNodeId, usize)>(entries.len())?;
+            let buffer = cx.vec::<(&CheckedNodeId, usize)>(entries.len())?;
             let bytes = buffer.capacity().saturating_mul(std::mem::size_of::<(&CheckedNodeId, usize)>());
             entries = super::use_location_walk::sort_prepared_values(
                 entries,
                 buffer,
-                &mut IndexSort { meter },
+                &mut IndexSort { cx },
                 |left, right, cost| {
-                    cost.meter
+                    cost.cx
                         .compare_ids(left.0, right.0)
                         .map(|order| order.then_with(|| left.1.cmp(&right.1)))
                 },
             )?;
-            meter.release(bytes as u64);
+            cx.release(bytes as u64);
         }
-        let walked = meter.filled(entries.len(), 0_u32)?;
+        let walked = cx.filled(entries.len(), 0_u32)?;
         let bytes = entries.capacity().saturating_mul(std::mem::size_of::<(&CheckedNodeId, usize)>())
             .saturating_add(walked.capacity().saturating_mul(std::mem::size_of::<u32>()));
-        let scratch = Some(meter.budget_mut().take_read_allocation(bytes as u64));
+        let scratch = Some(cx.budget_mut().take_read_allocation(bytes as u64));
         Ok(Self {
             entries: entries.into_boxed_slice(),
             walked: std::cell::RefCell::new(walked),
@@ -834,17 +834,17 @@ impl<'g> GraphIndex<'g> {
     pub(super) fn with_ranks(
         mut self,
         structural_keys: &[std::sync::Arc<CheckedNodeId>],
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Self, ValidationFailure> {
-        let table = meter.structural_ranks(&[structural_keys])?;
+        let table = cx.structural_ranks(&[structural_keys])?;
         // `None`: an operand is not itself a key, which leaves every
         // comparison of this graph on `CheckedNodeId::cmp`.
         let Some(table) = table else {
             return Ok(self);
         };
-        let mut ranks = meter.vec(structural_keys.len())?;
+        let mut ranks = cx.vec(structural_keys.len())?;
         let bytes = ranks.capacity().saturating_mul(std::mem::size_of::<usize>());
-        let scratch = Some(meter.budget_mut().take_read_allocation(bytes as u64));
+        let scratch = Some(cx.budget_mut().take_read_allocation(bytes as u64));
         for key in structural_keys {
             let Some(rank) = table.rank_index(key) else {
                 return Ok(self);
@@ -945,9 +945,9 @@ impl<'g> GraphIndex<'g> {
     pub(super) fn get_charged(
         &self,
         id: &CheckedNodeId,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Option<usize>, ValidationFailure> {
-        self.find_using(id, |_, left, right| meter.compare_ids(left, right))
+        self.find_using(id, |_, left, right| cx.compare_ids(left, right))
     }
 
     /// Reuse the graph's paid ordered entries with the caller's comparison
@@ -1053,7 +1053,7 @@ impl<K, V> Default for SortedTable<K, V> {
 
 #[allow(dead_code)] // map-shaped accessors the other read groups fold in
 impl<K: Ord, V> SortedTable<K, V> {
-    /// An empty table. Its first insertion asks the meter for storage.
+    /// An empty table. Its first insertion asks the read context for storage.
     pub(super) fn new() -> Self {
         Self::default()
     }
@@ -1063,12 +1063,12 @@ impl<K: Ord, V> SortedTable<K, V> {
         &mut self,
         key: K,
         value: V,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<(), ValidationFailure> {
         match self.entries.binary_search_by(|(entry, _)| entry.cmp(&key)) {
             Ok(at) => self.entries[at].1 = value,
             Err(at) => {
-                meter.room(&mut self.entries, 1)?;
+                cx.room(&mut self.entries, 1)?;
                 self.entries.insert(at, (key, value));
             }
         }
@@ -1142,9 +1142,9 @@ impl<K: Ord, V> SortedTable<K, V> {
 /// sorting an exact-capacity table of the keys (charged first).
 pub(super) fn first_repeat<K: Ord>(
     keys: impl ExactSizeIterator<Item = K>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<usize>, ValidationFailure> {
-    let mut keyed = meter.vec::<(K, usize)>(keys.len())?;
+    let mut keyed = cx.vec::<(K, usize)>(keys.len())?;
     keyed.extend(keys.enumerate().map(|(position, key)| (key, position)));
     keyed.sort_unstable();
     Ok(keyed
@@ -1163,9 +1163,9 @@ pub(super) struct Stamps {
 
 impl Stamps {
     /// A table for `len` positions, charged first.
-    pub(super) fn new(len: usize, meter: &mut WorkMeter) -> Result<Self, ValidationFailure> {
+    pub(super) fn new(len: usize, cx: &mut ReadContext) -> Result<Self, ValidationFailure> {
         Ok(Self {
-            marks: meter.filled(len, 0_u32)?,
+            marks: cx.filled(len, 0_u32)?,
             generation: 0,
         })
     }
@@ -1213,16 +1213,16 @@ impl<'a> ResolvedKey<'a> {
 impl ResolvedKey<'_> {
     /// The order of two keys. Two keys of this graph compare by rank; any
     /// other pair (a key of another graph, an id the graph does not hold, an
-    /// unranked graph) compares through the meter, which charges the frame
+    /// unranked graph) compares through the read context, which charges the frame
     /// list `CheckedNodeId::cmp` allocates on two distinct operand IDs.
     pub(super) fn order(
         &self,
         other: &Self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Ordering, ValidationFailure> {
         match (self.rank, other.rank) {
             (Some(left), Some(right)) => Ok(left.cmp(&right)),
-            _ => meter.compare_ids(self.id, other.id),
+            _ => cx.compare_ids(self.id, other.id),
         }
     }
 }
@@ -1288,23 +1288,23 @@ mod chain_walk_tests {
         assert!(index.first_visit(&b) && !index.first_visit(&b));
     }
 
-    /// A sorted set that grows under the meter refuses a block it cannot
+    /// A sorted set that grows under the read context refuses a block it cannot
     /// reserve before allocating it, and reports a repeated item (the
     /// replacement for the ordered sets the validators held).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn sorted_inserts_are_reserved_before_the_block_grows() {
-        use super::super::WorkMeter;
+        use super::super::ReadContext;
         use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
         use crate::NativeJoinBudget;
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut meter = WorkMeter::over(&mut budget);
+            let mut cx = ReadContext::over(&mut budget);
             let mut items: Vec<u64> = Vec::new();
             let mut outcome = Vec::new();
             let mut stopped = false;
             for item in [5_u64, 1, 9, 5, 3, 1, 7] {
-                match meter.insert_sorted(&mut items, item) {
+                match cx.insert_sorted(&mut items, item) {
                     Ok(first) => outcome.push(first),
                     Err(failure) => {
                         stopped = is_storage_failure(&failure);
@@ -1335,7 +1335,7 @@ mod rank_tests {
     use crate::checked_package::shared::node_order_tests::corpus;
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment as Segment};
     use crate::checked_package::v2::native_join_budget::NativeJoinBudget;
-    use crate::checked_package::v2::WorkMeter;
+    use crate::checked_package::v2::ReadContext;
     use ix_trace_rs::trace;
     use std::sync::Arc;
 
@@ -1440,10 +1440,10 @@ mod rank_tests {
         let keys = keys_of(&corpus());
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut meter = WorkMeter::over(&mut budget);
-            meter.at_node(0, "node");
-            let index = super::GraphIndex::build(keys.iter().map(AsRef::as_ref), &mut meter)
-                .and_then(|index| index.with_ranks(&keys, &mut meter));
+            let mut cx = ReadContext::over(&mut budget);
+            cx.at_node(0, "node");
+            let index = super::GraphIndex::build(keys.iter().map(AsRef::as_ref), &mut cx)
+                .and_then(|index| index.with_ranks(&keys, &mut cx));
             let ranked = index.as_ref().is_ok_and(|index| index.rank_at(0).is_some());
             let failed = index.is_err();
             drop(index);
@@ -1509,9 +1509,9 @@ mod rank_tests {
             let owner = StorageBudget::new(StorageClass::Workspace, limit);
             let mut budget = NativeJoinBudget::unlimited().with_execution(context.bounds(), &owner);
             let rank = {
-                let mut meter = WorkMeter::over(&mut budget);
-                meter.at_node(3, "dependency_order");
-                meter.probe_rank(&table, &probe)
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(3, "dependency_order");
+                cx.probe_rank(&table, &probe)
             };
             assert_eq!(owner.live(), 0, "probe scratch is released on return");
             rank
@@ -1527,7 +1527,7 @@ mod rank_tests {
         let (rank, member) = {
             let owner = StorageBudget::new(StorageClass::Workspace, 0);
             let mut budget = NativeJoinBudget::unlimited().with_execution(context.bounds(), &owner);
-            let rank = WorkMeter::over(&mut budget).probe_rank(&table, &holder);
+            let rank = ReadContext::over(&mut budget).probe_rank(&table, &holder);
             (rank, budget)
         };
         assert_eq!(rank.ok(), Some(table.rank_index(&holder)));
@@ -1575,16 +1575,16 @@ mod denial_pointer_tests {
                 let request = u128::from(limit) + 1;
                 let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let result = {
-                    let mut meter = WorkMeter::over(&mut budget);
-                    meter.restore_site(Some(ReadSite {
+                    let mut cx = ReadContext::over(&mut budget);
+                    cx.restore_site(Some(ReadSite {
                         index: 7,
                         form: "claim",
                         value,
                     }));
-                    let first = meter.reserve_as(request, None);
+                    let first = cx.reserve_as(request, None);
                     // A later request at another site keeps the first denial.
-                    meter.at_node(99, "later");
-                    assert!(meter.reserve_as(request, None).is_err());
+                    cx.at_node(99, "later");
+                    assert!(cx.reserve_as(request, None).is_err());
                     first
                 };
                 let Err(ValidationFailure::Stopped(Stop::Physical(
@@ -1604,9 +1604,9 @@ mod denial_pointer_tests {
             }
         }
         let mut budget = NativeJoinBudget::new(u64::MAX, 0);
-        let mut meter = WorkMeter::over(&mut budget);
-        meter.at_node(8, "claim");
-        let failure = meter.reserve_as(1, Some("exact_number")).unwrap_err();
+        let mut cx = ReadContext::over(&mut budget);
+        cx.at_node(8, "claim");
+        let failure = cx.reserve_as(1, Some("exact_number")).unwrap_err();
         assert!(matches!(failure, ValidationFailure::Stopped(_)), "{failure:?}");
         assert_eq!(
             budget.denial_locus().expect("library locus").form,
@@ -1648,8 +1648,8 @@ mod comparison_funding_tests {
                 input.rotate_left(len / 2);
             }
             let mut budget = NativeJoinBudget::new(work, 1_000_000);
-            let mut meter = WorkMeter::over(&mut budget);
-            let index = GraphIndex::build(input.iter().copied(), &mut meter)?;
+            let mut cx = ReadContext::over(&mut budget);
+            let index = GraphIndex::build(input.iter().copied(), &mut cx)?;
             assert_eq!(
                 index.entries.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
                 ids.iter().collect::<Vec<_>>()
@@ -1675,14 +1675,14 @@ mod comparison_funding_tests {
     fn strict_graph_comparison_preserves_validation_work_and_allocator_ownership() {
         let (left, right) = (id("first"), id("second"));
         let mut budget = NativeJoinBudget::new(0, 0);
-        let mut meter = WorkMeter::over(&mut budget);
-        meter.at_node(7, "expression");
-        assert!(meter.compare_ids(&left, &right).unwrap().is_lt());
+        let mut cx = ReadContext::over(&mut budget);
+        cx.at_node(7, "expression");
+        assert!(cx.compare_ids(&left, &right).unwrap().is_lt());
         assert_eq!(budget.visits(), 0);
         assert_eq!(budget.storage().live(), 0);
         assert_eq!(budget.visit_denial(), None);
 
-        let mut own = WorkMeter::new(0);
+        let mut own = ReadContext::new(0);
         assert!(own.compare_ids(&left, &right).unwrap().is_lt());
         assert_eq!(own.consumed(), 0);
     }
@@ -1701,9 +1701,9 @@ mod comparison_funding_tests {
             if earlier {
                 assert!(!budget.visit(2));
             }
-            let mut meter = WorkMeter::over(&mut budget);
-            ReadStorage::charge_work(&mut meter, 1, site, &mut || Path::root().build()).unwrap();
-            let failure = ReadStorage::charge_work(&mut meter, 1, site, &mut || {
+            let mut cx = ReadContext::over(&mut budget);
+            ReadStorage::charge_work(&mut cx, 1, site, &mut || Path::root().build()).unwrap();
+            let failure = ReadStorage::charge_work(&mut cx, 1, site, &mut || {
                 Path::root().key("actual").index(3).build()
             })
             .unwrap_err();
@@ -1735,8 +1735,8 @@ mod comparison_funding_tests {
         let reversed: Vec<_> = ids.iter().rev().collect();
         fn read<'a>(input: &[&'a CheckedNodeId]) -> (Vec<&'a CheckedNodeId>, u64) {
             let mut budget = NativeJoinBudget::new(1_000_000, 1_000_000);
-            let mut meter = WorkMeter::over(&mut budget);
-            let index = GraphIndex::build(input.iter().copied(), &mut meter).unwrap();
+            let mut cx = ReadContext::over(&mut budget);
+            let index = GraphIndex::build(input.iter().copied(), &mut cx).unwrap();
             let ordered: Vec<_> = index.entries.iter().map(|(id, _)| *id).collect();
             (ordered, budget.visits())
         }

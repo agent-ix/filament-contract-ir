@@ -2651,7 +2651,7 @@ mod tests {
 
     #[trace("TC-470", "FR-357-AC-1", "FR-357-AC-3")]
     #[test]
-    fn selected_monitor_closure_reuses_one_meter_for_reached_model_facts() {
+    fn selected_monitor_closure_reuses_one_context_for_reached_model_facts() {
         let package = admitted_monitor_for_closure();
         let authority = test_authority(&package);
         let equality_apps = equality_rows(&package);

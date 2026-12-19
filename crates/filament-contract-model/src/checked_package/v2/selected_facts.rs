@@ -183,8 +183,8 @@ pub struct SelectedFactsError {
 }
 
 impl SelectedFactsError {
-    fn new(code: SelectedFactsErrorCode, at: &CheckedNodeId, meter: &Meter) -> Self {
-        let at = match super::DiagnosticNode::copy(at, &meter.bounds, &meter.owner) {
+    fn new(code: SelectedFactsErrorCode, at: &CheckedNodeId, cx: &FactWalk) -> Self {
+        let at = match super::DiagnosticNode::copy(at, &cx.bounds, &cx.owner) {
             Ok(at) => at,
             Err(stop) => return Self::stopped(stop),
         };
@@ -214,13 +214,13 @@ impl SelectedFactsError {
     }
 }
 
-struct Meter<'b> {
+struct FactWalk<'b> {
     native: &'b mut NativeJoinBudget,
     bounds: Bounds,
     owner: StorageBudget,
 }
 
-impl Meter<'_> {
+impl FactWalk<'_> {
     fn charge(&mut self, at: &CheckedNodeId) -> Result<(), SelectedFactsError> {
         self.bounds.poll().map_err(SelectedFactsError::stopped)?;
         if !self.native.visit(1) {
@@ -245,11 +245,11 @@ impl Meter<'_> {
 }
 
 fn charge_material(
-    meter: &mut Meter,
+    cx: &mut FactWalk,
     at: &CheckedNodeId,
     _value: &impl std::fmt::Debug,
 ) -> Result<(), SelectedFactsError> {
-    meter.charge(at)
+    cx.charge(at)
 }
 
 fn remember<'a, T: Ord>(seen: &mut LeasedVec<&'a T>, item: &'a T) -> Result<bool, SelectedFactsError> {
@@ -264,7 +264,7 @@ fn remember<'a, T: Ord>(seen: &mut LeasedVec<&'a T>, item: &'a T) -> Result<bool
 
 fn exact_error(
     error: ExactTypeProjectionError,
-    meter: &Meter<'_>,
+    cx: &FactWalk<'_>,
     fallback: &CheckedNodeId,
 ) -> SelectedFactsError {
     if let Some(stop) = error.stop.clone() {
@@ -272,12 +272,12 @@ fn exact_error(
     }
     let at = match error.at.clone().or_else(|| error.requested.clone()) {
         Some(at) => at,
-        None => match super::DiagnosticNode::copy(fallback, &meter.bounds, &meter.owner) {
+        None => match super::DiagnosticNode::copy(fallback, &cx.bounds, &cx.owner) {
             Ok(at) => at,
             Err(stop) => return SelectedFactsError::stopped(stop),
         },
     };
-    let exact = match StorageBox::admitted(error, &meter.bounds, &meter.owner) {
+    let exact = match StorageBox::admitted(error, &cx.bounds, &cx.owner) {
         Ok(error) => error,
         Err(stop) => return SelectedFactsError::stopped(stop),
     };
@@ -297,19 +297,19 @@ fn equality_error(
     error: AdmittedEqualityReadError,
     fallback: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
-    meter: &Meter<'_>,
+    cx: &FactWalk<'_>,
 ) -> SelectedFactsError {
     if let Some(stop) = error.stop.clone() {
         return SelectedFactsError::stopped(stop);
     }
     let at = match error.at.clone() {
         Some(at) => at,
-        None => match super::DiagnosticNode::copy(fallback, &meter.bounds, &meter.owner) {
+        None => match super::DiagnosticNode::copy(fallback, &cx.bounds, &cx.owner) {
             Ok(at) => at,
             Err(stop) => return SelectedFactsError::stopped(stop),
         },
     };
-    let equality = match StorageBox::admitted(error, &meter.bounds, &meter.owner) {
+    let equality = match StorageBox::admitted(error, &cx.bounds, &cx.owner) {
         Ok(error) => error,
         Err(stop) => return SelectedFactsError::stopped(stop),
     };
@@ -338,12 +338,12 @@ impl CheckedPackageV2 {
         native_budget: &mut NativeJoinBudget,
     ) -> Result<SelectedFacts, SelectedFactsError> {
         native_budget.begin();
-        let mut meter = Meter {
+        let mut cx = FactWalk {
             bounds: native_budget.bounds().clone(),
             owner: native_budget.storage().clone(),
             native: native_budget,
         };
-        let owner = meter.owner.clone();
+        let owner = cx.owner.clone();
         let mut selected_declarations = LeasedVec::with_capacity(&owner, 0).map_err(SelectedFactsError::stopped)?;
         let mut selected_fields = LeasedVec::with_capacity(&owner, 0).map_err(SelectedFactsError::stopped)?;
         let mut selected_equalities = LeasedVec::with_capacity(&owner, 0).map_err(SelectedFactsError::stopped)?;
@@ -353,17 +353,17 @@ impl CheckedPackageV2 {
         let mut joined_declarations = LeasedVec::with_capacity(&owner, 0).map_err(SelectedFactsError::stopped)?;
 
         for id in ids.declarations {
-            charge_material(&mut meter, id, id)?;
+            charge_material(&mut cx, id, id)?;
             if !remember(&mut seen_declarations, id)? {
                 continue;
             }
             let declaration = self.selected_fact_declaration(
                 id,
                 &rows,
-                &mut meter,
+                &mut cx,
                 &mut joined_declarations,
             )?;
-            meter.charge(id)?;
+            cx.charge(id)?;
             let (row, lease) = copy_declaration_row(declaration, &owner)
                 .map_err(SelectedFactsError::stopped)?;
             selected_declarations.push(row).map_err(SelectedFactsError::stopped)?;
@@ -371,15 +371,15 @@ impl CheckedPackageV2 {
         }
 
         for id in ids.fields {
-            charge_material(&mut meter, &id.record, id)?;
-            meter.text(&id.record, &id.original_identity)?;
+            charge_material(&mut cx, &id.record, id)?;
+            cx.text(&id.record, &id.original_identity)?;
             if !remember(&mut seen_fields, id)? {
                 continue;
             }
             let declaration = self.selected_fact_declaration(
                 &id.record,
                 &rows,
-                &mut meter,
+                &mut cx,
                 &mut joined_declarations,
             )?;
             let (ambiguous, fields) =
@@ -389,21 +389,21 @@ impl CheckedPackageV2 {
                         let mut error = SelectedFactsError::new(
                             SelectedFactsErrorCode::UnsupportedForm,
                             &id.record,
-                            &meter,
+                            &cx,
                         );
-                        error = meter.field_error(error, &id.original_identity);
+                        error = cx.field_error(error, &id.original_identity);
                         error
                     })?;
             if ambiguous.is_some() {
                 return Err(SelectedFactsError::new(
                     SelectedFactsErrorCode::UnsupportedForm,
                     &id.record,
-                    &meter,
+                    &cx,
                 ));
             }
             let mut selected = None;
             for (order, field) in fields.enumerate() {
-                meter.charge(&id.record)?;
+                cx.charge(&id.record)?;
                 if field.identity == id.original_identity.as_ref() {
                     selected = Some((order, field));
                     break;
@@ -413,18 +413,18 @@ impl CheckedPackageV2 {
                 let mut error = SelectedFactsError::new(
                     SelectedFactsErrorCode::UnknownField,
                     &id.record,
-                    &meter,
+                    &cx,
                 );
-                error = meter.field_error(error, &id.original_identity);
+                error = cx.field_error(error, &id.original_identity);
                 error
             })?;
-            let row = find_field_row(rows.fields, id, declaration, &mut meter)?;
-            meter.charge(&id.record)?;
+            let row = find_field_row(rows.fields, id, declaration, &mut cx)?;
+            cx.charge(&id.record)?;
             let member_type = field.member_type.ok_or_else(|| {
                 SelectedFactsError::new(
                     SelectedFactsErrorCode::UnsupportedForm,
                     &id.record,
-                    &meter,
+                    &cx,
                 )
             })?;
             let member_type = if field.optional {
@@ -434,74 +434,74 @@ impl CheckedPackageV2 {
                         return Err(SelectedFactsError::new(
                             SelectedFactsErrorCode::UnsupportedForm,
                             &id.record,
-                            &meter,
+                            &cx,
                         ));
                     }
                 }
             } else {
                 member_type
             };
-            charge_material(&mut meter, &id.record, member_type)?;
+            charge_material(&mut cx, &id.record, member_type)?;
             let (declaration, declaration_lease) = copy_declaration_row(declaration, &owner).map_err(SelectedFactsError::stopped)?;
             let mut declaration_rows = [Some((declaration, Some(declaration_lease))), None];
             if let MemberType::Reference(target)
             | MemberType::Record(target)
             | MemberType::Quantity(target) = member_type
             {
-                meter.charge(target)?;
+                cx.charge(target)?;
                 if target != &id.record {
                     let target = find_declaration_row(
                         rows.declarations,
                         target,
                         None,
-                        &mut meter,
+                        &mut cx,
                     )?;
                     let (target, lease) = copy_declaration_row(target, &owner).map_err(SelectedFactsError::stopped)?;
                     declaration_rows[1] = Some((target, Some(lease)));
                 }
             }
             for (declaration_row, _) in declaration_rows.iter().flatten() {
-                meter.text(
+                cx.text(
                     &declaration_row.structural_node,
                     &declaration_row.selected_document,
                 )?;
-                meter.text(
+                cx.text(
                     &declaration_row.structural_node,
                     &declaration_row.original_identity,
                 )?;
-                meter.charge(&declaration_row.structural_node)?;
+                cx.charge(&declaration_row.structural_node)?;
             }
-            meter.text(&id.record, &row.selected_document)?;
-            meter.text(&id.record, &row.record_original_identity)?;
-            meter.text(&id.record, &row.field_original_identity)?;
-            meter.charge(&id.record)?;
+            cx.text(&id.record, &row.selected_document)?;
+            cx.text(&id.record, &row.record_original_identity)?;
+            cx.text(&id.record, &row.field_original_identity)?;
+            cx.charge(&id.record)?;
             let (join_row, field_storage) = copy_field_row(row, &owner).map_err(SelectedFactsError::stopped)?;
             let identities = SelectedExactIdentities::admit_stage_rows(
                 self,
                 declaration_rows.into_iter().flatten(),
                 [(join_row, Some(field_storage))],
-                meter.native,
+                cx.native,
             )
-            .map_err(|error| exact_error(error, &meter, &id.record))?;
-            meter.charge(&id.record)?;
+            .map_err(|error| exact_error(error, &cx, &id.record))?;
+            cx.charge(&id.record)?;
             let value_type = project_record_field_type(
                 self,
                 &identities,
                 member_type,
                 &id.record,
-                meter.native,
+                cx.native,
             )
             .map_err(|exact| {
                 let code = exact.code;
-                let mut error = exact_error(exact, &meter, &id.record);
+                let mut error = exact_error(exact, &cx, &id.record);
                 if error.stop.is_none() {
-                    error = meter.field_error(error, &id.original_identity);
+                    error = cx.field_error(error, &id.original_identity);
                     error.exact_code = Some(code);
                 }
                 error
             })?;
-            meter.text(&id.record, field.name)?;
-            meter.charge(&id.record)?;
+            cx.text(&id.record, field.name)?;
+            cx.charge(&id.record)?;
             let (row, row_lease) = copy_field_row(row, &owner).map_err(SelectedFactsError::stopped)?;
             let (name, name_lease) = copy_text(field.name, &owner).map_err(SelectedFactsError::stopped)?;
             selected_fields.push(SelectedFactField {
@@ -520,12 +520,12 @@ impl CheckedPackageV2 {
         }
 
         for id in ids.equalities {
-            meter.charge(&id.application)?;
+            cx.charge(&id.application)?;
             if !remember(&mut seen_equalities, id)? {
                 continue;
             }
-            charge_material(&mut meter, &id.application, id)?;
-            meter.charge(&id.application)?;
+            charge_material(&mut cx, &id.application, id)?;
+            cx.charge(&id.application)?;
             if self.node(&id.application).is_none() {
                 return Err(SelectedFactsError::new(
                     if id.application.package.as_ref() == self.name() {
@@ -534,45 +534,45 @@ impl CheckedPackageV2 {
                         SelectedFactsErrorCode::ForeignNode
                     },
                     &id.application,
-                    &meter,
+                    &cx,
                 ));
             }
-            let application_row = find_equality_row(rows.equality_applications, id, &mut meter)?;
+            let application_row = find_equality_row(rows.equality_applications, id, &mut cx)?;
             let mut facts = LeasedVec::with_capacity(&owner, 0).map_err(SelectedFactsError::stopped)?;
             for row in rows.equality_facts {
-                meter.charge(&row.structural_node)?;
+                cx.charge(&row.structural_node)?;
                 if (row.checked_application == id.application && row.occurrence == id.occurrence)
                     || row.application == application_row.node_key
                 {
-                    charge_material(&mut meter, &row.structural_node, row)?;
+                    charge_material(&mut cx, &row.structural_node, row)?;
                     facts.push(row).map_err(SelectedFactsError::stopped)?;
                 }
             }
             let mut units = LeasedVec::with_capacity(&owner, 0).map_err(SelectedFactsError::stopped)?;
             for row in rows.source_units {
-                meter.charge(&row.structural_node)?;
+                cx.charge(&row.structural_node)?;
                 let mut selected = false;
                 for fact in &facts {
-                    meter.charge(&fact.structural_node)?;
+                    cx.charge(&fact.structural_node)?;
                     selected |= fact.structural_node == row.structural_node
                         || matches!(&fact.fact, EqualityFactWitness::Unit { unit_id, .. } if unit_id == &row.unit_id);
                 }
                 if selected {
-                    charge_material(&mut meter, &row.structural_node, row)?;
+                    charge_material(&mut cx, &row.structural_node, row)?;
                     units.push(row).map_err(SelectedFactsError::stopped)?;
                 }
             }
             let decision = self
-                .admitted_equality_metered(
+                .admitted_equality_in(
                     &id.application,
                     &id.occurrence,
                     EqualityRows::All(std::slice::from_ref(application_row)),
                     EqualityRows::Selected(&facts),
                     EqualityRows::Selected(&units),
-                    meter.native,
+                    cx.native,
                 )
                 .map_err(|error| {
-                    equality_error(error, &id.application, &id.occurrence, &meter)
+                    equality_error(error, &id.application, &id.occurrence, &cx)
                 })?;
             let (application, lease) = copy_node(&id.application, &owner).map_err(SelectedFactsError::stopped)?;
             selected_equalities.push(SelectedFactEquality {
@@ -593,10 +593,10 @@ impl CheckedPackageV2 {
         &self,
         id: &'i CheckedNodeId,
         rows: &SelectedFactRows<'r>,
-        meter: &mut Meter<'_>,
+        cx: &mut FactWalk<'_>,
         joined: &mut LeasedVec<(&'i CheckedNodeId, &'r SelectedExactDeclarationRow)>,
     ) -> Result<&'r SelectedExactDeclarationRow, SelectedFactsError> {
-        meter.charge(id)?;
+        cx.charge(id)?;
         let insert_at = match joined.binary_search_by(|(key, _)| (*key).cmp(id)) {
             Ok(index) => return Ok(joined[index].1),
             Err(index) => index,
@@ -609,7 +609,7 @@ impl CheckedPackageV2 {
                     SelectedFactsErrorCode::ForeignNode
                 },
                 id,
-                &meter,
+                &cx,
             ));
         }
         if !matches!(
@@ -621,20 +621,20 @@ impl CheckedPackageV2 {
             return Err(SelectedFactsError::new(
                 SelectedFactsErrorCode::UnsupportedForm,
                 id,
-                &meter,
+                &cx,
             ));
         }
         let expected = self
             .models
             .selected_declaration(id)
             .map(|(document, original, _)| (document, original));
-        let row = find_declaration_row(rows.declarations, id, expected, meter)?;
-        meter.text(id, &row.selected_document)?;
-        meter.text(id, &row.original_identity)?;
-        meter.charge(id)?;
-        let (owned, storage) = copy_declaration_row(row, &meter.owner).map_err(SelectedFactsError::stopped)?;
-        SelectedExactIdentities::admit_stage_rows(self, [(owned, Some(storage))], [], meter.native)
-            .map_err(|error| exact_error(error, &meter, id))?;
+        let row = find_declaration_row(rows.declarations, id, expected, cx)?;
+        cx.text(id, &row.selected_document)?;
+        cx.text(id, &row.original_identity)?;
+        cx.charge(id)?;
+        let (owned, storage) = copy_declaration_row(row, &cx.owner).map_err(SelectedFactsError::stopped)?;
+        SelectedExactIdentities::admit_stage_rows(self, [(owned, Some(storage))], [], cx.native)
+            .map_err(|error| exact_error(error, &cx, id))?;
         joined.insert(insert_at, (id, row)).map_err(SelectedFactsError::stopped)?;
         Ok(row)
     }
@@ -644,88 +644,88 @@ fn find_declaration_row<'r>(
     rows: &'r [SelectedExactDeclarationRow],
     id: &CheckedNodeId,
     expected: Option<(&str, &str)>,
-    meter: &mut Meter<'_>,
+    cx: &mut FactWalk<'_>,
 ) -> Result<&'r SelectedExactDeclarationRow, SelectedFactsError> {
     let mut selected = None;
     let mut stale = None;
     for row in rows {
-        meter.charge(&row.structural_node)?;
+        cx.charge(&row.structural_node)?;
         if &row.structural_node == id {
             if selected.is_some() || stale.is_some() {
-                charge_material(meter, &row.structural_node, row)?;
+                charge_material(cx, &row.structural_node, row)?;
                 return Err(SelectedFactsError::new(
                     SelectedFactsErrorCode::DuplicateRow,
                     &row.structural_node,
-                    &meter,
+                    &cx,
                 ));
             }
-            charge_material(meter, &row.structural_node, row)?;
+            charge_material(cx, &row.structural_node, row)?;
             selected = Some(row);
         } else if expected.is_some_and(|(document, original)| {
             row.selected_document.as_ref() == document && row.original_identity.as_ref() == original
         }) {
             if stale.is_some() || selected.is_some() {
-                charge_material(meter, &row.structural_node, row)?;
+                charge_material(cx, &row.structural_node, row)?;
                 return Err(SelectedFactsError::new(
                     SelectedFactsErrorCode::DuplicateRow,
                     &row.structural_node,
-                    &meter,
+                    &cx,
                 ));
             }
-            charge_material(meter, &row.structural_node, row)?;
+            charge_material(cx, &row.structural_node, row)?;
             stale = Some(row);
         }
     }
     selected
         .or(stale)
-        .ok_or_else(|| SelectedFactsError::new(SelectedFactsErrorCode::MissingRow, id, &meter))
+        .ok_or_else(|| SelectedFactsError::new(SelectedFactsErrorCode::MissingRow, id, &cx))
 }
 
 fn find_field_row<'r>(
     rows: &'r [SelectedExactFieldRow],
     id: &SelectedFactFieldId,
     declaration: &SelectedExactDeclarationRow,
-    meter: &mut Meter<'_>,
+    cx: &mut FactWalk<'_>,
 ) -> Result<&'r SelectedExactFieldRow, SelectedFactsError> {
     let mut selected = None;
     let mut stale = None;
     for row in rows {
-        meter.charge(&row.record_node)?;
+        cx.charge(&row.record_node)?;
         if row.record_node == id.record && row.field_original_identity == id.original_identity {
             if selected.is_some() || stale.is_some() {
-                charge_material(meter, &row.record_node, row)?;
+                charge_material(cx, &row.record_node, row)?;
                 let mut error = SelectedFactsError::new(
                     SelectedFactsErrorCode::DuplicateRow,
                     &row.record_node,
-                    &meter,
+                    &cx,
                 );
-                error = meter.field_error(error, &id.original_identity);
+                error = cx.field_error(error, &id.original_identity);
                 return Err(error);
             }
-            charge_material(meter, &row.record_node, row)?;
+            charge_material(cx, &row.record_node, row)?;
             selected = Some(row);
         } else if row.selected_document == declaration.selected_document
             && row.record_original_identity == declaration.original_identity
             && row.field_original_identity == id.original_identity
         {
             if stale.is_some() || selected.is_some() {
-                charge_material(meter, &row.record_node, row)?;
+                charge_material(cx, &row.record_node, row)?;
                 let mut error = SelectedFactsError::new(
                     SelectedFactsErrorCode::DuplicateRow,
                     &row.record_node,
-                    &meter,
+                    &cx,
                 );
-                error = meter.field_error(error, &id.original_identity);
+                error = cx.field_error(error, &id.original_identity);
                 return Err(error);
             }
-            charge_material(meter, &row.record_node, row)?;
+            charge_material(cx, &row.record_node, row)?;
             stale = Some(row);
         }
     }
     selected.or(stale).ok_or_else(|| {
         let mut error =
-            SelectedFactsError::new(SelectedFactsErrorCode::MissingRow, &id.record, &meter);
-        error = meter.field_error(error, &id.original_identity);
+            SelectedFactsError::new(SelectedFactsErrorCode::MissingRow, &id.record, &cx);
+        error = cx.field_error(error, &id.original_identity);
         error
     })
 }
@@ -733,31 +733,31 @@ fn find_field_row<'r>(
 fn find_equality_row<'r>(
     rows: &'r [SelectedEqualityApplicationRow],
     id: &SelectedFactEqualityId,
-    meter: &mut Meter<'_>,
+    cx: &mut FactWalk<'_>,
 ) -> Result<&'r SelectedEqualityApplicationRow, SelectedFactsError> {
     let mut selected = None;
     let mut wrong_occurrence = None;
     for row in rows {
-        meter.charge(&row.application)?;
+        cx.charge(&row.application)?;
         if row.application == id.application {
             if row.occurrence != id.occurrence {
                 if wrong_occurrence.is_none() {
-                    charge_material(meter, &row.application, row)?;
+                    charge_material(cx, &row.application, row)?;
                     wrong_occurrence = Some(row);
                 }
                 continue;
             }
             if selected.is_some() {
-                charge_material(meter, &row.application, row)?;
+                charge_material(cx, &row.application, row)?;
                 let mut error = SelectedFactsError::new(
                     SelectedFactsErrorCode::DuplicateRow,
                     &id.application,
-                    &meter,
+                    &cx,
                 );
                 error.occurrence = Some(id.occurrence.clone());
                 return Err(error);
             }
-            charge_material(meter, &row.application, row)?;
+            charge_material(cx, &row.application, row)?;
             selected = Some(row);
         }
     }
@@ -765,7 +765,7 @@ fn find_equality_row<'r>(
         let mut error = SelectedFactsError::new(
             SelectedFactsErrorCode::MissingRow,
             &id.application,
-            &meter,
+            &cx,
         );
         error.occurrence = Some(id.occurrence.clone());
         error

@@ -12,7 +12,7 @@ use super::source_object::is_source_declared_object_type;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     ApplicationOperator, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedPackageWireV2,
-    CheckedTerm, ClaimForm, ExpressionForm, FunctionForm, ModelForm, ScalarTypeForm, WorkMeter,
+    CheckedTerm, ClaimForm, ExpressionForm, FunctionForm, ModelForm, ScalarTypeForm, ReadContext,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -32,7 +32,7 @@ pub(super) fn data_site(row: usize, at: Path<'static>) -> Site<'static> {
 /// A refusal about the value at `at` in sidecar row `row`, its diagnostic
 /// charged before it is built.
 pub(super) fn fail(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     row: usize,
     code: CheckedPackageRefusalCode,
     cause: Option<CheckedPackageRefusalCause>,
@@ -43,12 +43,12 @@ pub(super) fn fail(
         Some(cause) => refusal.because(cause),
         None => refusal,
     };
-    stage_storage::refuse(meter, &data_site(row, at), refusal)
+    stage_storage::refuse(cx, &data_site(row, at), refusal)
 }
 
-pub(super) fn invalid(meter: &mut WorkMeter, row: usize, at: Path<'static>) -> ValidationFailure {
+pub(super) fn invalid(cx: &mut ReadContext, row: usize, at: Path<'static>) -> ValidationFailure {
     fail(
-        meter,
+        cx,
         row,
         CheckedPackageRefusalCode::InvalidPackage,
         Some(CheckedPackageRefusalCause::InvalidValue),
@@ -57,12 +57,12 @@ pub(super) fn invalid(meter: &mut WorkMeter, row: usize, at: Path<'static>) -> V
 }
 
 pub(super) fn conflicting(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     row: usize,
     at: Path<'static>,
 ) -> ValidationFailure {
     fail(
-        meter,
+        cx,
         row,
         CheckedPackageRefusalCode::InvalidPackage,
         Some(CheckedPackageRefusalCause::ConflictingDefinition),
@@ -73,11 +73,11 @@ pub(super) fn conflicting(
 /// The graph's node ids with their positions, ascending by identity.
 pub(super) fn node_positions<'w, Body>(
     wire: &'w CheckedPackageWireV2<Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<stage_storage::ScratchVec<(&'w CheckedNodeId, usize)>, ValidationFailure> {
     let nodes = &wire.semantic_graph.nodes;
     let mut index = stage_storage::scratch_vec(
-        meter,
+        cx,
         &data_site(0, Path::root().key("checked_term_data")),
         nodes.len(),
     )?;
@@ -132,10 +132,10 @@ fn is_source_clause_function<Body>(
 fn source_type_index<'w, Body>(
     wire: &'w CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<(&'w str, &'w str)>, ValidationFailure> {
     let mut held = stage_storage::vec(
-        meter,
+        cx,
         &data_site(0, Path::root().key("checked_term_data")),
         wire.semantic_graph.nodes.len(),
     )?;
@@ -162,10 +162,10 @@ pub(super) type Occurrence<'a> = (&'a CheckedNodeId, &'a CheckedOccurrenceRole, 
 /// The source map's occurrences, ascending.
 fn source_occurrences<'w, Body>(
     wire: &'w CheckedPackageWireV2<Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<Occurrence<'w>>, ValidationFailure> {
     let mut held = stage_storage::vec(
-        meter,
+        cx,
         &data_site(0, Path::root().key("checked_term_data")),
         wire.source_map.len(),
     )?;
@@ -179,7 +179,7 @@ fn source_occurrences<'w, Body>(
 }
 
 /// Checks the producer-captured sidecar after graph and source-map admission.
-// These already-admitted facts share the original stage meter; none is rebuilt here.
+// These already-admitted facts share the original stage context; none is rebuilt here.
 #[allow(clippy::too_many_arguments)]
 #[implements("FR-038-AC-657", "FR-038-AC-612", "FR-038-AC-663")]
 #[implements("FSpec-FR-341-AC-25")]
@@ -193,19 +193,19 @@ pub(super) fn validate_checked_term_data<Body>(
     indexes: super::use_locations::AdmissionIndexes<'_, '_>,
     own_claim_rows: &[bool],
     imported: &[super::state::ImportedSource],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<super::use_locations::Retained, ValidationFailure> {
     let root = Path::root().key("checked_term_data");
-    super::equality_projection::validate(data, wire, kinds, terms, meter)?;
-    super::protocol_locations::validate(wire, kinds, terms, meter)?;
+    super::equality_projection::validate(data, wire, kinds, terms, cx)?;
+    super::protocol_locations::validate(wire, kinds, terms, cx)?;
 
     let nodes = &wire.semantic_graph.nodes;
-    let index = node_positions(wire, meter)?;
-    let source_occurrences = source_occurrences(wire, meter)?;
+    let index = node_positions(wire, cx)?;
+    let source_occurrences = source_occurrences(wire, cx)?;
     let tables = root.key("dispatch_tables");
     let mut source_types: Option<Vec<(&str, &str)>> = None;
     let repeated_table = stage_storage::first_repeat(
-        meter,
+        cx,
         &data_site(0, tables),
         data.dispatch_tables
             .iter()
@@ -213,21 +213,21 @@ pub(super) fn validate_checked_term_data<Body>(
     )?;
     for (row_index, table) in data.dispatch_tables.iter().enumerate() {
         let row = tables.index(row_index);
-        stage_storage::work(meter, &data_site(row_index, row), 1)?;
+        stage_storage::work(cx, &data_site(row_index, row), 1)?;
         if repeated_table == Some(row_index) {
-            return Err(conflicting(meter, row_index, row));
+            return Err(conflicting(cx, row_index, row));
         }
         let Some(application_index) = position_of(&index, &table.application) else {
-            return Err(invalid(meter, row_index, row.key("application")));
+            return Err(invalid(cx, row_index, row.key("application")));
         };
         let Some(application_node) = nodes.get(application_index) else {
-            return Err(invalid(meter, row_index, row.key("application")));
+            return Err(invalid(cx, row_index, row.key("application")));
         };
         if table.application.package.as_ref() != wire.name.as_ref()
             || kinds.get(application_index)
                 != Some(&CheckedNodeKind::Expression(ExpressionForm::Call))
         {
-            return Err(invalid(meter, row_index, row.key("application")));
+            return Err(invalid(cx, row_index, row.key("application")));
         }
         if !application_node.occurrences.contains(&table.occurrence)
             || source_occurrences
@@ -238,7 +238,7 @@ pub(super) fn validate_checked_term_data<Body>(
                 ))
                 .is_err()
         {
-            return Err(invalid(meter, row_index, row.key("occurrence")));
+            return Err(invalid(cx, row_index, row.key("occurrence")));
         }
         let Some(CheckedTerm::Application {
             operator: ApplicationOperator::Call,
@@ -246,7 +246,7 @@ pub(super) fn validate_checked_term_data<Body>(
             ..
         }) = terms.get(application_index)
         else {
-            return Err(invalid(meter, row_index, row.key("application")));
+            return Err(invalid(cx, row_index, row.key("application")));
         };
         let member = operation.member_node();
         let member_name = member
@@ -258,7 +258,7 @@ pub(super) fn validate_checked_term_data<Body>(
             != Some("operation")
             || member_name != Some(table.operation.operation.as_ref())
         {
-            return Err(invalid(meter, row_index, row.key("operation")));
+            return Err(invalid(cx, row_index, row.key("operation")));
         }
         let context_position = position_of(&index, &table.context);
         let source_context = context_position.is_some_and(|position| {
@@ -284,7 +284,7 @@ pub(super) fn validate_checked_term_data<Body>(
         if operation.member_declaration().ok().flatten() != Some(&table.context)
             || !(context_is_model || source_context)
         {
-            return Err(invalid(meter, row_index, row.key("context")));
+            return Err(invalid(cx, row_index, row.key("context")));
         }
         let route = if source_context || source_declaring {
             // FR-366: a source row joins context and declaring through their
@@ -301,27 +301,27 @@ pub(super) fn validate_checked_term_data<Body>(
                 (Some(context), Some(declaring)) if context == declaring => {
                     Route::Source { owner: context }
                 }
-                _ => return Err(invalid(meter, row_index, row.key("operation"))),
+                _ => return Err(invalid(cx, row_index, row.key("operation"))),
             }
         } else {
             let Some(context_owner) = models.owner_by_key(&table.context) else {
-                return Err(invalid(meter, row_index, row.key("context")));
+                return Err(invalid(cx, row_index, row.key("context")));
             };
             let Some(family_owner) = models.owner_by_key(&table.operation.declaring) else {
-                return Err(invalid(meter, row_index, row.key("operation")));
+                return Err(invalid(cx, row_index, row.key("operation")));
             };
             if context_owner.selection != family_owner.selection {
-                return Err(invalid(meter, row_index, row.key("operation")));
+                return Err(invalid(cx, row_index, row.key("operation")));
             }
             let model = context_owner.package;
-            let mut budget = Budget::new(meter, model.root, model.bytes);
+            let mut budget = Budget::new(cx, model.root, model.bytes);
             if !model.operation_in_family(
                 context_owner.node,
                 family_owner.node,
                 &table.operation.operation,
                 &mut budget,
             )? {
-                return Err(invalid(meter, row_index, row.key("operation")));
+                return Err(invalid(cx, row_index, row.key("operation")));
             }
             Route::Model {
                 model,
@@ -330,7 +330,7 @@ pub(super) fn validate_checked_term_data<Body>(
         };
         let candidates = row.key("candidates");
         let repeated_key = stage_storage::first_repeat(
-            meter,
+            cx,
             &data_site(row_index, candidates),
             table
                 .candidates
@@ -339,20 +339,20 @@ pub(super) fn validate_checked_term_data<Body>(
         )?;
         for (candidate_index, candidate) in table.candidates.iter().enumerate() {
             let at = candidates.index(candidate_index);
-            stage_storage::work(meter, &data_site(row_index, at), 1)?;
+            stage_storage::work(cx, &data_site(row_index, at), 1)?;
             if candidate.selected_operation != table.operation {
-                return Err(invalid(meter, row_index, at.key("selected_operation")));
+                return Err(invalid(cx, row_index, at.key("selected_operation")));
             }
             if repeated_key == Some(candidate_index) {
-                return Err(conflicting(meter, row_index, at.key("selection_key")));
+                return Err(conflicting(cx, row_index, at.key("selection_key")));
             }
             if candidate.selection_key.owner_effective_type.is_some() {
                 // A source declaration key carries no owner effective type.
                 if matches!(route, Route::Source { .. }) {
-                    return Err(invalid(meter, row_index, at.key("selection_key")));
+                    return Err(invalid(cx, row_index, at.key("selection_key")));
                 }
                 return Err(fail(
-                    meter,
+                    cx,
                     row_index,
                     CheckedPackageRefusalCode::UnsupportedConstruct,
                     None,
@@ -364,16 +364,16 @@ pub(super) fn validate_checked_term_data<Body>(
                 if model.identity.as_ref() != original.package.as_ref()
                     || !model.object_types.contains_key(original.node.as_ref())
                 {
-                    return Err(invalid(meter, row_index, at.key("selection_key")));
+                    return Err(invalid(cx, row_index, at.key("selection_key")));
                 }
-                let mut budget = Budget::new(meter, model.root, model.bytes);
+                let mut budget = Budget::new(cx, model.root, model.bytes);
                 if !model.operation_in_family(
                     &original.node,
                     family,
                     &table.operation.operation,
                     &mut budget,
                 )? {
-                    return Err(invalid(meter, row_index, at.key("selection_key")));
+                    return Err(invalid(cx, row_index, at.key("selection_key")));
                 }
             }
             if let Route::Source {
@@ -385,7 +385,7 @@ pub(super) fn validate_checked_term_data<Body>(
                 // candidate's own charge covers one lookup.
                 let types = match &source_types {
                     Some(types) => types,
-                    None => source_types.insert(source_type_index(wire, kinds, meter)?),
+                    None => source_types.insert(source_type_index(wire, kinds, cx)?),
                 };
                 let original = &candidate.selection_key.original;
                 let source_type = source_type_identity(&original.node);
@@ -395,7 +395,7 @@ pub(super) fn validate_checked_term_data<Body>(
                             && types.binary_search(&(identity.as_ref(), name)).is_ok()
                     });
                 if !named {
-                    return Err(invalid(meter, row_index, at.key("selection_key")));
+                    return Err(invalid(cx, row_index, at.key("selection_key")));
                 }
             }
             let body_position = position_of(&index, &candidate.operation_body);
@@ -405,7 +405,7 @@ pub(super) fn validate_checked_term_data<Body>(
             // graph index and function kind prove that this handle is a
             // retained function node.
             if !matches!(body_kind, Some(CheckedNodeKind::Function(_))) {
-                return Err(invalid(meter, row_index, at.key("operation_body")));
+                return Err(invalid(cx, row_index, at.key("operation_body")));
             }
             if let Route::Source { owner } = &route {
                 if !body_position.is_some_and(|position| {
@@ -416,7 +416,7 @@ pub(super) fn validate_checked_term_data<Body>(
                         "body",
                     )
                 }) {
-                    return Err(invalid(meter, row_index, at.key("operation_body")));
+                    return Err(invalid(cx, row_index, at.key("operation_body")));
                 }
             }
             if let Some(precondition) = candidate.effective_precondition.as_ref() {
@@ -436,7 +436,7 @@ pub(super) fn validate_checked_term_data<Body>(
                     _ => false,
                 };
                 if !valid_precondition {
-                    return Err(invalid(meter, row_index, at.key("effective_precondition")));
+                    return Err(invalid(cx, row_index, at.key("effective_precondition")));
                 }
                 if let Route::Source { owner } = &route {
                     if !precondition_position.is_some_and(|position| {
@@ -447,14 +447,14 @@ pub(super) fn validate_checked_term_data<Body>(
                             "effective_precondition",
                         )
                     }) {
-                        return Err(invalid(meter, row_index, at.key("effective_precondition")));
+                        return Err(invalid(cx, row_index, at.key("effective_precondition")));
                     }
                 }
             }
         }
     }
-    validate_probabilistic_claims(data, wire, kinds, &index, &source_occurrences, meter)?;
-    super::body_locations::validate(wire, kinds, terms, &data.body_locations, meter)?;
+    validate_probabilistic_claims(data, wire, kinds, &index, &source_occurrences, cx)?;
+    super::body_locations::validate(wire, kinds, terms, &data.body_locations, cx)?;
     super::use_locations::validate(
         super::use_locations::ValidationInput {
             wire,
@@ -466,7 +466,7 @@ pub(super) fn validate_checked_term_data<Body>(
             own_claim_rows,
             imported,
         },
-        meter,
+        cx,
     )
 }
 
@@ -482,7 +482,7 @@ fn validate_probabilistic_claims<Body>(
     kinds: &[CheckedNodeKind],
     index: &[(&CheckedNodeId, usize)],
     source_occurrences: &[Occurrence<'_>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let root = Path::root()
         .key("checked_term_data")
@@ -492,7 +492,7 @@ fn validate_probabilistic_claims<Body>(
     // The declared claims, ascending, to find a repeat and to find a claim node
     // no row declares.
     let mut declared: Vec<(&CheckedNodeId, usize)> =
-        stage_storage::vec(meter, &data_site(0, root), claims.len())?;
+        stage_storage::vec(cx, &data_site(0, root), claims.len())?;
     declared.extend(
         claims
             .iter()
@@ -508,13 +508,13 @@ fn validate_probabilistic_claims<Body>(
     let mut previous = None;
     for (row_index, claim) in claims.iter().enumerate() {
         let row = root.index(row_index);
-        stage_storage::work(meter, &data_site(row_index, row), 1)?;
+        stage_storage::work(cx, &data_site(row_index, row), 1)?;
         if repeated == Some(row_index) {
-            return Err(conflicting(meter, row_index, row));
+            return Err(conflicting(cx, row_index, row));
         }
         if previous.is_some_and(|prior| prior > &claim.declaration) {
             return Err(fail(
-                meter,
+                cx,
                 row_index,
                 CheckedPackageRefusalCode::InvalidPackage,
                 Some(CheckedPackageRefusalCause::InvalidSemanticGraph),
@@ -523,13 +523,13 @@ fn validate_probabilistic_claims<Body>(
         }
         previous = Some(&claim.declaration);
         let Some(position) = position_of(index, &claim.declaration) else {
-            return Err(invalid(meter, row_index, row.key("declaration")));
+            return Err(invalid(cx, row_index, row.key("declaration")));
         };
         let node = &nodes[position];
         if claim.declaration.package.as_ref() != wire.name.as_ref()
             || kinds.get(position) != Some(&CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim))
         {
-            return Err(invalid(meter, row_index, row.key("declaration")));
+            return Err(invalid(cx, row_index, row.key("declaration")));
         }
         if claim.occurrence.role != CheckedOccurrenceRole::Claim
             || !node.occurrences.contains(&claim.occurrence)
@@ -541,7 +541,7 @@ fn validate_probabilistic_claims<Body>(
                 ))
                 .is_err()
         {
-            return Err(invalid(meter, row_index, row.key("occurrence")));
+            return Err(invalid(cx, row_index, row.key("occurrence")));
         }
     }
     for node in nodes.iter().zip(kinds).filter_map(|(node, kind)| {
@@ -551,7 +551,7 @@ fn validate_probabilistic_claims<Body>(
             .binary_search_by(|(held, _)| (*held).cmp(&node.node_id))
             .is_err()
         {
-            return Err(invalid(meter, 0, root));
+            return Err(invalid(cx, 0, root));
         }
     }
     Ok(())
@@ -708,7 +708,7 @@ mod metadata_tests {
         )];
         let graph_index = super::super::graph_storage::GraphIndex::build(
             wire.semantic_graph.nodes.iter().map(|node| &node.node_id),
-            &mut WorkMeter::new(u64::MAX),
+            &mut ReadContext::new(u64::MAX),
         )
         .unwrap();
         let source_map_index = super::super::source_map::validate_source_map_entries(
@@ -719,7 +719,7 @@ mod metadata_tests {
             &wire.source_map,
             &wire.lock.sources,
             super::super::CheckedPackageReadLimits::bounded(),
-            &mut WorkMeter::new(u64::MAX),
+            &mut ReadContext::new(u64::MAX),
         )
         .expect("the sidecar fixture's source occurrences are valid");
         let indexes = super::super::use_locations::AdmissionIndexes {
@@ -740,7 +740,7 @@ mod metadata_tests {
                     indexes,
                     &[],
                     &[],
-                    &mut WorkMeter::over(&mut budget),
+                    &mut ReadContext::over(&mut budget),
                 ));
             });
             (

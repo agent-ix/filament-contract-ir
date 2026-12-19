@@ -65,7 +65,7 @@ fn requirement_frame_uniqueness_uses_a_reserved_index_and_keeps_the_first_duplic
                 &guard_nodes,
                 &kinds,
                 &guard_index,
-                &mut WorkMeter::over(&mut budget),
+                &mut ReadContext::over(&mut budget),
             );
             (outcome, budget)
         };
@@ -191,7 +191,7 @@ fn requirement_validation_indexes_are_reserved_before_the_first_invalid_record()
             &[],
             &[],
             &evidence,
-            &mut WorkMeter::over(&mut budget),
+            &mut ReadContext::over(&mut budget),
         );
         assert!(matches!(outcome, Err(ValidationFailure::Refused(_))));
         assert!(
@@ -215,7 +215,7 @@ fn requirement_validation_indexes_are_reserved_before_the_first_invalid_record()
             &[],
             &[],
             &evidence,
-            &mut WorkMeter::over(&mut zero),
+            &mut ReadContext::over(&mut zero),
         );
         assert!(
             matches!(
@@ -385,8 +385,8 @@ fn operation_contract_population_admits_process_and_rejects_other_member_kinds()
 
     let run = |form| {
         let (nodes, kinds, terms, operand_rows, evidence) = fixture(form);
-        let mut meter = WorkMeter::new(u64::MAX);
-        let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut meter)
+        let mut cx = ReadContext::new(u64::MAX);
+        let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut cx)
             .expect("fixture graph index");
         let result = validate_operation_contract_node(
             0,
@@ -396,7 +396,7 @@ fn operation_contract_population_admits_process_and_rejects_other_member_kinds()
             &index,
             &operand_rows,
             &evidence,
-            &mut meter,
+            &mut cx,
         );
         (result, nodes[0].node_id.clone())
     };

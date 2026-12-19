@@ -620,11 +620,11 @@ fn exact_field_rows_require_selected_record_and_original_field() {
 
 /// [`read_semantic_ir`] without the field tables, which the lock stage builds.
 fn unbuilt(document: &Value) -> DomainModel {
-    let mut meter = WorkMeter::new(u64::MAX);
+    let mut cx = ReadContext::new(u64::MAX);
     match read_semantic_ir(
         view_of(document),
         "checked",
-        &mut Budget::new(&mut meter, 0, BYTES),
+        &mut Budget::new(&mut cx, 0, BYTES),
         &crate::checked_package::v2::model_members::UnitRefs::default(),
     ) {
         Ok(model) => model,
@@ -636,10 +636,10 @@ fn unbuilt(document: &Value) -> DomainModel {
 /// the model it built the tables of.
 fn built(document: &Value) -> (u64, DomainModel) {
     let mut models = [unbuilt(document)];
-    let mut meter = WorkMeter::new(u64::MAX);
-    build_field_tables(&mut models, &mut meter).expect("no limit is reached");
+    let mut cx = ReadContext::new(u64::MAX);
+    build_field_tables(&mut models, &mut cx).expect("no limit is reached");
     let [model] = models;
-    (meter.consumed(), model)
+    (cx.consumed(), model)
 }
 
 /// `count` object types `C1 .. Cn`, each declaring one field `f<k>` and
@@ -1001,9 +1001,9 @@ fn tc_056_record_field_ambiguity_and_table_limit() {
         Selected::Ambiguous
     ));
     let mut at_limit = [unbuilt(&document)];
-    assert!(build_field_tables(&mut at_limit, &mut WorkMeter::new(exact)).is_ok());
+    assert!(build_field_tables(&mut at_limit, &mut ReadContext::new(exact)).is_ok());
     let mut below = [unbuilt(&document)];
-    match build_field_tables(&mut below, &mut WorkMeter::new(exact - 1)) {
+    match build_field_tables(&mut below, &mut ReadContext::new(exact - 1)) {
         Err(ValidationFailure::Incomplete(record)) => {
             assert_eq!(record.limit_kind, CheckedPackageLimit::Work);
             assert_eq!(
@@ -1098,9 +1098,9 @@ fn tc_227_a_chain_charges_the_sum_of_its_tables() {
     // The smallest limit that builds the tables is the charge, and one below
     // it is `incomplete` at the selection's row.
     let mut model = [unbuilt(&chain_document(4))];
-    assert!(build_field_tables(&mut model, &mut WorkMeter::new(13)).is_ok());
+    assert!(build_field_tables(&mut model, &mut ReadContext::new(13)).is_ok());
     let mut model = [unbuilt(&chain_document(4))];
-    match build_field_tables(&mut model, &mut WorkMeter::new(12)) {
+    match build_field_tables(&mut model, &mut ReadContext::new(12)) {
         Err(ValidationFailure::Incomplete(record)) => {
             assert_eq!(record.limit_kind, CheckedPackageLimit::Work);
             assert_eq!(
@@ -1281,15 +1281,15 @@ fn tc_227_a_field_read_charges_the_table_and_an_operation_keeps_the_walk() {
     let model = read(&chain).expect("reads");
     let charged = |node: &str, kind: MemberKind, name: &str| {
         let walks = probe::ancestor_walks();
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         let resolved = model.resolve(
             &format!("{ORDERS}{node}"),
             kind,
             name,
-            &mut Budget::new(&mut meter, 0, BYTES),
+            &mut Budget::new(&mut cx, 0, BYTES),
         );
         assert!(resolved.is_ok(), "{node}.{name} resolves");
-        (meter.consumed(), probe::ancestor_walks() - walks)
+        (cx.consumed(), probe::ancestor_walks() - walks)
     };
     // The four entries of the deepest type's table, and no walk.
     assert_eq!(charged("C4", MemberKind::Field, "f4"), (4, 0));
@@ -1299,12 +1299,12 @@ fn tc_227_a_field_read_charges_the_table_and_an_operation_keeps_the_walk() {
     // apiece and the root's operation.
     assert_eq!(charged("C4", MemberKind::Operation, "total"), (3 + 5, 1));
     // The first unit is refused under a limit of 3: `incomplete` at the row.
-    let mut meter = WorkMeter::new(3);
+    let mut cx = ReadContext::new(3);
     let Err(ModelFailure::Limit(_)) = model.resolve(
         &format!("{ORDERS}C4"),
         MemberKind::Field,
         "f4",
-        &mut Budget::new(&mut meter, 0, BYTES),
+        &mut Budget::new(&mut cx, 0, BYTES),
     ) else {
         panic!("a table of four entries is not charged 3");
     };
@@ -1336,12 +1336,12 @@ fn tc_227_a_field_entry_resolves_through_the_table_and_charges_its_entries() {
     let owners = ModelOwners::new(&models, &nodes, |_| Ok(())).expect("owner index");
     for (short, name, charge) in [("C4", "f2", 4), ("C1", "f1", 1)] {
         let walks = probe::ancestor_walks();
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         let resolved = owners
-            .resolve_member(&declaring(short), MemberKind::Field, name, &mut meter)
+            .resolve_member(&declaring(short), MemberKind::Field, name, &mut cx)
             .expect("no limit is reached");
         assert!(resolved.is_ok(), "{short}.{name} resolves");
-        assert_eq!(meter.consumed(), charge, "{short}.{name}");
+        assert_eq!(cx.consumed(), charge, "{short}.{name}");
         assert_eq!(probe::ancestor_walks(), walks, "no walk for a field");
     }
 }
@@ -1910,8 +1910,8 @@ fn tc_227_the_component_search_needs_no_call_stack() {
     let found = std::thread::Builder::new()
         .stack_size(256 * 1024)
         .spawn(move || {
-            let mut meter = WorkMeter::new(u64::MAX);
-            let mut budget = Budget::new(&mut meter, 0, BYTES);
+            let mut cx = ReadContext::new(u64::MAX);
+            let mut budget = Budget::new(&mut cx, 0, BYTES);
             components(&model, &mut budget).map(|found| found.len())
         })
         .expect("a thread")
@@ -1970,8 +1970,8 @@ fn build_under(models: &[DomainModel], allowance: u64) -> Tables {
     let mut built = false;
     let mut storage_stopped = false;
     {
-        let mut meter = WorkMeter::over(&mut budget);
-        match build_field_tables(&mut models, &mut meter) {
+        let mut cx = ReadContext::over(&mut budget);
+        match build_field_tables(&mut models, &mut cx) {
             Ok(_) => built = true,
             Err(failure) => {
                 assert!(is_storage_stop(&failure), "only the storage bound stops it");
@@ -2069,8 +2069,8 @@ fn tc_472_field_tables_reserve_what_they_allocate() {
         ]),
     ] {
         let model = unbuilt(&document);
-        let mut meter = WorkMeter::new(u64::MAX);
-        let mut derive = Budget::new(&mut meter, 0, BYTES);
+        let mut cx = ReadContext::new(u64::MAX);
+        let mut derive = Budget::new(&mut cx, 0, BYTES);
         for declared in model
             .object_types
             .values()
@@ -2127,15 +2127,15 @@ struct Run {
 fn run_under<T>(
     allowance: u64,
     input: T,
-    body: impl FnOnce(T, &mut WorkMeter) -> Result<(), ValidationFailure>,
+    body: impl FnOnce(T, &mut ReadContext) -> Result<(), ValidationFailure>,
 ) -> Run {
     let mut budget = crate::NativeJoinBudget::new(u64::MAX, allowance);
     let storage = budget.storage().clone();
     let mut ok = false;
     let mut storage_stopped = false;
     {
-        let mut meter = WorkMeter::over(&mut budget);
-        match body(input, &mut meter) {
+        let mut cx = ReadContext::over(&mut budget);
+        match body(input, &mut cx) {
             Ok(()) => ok = true,
             Err(failure) => {
                 assert!(is_storage_stop(&failure), "only the storage bound stops it");
@@ -2158,7 +2158,7 @@ fn run_under<T>(
 /// nothing live.
 fn assert_graph_exact<T>(
     prepare: impl Fn() -> T,
-    body: impl Fn(T, &mut WorkMeter) -> Result<(), ValidationFailure>,
+    body: impl Fn(T, &mut ReadContext) -> Result<(), ValidationFailure>,
 ) {
     use crate::checked_package::v2::PackageReadStage;
     use crate::NativeJoinLocusSource;
@@ -2196,11 +2196,11 @@ fn assert_declaration_tables_exact(fixture: &Fixture) {
     let models = fixture.package.models.selected_models();
     assert_graph_exact(
         || (),
-        |(), meter| {
+        |(), cx| {
             ModelOwners::build(
                 models,
                 nodes,
-                &mut Budget::node(meter, 0),
+                &mut Budget::node(cx, 0),
                 |budget, root| {
                     budget.charge_at(1, "model", || {
                         crate::checked_package::common::node_pointer(root)
@@ -2213,13 +2213,13 @@ fn assert_declaration_tables_exact(fixture: &Fixture) {
     let owners = ModelOwners::new(models, nodes, |_| Ok(())).expect("owners");
     assert_graph_exact(
         || (),
-        |(), meter| owners.index_charged(&mut Budget::node(meter, 0)).map(drop),
+        |(), cx| owners.index_charged(&mut Budget::node(cx, 0)).map(drop),
     );
     let index = owners.index();
     assert_graph_exact(
         || (index.clone(), models.to_vec()),
-        |(index, models), meter| {
-            RetainedModels::build(index, models, &mut Budget::node(meter, 0)).map(drop)
+        |(index, models), cx| {
+            RetainedModels::build(index, models, &mut Budget::node(cx, 0)).map(drop)
         },
     );
     assert_eq!(
@@ -2292,8 +2292,8 @@ fn tc_472_retained_operations_and_relationships_allocate_exactly_what_they_reque
     let models = [model];
     assert_graph_exact(
         || (DeclarationIndex::default(), models.to_vec()),
-        |(index, models), meter| {
-            RetainedModels::build(index, models, &mut Budget::node(meter, 0)).map(drop)
+        |(index, models), cx| {
+            RetainedModels::build(index, models, &mut Budget::node(cx, 0)).map(drop)
         },
     );
     let retained = RetainedModels::new(DeclarationIndex::default(), models.to_vec());
@@ -2347,8 +2347,8 @@ fn tc_472_operation_resolution_allocates_exactly_what_it_requests() {
         Some(format!("{derived}/act"))
     )]);
     let model = unbuilt(&document(vec![base_type, derived_type, third_type]));
-    let run = |meter: &mut WorkMeter| {
-        let mut budget = Budget::node(meter, 7);
+    let run = |cx: &mut ReadContext| {
+        let mut budget = Budget::node(cx, 7);
         let names = model.effective_operation_names(&third, &mut budget)?;
         let family = model.operation_in_family(&third, &base, "keep", &mut budget)?;
         let conforms = model.conforms(&base, &third, &mut budget)?;
@@ -2359,15 +2359,15 @@ fn tc_472_operation_resolution_allocates_exactly_what_it_requests() {
         };
         Ok::<_, ValidationFailure>((names, family, conforms, found))
     };
-    let mut meter = WorkMeter::new(u64::MAX);
-    let (names, family, conforms, found) = run(&mut meter).expect("no limit");
+    let mut cx = ReadContext::new(u64::MAX);
+    let (names, family, conforms, found) = run(&mut cx).expect("no limit");
     assert_eq!(
         names.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
         ["act", "keep", "own"]
     );
     assert!(family && conforms);
     assert_eq!(found, Some(format!("{third}/act").as_str()));
-    assert_graph_exact(|| (), |(), meter| run(meter).map(drop));
+    assert_graph_exact(|| (), |(), cx| run(cx).map(drop));
 }
 
 /// The real retained-record lookup pays both the ordered binder vector and
@@ -2397,8 +2397,8 @@ fn retained_record_binders_allocate_exactly_what_they_request() {
     let key = id_at(&fixture, 0);
     assert_graph_exact(
         || (),
-        |(), meter| {
-            let result = fixture.package.models.record_binder_types(&key, meter)?;
+        |(), cx| {
+            let result = fixture.package.models.record_binder_types(&key, cx)?;
             assert!(
                 matches!(result, Some(RecordBinderTypes::Known(ref types)) if types.len() == 2)
             );
@@ -2422,11 +2422,11 @@ fn retained_operation_classes_allocate_exactly_what_they_request() {
     );
     assert_graph_exact(
         || (),
-        |(), meter| {
+        |(), cx| {
             let classes = fixture
                 .package
                 .models
-                .operation_classes("acme/orders", meter)?;
+                .operation_classes("acme/orders", cx)?;
             assert_eq!(classes.len(), 1);
             assert_eq!(classes[0].object.as_ref(), "Widget");
             assert_eq!(classes[0].operation.as_ref(), "act");

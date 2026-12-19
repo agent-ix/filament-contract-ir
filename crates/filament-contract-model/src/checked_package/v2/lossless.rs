@@ -4,7 +4,7 @@
 
 use super::native_join_budget::PackageReadStage;
 use super::stage_storage::{self, Path as BasePath, Refusal, Site};
-use super::{TermNode, ValidationFailure, WorkMeter};
+use super::{TermNode, ValidationFailure, ReadContext};
 use crate::checked_package::common::{Step, Trail};
 use crate::checked_package::shared::CheckedPackageRefusalCode;
 use serde::ser::{
@@ -67,7 +67,7 @@ struct Path<'a, 'm, 'b> {
     depth: usize,
     best: RefCell<Option<Snapshot<'a>>>,
     denied: RefCell<Option<ValidationFailure>>,
-    meter: RefCell<&'m mut WorkMeter<'b>>,
+    cx: RefCell<&'m mut ReadContext<'b>>,
 }
 impl<'a> Path<'a, '_, '_> {
     fn push(&mut self, segment: PathSegment<'a>) -> bool {
@@ -144,7 +144,7 @@ impl<'a> Path<'a, '_, '_> {
             .unwrap_or(0);
         let trail = Trail::Base(&steps[..length]);
         let result = stage_storage::reserve(
-            &mut self.meter.borrow_mut(),
+            &mut self.cx.borrow_mut(),
             &Site::new(PackageReadStage::WireDecode, index, "wire", trail),
             bytes,
         );
@@ -197,7 +197,7 @@ impl<'a> Path<'a, '_, '_> {
             .unwrap_or(0);
         let trail = Trail::Base(&steps[..length]);
         stage_storage::refuse(
-            self.meter.into_inner(),
+            self.cx.into_inner(),
             &Site::new(PackageReadStage::WireDecode, index, "wire", trail),
             Refusal::new(CheckedPackageRefusalCode::MalformedWire, trail),
         )
@@ -226,7 +226,7 @@ pub(super) fn compare<T: Serialize>(
     typed: &T,
     at: BasePath<'static>,
     skipped_members: &'static [&'static str],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let mut path = Path {
         base: at,
@@ -234,7 +234,7 @@ pub(super) fn compare<T: Serialize>(
         depth: 0,
         best: RefCell::new(None),
         denied: RefCell::new(None),
-        meter: RefCell::new(meter),
+        cx: RefCell::new(cx),
     };
     let result = typed.serialize(Compare {
         raw,
@@ -1243,7 +1243,7 @@ mod tests {
     use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::CheckedCapability;
     use crate::checked_package::v2::CheckedCapabilityDisposition;
-    use crate::checked_package::v2::{NativeJoinBudget, WorkMeter};
+    use crate::checked_package::v2::{NativeJoinBudget, ReadContext};
     use serde::Serialize;
 
     #[derive(Serialize)]
@@ -1255,14 +1255,14 @@ mod tests {
     #[test]
     fn a_position_past_the_remembered_steps_still_pushes_and_pops() {
         let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut meter = WorkMeter::over(&mut budget);
+        let mut cx = ReadContext::over(&mut budget);
         let mut path = super::Path {
             base: BasePath::root(),
             segments: std::array::from_fn(|_| None),
             depth: 0,
             best: std::cell::RefCell::new(None),
             denied: std::cell::RefCell::new(None),
-            meter: std::cell::RefCell::new(&mut meter),
+            cx: std::cell::RefCell::new(&mut cx),
         };
         for index in 0..super::PATH_SLOTS + 50 {
             assert!(path.push(super::PathSegment::Index(index)));
@@ -1280,13 +1280,13 @@ mod tests {
         let document =
             filament_canonical::read(br#"{"b":2,"a":9}"#, u64::MAX).expect("source document");
         let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut meter = WorkMeter::over(&mut budget);
+        let mut cx = ReadContext::over(&mut budget);
         let failure = compare(
             TermNode::from_ref(document.root()),
             &Pair { a: 1, b: 2 },
             BasePath::root().key("row"),
             &[],
-            &mut meter,
+            &mut cx,
         )
         .expect_err("different first field");
 
@@ -1301,13 +1301,13 @@ mod tests {
         let document =
             filament_canonical::read(br#"{"a":1,"b":2,"c":3}"#, u64::MAX).expect("source document");
         let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut meter = WorkMeter::over(&mut budget);
+        let mut cx = ReadContext::over(&mut budget);
         let failure = compare(
             TermNode::from_ref(document.root()),
             &Pair { a: 1, b: 2 },
             BasePath::root().key("row"),
             &[],
-            &mut meter,
+            &mut cx,
         )
         .expect_err("extra field");
 
@@ -1329,13 +1329,13 @@ mod tests {
             disposition: CheckedCapabilityDisposition::Available,
         }];
         let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut meter = WorkMeter::over(&mut budget);
+        let mut cx = ReadContext::over(&mut budget);
         compare(
             TermNode::from_ref(document.root()),
             &typed,
             BasePath::root().key("capability_report"),
             &[],
-            &mut meter,
+            &mut cx,
         )
         .expect("typed capability report matches source");
     }
@@ -1357,7 +1357,7 @@ mod tests {
                     &typed,
                     BasePath::root().key("row"),
                     &[],
-                    &mut WorkMeter::over(&mut budget),
+                    &mut ReadContext::over(&mut budget),
                 ));
             });
             (result.unwrap(), measured.bytes_total, budget)
@@ -1412,7 +1412,7 @@ mod tests {
             },
             BasePath::root().key("row"),
             &[],
-            &mut WorkMeter::over(&mut budget),
+            &mut ReadContext::over(&mut budget),
         )
         .unwrap_err();
         let ValidationFailure::Refused(refusal) = failure else {
@@ -1428,7 +1428,7 @@ mod tests {
             &typed,
             BasePath::root().key("row"),
             &[],
-            &mut WorkMeter::over(&mut budget),
+            &mut ReadContext::over(&mut budget),
         )
         .unwrap_err();
         let ValidationFailure::Refused(refusal) = failure else {

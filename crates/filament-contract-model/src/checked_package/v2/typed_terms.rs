@@ -540,22 +540,22 @@ impl CheckedApplicationOperationRecord {
 
     pub(super) fn copy_member_context(
         &self,
-        meter: &mut super::WorkMeter,
+        cx: &mut super::ReadContext,
     ) -> Result<Option<CheckedNodeId>, crate::checked_package::common::ValidationFailure> {
         self.member_ids
             .context
             .as_ref()
-            .map(|id| meter.clone_id(id))
+            .map(|id| cx.clone_id(id))
             .transpose()
     }
     pub(super) fn copy_member_declaration(
         &self,
-        meter: &mut super::WorkMeter,
+        cx: &mut super::ReadContext,
     ) -> Result<Option<CheckedNodeId>, crate::checked_package::common::ValidationFailure> {
         self.member_ids
             .declaration
             .as_ref()
-            .map(|id| meter.clone_id(id))
+            .map(|id| cx.clone_id(id))
             .transpose()
     }
 
@@ -981,7 +981,7 @@ impl CheckedFairnessTarget {
     pub(super) fn from_validated_node(
         value: super::TermNode<'_>,
         ids: &CheckedOperationMemberIds,
-        meter: &mut super::WorkMeter,
+        cx: &mut super::ReadContext,
     ) -> Result<Option<Self>, crate::checked_package::common::ValidationFailure> {
         use super::TermNode;
         macro_rules! need {
@@ -995,8 +995,8 @@ impl CheckedFairnessTarget {
         let kind = need!(value.get("kind").and_then(TermNode::as_str));
         Ok(Some(match kind {
             "operation" | "hybrid_transition" => {
-                let declaration = meter.clone_id(need!(ids.target_declaration.as_ref()))?;
-                let name = meter.boxed_str(need!(value.get("name").and_then(TermNode::as_str)))?;
+                let declaration = cx.clone_id(need!(ids.target_declaration.as_ref()))?;
+                let name = cx.boxed_str(need!(value.get("name").and_then(TermNode::as_str)))?;
                 if kind == "operation" {
                     Self::Operation { declaration, name }
                 } else {
@@ -1004,17 +1004,17 @@ impl CheckedFairnessTarget {
                 }
             }
             "protocol_root" => Self::ProtocolRoot {
-                node: meter.clone_id(need!(ids.target_node.as_ref()))?,
+                node: cx.clone_id(need!(ids.target_node.as_ref()))?,
             },
             "attempt_node" => Self::AttemptNode {
-                node: meter.clone_id(need!(ids.target_node.as_ref()))?,
+                node: cx.clone_id(need!(ids.target_node.as_ref()))?,
             },
             "compensation_template" => Self::CompensationTemplate {
-                node: meter.clone_id(need!(ids.target_node.as_ref()))?,
+                node: cx.clone_id(need!(ids.target_node.as_ref()))?,
             },
             "parallel_branch" => Self::ParallelBranch {
-                parallel: meter.clone_id(need!(ids.target_parallel.as_ref()))?,
-                branch: meter.boxed_str(need!(value.get("branch").and_then(TermNode::as_str)))?,
+                parallel: cx.clone_id(need!(ids.target_parallel.as_ref()))?,
+                branch: cx.boxed_str(need!(value.get("branch").and_then(TermNode::as_str)))?,
             },
             _ => return Ok(None),
         }))
@@ -1340,7 +1340,7 @@ impl CheckedOperationMember {
     pub(super) fn from_validated_node(
         value: super::TermNode<'_>,
         ids: &CheckedOperationMemberIds,
-        meter: &mut super::WorkMeter,
+        cx: &mut super::ReadContext,
     ) -> Result<Option<Self>, crate::checked_package::common::ValidationFailure> {
         use super::TermNode;
         use crate::checked_package::common::ValidationFailure;
@@ -1354,32 +1354,32 @@ impl CheckedOperationMember {
         }
         fn integer(
             value: TermNode<'_>,
-            meter: &mut super::WorkMeter,
+            cx: &mut super::ReadContext,
         ) -> Result<Option<StorageBox<CheckedOperationInteger>>, ValidationFailure> {
             let text = match value.node_ref().node() {
                 filament_canonical::Node::String(text) => text,
                 filament_canonical::Node::Number(number) => number.text(),
                 _ => return Ok(None),
             };
-            let Some(value) = meter.exact_integer(text)? else {
+            let Some(value) = cx.exact_integer(text)? else {
                 return Ok(None);
             };
             let value = CheckedOperationInteger::new(
                 value,
-                &meter.execution.bounds,
-                &meter.execution.storage,
+                &cx.execution.bounds,
+                &cx.execution.storage,
             )
             .map_err(ValidationFailure::Stopped)?;
-            StorageBox::admitted(value, &meter.execution.bounds, &meter.execution.storage)
+            StorageBox::admitted(value, &cx.execution.bounds, &cx.execution.storage)
                 .map(Some)
                 .map_err(ValidationFailure::Stopped)
         }
         fn rational(
             value: TermNode<'_>,
-            meter: &mut super::WorkMeter,
+            cx: &mut super::ReadContext,
         ) -> Result<Option<CheckedOperationRational>, ValidationFailure> {
-            let numerator = need!(integer(need!(value.get("numerator")), meter)?);
-            let denominator = need!(integer(need!(value.get("denominator")), meter)?);
+            let numerator = need!(integer(need!(value.get("numerator")), cx)?);
+            let denominator = need!(integer(need!(value.get("denominator")), cx)?);
             Ok(Some(CheckedOperationRational {
                 numerator,
                 denominator,
@@ -1387,17 +1387,17 @@ impl CheckedOperationMember {
         }
         fn interval(
             value: TermNode<'_>,
-            meter: &mut super::WorkMeter,
+            cx: &mut super::ReadContext,
         ) -> Result<Option<CheckedOperationInterval>, ValidationFailure> {
             let lower = need!(value.get("lower"));
             let upper = need!(value.get("upper"));
             if value.exact_members(&["lower", "upper"]) {
                 return Ok(Some(CheckedOperationInterval::Integer {
-                    lower: need!(integer(lower, meter)?),
+                    lower: need!(integer(lower, cx)?),
                     upper: if upper.is_null() {
                         None
                     } else {
-                        Some(need!(integer(upper, meter)?))
+                        Some(need!(integer(upper, cx)?))
                     },
                 }));
             }
@@ -1410,11 +1410,11 @@ impl CheckedOperationMember {
                 _ => None,
             };
             Ok(Some(CheckedOperationInterval::Timed {
-                lower: need!(rational(lower, meter)?),
+                lower: need!(rational(lower, cx)?),
                 upper: if upper.is_null() {
                     None
                 } else {
-                    Some(need!(rational(upper, meter)?))
+                    Some(need!(rational(upper, cx)?))
                 },
                 lower_end: need!(end(value.get("lower_end"))),
                 upper_end: need!(end(value.get("upper_end"))),
@@ -1428,8 +1428,8 @@ impl CheckedOperationMember {
         let name = value.get("name").and_then(TermNode::as_str);
         Ok(Some(match kind {
             OperationMemberKind::Field => Self::Field {
-                declaration: meter.clone_id(need!(declaration))?,
-                name: meter.boxed_str(need!(name))?,
+                declaration: cx.clone_id(need!(declaration))?,
+                name: cx.boxed_str(need!(name))?,
                 read_form: match value.get("read_form") {
                     Some(value) => Some(need!(value
                         .as_str()
@@ -1437,43 +1437,43 @@ impl CheckedOperationMember {
                     None => None,
                 },
                 population: if value.get("population").is_some() {
-                    Some(meter.clone_id(need!(ids.population.as_ref()))?)
+                    Some(cx.clone_id(need!(ids.population.as_ref()))?)
                 } else {
                     None
                 },
             },
             OperationMemberKind::Position => Self::Position {
-                declaration: meter.clone_id(need!(declaration))?,
-                position: need!(integer(need!(value.get("position")), meter)?),
+                declaration: cx.clone_id(need!(declaration))?,
+                position: need!(integer(need!(value.get("position")), cx)?),
             },
             OperationMemberKind::Element => Self::Element {
-                declaration: meter.clone_id(need!(declaration))?,
+                declaration: cx.clone_id(need!(declaration))?,
             },
             OperationMemberKind::RelationshipEnd => Self::RelationshipEnd {
-                declaration: meter.clone_id(need!(declaration))?,
-                name: meter.boxed_str(need!(name))?,
-                destination_type: meter.clone_id(need!(ids.destination_type.as_ref()))?,
+                declaration: cx.clone_id(need!(declaration))?,
+                name: cx.boxed_str(need!(name))?,
+                destination_type: cx.clone_id(need!(ids.destination_type.as_ref()))?,
                 population: if value.get("population").is_some() {
-                    Some(meter.clone_id(need!(ids.population.as_ref()))?)
+                    Some(cx.clone_id(need!(ids.population.as_ref()))?)
                 } else {
                     None
                 },
             },
             OperationMemberKind::Operation => Self::Operation {
-                declaration: meter.clone_id(need!(declaration))?,
-                name: meter.boxed_str(need!(name))?,
+                declaration: cx.clone_id(need!(declaration))?,
+                name: cx.boxed_str(need!(name))?,
             },
             OperationMemberKind::History => Self::History {
-                declaration: meter.clone_id(need!(declaration))?,
-                name: meter.boxed_str(need!(name))?,
+                declaration: cx.clone_id(need!(declaration))?,
+                name: cx.boxed_str(need!(name))?,
             },
             OperationMemberKind::TypeArgument => Self::TypeArgument {
-                declaration: meter.clone_id(need!(declaration))?,
+                declaration: cx.clone_id(need!(declaration))?,
                 alias: match value.get("alias") {
                     Some(alias) => Some(CheckedTypeArgumentAlias {
-                        package: meter
+                        package: cx
                             .boxed_str(need!(alias.get("package").and_then(TermNode::as_str)))?,
-                        node: meter
+                        node: cx
                             .boxed_str(need!(alias.get("node").and_then(TermNode::as_str)))?,
                     }),
                     None => None,
@@ -1483,7 +1483,7 @@ impl CheckedOperationMember {
                 operator: value
                     .get("operator")
                     .and_then(TermNode::as_str)
-                    .map(|text| meter.boxed_str(text))
+                    .map(|text| cx.boxed_str(text))
                     .transpose()?,
             },
             OperationMemberKind::StateClause => Self::StateClause {
@@ -1504,7 +1504,7 @@ impl CheckedOperationMember {
                     if value.is_null() {
                         None
                     } else {
-                        Some(need!(interval(value, meter)?))
+                        Some(need!(interval(value, cx)?))
                     }
                 },
             },
@@ -1522,11 +1522,11 @@ impl CheckedOperationMember {
                 target: need!(CheckedFairnessTarget::from_validated_node(
                     need!(value.get("target")),
                     ids,
-                    meter
+                    cx
                 )?),
             },
             OperationMemberKind::StepIdentityComponent => Self::StepIdentityComponent {
-                name: meter.boxed_str(need!(name))?,
+                name: cx.boxed_str(need!(name))?,
             },
         }))
     }
@@ -1973,7 +1973,7 @@ impl CheckedApplicationOperation {
     #[ix_trace_rs::string_edge]
     pub(super) fn fairness_target_syntax(
         &self,
-        meter: &mut super::WorkMeter,
+        cx: &mut super::ReadContext,
     ) -> Result<Option<CheckedFairnessTarget>, crate::checked_package::common::ValidationFailure>
     {
         let Some(member) = self.member_node() else {
@@ -1989,13 +1989,13 @@ impl CheckedApplicationOperation {
         let Some(target) = member.get("target") else {
             return Ok(None);
         };
-        CheckedFairnessTarget::from_validated_node(target, &self.record.member_ids, meter)
+        CheckedFairnessTarget::from_validated_node(target, &self.record.member_ids, cx)
     }
 
     #[ix_trace_rs::string_edge]
     pub(super) fn hybrid_target_for_join(
         &self,
-        meter: &mut super::WorkMeter,
+        cx: &mut super::ReadContext,
     ) -> Result<Option<CheckedFairnessTarget>, crate::checked_package::common::ValidationFailure>
     {
         let Some(target) = self.member_node().and_then(|member| member.get("target")) else {
@@ -2008,8 +2008,8 @@ impl CheckedApplicationOperation {
             return Ok(None);
         };
         Ok(Some(CheckedFairnessTarget::HybridTransition {
-            declaration: meter.clone_id(declaration)?,
-            name: meter.boxed_str(
+            declaration: cx.clone_id(declaration)?,
+            name: cx.boxed_str(
                 target
                     .get("name")
                     .and_then(super::TermNode::as_str)
@@ -3060,13 +3060,13 @@ impl CheckedTerm {
     #[implements("FR-038-AC-511", "FR-038-AC-667", "FR-358-AC-13")]
     pub(super) fn visit_reference_targets_in<'a, 'b>(
         &'a self,
-        meter: &mut super::WorkMeter<'b>,
+        cx: &mut super::ReadContext<'b>,
         visitor: impl FnMut(
             &'a CheckedNodeId,
-            &mut super::WorkMeter<'b>,
+            &mut super::ReadContext<'b>,
         ) -> Result<(), crate::checked_package::common::ValidationFailure>,
     ) -> Result<(), crate::checked_package::common::ValidationFailure> {
-        reference_targets::read_owned(self, meter, visitor)
+        reference_targets::read_owned(self, cx, visitor)
     }
 
     /// Substitute an exact node identity in this term's typed fields and
@@ -3722,7 +3722,7 @@ impl Encode for CheckedTerm {
             writer.end_object()
         }
 
-        // The worklist is asked of the writer's reservation, so a metered
+        // The worklist is asked of the writer's reservation, so a bounded
         // caller is charged for it.
         let mut actions = Vec::new();
         writer.reserve_list(&mut actions, 1)?;
@@ -5257,7 +5257,7 @@ mod tests {
             let typed = CheckedOperationMember::from_validated_node(
                 node,
                 &record.member_ids,
-                &mut super::super::WorkMeter::new(u64::MAX),
+                &mut super::super::ReadContext::new(u64::MAX),
             )
             .expect("unmetered read")
             .expect("admitted typed member");

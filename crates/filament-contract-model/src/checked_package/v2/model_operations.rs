@@ -4,7 +4,7 @@
 use super::model_members::{
     member_name, Budget, DeclarationForm, MemberKind, ModelFailure, OperationDecl, Resolved,
 };
-use super::{CheckedMemberType, CheckedNodeId, CheckedPackageV2, WorkMeter};
+use super::{CheckedMemberType, CheckedNodeId, CheckedPackageV2, ReadContext};
 use crate::{CheckedPackageRefusalCode, JsonPointer};
 use ix_trace_rs::implements;
 use std::collections::BTreeMap;
@@ -152,35 +152,35 @@ impl CheckedPackageV2 {
         context: &CheckedNodeId,
         work_limit: u64,
     ) -> Result<CheckedModelOperations<'_>, CheckedOperationReadError> {
-        let mut meter = WorkMeter::new(work_limit);
-        self.model_operations_with_work_meter(context, &mut meter)
+        let mut cx = ReadContext::new(work_limit);
+        self.model_operations_with_context(context, &mut cx)
     }
 
     #[implements("FR-355-AC-4")]
-    fn model_operations_with_work_meter(
+    fn model_operations_with_context(
         &self,
         context: &CheckedNodeId,
-        meter: &mut WorkMeter<'_>,
+        cx: &mut ReadContext<'_>,
     ) -> Result<CheckedModelOperations<'_>, CheckedOperationReadError> {
         use CheckedOperationReadErrorCode as Code;
-        let work_limit = meter.limit();
+        let work_limit = cx.limit();
         let failure = |code, work| CheckedOperationReadError {
             code,
             context: context.clone(),
             work,
             limit: work_limit,
         };
-        meter
+        cx
             .charge(1, JsonPointer::root)
-            .map_err(|_| failure(Code::WorkLimit, meter.consumed()))?;
+            .map_err(|_| failure(Code::WorkLimit, cx.consumed()))?;
         let node = match self.node(context) {
             Some(node) => node,
             None => {
                 let mut selected_package = context.package.as_ref() == self.name();
                 for model in self.models.selected_models() {
-                    meter
+                    cx
                         .charge(1, JsonPointer::root)
-                        .map_err(|_| failure(Code::WorkLimit, meter.consumed()))?;
+                        .map_err(|_| failure(Code::WorkLimit, cx.consumed()))?;
                     selected_package |= model.identity.as_ref() == context.package.as_ref();
                 }
                 return Err(failure(
@@ -189,7 +189,7 @@ impl CheckedPackageV2 {
                     } else {
                         Code::ForeignContext
                     },
-                    meter.consumed(),
+                    cx.consumed(),
                 ));
             }
         };
@@ -197,13 +197,13 @@ impl CheckedPackageV2 {
             .models
             .owner_by_key(context)
             .filter(|owner| eligible(owner.form))
-            .ok_or_else(|| failure(Code::WrongContextKind, meter.consumed()))?;
+            .ok_or_else(|| failure(Code::WrongContextKind, cx.consumed()))?;
         let model = owner.package;
         let mut declarations = BTreeMap::new();
         for (key, declared) in self.models.selected_declarations() {
-            meter
+            cx
                 .charge(1, JsonPointer::root)
-                .map_err(|_| failure(Code::WorkLimit, meter.consumed()))?;
+                .map_err(|_| failure(Code::WorkLimit, cx.consumed()))?;
             if declared.selection == owner.selection && eligible(declared.form) {
                 declarations
                     .entry(declared.node.as_ref())
@@ -211,7 +211,7 @@ impl CheckedPackageV2 {
                     .or_insert(Some(key));
             }
         }
-        let mut budget = Budget::new(meter, model.root, model.bytes);
+        let mut budget = Budget::new(cx, model.root, model.bytes);
         let persistence = model.persistence_operations.get(owner.node);
         let names = if let Some(declared) = persistence {
             budget

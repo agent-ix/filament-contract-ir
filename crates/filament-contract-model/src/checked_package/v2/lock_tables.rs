@@ -20,7 +20,7 @@ use super::{
     identity, member_pointer, refuse, CheckedDependencyClockSelection, CheckedDependencySelection,
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedNodeTag, CheckedPackageRefusalCause,
     CheckedPackageRefusalCode, CheckedRefinementInternal, RawSemanticNodeV2, ScalarTypeForm,
-    TemporalBinding, ValidationFailure, WorkMeter,
+    TemporalBinding, ValidationFailure, ReadContext,
 };
 use crate::checked_package::common::{is_nonempty, node_pointer};
 use ix_trace_rs::string_edge;
@@ -34,7 +34,7 @@ const UNIT_PREFIX: &str = "ix://filament/unit/";
 pub(super) fn validate_dependency_clock_selections(
     selections: Option<&[CheckedDependencyClockSelection]>,
     temporal_bindings: Option<&[TemporalBinding]>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     const FORM: &str = "dependency_clock_selections";
     let Some(selections) = selections else {
@@ -47,7 +47,7 @@ pub(super) fn validate_dependency_clock_selections(
             member_pointer(&["lock", FORM]),
         ));
     }
-    let mut table = Budget::lock(meter, FORM).vec(selections.len(), FORM)?;
+    let mut table = Budget::lock(cx, FORM).vec(selections.len(), FORM)?;
     if let Some(index) = selections
         .iter()
         .position(|entry| !is_nonempty(&entry.clock_name))
@@ -96,7 +96,7 @@ pub(super) fn validate_dependency_clock_selections(
                 .key(FORM)
                 .index(selection_index)
                 .key("clock"),
-            meter,
+            cx,
         )?;
         if let Some((binding_index, _)) = temporal_bindings
             .unwrap_or_default()
@@ -149,7 +149,7 @@ fn first_repeat<'a>(
 /// Only the lock carries selections.
 pub(super) fn validate_dependency_selections(
     selections: &[CheckedDependencySelection],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     const FORM: &str = "dependency_selections";
     let at = |index: usize| member_pointer(&["lock", "dependency_selections"]).index(index);
@@ -162,7 +162,7 @@ pub(super) fn validate_dependency_selections(
             at(index).key("identity"),
         ));
     }
-    let mut table = Budget::lock(meter, "dependency_selections").vec(selections.len(), FORM)?;
+    let mut table = Budget::lock(cx, "dependency_selections").vec(selections.len(), FORM)?;
     if let Some((first, index)) = first_repeat(
         selections.iter().map(|entry| entry.identity.as_ref()),
         &mut table,
@@ -192,10 +192,10 @@ pub(super) fn validate_dependency_selections(
 /// an earlier one.
 pub(super) fn validate_required_features(
     features: &[Box<str>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let mut table =
-        Budget::lock(meter, "required_features").vec(features.len(), "required_features")?;
+        Budget::lock(cx, "required_features").vec(features.len(), "required_features")?;
     let empty = features.iter().position(|feature| !is_nonempty(feature));
     let repeated = first_repeat(features.iter().map(AsRef::as_ref), &mut table);
     let earliest = match (empty, repeated) {
@@ -214,7 +214,7 @@ pub(super) fn validate_required_features(
 /// Enforce FR-322's canonical refinement internal lock rows and spellings.
 pub(super) fn validate_refinement_internals(
     rows: Option<&[CheckedRefinementInternal]>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     const FORM: &str = "refinement_internals";
     let Some(rows) = rows else { return Ok(()) };
@@ -226,7 +226,7 @@ pub(super) fn validate_refinement_internals(
         ));
     }
     let widest = rows.iter().map(|row| row.internal.len()).max().unwrap_or(0);
-    let mut budget = Budget::lock(meter, "refinement_internals");
+    let mut budget = Budget::lock(cx, "refinement_internals");
     let mut row_table = budget.vec(rows.len(), FORM)?;
     let mut class_table = budget.vec(widest, FORM)?;
     let repeated_row = first_repeat(
@@ -284,7 +284,7 @@ pub(super) fn validate_refinement_internals(
 /// The table is requested at the number of roots first, at the first node.
 pub(super) fn selected_model_roots<'a>(
     nodes: &'a [RawSemanticNodeV2],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<(&'a str, usize)>, ValidationFailure> {
     fn owner(node: &RawSemanticNodeV2) -> Option<&str> {
         match &node.owner {
@@ -294,7 +294,7 @@ pub(super) fn selected_model_roots<'a>(
     }
     let count = nodes.iter().filter(|node| owner(node).is_some()).count();
     let mut roots: Vec<(&str, usize)> =
-        Budget::lock_node(meter, 0, true).vec(count, "model_roots")?;
+        Budget::lock_node(cx, 0, true).vec(count, "model_roots")?;
     roots.extend(
         nodes
             .iter()
@@ -394,8 +394,8 @@ fn unit_name<B>(node: &super::CheckedSemanticNodeV2<B>) -> Option<UnitName<'_>> 
 }
 
 /// Requests `bytes` at `PackageRead(Lock, position)`, form `unit_refs`.
-fn request(meter: &mut WorkMeter, position: usize, bytes: usize) -> Result<(), ValidationFailure> {
-    Budget::lock_node(meter, position, false).request(bytes, "unit_refs")
+fn request(cx: &mut ReadContext, position: usize, bytes: usize) -> Result<(), ValidationFailure> {
+    Budget::lock_node(cx, position, false).request(bytes, "unit_refs")
 }
 
 /// Candidate unit references for model selection admission. The input byte
@@ -409,20 +409,20 @@ fn request(meter: &mut WorkMeter, position: usize, bytes: usize) -> Result<(), V
 pub(super) fn checked_unit_refs<B>(
     nodes: &[super::CheckedSemanticNodeV2<B>],
     terms: &[Option<super::CheckedTerm>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<UnitRefs, ValidationFailure> {
     let count = nodes
         .iter()
         .filter(|node| unit_name(node).is_some())
         .count();
     let mut names: Vec<(Box<str>, usize)> =
-        Budget::lock_node(meter, 0, false).vec(count, "unit_refs")?;
+        Budget::lock_node(cx, 0, false).vec(count, "unit_refs")?;
     for (position, node) in nodes.iter().enumerate() {
         let Some(name) = unit_name(node) else {
             continue;
         };
         let len = name.len();
-        request(meter, position, len)?;
+        request(cx, position, len)?;
         let mut text = String::with_capacity(len);
         name.write(&mut text);
         names.push((text.into_boxed_str(), position));
@@ -450,10 +450,10 @@ pub(super) fn checked_unit_refs<B>(
         .filter(|(name, _)| name.ends_with("/s"))
         .count();
     let mut entries: Vec<(Box<str>, CheckedNodeId)> =
-        Budget::lock_node(meter, 0, false).vec(names.len() + candidates, "unit_refs")?;
+        Budget::lock_node(cx, 0, false).vec(names.len() + candidates, "unit_refs")?;
     for (name, position) in &mut names {
         let node_id = &nodes[*position].node_id;
-        request(meter, *position, node_id_bytes(node_id))?;
+        request(cx, *position, node_id_bytes(node_id))?;
         entries.push((std::mem::take(name), node_id.clone()));
     }
     // `names` keeps each entry's node position beside it.
@@ -464,9 +464,9 @@ pub(super) fn checked_unit_refs<B>(
         if !name.ends_with("/s") {
             continue;
         }
-        if let Some(unit_id) = identity::duration_unit_key(nodes, terms, name, meter)? {
+        if let Some(unit_id) = identity::duration_unit_key(nodes, terms, name, cx)? {
             let len = DURATION_RESOLVED_PREFIX.len() + name.len();
-            request(meter, *position, len)?;
+            request(cx, *position, len)?;
             let mut key = String::with_capacity(len);
             key.push_str(DURATION_RESOLVED_PREFIX);
             key.push_str(name);
@@ -475,14 +475,14 @@ pub(super) fn checked_unit_refs<B>(
     }
     // The resolved keys cannot repeat a unit name or each other.
     entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    request(meter, 0, arc_bytes::<SortedMap<Box<str>, CheckedNodeId>>())?;
+    request(cx, 0, arc_bytes::<SortedMap<Box<str>, CheckedNodeId>>())?;
     Ok(Arc::new(SortedMap::from_sorted(entries)))
 }
 
 /// The empty unit table of a package that selects no model, requested at the
 /// first node.
-pub(super) fn no_unit_refs(meter: &mut WorkMeter) -> Result<UnitRefs, ValidationFailure> {
-    request(meter, 0, arc_bytes::<SortedMap<Box<str>, CheckedNodeId>>())?;
+pub(super) fn no_unit_refs(cx: &mut ReadContext) -> Result<UnitRefs, ValidationFailure> {
+    request(cx, 0, arc_bytes::<SortedMap<Box<str>, CheckedNodeId>>())?;
     Ok(Arc::new(SortedMap::new()))
 }
 
@@ -492,7 +492,7 @@ pub(super) fn resolve_model_durations(
     unit_refs: &UnitRefs,
     models: &mut [DomainModel],
     nodes: &[RawSemanticNodeV2],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     if models.is_empty() {
         return Ok(());
@@ -502,10 +502,10 @@ pub(super) fn resolve_model_durations(
         .map(|model| model.identity.len())
         .max()
         .unwrap_or(0);
-    request(meter, 0, UNIT_PREFIX.len() + widest + "/s".len())?;
+    request(cx, 0, UNIT_PREFIX.len() + widest + "/s".len())?;
     let mut name = String::with_capacity(UNIT_PREFIX.len() + widest + "/s".len());
     let mut extras: Vec<(Box<str>, CheckedNodeId)> =
-        Budget::lock_node(meter, 0, false).vec(models.len(), "unit_refs")?;
+        Budget::lock_node(cx, 0, false).vec(models.len(), "unit_refs")?;
     for (position, model) in models.iter().enumerate() {
         name.clear();
         name.push_str(UNIT_PREFIX);
@@ -514,16 +514,16 @@ pub(super) fn resolve_model_durations(
         if !unit_refs.contains_key(name.as_str()) {
             continue;
         }
-        if let Some(unit_id) = identity::model_duration_unit_key(nodes, model, meter)? {
+        if let Some(unit_id) = identity::model_duration_unit_key(nodes, model, cx)? {
             let len = DURATION_RESOLVED_PREFIX.len() + name.len();
-            request(meter, position, len)?;
+            request(cx, position, len)?;
             let mut key = String::with_capacity(len);
             key.push_str(DURATION_RESOLVED_PREFIX);
             key.push_str(&name);
             extras.push((key.into_boxed_str(), unit_id));
         }
     }
-    merge_durations(unit_refs, extras, models, meter)
+    merge_durations(unit_refs, extras, models, cx)
 }
 
 /// Gives each model the unit table with `extras`, its resolved Duration
@@ -533,12 +533,12 @@ fn merge_durations(
     unit_refs: &UnitRefs,
     extras: Vec<(Box<str>, CheckedNodeId)>,
     models: &mut [DomainModel],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     if extras.is_empty() {
         return Ok(());
     }
-    let mut budget = Budget::lock_node(meter, 0, false);
+    let mut budget = Budget::lock_node(cx, 0, false);
     let mut resolved =
         SortedMap::with_capacity(&mut budget, unit_refs.len() + extras.len(), "unit_refs")?;
     for (key, node_id) in unit_refs.iter() {
@@ -577,12 +577,12 @@ mod tests {
     fn run_under<T>(
         allowance: u64,
         input: T,
-        body: impl FnOnce(T, &mut WorkMeter) -> Result<(), ValidationFailure>,
+        body: impl FnOnce(T, &mut ReadContext) -> Result<(), ValidationFailure>,
     ) -> Run {
         let mut budget = NativeJoinBudget::new(u64::MAX, allowance);
         let failure = {
-            let mut meter = WorkMeter::over(&mut budget);
-            body(input, &mut meter).err()
+            let mut cx = ReadContext::over(&mut budget);
+            body(input, &mut cx).err()
         };
         let locus = budget.denial_locus();
         let storage = budget.storage().clone();
@@ -635,7 +635,7 @@ mod tests {
         let error = validate_dependency_clock_selections(
             Some(&selections),
             Some(&bindings),
-            &mut WorkMeter::new(u64::MAX),
+            &mut ReadContext::new(u64::MAX),
         )
         .expect_err("different configurations for a shared name conflict");
         let ValidationFailure::Refused(refusal) = error else {
@@ -665,7 +665,7 @@ mod tests {
         validate_dependency_clock_selections(
             Some(&selections),
             Some(&matching),
-            &mut WorkMeter::new(u64::MAX),
+            &mut ReadContext::new(u64::MAX),
         )
         .expect("equal named clock configurations agree");
     }
@@ -676,7 +676,7 @@ mod tests {
     /// shorter bound admits it.
     fn assert_lock_bounded<T>(
         prepare: impl Fn() -> T,
-        body: impl Fn(T, &mut WorkMeter) -> Result<(), ValidationFailure>,
+        body: impl Fn(T, &mut ReadContext) -> Result<(), ValidationFailure>,
     ) {
         use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
         let roomy = run_under(u64::MAX, prepare(), &body);
@@ -723,12 +723,12 @@ mod tests {
             .collect();
         assert_lock_bounded(
             || (),
-            |(), meter| validate_dependency_selections(&selections, meter),
+            |(), cx| validate_dependency_selections(&selections, cx),
         );
         let features: Vec<Box<str>> = ["x", "y", "z"].iter().map(|name| (*name).into()).collect();
         assert_lock_bounded(
             || (),
-            |(), meter| validate_required_features(&features, meter),
+            |(), cx| validate_required_features(&features, cx),
         );
         let rows: Vec<CheckedRefinementInternal> = [("A", ["a", "b", "c"]), ("B", ["d", "e", "f"])]
             .iter()
@@ -739,7 +739,7 @@ mod tests {
             .collect();
         assert_lock_bounded(
             || (),
-            |(), meter| validate_refinement_internals(Some(&rows), meter),
+            |(), cx| validate_refinement_internals(Some(&rows), cx),
         );
     }
 
@@ -816,19 +816,19 @@ mod tests {
         ];
         assert_lock_bounded(
             || (),
-            |(), meter| selected_model_roots(&nodes, meter).map(drop),
+            |(), cx| selected_model_roots(&nodes, cx).map(drop),
         );
         assert_lock_bounded(
             || (),
-            |(), meter| checked_unit_refs(&nodes, &[], meter).map(drop),
+            |(), cx| checked_unit_refs(&nodes, &[], cx).map(drop),
         );
-        let roots = selected_model_roots(&nodes, &mut WorkMeter::new(u64::MAX)).expect("roots");
+        let roots = selected_model_roots(&nodes, &mut ReadContext::new(u64::MAX)).expect("roots");
         assert_eq!(
             roots,
             vec![("acme/billing", 4), ("acme/orders", 0)],
             "roots in identity order"
         );
-        let refs = checked_unit_refs(&nodes, &[], &mut WorkMeter::new(u64::MAX)).expect("refs");
+        let refs = checked_unit_refs(&nodes, &[], &mut ReadContext::new(u64::MAX)).expect("refs");
         assert_eq!(
             refs.keys().map(AsRef::as_ref).collect::<Vec<&str>>(),
             [
@@ -854,7 +854,7 @@ mod tests {
             model_root(3, "a"),
         ];
         let Err(ValidationFailure::Refused(refusal)) =
-            selected_model_roots(&nodes, &mut WorkMeter::new(u64::MAX))
+            selected_model_roots(&nodes, &mut ReadContext::new(u64::MAX))
         else {
             panic!("a repeated root refuses");
         };
@@ -878,7 +878,7 @@ mod tests {
             source_unit(0, &["filament", "m"]),
             source_unit(1, &["filament", "kg"]),
         ];
-        let refs = checked_unit_refs(&nodes, &[], &mut WorkMeter::new(u64::MAX)).expect("refs");
+        let refs = checked_unit_refs(&nodes, &[], &mut ReadContext::new(u64::MAX)).expect("refs");
         let model =
             model_tests::read_with_unit_refs(&model_tests::document(vec![]), &refs).expect("model");
         assert_lock_bounded(
@@ -895,7 +895,7 @@ mod tests {
                 ];
                 (extras, vec![model.clone(), model.clone()])
             },
-            |(extras, mut models), meter| merge_durations(&refs, extras, &mut models, meter),
+            |(extras, mut models), cx| merge_durations(&refs, extras, &mut models, cx),
         );
         let (extras, mut models) = (
             vec![(
@@ -906,7 +906,7 @@ mod tests {
             )],
             vec![model.clone()],
         );
-        merge_durations(&refs, extras, &mut models, &mut WorkMeter::new(u64::MAX)).expect("merged");
+        merge_durations(&refs, extras, &mut models, &mut ReadContext::new(u64::MAX)).expect("merged");
         assert_eq!(models[0].unit_refs.len(), refs.len() + 1);
         assert!(models[0]
             .unit_refs
@@ -914,7 +914,7 @@ mod tests {
         // No unit named `s`: the scratch and the empty extras are all it asks.
         assert_lock_bounded(
             || vec![model.clone()],
-            |mut models, meter| resolve_model_durations(&refs, &mut models, &nodes, meter),
+            |mut models, cx| resolve_model_durations(&refs, &mut models, &nodes, cx),
         );
     }
 }

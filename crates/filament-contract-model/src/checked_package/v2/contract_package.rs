@@ -1909,13 +1909,13 @@ impl ContractPackageWireV1 {
                     CheckedPackageRefusalCause::InvalidValue,
                 )
             })?;
-        let mut work_meter = super::WorkMeter::new(limits.work);
-        bodies.attach(&mut work_meter);
-        let (node_kinds, unsupported_tags) = wire.validate_values(limits, &mut work_meter)?;
+        let mut work_cx = super::ReadContext::new(limits.work);
+        bodies.attach(&mut work_cx);
+        let (node_kinds, unsupported_tags) = wire.validate_values(limits, &mut work_cx)?;
         wire.validate_correspondence(limits, &frames)?;
         wire.validate_accounting(&frames)?;
-        wire.validate_dependencies(dependencies, &mut work_meter)?;
-        let terms = wire.validate_references(dependencies, limits, &mut work_meter, &frames)?;
+        wire.validate_dependencies(dependencies, &mut work_cx)?;
+        let terms = wire.validate_references(dependencies, limits, &mut work_cx, &frames)?;
         let node_index = wire
             .semantic_graph
             .nodes
@@ -2793,7 +2793,7 @@ impl ContractPackageWireV1 {
     fn validate_values(
         &self,
         limits: CheckedPackageReadLimits,
-        work_meter: &mut super::WorkMeter,
+        work_cx: &mut super::ReadContext,
     ) -> Result<(Vec<CheckedNodeKind>, Vec<Option<CheckedNodeTag>>), ValidationFailure> {
         let source = &self.package.source;
         if source.name.is_empty() {
@@ -2921,8 +2921,8 @@ impl ContractPackageWireV1 {
         )?;
         let ranks = super::node_index::structural_ranks(
             &[&structural_keys],
-            &work_meter.execution.bounds,
-            &work_meter.execution.storage,
+            &work_cx.execution.bounds,
+            &work_cx.execution.storage,
         )?
         .ok_or_else(|| {
             malformed(
@@ -2977,7 +2977,7 @@ impl ContractPackageWireV1 {
                     nominal.as_ref(),
                 )
             })?;
-            work_meter.charge(work, || at.clone().key("body"))?;
+            work_cx.charge(work, || at.clone().key("body"))?;
             edges =
                 edges.saturating_add(u64::try_from(node.dependencies.len()).unwrap_or(u64::MAX));
             if edges > limits.edges {
@@ -3319,7 +3319,7 @@ impl ContractPackageWireV1 {
     fn validate_dependencies(
         &self,
         dependencies: &ContractDependencies<'_>,
-        meter: &mut super::WorkMeter,
+        cx: &mut super::ReadContext,
     ) -> Result<(), ValidationFailure> {
         let selected = &self.package.source.lock.dependency_selections;
         let mut packages = Vec::with_capacity(selected.len());
@@ -3360,7 +3360,7 @@ impl ContractPackageWireV1 {
             super::stage_storage::Path::root()
                 .key("package")
                 .key("source"),
-            meter,
+            cx,
         )
     }
 
@@ -3368,7 +3368,7 @@ impl ContractPackageWireV1 {
         &self,
         dependencies: &ContractDependencies<'_>,
         _limits: CheckedPackageReadLimits,
-        meter: &mut super::WorkMeter,
+        cx: &mut super::ReadContext,
         frames: &ContractFrameKeys,
     ) -> Result<Vec<Option<CheckedTerm>>, ValidationFailure> {
         let supplied = SuppliedDependencies::from_admitted(
@@ -3511,7 +3511,7 @@ impl ContractPackageWireV1 {
                         position: index,
                     },
                     term,
-                    &mut *meter,
+                    &mut *cx,
                 )?;
             }
         }
@@ -3545,14 +3545,14 @@ impl ContractPackageWireV1 {
         }
         let graph_index = super::graph_storage::GraphIndex::build(
             self.semantic_graph.nodes.iter().map(|node| &node.node_id),
-            &mut *meter,
+            &mut *cx,
         )?;
         super::structural::validate_structural_nodes(
             &self.semantic_graph.nodes,
             &kinds,
             &terms,
             &graph_index,
-            &mut *meter,
+            &mut *cx,
         )?;
         super::identity::validate_nominal_nodes(
             &self.semantic_graph.nodes,
@@ -3562,7 +3562,7 @@ impl ContractPackageWireV1 {
             &[],
             &supplied,
             &terms,
-            &mut *meter,
+            &mut *cx,
         )?;
         let reference_pointer = |position: usize, reference: usize| match (
             self.semantic_graph.nodes.get(position),
@@ -3616,7 +3616,7 @@ impl ContractPackageWireV1 {
         super::validate_recursion(
             &self.semantic_graph.nodes,
             &adjacency,
-            &mut *meter,
+            &mut *cx,
             &edge_pointer,
         )?;
         let mut reached = BTreeSet::new();

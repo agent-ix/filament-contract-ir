@@ -406,7 +406,7 @@ impl<'d> DecodeContext<'d> {
     pub(in crate::checked_package) fn materialize_schema_failure(
         code: crate::checked_package::shared::CheckedPackageRefusalCode,
         steps: &[crate::checked_package::common::Step<'_>],
-        meter: &mut super::WorkMeter,
+        cx: &mut super::ReadContext,
     ) -> crate::checked_package::common::ValidationFailure {
         use super::stage_storage::{self, Path, Refusal, Site};
         use crate::checked_package::common::{Step, Trail};
@@ -419,7 +419,7 @@ impl<'d> DecodeContext<'d> {
             .next_back()
             .unwrap_or(0);
         stage_storage::refuse(
-            meter,
+            cx,
             &Site::new(
                 super::PackageReadStage::WireDecode,
                 index,
@@ -438,7 +438,7 @@ impl<'d> DecodeContext<'d> {
         classify: impl FnOnce(
             crate::checked_package::shared::CheckedPackageRefusalCode,
             &[crate::checked_package::common::Step<'d>],
-            &mut super::WorkMeter,
+            &mut super::ReadContext,
         ) -> crate::checked_package::common::ValidationFailure,
     ) -> crate::checked_package::common::ValidationFailure {
         use crate::checked_package::common::Step;
@@ -494,8 +494,8 @@ impl<'d> DecodeContext<'d> {
             CheckedPackageRefusalCode::MalformedWire
         };
         let mut budget = self.budget.borrow_mut();
-        let mut meter = super::WorkMeter::over(&mut budget);
-        classify(code, &steps[..length], &mut meter)
+        let mut cx = super::ReadContext::over(&mut budget);
+        classify(code, &steps[..length], &mut cx)
     }
 
     /// The pointer of the value being decoded when the budget refused.

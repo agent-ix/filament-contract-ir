@@ -10,7 +10,7 @@ use super::stage_storage::{self, Path};
 use super::{
     ApplicationOperator, BoundedDomainForm, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2,
     CheckedPackageWireV2, CheckedResolvedEqualityUnitForm, CheckedTerm, ExpressionForm, ModelForm,
-    NativeJoinBudget, ScalarTypeForm, ValueForm, WorkMeter,
+    NativeJoinBudget, ScalarTypeForm, ValueForm, ReadContext,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceMapEntry};
@@ -59,14 +59,14 @@ fn float_operand_type<Body>(
     kinds: &[CheckedNodeKind],
     index: &[(&CheckedNodeId, usize)],
     terms: &[CheckedTerm],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     row: usize,
     at: Path<'static>,
 ) -> Result<Option<(ScalarTypeForm, RoundingMode)>, ValidationFailure> {
     let mut current = type_id;
     let mut rounding = RoundingMode::Exact;
     loop {
-        stage_storage::work(meter, &data_site(row, at), 1)?;
+        stage_storage::work(cx, &data_site(row, at), 1)?;
         let Some(position) = dispatch_projection::position_of(index, current) else {
             return Ok(None);
         };
@@ -188,7 +188,7 @@ pub(super) fn validate<Body>(
     wire: &CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],
     terms: &[CheckedTerm],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     if data.equality_decisions.is_empty() {
         return Ok(());
@@ -198,27 +198,27 @@ pub(super) fn validate<Body>(
     // The graph's node ids and the source map's occurrences, ascending, each
     // charged one unit of work per member as it is entered.
     let mut index: stage_storage::ScratchVec<(&CheckedNodeId, usize)> =
-        stage_storage::scratch_vec(meter, &data_site(0, data_at), nodes.len())?;
+        stage_storage::scratch_vec(cx, &data_site(0, data_at), nodes.len())?;
     for (position, node) in nodes.iter().enumerate() {
         let at = Path::root()
             .key("semantic_graph")
             .key("nodes")
             .index(position);
-        stage_storage::work(meter, &data_site(position, at), 1)?;
+        stage_storage::work(cx, &data_site(position, at), 1)?;
         index.push((&node.node_id, position));
     }
     index.sort_unstable();
     let mut source_occurrences: stage_storage::ScratchVec<dispatch_projection::Occurrence<'_>> =
-        stage_storage::scratch_vec(meter, &data_site(0, data_at), wire.source_map.len())?;
+        stage_storage::scratch_vec(cx, &data_site(0, data_at), wire.source_map.len())?;
     for (position, entry) in wire.source_map.iter().enumerate() {
         let at = Path::root().key("source_map").index(position);
-        stage_storage::work(meter, &data_site(position, at), 1)?;
+        stage_storage::work(cx, &data_site(position, at), 1)?;
         source_occurrences.push((&entry.node_id, &entry.role, entry.ordinal));
     }
     source_occurrences.sort_unstable();
     let decisions = data_at.key("equality_decisions");
     let repeated = stage_storage::first_repeat(
-        meter,
+        cx,
         &data_site(0, decisions),
         data.equality_decisions
             .iter()
@@ -226,15 +226,15 @@ pub(super) fn validate<Body>(
     )?;
     for (row_index, decision) in data.equality_decisions.iter().enumerate() {
         let row = decisions.index(row_index);
-        stage_storage::work(meter, &data_site(row_index, row), 1)?;
+        stage_storage::work(cx, &data_site(row_index, row), 1)?;
         if repeated == Some(row_index) {
-            return Err(dispatch_projection::conflicting(meter, row_index, row));
+            return Err(dispatch_projection::conflicting(cx, row_index, row));
         }
-        let invalid = |meter: &mut WorkMeter, at: Path<'static>| {
-            dispatch_projection::invalid(meter, row_index, at)
+        let invalid = |cx: &mut ReadContext, at: Path<'static>| {
+            dispatch_projection::invalid(cx, row_index, at)
         };
         let Some(position) = dispatch_projection::position_of(&index, &decision.application) else {
-            return Err(invalid(meter, row.key("application")));
+            return Err(invalid(cx, row.key("application")));
         };
         let (expected_form, expected_operator) = match decision.schedule {
             super::CheckedEqualitySchedule::Float => {
@@ -254,29 +254,29 @@ pub(super) fn validate<Body>(
             ..
         }) = terms.get(position)
         else {
-            return Err(invalid(meter, row.key("application")));
+            return Err(invalid(cx, row.key("application")));
         };
         let operation_identity = operation.identity();
         if operation_identity == Some("filament.op.ieee.numeric_equal")
             && decision.schedule != super::CheckedEqualitySchedule::Float
         {
-            return Err(invalid(meter, row.key("schedule")));
+            return Err(invalid(cx, row.key("schedule")));
         }
         if decision.schedule == super::CheckedEqualitySchedule::Float {
             if !decision.units.is_empty() {
-                return Err(invalid(meter, row.key("units").index(0)));
+                return Err(invalid(cx, row.key("units").index(0)));
             }
             if !decision.enum_members.is_empty() {
-                return Err(invalid(meter, row.key("enum_members").index(0)));
+                return Err(invalid(cx, row.key("enum_members").index(0)));
             }
         }
         if decision.application.package.as_ref() != wire.name.as_ref()
             || kinds.get(position) != Some(&CheckedNodeKind::Expression(expected_form))
         {
-            return Err(invalid(meter, row.key("application")));
+            return Err(invalid(cx, row.key("application")));
         }
         let Some(node) = nodes.get(position) else {
-            return Err(invalid(meter, row.key("application")));
+            return Err(invalid(cx, row.key("application")));
         };
         if !node.occurrences.contains(&decision.occurrence)
             || source_occurrences
@@ -287,49 +287,49 @@ pub(super) fn validate<Body>(
                 ))
                 .is_err()
         {
-            return Err(invalid(meter, row.key("occurrence")));
+            return Err(invalid(cx, row.key("occurrence")));
         }
         if !decision.term_path.is_empty() {
-            return Err(invalid(meter, row.key("term_path").index(0)));
+            return Err(invalid(cx, row.key("term_path").index(0)));
         }
         if *operator != expected_operator {
-            return Err(invalid(meter, row.key("application")));
+            return Err(invalid(cx, row.key("application")));
         }
         let Some(actual_operator) = operation_identity.and_then(equality_operator) else {
-            return Err(invalid(meter, row.key("application")));
+            return Err(invalid(cx, row.key("application")));
         };
         if decision.schedule == super::CheckedEqualitySchedule::Float
             && operation_identity != Some("filament.op.ieee.numeric_equal")
         {
-            return Err(invalid(meter, row.key("schedule")));
+            return Err(invalid(cx, row.key("schedule")));
         }
         if actual_operator != decision.operator {
-            return Err(invalid(meter, row.key("operator")));
+            return Err(invalid(cx, row.key("operator")));
         }
         if arguments.len() != 2 {
-            return Err(invalid(meter, row.key("application")));
+            return Err(invalid(cx, row.key("application")));
         }
         let mut left_float_type = None;
         let mut right_float_type = None;
         for (ordinal, operand) in [&decision.left, &decision.right].into_iter().enumerate() {
             let at = row.key(if ordinal == 0 { "left" } else { "right" });
-            stage_storage::work(meter, &data_site(row_index, at), 1)?;
+            stage_storage::work(cx, &data_site(row_index, at), 1)?;
             if usize::from(operand.operand) != ordinal {
-                return Err(invalid(meter, at.key("operand")));
+                return Err(invalid(cx, at.key("operand")));
             }
             if decision.schedule == super::CheckedEqualitySchedule::Float
                 && operand.conversion_target.is_some()
             {
-                return Err(invalid(meter, at.key("conversion_target")));
+                return Err(invalid(cx, at.key("conversion_target")));
             }
             let Some((source_type, conversion_target)) = arguments
                 .get(ordinal)
                 .and_then(|argument| argument_types(argument, wire, kinds, terms, &index))
             else {
-                return Err(invalid(meter, at.key("source_type")));
+                return Err(invalid(cx, at.key("source_type")));
             };
             if *source_type != operand.source_type {
-                return Err(invalid(meter, at.key("source_type")));
+                return Err(invalid(cx, at.key("source_type")));
             }
             if decision.schedule == super::CheckedEqualitySchedule::Float {
                 let Some(float_type) = float_operand_type(
@@ -338,12 +338,12 @@ pub(super) fn validate<Body>(
                     kinds,
                     &index,
                     terms,
-                    meter,
+                    cx,
                     row_index,
                     at,
                 )?
                 else {
-                    return Err(invalid(meter, at.key("source_type")));
+                    return Err(invalid(cx, at.key("source_type")));
                 };
                 if ordinal == 0 {
                     left_float_type = Some(float_type);
@@ -352,13 +352,13 @@ pub(super) fn validate<Body>(
                 }
             }
             if conversion_target != operand.conversion_target.as_ref() {
-                return Err(invalid(meter, at.key("conversion_target")));
+                return Err(invalid(cx, at.key("conversion_target")));
             }
         }
         if decision.schedule == super::CheckedEqualitySchedule::Float
             && left_float_type != right_float_type
         {
-            return Err(invalid(meter, row.key("right").key("source_type")));
+            return Err(invalid(cx, row.key("right").key("source_type")));
         }
     }
     Ok(())
@@ -2176,7 +2176,7 @@ impl CheckedPackageV2 {
         source_unit_rows: &[SelectedSourceUnitRow],
         budget: &mut NativeJoinBudget,
     ) -> Result<LeasedEqualityDecision, AdmittedEqualityReadError> {
-        self.admitted_equality_metered(
+        self.admitted_equality_in(
             application,
             occurrence,
             EqualityRows::All(application_rows),
@@ -2187,7 +2187,7 @@ impl CheckedPackageV2 {
     }
 
     #[implements("FR-353-AC-4")]
-    pub(super) fn admitted_equality_metered(
+    pub(super) fn admitted_equality_in(
         &self,
         application: &CheckedNodeId,
         occurrence: &CheckedOccurrence,

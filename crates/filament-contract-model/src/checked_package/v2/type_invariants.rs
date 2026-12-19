@@ -15,7 +15,7 @@ use super::traversal_budget::{self, CheckedTraversalBudget};
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedPackageWireV2,
     CheckedReferenceTraversalError, CheckedTerm, CompositeTypeForm, ModelForm, NativeJoinLocus,
-    NativeJoinLocusSource, PackageReadStage, ScalarTypeForm, ValueForm, WorkMeter,
+    NativeJoinLocusSource, PackageReadStage, ScalarTypeForm, ValueForm, ReadContext,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -81,13 +81,13 @@ fn site(row: usize, path: Path<'static>) -> Site<'static> {
 
 #[implements("FR-379-AC-4")]
 fn work(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     row: usize,
     path: Path<'static>,
     amount: usize,
 ) -> Result<(), ValidationFailure> {
     stage_storage::work(
-        meter,
+        cx,
         &site(row, path),
         u64::try_from(amount).unwrap_or(u64::MAX),
     )
@@ -95,7 +95,7 @@ fn work(
 
 #[implements("FR-379-AC-3")]
 fn refuse(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     row: usize,
     path: Path<'static>,
     code: Code,
@@ -103,7 +103,7 @@ fn refuse(
 ) -> ValidationFailure {
     let refusal = Refusal::new(code, path);
     stage_storage::refuse(
-        meter,
+        cx,
         &site(row, path),
         match cause {
             Some(cause) => refusal.because(cause),
@@ -113,9 +113,9 @@ fn refuse(
 }
 
 #[implements("FR-379-AC-3")]
-fn missing(meter: &mut WorkMeter, row: usize, path: Path<'static>) -> ValidationFailure {
+fn missing(cx: &mut ReadContext, row: usize, path: Path<'static>) -> ValidationFailure {
     refuse(
-        meter,
+        cx,
         row,
         path,
         Code::MissingDeclaration,
@@ -124,9 +124,9 @@ fn missing(meter: &mut WorkMeter, row: usize, path: Path<'static>) -> Validation
 }
 
 #[implements("FR-379-AC-3")]
-fn malformed(meter: &mut WorkMeter, row: usize, path: Path<'static>) -> ValidationFailure {
+fn malformed(cx: &mut ReadContext, row: usize, path: Path<'static>) -> ValidationFailure {
     refuse(
-        meter,
+        cx,
         row,
         path,
         Code::InvalidModelBinding,
@@ -262,18 +262,18 @@ fn applies(
     model: &DomainModel,
     sub: &str,
     original: &str,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     row: usize,
 ) -> Result<bool, ValidationFailure> {
     let path = at().index(row).key("applies_to");
     let count = model.object_types.len() + model.record_types.len() + model.event_types.len();
-    let mut pending = stage_storage::vec(meter, &site(row, path), count)?;
-    let mut seen = stage_storage::vec(meter, &site(row, path), count)?;
-    work(meter, row, path, 1)?;
+    let mut pending = stage_storage::vec(cx, &site(row, path), count)?;
+    let mut seen = stage_storage::vec(cx, &site(row, path), count)?;
+    work(cx, row, path, 1)?;
     pending.push(sub);
     seen.push(sub);
     while let Some(current) = pending.pop() {
-        work(meter, row, path, 1)?;
+        work(cx, row, path, 1)?;
         if current == original {
             return Ok(true);
         }
@@ -283,22 +283,22 @@ fn applies(
             .chain(model.record_types.iter())
             .chain(model.event_types.iter())
         {
-            work(meter, row, path, 1)?;
+            work(cx, row, path, 1)?;
             if current != identity.as_ref() {
                 continue;
             }
             for parent in &declared.supertypes {
-                work(meter, row, path, 1)?;
+                work(cx, row, path, 1)?;
                 let mut visited = false;
                 for earlier in &seen {
-                    work(meter, row, path, 1)?;
+                    work(cx, row, path, 1)?;
                     if parent.as_ref() == *earlier {
                         visited = true;
                         break;
                     }
                 }
                 if !visited {
-                    work(meter, row, path, 2)?;
+                    work(cx, row, path, 2)?;
                     seen.push(parent.as_ref());
                     pending.push(parent.as_ref());
                 }
@@ -313,17 +313,17 @@ fn applies(
 #[implements("FR-379-AC-1", "FR-379-AC-3", "FR-379-AC-4")]
 pub(super) fn check_shape<Body>(
     wire: &CheckedPackageWireV2<Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let Some(rows) = wire.type_invariant_forms.as_deref() else {
         return Ok(());
     };
     for (row, value) in rows.iter().enumerate() {
         let path = at().index(row);
-        work(meter, row, path, 1)?;
+        work(cx, row, path, 1)?;
         if value.clause.is_empty() {
             return Err(refuse(
-                meter,
+                cx,
                 row,
                 path.key("clause"),
                 Code::MalformedWire,
@@ -332,7 +332,7 @@ pub(super) fn check_shape<Body>(
         }
         if value.applies_to.is_empty() {
             return Err(refuse(
-                meter,
+                cx,
                 row,
                 path.key("applies_to"),
                 Code::MalformedWire,
@@ -344,10 +344,10 @@ pub(super) fn check_shape<Body>(
             ("body", &value.body),
             ("self_parameter", &value.self_parameter),
         ] {
-            id_visits(id, &mut || work(meter, row, path.key(member), 1))?;
+            id_visits(id, &mut || work(cx, row, path.key(member), 1))?;
             let valid = super::node_id_is_valid(
                 id,
-                meter.budget_mut(),
+                cx.budget_mut(),
                 super::read_charge::Site::new(
                     PackageReadStage::WireChecks,
                     row,
@@ -356,7 +356,7 @@ pub(super) fn check_shape<Body>(
             )?;
             if !valid {
                 return Err(refuse(
-                    meter,
+                    cx,
                     row,
                     path.key(member),
                     Code::MalformedWire,
@@ -365,10 +365,10 @@ pub(super) fn check_shape<Body>(
             }
         }
         for (position, id) in value.applies_to.iter().enumerate() {
-            id_visits(id, &mut || work(meter, row, path.key("applies_to").index(position), 1))?;
+            id_visits(id, &mut || work(cx, row, path.key("applies_to").index(position), 1))?;
             let valid = super::node_id_is_valid(
                 id,
-                meter.budget_mut(),
+                cx.budget_mut(),
                 super::read_charge::Site::new(
                     PackageReadStage::WireChecks,
                     row,
@@ -377,7 +377,7 @@ pub(super) fn check_shape<Body>(
             )?;
             if !valid {
                 return Err(refuse(
-                    meter,
+                    cx,
                     row,
                     path.key("applies_to").index(position),
                     Code::MalformedWire,
@@ -385,10 +385,10 @@ pub(super) fn check_shape<Body>(
                 ));
             }
             for earlier in &value.applies_to[..position] {
-                id_visits(earlier, &mut || work(meter, row, path.key("applies_to"), 1))?;
+                id_visits(earlier, &mut || work(cx, row, path.key("applies_to"), 1))?;
                 if earlier == id {
                     return Err(refuse(
-                        meter,
+                        cx,
                         row,
                         path.key("applies_to"),
                         Code::MalformedWire,
@@ -463,7 +463,7 @@ pub(super) fn validate<Body>(
     terms: &[CheckedTerm],
     models: &RetainedModels,
     documents: &[Arc<Document>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let Some(rows) = wire.type_invariant_forms.as_deref() else {
         return Ok(());
@@ -471,35 +471,35 @@ pub(super) fn validate<Body>(
     let mut previous: Option<(&str, &str)> = None;
     for (index, row) in rows.iter().enumerate() {
         let row_at = at().index(index);
-        work(meter, index, row_at, 1)?;
-        let owner_pos = position(graph_index, &row.owner, &mut || work(meter, index, row_at.key("owner"), 1))?
-        .ok_or_else(|| missing(meter, index, row_at.key("owner")))?;
+        work(cx, index, row_at, 1)?;
+        let owner_pos = position(graph_index, &row.owner, &mut || work(cx, index, row_at.key("owner"), 1))?
+        .ok_or_else(|| missing(cx, index, row_at.key("owner")))?;
         if !eligible(kinds[owner_pos]) {
-            return Err(malformed(meter, index, row_at.key("owner")));
+            return Err(malformed(cx, index, row_at.key("owner")));
         }
-        let (selection, model, original) = model_owner(wire, owner_pos, models, &mut || work(meter, index, row_at.key("owner"), 1))?
-        .ok_or_else(|| malformed(meter, index, row_at.key("owner")))?;
+        let (selection, model, original) = model_owner(wire, owner_pos, models, &mut || work(cx, index, row_at.key("owner"), 1))?
+        .ok_or_else(|| malformed(cx, index, row_at.key("owner")))?;
         let document = documents
             .get(selection)
-            .ok_or_else(|| missing(meter, index, row_at.key("owner")))?;
-        let declared = declaration(document, original, &mut || work(meter, index, row_at.key("owner"), 1))?
-        .ok_or_else(|| missing(meter, index, row_at.key("owner")))?;
-        let authored = clause(declared, &row.clause, &mut || work(meter, index, row_at.key("clause"), 1))?
-        .ok_or_else(|| missing(meter, index, row_at.key("clause")))?;
+            .ok_or_else(|| missing(cx, index, row_at.key("owner")))?;
+        let declared = declaration(document, original, &mut || work(cx, index, row_at.key("owner"), 1))?
+        .ok_or_else(|| missing(cx, index, row_at.key("owner")))?;
+        let authored = clause(declared, &row.clause, &mut || work(cx, index, row_at.key("clause"), 1))?
+        .ok_or_else(|| missing(cx, index, row_at.key("clause")))?;
         if !invariant(
             declared,
             authored,
             kinds[owner_pos] == CheckedNodeKind::Model(ModelForm::StateMachine),
-            &mut || work(meter, index, row_at.key("clause"), 1),
+            &mut || work(cx, index, row_at.key("clause"), 1),
         )? {
-            return Err(malformed(meter, index, row_at.key("clause")));
+            return Err(malformed(cx, index, row_at.key("clause")));
         }
         let key = (model.identity.as_ref(), row.clause.as_ref());
         if let Some(earlier) = previous {
-            work(meter, index, row_at, 1)?;
+            work(cx, index, row_at, 1)?;
             if earlier >= key {
                 return Err(refuse(
-                    meter,
+                    cx,
                     index,
                     row_at,
                     Code::InvalidSemanticGraph,
@@ -508,17 +508,17 @@ pub(super) fn validate<Body>(
             }
         }
         previous = Some(key);
-        let parameter_pos = position(graph_index, &row.self_parameter, &mut || work(meter, index, row_at.key("self_parameter"), 1))?
-        .ok_or_else(|| missing(meter, index, row_at.key("self_parameter")))?;
+        let parameter_pos = position(graph_index, &row.self_parameter, &mut || work(cx, index, row_at.key("self_parameter"), 1))?
+        .ok_or_else(|| missing(cx, index, row_at.key("self_parameter")))?;
         let parameter = &wire.semantic_graph.nodes[parameter_pos];
-        let receiver_pos = position(graph_index, &parameter.semantic_type, &mut || work(meter, index, row_at.key("self_parameter"), 1))?;
+        let receiver_pos = position(graph_index, &parameter.semantic_type, &mut || work(cx, index, row_at.key("self_parameter"), 1))?;
         // The ordinary graph pass has already checked the literal types and shape.
         let binding = parameter_binding(&terms[parameter_pos]);
         if binding.is_some() {
-            work(meter, index, row_at.key("self_parameter"), 1)?;
+            work(cx, index, row_at.key("self_parameter"), 1)?;
         }
-        id_visits(&parameter.semantic_type, &mut || work(meter, index, row_at.key("self_parameter"), 1))?;
-        id_visits(&row.owner, &mut || work(meter, index, row_at.key("self_parameter"), 1))?;
+        id_visits(&parameter.semantic_type, &mut || work(cx, index, row_at.key("self_parameter"), 1))?;
+        id_visits(&row.owner, &mut || work(cx, index, row_at.key("self_parameter"), 1))?;
         let receiver_matches = if matches!(
             kinds[owner_pos],
             CheckedNodeKind::Model(ModelForm::RecordValueType | ModelForm::EventType)
@@ -537,10 +537,10 @@ pub(super) fn validate<Body>(
             || binding != Some(("self", "0"))
             || !receiver_matches
         {
-            return Err(malformed(meter, index, row_at.key("self_parameter")));
+            return Err(malformed(cx, index, row_at.key("self_parameter")));
         }
-        let body_pos = position(graph_index, &row.body, &mut || work(meter, index, row_at.key("body"), 1))?
-        .ok_or_else(|| missing(meter, index, row_at.key("body")))?;
+        let body_pos = position(graph_index, &row.body, &mut || work(cx, index, row_at.key("body"), 1))?
+        .ok_or_else(|| missing(cx, index, row_at.key("body")))?;
         scope::validate(
             scope::Graph {
                 wire,
@@ -551,13 +551,13 @@ pub(super) fn validate<Body>(
             },
             row,
             body_pos,
-            meter,
+            cx,
             index,
         )?;
         let body_type = position(
             graph_index,
             &wire.semantic_graph.nodes[body_pos].semantic_type,
-            &mut || work(meter, index, row_at.key("body"), 1),
+            &mut || work(cx, index, row_at.key("body"), 1),
         )?;
         if !matches!(
             kinds.get(body_pos),
@@ -566,7 +566,7 @@ pub(super) fn validate<Body>(
             != Some(&CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean))
         {
             return Err(refuse(
-                meter,
+                cx,
                 index,
                 row_at.key("body"),
                 Code::IllTyped,
@@ -574,36 +574,36 @@ pub(super) fn validate<Body>(
             ));
         }
         for applicable in &row.applies_to {
-            if position(graph_index, applicable, &mut || work(meter, index, row_at.key("applies_to"), 1))?
+            if position(graph_index, applicable, &mut || work(cx, index, row_at.key("applies_to"), 1))?
             .is_none()
             {
-                return Err(missing(meter, index, row_at.key("applies_to")));
+                return Err(missing(cx, index, row_at.key("applies_to")));
             }
         }
         let mut expected: Vec<&CheckedNodeId> = stage_storage::vec(
-            meter,
+            cx,
             &site(index, row_at.key("applies_to")),
             wire.semantic_graph.nodes.len(),
         )?;
         for (target_pos, target) in wire.semantic_graph.nodes.iter().enumerate() {
-            work(meter, index, row_at.key("applies_to"), 1)?;
+            work(cx, index, row_at.key("applies_to"), 1)?;
             if !eligible(kinds[target_pos]) {
                 continue;
             }
             let Some((target_selection, _, target_original)) =
-                model_owner(wire, target_pos, models, &mut || work(meter, index, row_at.key("applies_to"), 1))?
+                model_owner(wire, target_pos, models, &mut || work(cx, index, row_at.key("applies_to"), 1))?
             else {
                 continue;
             };
             if target_selection != selection {
                 continue;
             }
-            if applies(model, target_original, original, meter, index)? {
-                id_visits(&target.node_id, &mut || work(meter, index, row_at.key("applies_to"), 1))?;
+            if applies(model, target_original, original, cx, index)? {
+                id_visits(&target.node_id, &mut || work(cx, index, row_at.key("applies_to"), 1))?;
                 let mut insert = expected.len();
                 for (p, held) in expected.iter().enumerate() {
-                    id_visits(held, &mut || work(meter, index, row_at.key("applies_to"), 1))?;
-                    id_visits(&target.node_id, &mut || work(meter, index, row_at.key("applies_to"), 1))?;
+                    id_visits(held, &mut || work(cx, index, row_at.key("applies_to"), 1))?;
+                    id_visits(&target.node_id, &mut || work(cx, index, row_at.key("applies_to"), 1))?;
                     if *held >= &target.node_id {
                         insert = p;
                         break;
@@ -613,17 +613,17 @@ pub(super) fn validate<Body>(
             }
         }
         for id in &row.applies_to {
-            id_visits(id, &mut || work(meter, index, row_at.key("applies_to"), 1))?;
+            id_visits(id, &mut || work(cx, index, row_at.key("applies_to"), 1))?;
         }
         if row.applies_to.is_empty() || row.applies_to.iter().ne(expected) {
-            return Err(malformed(meter, index, row_at.key("applies_to")));
+            return Err(malformed(cx, index, row_at.key("applies_to")));
         }
     }
     // Every selected document is checked, including a declaration with no graph row.
     for (selection, document) in documents.iter().enumerate() {
         let model = &models.selected_models()[selection];
         for owner in items(document.root(), "types") {
-            work(meter, 0, at(), 1)?;
+            work(cx, 0, at(), 1)?;
             let original = text(owner, "identity").unwrap_or("");
             let mut eligible_type = false;
             for (identity, fields) in model
@@ -632,7 +632,7 @@ pub(super) fn validate<Body>(
                 .chain(model.record_types.iter())
                 .chain(model.event_types.iter())
             {
-                work(meter, 0, at(), 1)?;
+                work(cx, 0, at(), 1)?;
                 if identity.as_ref() == original {
                     eligible_type = !fields.interface;
                     break;
@@ -643,30 +643,30 @@ pub(super) fn validate<Body>(
             }
             let mut guards = false;
             for machine in model.state_machines.iter() {
-                work(meter, 0, at(), 1)?;
+                work(cx, 0, at(), 1)?;
                 if machine.as_ref() == original {
                     guards = true;
                     break;
                 }
             }
             for authored in items(owner, "clauses") {
-                if !invariant(owner, authored, guards, &mut || work(meter, 0, at(), 1))? {
+                if !invariant(owner, authored, guards, &mut || work(cx, 0, at(), 1))? {
                     continue;
                 }
                 let identity = text(authored, "clauseId").unwrap_or("");
                 let mut found = false;
                 for row in rows {
-                    work(meter, 0, at(), 1)?;
+                    work(cx, 0, at(), 1)?;
                     if row.clause.as_ref() != identity {
                         continue;
                     }
                     let position =
-                        position(graph_index, &row.owner, &mut || work(meter, 0, at(), 1))?
+                        position(graph_index, &row.owner, &mut || work(cx, 0, at(), 1))?
                             .expect("validated row owner");
                     if let Some((selection, _, node)) =
-                        model_owner(wire, position, models, &mut || work(meter, 0, at(), 1))?
+                        model_owner(wire, position, models, &mut || work(cx, 0, at(), 1))?
                     {
-                        work(meter, 0, at(), 1)?;
+                        work(cx, 0, at(), 1)?;
                         if std::ptr::eq(documents[selection].as_ref(), document.as_ref())
                             && node == original
                         {
@@ -676,7 +676,7 @@ pub(super) fn validate<Body>(
                     }
                 }
                 if !found {
-                    return Err(refuse(meter, 0, at(), Code::InvalidSemanticGraph, None));
+                    return Err(refuse(cx, 0, at(), Code::InvalidSemanticGraph, None));
                 }
             }
         }

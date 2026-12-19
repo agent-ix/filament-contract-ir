@@ -48,7 +48,7 @@ use super::model_fields::{
 };
 use super::{
     CheckedNodeOwner, CheckedNodeTag, CheckedSemanticNodeV2, CheckedTerm, NativeJoinBudget,
-    NativeJoinLocus, NativeJoinLocusSource, PackageReadStage, ValidationFailure, WorkMeter,
+    NativeJoinLocus, NativeJoinLocusSource, PackageReadStage, ValidationFailure, ReadContext,
 };
 use crate::checked_package::evidence::CheckedPackageEvidence;
 use crate::checked_package::shared::{
@@ -989,7 +989,7 @@ pub(super) enum MemberType {
 /// The allocation hooks of the one structural-id derivation of a member type
 /// ([`MemberType::node_id_in`]): every owned path, shared text, wrapper and shared-node
 /// block is requested through these before it is allocated, so the reader's
-/// work meter and the model-union join's [`NativeJoinBudget`] pay for the same
+/// read context and the model-union join's [`NativeJoinBudget`] pay for the same
 /// derivation instead of two copies of it.
 pub(super) trait NodeAlloc {
     type Error;
@@ -1586,7 +1586,7 @@ impl From<ValidationFailure> for ModelFailure {
 /// selected package root; an exhausted limit is the read's
 /// `incomplete` result at that row.
 pub(super) struct Budget<'w, 'b> {
-    meter: &'w mut WorkMeter<'b>,
+    cx: &'w mut ReadContext<'b>,
     /// Node position of the selected package's `model_root`.
     root: usize,
     /// The reader's byte limit: the ceiling of every encode the row's
@@ -1830,9 +1830,9 @@ fn copy_declaration_text<C: MemberTypeTraversalCost>(
 impl<'w, 'b> Budget<'w, 'b> {
     /// A budget for the selected package whose `model_root` is the graph node
     /// `root`: the graph stage at that node, until [`Budget::at`] says otherwise.
-    pub(super) fn new(meter: &'w mut WorkMeter<'b>, root: usize, bytes: u64) -> Self {
+    pub(super) fn new(cx: &'w mut ReadContext<'b>, root: usize, bytes: u64) -> Self {
         Self {
-            meter,
+            cx,
             root,
             bytes,
             stage: PackageReadStage::Graph,
@@ -1843,9 +1843,9 @@ impl<'w, 'b> Budget<'w, 'b> {
 
     /// A budget for the lock stage, whose refusals point at the entry of the
     /// lock array `member` that [`Budget::at`] names.
-    pub(super) fn lock(meter: &'w mut WorkMeter<'b>, member: &'static str) -> Self {
+    pub(super) fn lock(cx: &'w mut ReadContext<'b>, member: &'static str) -> Self {
         Self {
-            meter,
+            cx,
             root: 0,
             bytes: 0,
             stage: PackageReadStage::Lock,
@@ -1857,9 +1857,9 @@ impl<'w, 'b> Budget<'w, 'b> {
     /// A budget for the lock stage's tables over the graph: charges are
     /// located at `PackageRead(Lock, node)` and refusals point at the body
     /// (`owner` for `owner == true`) of the graph node at `node`.
-    pub(super) fn lock_node(meter: &'w mut WorkMeter<'b>, node: usize, owner: bool) -> Self {
+    pub(super) fn lock_node(cx: &'w mut ReadContext<'b>, node: usize, owner: bool) -> Self {
         Self {
-            meter,
+            cx,
             root: 0,
             bytes: 0,
             stage: PackageReadStage::Lock,
@@ -1870,9 +1870,9 @@ impl<'w, 'b> Budget<'w, 'b> {
 
     /// A budget for the graph node at `node`, whose refusals point at the
     /// node's body.
-    pub(super) fn node(meter: &'w mut WorkMeter<'b>, node: usize) -> Self {
+    pub(super) fn node(cx: &'w mut ReadContext<'b>, node: usize) -> Self {
         Self {
-            meter,
+            cx,
             root: 0,
             bytes: 0,
             stage: PackageReadStage::Graph,
@@ -1889,7 +1889,7 @@ impl<'w, 'b> Budget<'w, 'b> {
     }
 
     pub(super) fn work(&self) -> u64 {
-        self.meter.consumed()
+        self.cx.consumed()
     }
 
     /// Locates this budget's following charges at `index`.
@@ -1921,9 +1921,9 @@ impl<'w, 'b> Budget<'w, 'b> {
         form: &'static str,
     ) -> Result<(), ValidationFailure> {
         let locus = self.locus(form);
-        self.meter.budget_mut().set_active_locus(Some(locus));
+        self.cx.budget_mut().set_active_locus(Some(locus));
         super::stage_storage::work(
-            self.meter,
+            self.cx,
             &super::stage_storage::Site::new(
                 self.stage,
                 self.index,
@@ -1943,8 +1943,8 @@ impl<'w, 'b> Budget<'w, 'b> {
         at: impl FnOnce() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
         let locus = self.locus(form);
-        self.meter.budget_mut().set_active_locus(Some(locus));
-        self.meter.charge(work, at)
+        self.cx.budget_mut().set_active_locus(Some(locus));
+        self.cx.charge(work, at)
     }
 
     /// Charges work at a borrowed position, paying a denial's pointer before
@@ -1956,9 +1956,9 @@ impl<'w, 'b> Budget<'w, 'b> {
         at: impl Into<super::stage_storage::Position<'p>>,
     ) -> Result<(), ValidationFailure> {
         let locus = self.locus(form);
-        self.meter.budget_mut().set_active_locus(Some(locus));
+        self.cx.budget_mut().set_active_locus(Some(locus));
         super::stage_storage::work(
-            self.meter,
+            self.cx,
             &super::stage_storage::Site::new(self.stage, self.index, form, at),
             work,
         )
@@ -1976,9 +1976,9 @@ impl<'w, 'b> Budget<'w, 'b> {
             return Ok(());
         }
         let locus = self.locus(form);
-        self.meter.budget_mut().set_active_locus(Some(locus));
+        self.cx.budget_mut().set_active_locus(Some(locus));
         super::stage_storage::reserve(
-            self.meter,
+            self.cx,
             &super::stage_storage::Site::new(
                 self.stage,
                 self.index,
@@ -1993,7 +1993,7 @@ impl<'w, 'b> Budget<'w, 'b> {
     /// this stage.
     pub(super) fn reader_budget(&mut self, form: &'static str) -> &mut NativeJoinBudget {
         let locus = self.locus(form);
-        let budget = self.meter.budget_mut();
+        let budget = self.cx.budget_mut();
         budget.set_active_locus(Some(locus));
         budget
     }
@@ -2001,7 +2001,7 @@ impl<'w, 'b> Budget<'w, 'b> {
     /// The stop of a denial the shared reader's reservation just met: no
     /// pointer, as the request belongs to the reader's own heap.
     pub(super) fn reader_denial(&mut self) -> ValidationFailure {
-        super::budgeted_read::denial(self.meter.budget_mut())
+        super::budgeted_read::denial(self.cx.budget_mut())
     }
 
     /// An empty list with room for `capacity` items, requested first.
@@ -2076,7 +2076,7 @@ impl<'w, 'b> Budget<'w, 'b> {
         text: &str,
         form: &'static str,
     ) -> Result<std::sync::Arc<str>, ValidationFailure> {
-        if let Some(shared) = super::read_charge::ReadStorage::known_name(&*self.meter, text) {
+        if let Some(shared) = super::read_charge::ReadStorage::known_name(&*self.cx, text) {
             return Ok(shared);
         }
         self.request(
@@ -3603,12 +3603,12 @@ impl<'m> ModelOwners<'m> {
     pub(super) fn holds_event(
         &self,
         key: &CheckedNodeId,
-        meter: &mut WorkMeter<'_>,
+        cx: &mut ReadContext<'_>,
     ) -> Result<bool, ValidationFailure> {
         let Some(owner) = self.owner_by_key(key) else {
             return Ok(false);
         };
-        let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
+        let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
         owner.package.holds_event(owner.node, &mut budget)
     }
 
@@ -3616,7 +3616,7 @@ impl<'m> ModelOwners<'m> {
     pub(super) fn bears_clock(
         &self,
         key: &CheckedNodeId,
-        meter: &mut WorkMeter<'_>,
+        cx: &mut ReadContext<'_>,
     ) -> Result<bool, ValidationFailure> {
         let Some(owner) = self.owner_by_key(key) else {
             return Ok(false);
@@ -3629,7 +3629,7 @@ impl<'m> ModelOwners<'m> {
         ) {
             return Ok(false);
         }
-        let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
+        let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
         owner.package.bears_clock(owner.node, &mut budget)
     }
 
@@ -3691,7 +3691,7 @@ impl<'m> ModelOwners<'m> {
     pub(super) fn operation_classes(
         &self,
         identity: &str,
-        meter: &mut super::WorkMeter,
+        cx: &mut super::ReadContext,
     ) -> Result<Vec<ModelOperationClass>, ValidationFailure> {
         let mut classes = Vec::new();
         for row in self.by_key.iter().filter_map(|&at| self.rows.get(at)) {
@@ -3707,7 +3707,7 @@ impl<'m> ModelOwners<'m> {
             {
                 continue;
             }
-            let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
+            let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
             let names = owner
                 .package
                 .effective_operation_names(owner.node, &mut budget)?;
@@ -3751,8 +3751,8 @@ impl<'m> ModelOwners<'m> {
         nodes: &[CheckedSemanticNodeV2<Body>],
         mut charge: impl FnMut(usize) -> Result<(), ValidationFailure>,
     ) -> Result<Self, ValidationFailure> {
-        let mut meter = WorkMeter::new(u64::MAX);
-        let mut budget = Budget::node(&mut meter, 0);
+        let mut cx = ReadContext::new(u64::MAX);
+        let mut budget = Budget::node(&mut cx, 0);
         Self::build(models, nodes, &mut budget, |_, root| charge(root))
     }
 
@@ -3980,8 +3980,8 @@ impl<'m> ModelOwners<'m> {
     /// after the documents it borrows are gone. Nothing is charged to a
     /// read-storage budget.
     pub(super) fn index(&self) -> DeclarationIndex {
-        let mut meter = WorkMeter::new(u64::MAX);
-        let mut budget = Budget::node(&mut meter, 0);
+        let mut cx = ReadContext::new(u64::MAX);
+        let mut budget = Budget::node(&mut cx, 0);
         self.index_charged(&mut budget)
             .unwrap_or_else(|_| unreachable!("an unmetered budget admits every request"))
     }
@@ -4079,14 +4079,14 @@ impl<'m> ModelOwners<'m> {
     /// FR-322 steps 2 and 3 for the member of `kind` named `name` on the
     /// model declaration node `node`: the recovered owner and the member,
     /// or the refusal the first failing step determined. Step 3's charges
-    /// go to `meter` at the owner's selection row; an exhausted limit is the
+    /// go to `cx` at the owner's selection row; an exhausted limit is the
     /// outer error.
     pub(super) fn resolve_member<Body: EmptyAggregateBody>(
         &self,
         node: &CheckedSemanticNodeV2<Body>,
         kind: MemberKind,
         name: &str,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Result<(Owner<'m>, Resolved<'m>), ModelRefusal>, ValidationFailure> {
         let owner = match self.recover(node) {
             Ok(owner) => owner,
@@ -4095,7 +4095,7 @@ impl<'m> ModelOwners<'m> {
         if owner.form == DeclarationForm::Population {
             return Ok(Err(ModelRefusal::ineligible()));
         }
-        let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
+        let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
         match owner.package.resolve(owner.node, kind, name, &mut budget) {
             Ok(member) => Ok(Ok((owner, member))),
             Err(ModelFailure::Refused(refusal)) => Ok(Err(refusal)),
@@ -4855,8 +4855,8 @@ fn semantic_ir_value_type_charged(
 
 #[cfg(test)]
 fn semantic_ir_value_type(value: View<'_>, unit_refs: &UnitRefs) -> Option<ValueBounds> {
-    let mut meter = WorkMeter::new(u64::MAX);
-    let mut budget = Budget::node(&mut meter, 0);
+    let mut cx = ReadContext::new(u64::MAX);
+    let mut budget = Budget::node(&mut cx, 0);
     semantic_ir_value_type_charged(value, unit_refs, &mut budget).expect("unmetered fixture")
 }
 
@@ -7897,7 +7897,7 @@ mod structural_member_type_tests {
     #[test]
     fn member_type_identity_allocates_only_reserved_storage() {
         use super::{Budget, RationalBounds, TextBounds};
-        use crate::checked_package::v2::{native_join_budget::NativeJoinBudget, WorkMeter};
+        use crate::checked_package::v2::{native_join_budget::NativeJoinBudget, ReadContext};
         let target = declaration_id("model", DeclarationForm::ObjectType, "Thing");
         let bounds = RationalBounds {
             numerator_min: i128::MIN,
@@ -7932,8 +7932,8 @@ mod structural_member_type_tests {
                 let mut native = NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let measured = allocation_counter::measure(|| {
-                    let mut meter = WorkMeter::over(&mut native);
-                    let mut budget = Budget::new(&mut meter, 0, u64::MAX);
+                    let mut cx = ReadContext::over(&mut native);
+                    let mut budget = Budget::new(&mut cx, 0, u64::MAX);
                     result = Some(member.node_id_in("checked", &mut budget));
                 });
                 (
@@ -8192,7 +8192,7 @@ mod structural_member_type_tests {
     fn selected_rational_bounds_preserve_canonical_signed_64_values() {
         use super::{
             document::admit_document, Budget, CheckedPackageRefusalCause, ModelRefusal,
-            RationalValueError, SelectionFailure, UnitRefs, ValueBounds, View, WorkMeter,
+            RationalValueError, SelectionFailure, UnitRefs, ValueBounds, View, ReadContext,
         };
 
         let selected = |lower: serde_json::Value, upper: serde_json::Value| {
@@ -8209,8 +8209,8 @@ mod structural_member_type_tests {
         };
         let read = |document: &serde_json::Value| {
             let bytes = serde_json::to_vec(document).expect("selected document");
-            let mut meter = WorkMeter::new(u64::MAX);
-            let mut budget = Budget::new(&mut meter, 0, u64::MAX);
+            let mut cx = ReadContext::new(u64::MAX);
+            let mut budget = Budget::new(&mut cx, 0, u64::MAX);
             admit_document("test/orders", Some(&bytes), &mut budget)
         };
         let unit_refs = UnitRefs::default();
@@ -8325,8 +8325,8 @@ mod model_work_position_tests {
             let mut caller = NativeJoinBudget::new(visits, storage);
             let mut stop = None;
             let allocated = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut caller);
-                stop = Some(Budget::node(&mut meter, 4).charge_at_position(1, "model", path));
+                let mut cx = ReadContext::over(&mut caller);
+                stop = Some(Budget::node(&mut cx, 4).charge_at_position(1, "model", path));
             });
             (stop.expect("charge"), caller, allocated.bytes_total)
         };

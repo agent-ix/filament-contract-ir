@@ -506,7 +506,7 @@ mod tests {
     }
 
     fn render_at(graph: &Mock, position: usize) -> Rendered {
-        render(graph, position, &mut || Ok::<(), ()>(())).expect("no meter")
+        render(graph, position, &mut || Ok::<(), ()>(())).expect("no cx")
     }
 
     fn known(text: &str) -> Rendered {

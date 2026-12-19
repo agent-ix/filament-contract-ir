@@ -11,7 +11,7 @@ use super::read_charge;
 use super::stage_storage::{self, Refusal, Site};
 use super::{
     BodyTerm, LiteralKind, PackageReadStage, ProbabilisticForm,
-    RawSemanticNodeV2 as CheckedSemanticNodeV2, TermNode, TermView, WorkMeter,
+    RawSemanticNodeV2 as CheckedSemanticNodeV2, TermNode, TermView, ReadContext,
 };
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
@@ -105,7 +105,7 @@ pub(super) fn check_wire(
         Ok(()) => Ok(()),
         Err(Fail::Storage(failure)) => Err(failure),
         Err(Fail::Wire(failed)) => Err(stage_storage::refuse(
-            &mut WorkMeter::over(budget),
+            &mut ReadContext::over(budget),
             &failed.site(),
             Refusal::new(CheckedPackageRefusalCode::MalformedWire, failed.trail()),
         )),
@@ -114,7 +114,7 @@ pub(super) fn check_wire(
                 Refusal::new(CheckedPackageRefusalCode::InvalidPackage, failed.trail());
             refusal.cause = Some(CheckedPackageRefusalCause::InvalidValue);
             Err(stage_storage::refuse(
-                &mut WorkMeter::over(budget),
+                &mut ReadContext::over(budget),
                 &failed.site(),
                 refusal,
             ))
@@ -123,7 +123,7 @@ pub(super) fn check_wire(
 }
 
 fn visit(budget: &mut NativeJoinBudget, at: Path) -> Result<(), Fail> {
-    stage_storage::work(&mut WorkMeter::over(budget), &at.site(), 1)?;
+    stage_storage::work(&mut ReadContext::over(budget), &at.site(), 1)?;
     Ok(())
 }
 
@@ -416,7 +416,7 @@ fn weight(budget: &mut NativeJoinBudget, bound: Bound<'_>, positive: bool) -> Re
     if !coprime(
         numerator,
         denominator,
-        &mut WorkMeter::over(budget),
+        &mut ReadContext::over(budget),
         at.site(),
     )? {
         return Err(invalid(at.key("value")));

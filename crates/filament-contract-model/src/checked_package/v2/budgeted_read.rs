@@ -580,9 +580,9 @@ fn envelope_failure(
     match error {
         ReadError::Limit(_) => refuse_bytes_exceeded(limits.bytes, length),
         ReadError::DuplicateName { pointer, .. } => {
-            let mut meter = super::WorkMeter::over(budget);
+            let mut cx = super::ReadContext::over(budget);
             super::stage_storage::refuse_held_pointer(
-                &mut meter,
+                &mut cx,
                 &super::stage_storage::Site::new(
                     PackageReadStage::Envelope,
                     0,
@@ -742,14 +742,14 @@ fn nesting_cap_refusal(
             let at = Trail::Base(steps);
             let refusal =
                 super::stage_storage::Refusal::new(CheckedPackageRefusalCode::MalformedWire, at);
-            let mut meter = super::WorkMeter::over(budget);
+            let mut cx = super::ReadContext::over(budget);
             let site = super::stage_storage::Site::new(
                 PackageReadStage::Envelope,
                 0,
                 "package_bytes",
                 super::stage_storage::Path::root(),
             );
-            return Some(super::stage_storage::refuse(&mut meter, &site, refusal));
+            return Some(super::stage_storage::refuse(&mut cx, &site, refusal));
         }
         let frame = frames.get_mut(frame_len)?;
         *frame = Some(child);
@@ -763,9 +763,9 @@ fn prepaid_bytes_refusal(
     stage: PackageReadStage,
     code: CheckedPackageRefusalCode,
 ) -> ValidationFailure {
-    let mut meter = super::WorkMeter::over(budget);
+    let mut cx = super::ReadContext::over(budget);
     super::stage_storage::refuse_bytes(
-        &mut meter,
+        &mut cx,
         &super::stage_storage::Site::new(
             stage,
             0,
@@ -1037,9 +1037,9 @@ mod early_refusal_allocation_tests {
                 let (storage, mut budget) = owner(bound);
                 budget.begin_read_storage();
                 let result = {
-                    let mut meter = super::super::WorkMeter::over(&mut budget);
+                    let mut cx = super::super::ReadContext::over(&mut budget);
                     super::super::stage_storage::refuse_held_pointer(
-                        &mut meter,
+                        &mut cx,
                         &super::super::stage_storage::Site::new(
                             PackageReadStage::Envelope,
                             0,

@@ -42,7 +42,7 @@ use super::structural::{
 use super::{
     ApplicationOperator, CheckedNodeKind, CheckedTerm, CompositeTypeForm, ExecutionPoint,
     ExpressionForm, ModelForm, RawSemanticNodeV2 as CheckedSemanticNodeV2, ScalarTypeForm,
-    StateClauseKind, StateForm, TermNode, ValueForm, WorkMeter,
+    StateClauseKind, StateForm, TermNode, ValueForm, ReadContext,
 };
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
@@ -60,16 +60,16 @@ pub(super) struct ImportedSource {
     bytes: u64,
 }
 
-pub(super) fn release_imported_sources(sources: Vec<ImportedSource>, meter: &mut WorkMeter) {
+pub(super) fn release_imported_sources(sources: Vec<ImportedSource>, cx: &mut ReadContext) {
     let bytes = sources.iter().fold(sources.capacity().saturating_mul(std::mem::size_of::<ImportedSource>()), |bytes, source| {
         bytes.saturating_add(source.authority.len()).saturating_add(source.clause.len())
     });
     drop(sources);
-    super::read_charge::ReadStorage::release(meter, bytes as u64);
+    super::read_charge::ReadStorage::release(cx, bytes as u64);
 }
 
 fn frame_work(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     frame_position: usize,
     amount: u64,
 ) -> Result<(), ValidationFailure> {
@@ -78,8 +78,8 @@ fn frame_work(
         .key("nodes")
         .index(frame_position)
         .key("body");
-    let site = super::natural::site(meter, path);
-    super::natural::work_at(meter, site, amount)
+    let site = super::natural::site(cx, path);
+    super::natural::work_at(cx, site, amount)
 }
 
 /// The state step. See the module documentation for the order.
@@ -91,7 +91,7 @@ pub(super) fn validate_state(
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<ImportedSource>, ValidationFailure> {
     let graph = StepGraph {
         nodes,
@@ -100,32 +100,32 @@ pub(super) fn validate_state(
         owners,
         structural_keys: &[],
     };
-    validate_placement(&graph, meter)?;
+    validate_placement(&graph, cx)?;
     let anchor_count = graph
         .each(CheckedNodeKind::State(StateForm::OperationAnchor))
         .count();
-    meter.at_node(0, "state");
-    let mut anchors = meter.vec(anchor_count)?;
+    cx.at_node(0, "state");
+    let mut anchors = cx.vec(anchor_count)?;
     for (position, node) in graph.each(CheckedNodeKind::State(StateForm::OperationAnchor)) {
-        meter.at_node(position, "state");
+        cx.at_node(position, "state");
         let body = terms
             .get(position)
             .and_then(Option::as_ref)
             .and_then(typed_anchor_body)
-            .ok_or_else(|| shape_refusal(meter, node, position))?;
-        check_anchor(node, position, &body, &graph, meter)?;
+            .ok_or_else(|| shape_refusal(cx, node, position))?;
+        check_anchor(node, position, &body, &graph, cx)?;
         anchors.push((position, node, body));
     }
-    meter.at_node(0, "state");
+    cx.at_node(0, "state");
     if let Some(repeat) = first_repeat(
         anchors
             .iter()
             .map(|(_, _, body)| (body.context, body.operation, body.execution_point)),
-        meter,
+        cx,
     )? {
         let (position, node, _) = &anchors[repeat];
         return Err(refuse_at(
-            meter,
+            cx,
             CheckedPackageRefusalCode::AmbiguousDeclaration,
             Some(CheckedPackageRefusalCause::AmbiguousName),
             node_path(*position),
@@ -133,18 +133,18 @@ pub(super) fn validate_state(
         ));
     }
     for (position, node) in graph.each(CheckedNodeKind::State(StateForm::StateClause)) {
-        meter.at_node(position, "state");
-        check_clause(node, position, terms, &graph, structural_keys, meter)?;
+        cx.at_node(position, "state");
+        check_clause(node, position, terms, &graph, structural_keys, cx)?;
     }
-    let imported_sources = validate_imported_clauses(terms, &graph, meter)?;
+    let imported_sources = validate_imported_clauses(terms, &graph, cx)?;
     // A transition whose anchor and subject repeat an earlier one's refuses
     // after its own checks and before the next transition's: the repeat is
     // found over the keys of the transitions that read, then met in order.
     let transition_count = graph
         .each(CheckedNodeKind::State(StateForm::Transition))
         .count();
-    meter.at_node(0, "state");
-    let mut keys = meter.vec(transition_count)?;
+    cx.at_node(0, "state");
+    let mut keys = cx.vec(transition_count)?;
     for (position, _) in graph.each(CheckedNodeKind::State(StateForm::Transition)) {
         let Some(body) = terms
             .get(position)
@@ -157,20 +157,20 @@ pub(super) fn validate_state(
     }
     let repeated = first_repeat(
         keys.iter().map(|&(anchor, subject, _)| (anchor, subject)),
-        meter,
+        cx,
     )?
     .map(|repeat| keys[repeat].2);
     for (position, node) in graph.each(CheckedNodeKind::State(StateForm::Transition)) {
-        meter.at_node(position, "state");
+        cx.at_node(position, "state");
         let body = terms
             .get(position)
             .and_then(Option::as_ref)
             .and_then(typed_transition_body)
-            .ok_or_else(|| shape_refusal(meter, node, position))?;
-        check_transition(node, position, &body, terms, &graph, meter)?;
+            .ok_or_else(|| shape_refusal(cx, node, position))?;
+        check_transition(node, position, &body, terms, &graph, cx)?;
         if repeated == Some(position) {
             return Err(refuse_at(
-                meter,
+                cx,
                 CheckedPackageRefusalCode::AmbiguousDeclaration,
                 Some(CheckedPackageRefusalCause::AmbiguousName),
                 node_path(position),
@@ -187,15 +187,15 @@ pub(super) fn validate_state(
 fn validate_imported_clauses(
     terms: &[Option<CheckedTerm>],
     graph: &StepGraph<'_, '_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<ImportedSource>, ValidationFailure> {
     let count = graph
         .each(CheckedNodeKind::State(StateForm::StateClause))
         .count();
-    let mut rows = meter.vec(count)?;
-    let mut sources = meter.vec(0)?;
+    let mut rows = cx.vec(count)?;
+    let mut sources = cx.vec(0)?;
     for (position, clause) in graph.each(CheckedNodeKind::State(StateForm::StateClause)) {
-        meter.at_node(position, "state");
+        cx.at_node(position, "state");
         let Some(body) = terms
             .get(position)
             .and_then(Option::as_ref)
@@ -206,9 +206,9 @@ fn validate_imported_clauses(
         let Some(authored) = body.imported_position else {
             continue;
         };
-        let malformed = |meter: &mut WorkMeter| {
+        let malformed = |cx: &mut ReadContext| {
             model_refusal(
-                meter,
+                cx,
                 ModelRefusal::malformed(),
                 node_path(position),
                 &clause.node_id,
@@ -219,7 +219,7 @@ fn validate_imported_clauses(
             StateClauseKind::Precondition | StateClauseKind::Postcondition
         ) || body.execution_point.is_some()
         {
-            return Err(malformed(meter));
+            return Err(malformed(cx));
         }
         let Some(anchor) = graph
             .index
@@ -228,21 +228,21 @@ fn validate_imported_clauses(
             .and_then(Option::as_ref)
             .and_then(typed_anchor_body)
         else {
-            return Err(malformed(meter));
+            return Err(malformed(cx));
         };
         if anchor.execution_point.is_some() || graph.owners.owner_by_key(anchor.context).is_none() {
-            return Err(malformed(meter));
+            return Err(malformed(cx));
         }
         if clause.occurrences.len() != 1 || clause.occurrences[0].ordinal != 0 {
-            return Err(malformed(meter));
+            return Err(malformed(cx));
         }
         let Some((context, kind)) = graph.node(anchor.context) else {
-            return Err(malformed(meter));
+            return Err(malformed(cx));
         };
         let Ok(Some((owner, operation))) =
-            resolve_operation(context, kind, anchor.operation, graph, meter)?
+            resolve_operation(context, kind, anchor.operation, graph, cx)?
         else {
-            return Err(malformed(meter));
+            return Err(malformed(cx));
         };
         rows.push((
             (
@@ -257,33 +257,33 @@ fn validate_imported_clauses(
             StateClauseKind::Precondition => &operation.imported_preconditions,
             StateClauseKind::Postcondition => &operation.imported_postconditions,
             StateClauseKind::Invariant | StateClauseKind::Constraint => {
-                return Err(malformed(meter));
+                return Err(malformed(cx));
             }
         };
         for source in expected {
-            frame_work(meter, position, 1)?;
+            frame_work(cx, position, 1)?;
             if source.position == authored {
                 frame_work(
-                    meter,
+                    cx,
                     position,
                     (owner.package.identity.len() as u64)
                         .saturating_add(source.clause.len() as u64),
                 )?;
                 let retained = ImportedSource {
                     position,
-                    authority: meter.boxed_str(&owner.package.identity)?,
-                    clause: meter.boxed_str(&source.clause)?,
+                    authority: cx.boxed_str(&owner.package.identity)?,
+                    clause: cx.boxed_str(&source.clause)?,
                     bytes: source.bytes,
                 };
-                meter.push(&mut sources, retained)?;
+                cx.push(&mut sources, retained)?;
                 break;
             }
         }
     }
-    if let Some(repeat) = first_repeat(rows.iter().map(|row| (row.0, row.1)), meter)? {
+    if let Some(repeat) = first_repeat(rows.iter().map(|row| (row.0, row.1)), cx)? {
         let position = rows[repeat].2;
         return Err(refuse_at(
-            meter,
+            cx,
             CheckedPackageRefusalCode::AmbiguousDeclaration,
             Some(CheckedPackageRefusalCause::AmbiguousName),
             node_path(position),
@@ -302,7 +302,7 @@ fn validate_imported_clauses(
                 .saturating_add(operation.imported_postconditions.len())
         })
         .fold(0_usize, usize::saturating_add);
-    let mut expected = meter.vec(expected_count)?;
+    let mut expected = cx.vec(expected_count)?;
     for (_, model) in graph.owners.selected_models() {
         for (_, declaring) in model.object_types.iter() {
             for operation in &declaring.operations {
@@ -317,7 +317,7 @@ fn validate_imported_clauses(
                     ),
                 ] {
                     for source in positions {
-                        frame_work(meter, model.root, 1)?;
+                        frame_work(cx, model.root, 1)?;
                         expected.push((
                             (model.identity.as_ref(), operation.identity.as_ref(), kind),
                             source.position,
@@ -330,13 +330,13 @@ fn validate_imported_clauses(
     }
     expected.sort_unstable();
     for &(key, authored, position) in &rows {
-        frame_work(meter, position, 1)?;
+        frame_work(cx, position, 1)?;
         if expected
             .binary_search_by_key(&(key, authored), |row| (row.0, row.1))
             .is_err()
         {
             return Err(model_refusal(
-                meter,
+                cx,
                 ModelRefusal::malformed(),
                 node_path(position),
                 &graph.nodes[position].node_id,
@@ -350,7 +350,7 @@ fn validate_imported_clauses(
             .is_err()
         {
             return Err(model_refusal(
-                meter,
+                cx,
                 ModelRefusal::malformed(),
                 node_path(model_root),
                 &graph.nodes[model_root].node_id,
@@ -370,14 +370,14 @@ pub(super) fn validate_imported_sources(
     imported: &[ImportedSource],
     uses: &[super::CheckedUseSemanticLocation],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     use super::use_location_walk::{self as walk, Charge, CheckedUseLocationLocus as Locus};
     if imported.is_empty() {
         return Ok(());
     }
-    let mut selected = meter.vec(0)?;
-    let mut cost = super::use_locations::Admission { meter };
+    let mut selected = cx.vec(0)?;
+    let mut cost = super::use_locations::Admission { cx };
     for (expected_index, expected) in imported.iter().enumerate() {
         let key = &nodes[expected.position].node_id;
         let original = source_index.find_using(|(id, role, ordinal), original| {
@@ -389,7 +389,7 @@ pub(super) fn validate_imported_sources(
         })?;
         if let Some(original) = original {
             for region in 0..sources[original].regions.len() {
-                cost.meter
+                cost.cx
                     .push(&mut selected, (original, region, expected_index))?;
             }
         }
@@ -433,7 +433,7 @@ pub(super) fn validate_imported_sources(
                     Locus::Source(original),
                     &mut cost,
                 )? {
-                    cost.meter
+                    cost.cx
                         .push(&mut selected, (original, region_index, expected_index))?;
                 }
             }
@@ -445,7 +445,7 @@ pub(super) fn validate_imported_sources(
         let region = &sources[source_index].regions[region_index];
         let position = expected.position;
         frame_work(
-            cost.meter,
+            cost.cx,
             position,
             1_u64
                 .saturating_add(region.source.authority.len() as u64)
@@ -469,7 +469,7 @@ pub(super) fn validate_imported_sources(
                 at,
             );
             return Err(super::stage_storage::refuse(
-                cost.meter,
+                cost.cx,
                 &site,
                 super::stage_storage::Refusal::new(CheckedPackageRefusalCode::InvalidPackage, at)
                     .because(CheckedPackageRefusalCause::InvalidValue)
@@ -482,12 +482,12 @@ pub(super) fn validate_imported_sources(
 
 /// The graph-shape refusal of a body that is not its form's closed shape.
 fn shape_refusal(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     node: &CheckedSemanticNodeV2,
     position: usize,
 ) -> ValidationFailure {
     refuse_at(
-        meter,
+        cx,
         CheckedPackageRefusalCode::InvalidSemanticGraph,
         None,
         node_path(position).key("body"),
@@ -497,12 +497,12 @@ fn shape_refusal(
 
 /// `ill_typed`/`operator-ineligible` at `path`, located at `node`.
 fn ineligible<'a>(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     node: &'a CheckedSemanticNodeV2,
     path: impl Into<Position<'a>>,
 ) -> ValidationFailure {
     refuse_at(
-        meter,
+        cx,
         CheckedPackageRefusalCode::IllTyped,
         Some(CheckedPackageRefusalCause::OperatorIneligible),
         path,
@@ -512,19 +512,19 @@ fn ineligible<'a>(
 
 /// A model refusal at `path`, located at `locus`.
 fn model_refusal(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     refusal: ModelRefusal,
     path: Path<'_>,
     locus: &CheckedNodeId,
 ) -> ValidationFailure {
-    refuse_at(meter, refusal.code, Some(refusal.cause), path, locus)
+    refuse_at(cx, refusal.code, Some(refusal.cause), path, locus)
 }
 
 /// Every `filament.op.state.clause` application stands as the body root of a
 /// `state`/`state_clause` node.
 fn validate_placement(
     graph: &StepGraph<'_, '_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     for transition in [false, true] {
         for &position in graph.index.values() {
@@ -532,16 +532,16 @@ fn validate_placement(
             else {
                 continue;
             };
-            meter.at_node(position, super::graph_storage::node_form(&node.node_tag));
+            cx.at_node(position, super::graph_storage::node_form(&node.node_tag));
             let steps = [
                 Step::Key("semantic_graph"),
                 Step::Key("nodes"),
                 Step::Index(position),
                 Step::Key("body"),
             ];
-            let (body, _) = meter.body(position).expect("graph bodies are attached");
-            let meter = std::cell::RefCell::new(&mut *meter);
-            let charge = |bytes| meter.borrow_mut().reserve_as(bytes as u128, None);
+            let (body, _) = cx.body(position).expect("graph bodies are attached");
+            let cx = std::cell::RefCell::new(&mut *cx);
+            let charge = |bytes| cx.borrow_mut().reserve_as(bytes as u128, None);
             let cursor = Cursor::charged(&Trail::Base(&steps), &charge)?;
             let root = cursor.root(body, true);
             let mut placement = StateApplicationPlacement {
@@ -556,10 +556,10 @@ fn validate_placement(
                 transition,
                 cursor,
                 charge: &charge,
-                meter: &meter,
+                cx: &cx,
             };
             let mut reservation = PlacementReservation {
-                meter: &meter,
+                cx: &cx,
                 failure: None,
             };
             let flow = filament_walk::walk_reserved(&mut placement, root, &mut reservation)
@@ -600,18 +600,18 @@ struct StateApplicationPlacement<'a, 'c, 'b> {
     transition: bool,
     cursor: Cursor<'a>,
     charge: &'c dyn Fn(usize) -> Result<(), ValidationFailure>,
-    meter: &'c std::cell::RefCell<&'c mut WorkMeter<'b>>,
+    cx: &'c std::cell::RefCell<&'c mut ReadContext<'b>>,
 }
 
-/// Shares the node's meter with its cursor while reserving walker growth.
+/// Shares the node's read context with its cursor while reserving walker growth.
 struct PlacementReservation<'m, 'b> {
-    meter: &'m std::cell::RefCell<&'m mut WorkMeter<'b>>,
+    cx: &'m std::cell::RefCell<&'m mut ReadContext<'b>>,
     failure: Option<ValidationFailure>,
 }
 
 impl filament_walk::Reservation for PlacementReservation<'_, '_> {
     fn reserve(&mut self, bytes: usize) -> Result<(), filament_walk::Denied> {
-        self.meter
+        self.cx
             .borrow_mut()
             .reserve_as(bytes as u128, Some("walk"))
             .map_err(|failure| {
@@ -647,11 +647,11 @@ impl<'a> Walk for StateApplicationPlacement<'a, '_, '_> {
                 })
         });
         if application && !(node.extra && self.root_admitted) {
-            let mut meter = self.meter.borrow_mut();
+            let mut cx = self.cx.borrow_mut();
             let failure = if node.extra {
-                ineligible(&mut meter, self.node, node_path(self.position))
+                ineligible(&mut cx, self.node, node_path(self.position))
             } else {
-                ineligible(&mut meter, self.node, self.cursor.trail())
+                ineligible(&mut cx, self.node, self.cursor.trail())
             };
             return ControlFlow::Break(failure);
         }
@@ -691,7 +691,7 @@ pub(super) fn resolve_operation<'m, Body: super::model_members::EmptyAggregateBo
     context_kind: CheckedNodeKind,
     name: &str,
     graph: &StepGraph<'_, 'm, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<OperationResolution<'m>, ValidationFailure> {
     if !graph
         .owners
@@ -702,7 +702,7 @@ pub(super) fn resolve_operation<'m, Body: super::model_members::EmptyAggregateBo
     Ok(
         match graph
             .owners
-            .resolve_member(context, MemberKind::Operation, name, meter)?
+            .resolve_member(context, MemberKind::Operation, name, cx)?
         {
             Ok((owner, Resolved::Operation(operation))) => {
                 let declared = owner.object_type().is_some_and(|object| {
@@ -733,13 +733,13 @@ fn check_anchor(
     position: usize,
     body: &AnchorBody<'_>,
     graph: &StepGraph<'_, '_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let target_at = |member: usize| node_path(position).key("body").key("members").index(member);
     let (context, context_kind) =
         join(anchor, body.context, is_operation_context, graph).map_err(|refusal| {
             model_refusal(
-                meter,
+                cx,
                 refusal,
                 target_at(0).key("value").key("target"),
                 body.context,
@@ -753,7 +753,7 @@ fn check_anchor(
     )
     .map_err(|refusal| {
         model_refusal(
-            meter,
+            cx,
             refusal,
             target_at(2).key("value").key("target"),
             body.frame,
@@ -761,30 +761,30 @@ fn check_anchor(
     })?;
     if anchor.semantic_type != *body.context || frame.semantic_type != *body.context {
         return Err(model_refusal(
-            meter,
+            cx,
             ModelRefusal::malformed(),
             node_path(position),
             &anchor.node_id,
         ));
     }
-    match resolve_operation(context, context_kind, body.operation, graph, meter)? {
+    match resolve_operation(context, context_kind, body.operation, graph, cx)? {
         Ok(None) => {}
         Ok(Some((owner, operation))) => {
             let frame_position = *graph
                 .index
                 .get(body.frame)
-                .ok_or_else(|| shape_refusal(meter, frame, position))?;
+                .ok_or_else(|| shape_refusal(cx, frame, position))?;
             let steps = [
                 Step::Key("semantic_graph"),
                 Step::Key("nodes"),
                 Step::Index(frame_position),
                 Step::Key("body"),
             ];
-            let (frame_node, row) = meter
+            let (frame_node, row) = cx
                 .body(frame_position)
-                .ok_or_else(|| shape_refusal(meter, frame, position))?;
-            let (frame_body, work) = read_frame_body(frame_node, row, meter, &Trail::Base(&steps))?;
-            frame_work(meter, frame_position, work)?;
+                .ok_or_else(|| shape_refusal(cx, frame, position))?;
+            let (frame_body, work) = read_frame_body(frame_node, row, cx, &Trail::Base(&steps))?;
+            frame_work(cx, frame_position, work)?;
             for entry in &frame_body.deletes_scoped {
                 let name = match entry {
                     DeletesScopedEntry::Receiver => continue,
@@ -792,14 +792,14 @@ fn check_anchor(
                 };
                 let mut present = false;
                 for slot in &operation.parameters {
-                    frame_work(meter, frame_position, 1)?;
+                    frame_work(cx, frame_position, 1)?;
                     if slot.name.as_deref() == Some(name.as_ref())
                         && matches!(
                             owner.package.slot_type_charged(
                                 slot,
                                 false,
                                 &mut super::model_members::Budget::new(
-                                    meter,
+                                    cx,
                                     owner.package.root,
                                     owner.package.bytes
                                 ),
@@ -814,7 +814,7 @@ fn check_anchor(
                 }
                 if !present {
                     return Err(model_refusal(
-                        meter,
+                        cx,
                         ModelRefusal::missing_name(),
                         node_path(frame_position),
                         &frame.node_id,
@@ -822,7 +822,7 @@ fn check_anchor(
                 }
             }
         }
-        Err(refusal) => return Err(model_refusal(meter, refusal, target_at(1), &anchor.node_id)),
+        Err(refusal) => return Err(model_refusal(cx, refusal, target_at(1), &anchor.node_id)),
     }
     if let Some(point) = &body.execution_point {
         let matches_operation = match point {
@@ -833,7 +833,7 @@ fn check_anchor(
         };
         if !matches_operation {
             return Err(model_refusal(
-                meter,
+                cx,
                 ModelRefusal::malformed(),
                 node_path(position),
                 &anchor.node_id,
@@ -857,13 +857,13 @@ fn check_clause(
     terms: &[Option<CheckedTerm>],
     graph: &StepGraph<'_, '_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let body = terms
         .get(position)
         .and_then(Option::as_ref)
         .and_then(typed_clause_body)
-        .ok_or_else(|| shape_refusal(meter, clause, position))?;
+        .ok_or_else(|| shape_refusal(cx, clause, position))?;
     let arguments_at = node_path(position).key("body").key("arguments");
     let model_clause = matches!(
         body.clause,
@@ -883,13 +883,13 @@ fn check_clause(
     )
     .map_err(|refusal| {
         model_refusal(
-            meter,
+            cx,
             refusal,
             arguments_at.index(1).key("target"),
             body.anchor,
         )
     })?;
-    let mut parameters = meter.vec(body.parameter_count())?;
+    let mut parameters = cx.vec(body.parameter_count())?;
     for (index, target) in body.parameters().enumerate() {
         let (parameter, _) = join(
             clause,
@@ -899,7 +899,7 @@ fn check_clause(
         )
         .map_err(|refusal| {
             model_refusal(
-                meter,
+                cx,
                 refusal,
                 arguments_at
                     .index(0)
@@ -912,7 +912,7 @@ fn check_clause(
         parameters.push(parameter);
     }
     let signature_refusal =
-        |meter: &mut WorkMeter| ineligible(meter, clause, arguments_at.index(0));
+        |cx: &mut ReadContext| ineligible(cx, clause, arguments_at.index(0));
     // The anchor's context: the anchor itself for an invariant, else the
     // operation anchor's `context`.
     let anchor_body = if model_clause {
@@ -921,13 +921,13 @@ fn check_clause(
         let anchor_position = *graph
             .index
             .get(&anchor.node_id)
-            .ok_or_else(|| signature_refusal(meter))?;
+            .ok_or_else(|| signature_refusal(cx))?;
         Some(
             terms
                 .get(anchor_position)
                 .and_then(Option::as_ref)
                 .and_then(typed_anchor_body)
-                .ok_or_else(|| signature_refusal(meter))?,
+                .ok_or_else(|| signature_refusal(cx))?,
         )
     };
     let context_id = anchor_body
@@ -949,26 +949,26 @@ fn check_clause(
             == Some(context_id)
     });
     if !self_is_reference {
-        return Err(signature_refusal(meter));
+        return Err(signature_refusal(cx));
     }
     let Some(anchor_body) = &anchor_body else {
         if parameters.len() != 1 {
-            return Err(signature_refusal(meter));
+            return Err(signature_refusal(cx));
         }
-        return check_clause_point(meter, clause, position, &body, None);
+        return check_clause_point(cx, clause, position, &body, None);
     };
     let Some((context, context_kind)) = graph.node(context_id) else {
-        return Err(signature_refusal(meter));
+        return Err(signature_refusal(cx));
     };
     let (owner, operation) =
-        match resolve_operation(context, context_kind, anchor_body.operation, graph, meter)? {
+        match resolve_operation(context, context_kind, anchor_body.operation, graph, cx)? {
             Ok(Some(resolved)) => resolved,
             // A context that is not a model declaration node: nothing past
             // `self` is resolved.
             Ok(None) => {
-                return check_clause_point(meter, clause, position, &body, Some(anchor_body));
+                return check_clause_point(cx, clause, position, &body, Some(anchor_body));
             }
-            Err(_) => return Err(signature_refusal(meter)),
+            Err(_) => return Err(signature_refusal(cx)),
         };
     let result = operation
         .result
@@ -980,32 +980,32 @@ fn check_clause(
         let Some(slot_type) = owner.package.slot_type_charged(
             slot,
             false,
-            &mut super::model_members::Budget::new(meter, owner.package.root, owner.package.bytes),
+            &mut super::model_members::Budget::new(cx, owner.package.root, owner.package.bytes),
             "member_type",
         )?
         else {
-            return Err(signature_refusal(meter));
+            return Err(signature_refusal(cx));
         };
         if slot_type.is_clock_only(&mut super::model_members::Budget::new(
-            meter,
+            cx,
             owner.package.root,
             owner.package.bytes,
         ))? {
             continue;
         }
-        let parameter = bound.next().ok_or_else(|| signature_refusal(meter))?;
+        let parameter = bound.next().ok_or_else(|| signature_refusal(cx))?;
         let expected = slot_type
             .node_id_in(
                 &clause.node_id.package,
                 &mut super::model_members::Budget::new(
-                    meter,
+                    cx,
                     owner.package.root,
                     owner.package.bytes,
                 ),
             )?
             .ok_or_else(|| {
                 refuse_at(
-                    meter,
+                    cx,
                     CheckedPackageRefusalCode::InvalidSemanticGraph,
                     None,
                     arguments_at.index(0),
@@ -1018,22 +1018,22 @@ fn check_clause(
             .and_then(|&position| structural_keys.get(position))
             .map(std::sync::Arc::as_ref);
         let same = match actual {
-            Some(actual) => meter.compare_ids(actual, &expected)? == std::cmp::Ordering::Equal,
+            Some(actual) => cx.compare_ids(actual, &expected)? == std::cmp::Ordering::Equal,
             None => false,
         };
         if !same {
-            return Err(signature_refusal(meter));
+            return Err(signature_refusal(cx));
         }
     }
     if bound.next().is_some() {
-        return Err(signature_refusal(meter));
+        return Err(signature_refusal(cx));
     }
-    check_clause_point(meter, clause, position, &body, Some(anchor_body))
+    check_clause_point(cx, clause, position, &body, Some(anchor_body))
 }
 
 /// Applicability and clause-anchor agreement follow signature validation.
 fn check_clause_point(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     clause: &CheckedSemanticNodeV2,
     position: usize,
     body: &super::structural::ClauseBody,
@@ -1062,7 +1062,7 @@ fn check_clause_point(
         Ok(())
     } else {
         Err(model_refusal(
-            meter,
+            cx,
             ModelRefusal::malformed(),
             node_path(position),
             &clause.node_id,
@@ -1095,7 +1095,7 @@ fn check_transition(
     body: &TransitionBody,
     terms: &[Option<CheckedTerm>],
     graph: &StepGraph<'_, '_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let target_at = |index: usize| {
         node_path(position)
@@ -1111,19 +1111,19 @@ fn check_transition(
         |kind| kind == CheckedNodeKind::State(StateForm::OperationAnchor),
         graph,
     )
-    .map_err(|refusal| model_refusal(meter, refusal, target_at(0), body.anchor))?;
+    .map_err(|refusal| model_refusal(cx, refusal, target_at(0), body.anchor))?;
     let anchor_position = *graph
         .index
         .get(body.anchor)
-        .ok_or_else(|| shape_refusal(meter, anchor, position))?;
+        .ok_or_else(|| shape_refusal(cx, anchor, position))?;
     let anchor_body = terms
         .get(anchor_position)
         .and_then(Option::as_ref)
         .and_then(typed_anchor_body)
-        .ok_or_else(|| shape_refusal(meter, anchor, anchor_position))?;
+        .ok_or_else(|| shape_refusal(cx, anchor, anchor_position))?;
     if anchor_body.execution_point.is_some() {
         return Err(model_refusal(
-            meter,
+            cx,
             ModelRefusal::malformed(),
             target_at(0),
             body.anchor,
@@ -1136,13 +1136,13 @@ fn check_transition(
         |kind| kind == CheckedNodeKind::Expression(ExpressionForm::Query),
         graph,
     )
-    .map_err(|refusal| model_refusal(meter, refusal, target_at(1), body.subject))?;
+    .map_err(|refusal| model_refusal(cx, refusal, target_at(1), body.subject))?;
     let subject_position = *graph
         .index
         .get(body.subject)
-        .ok_or_else(|| shape_refusal(meter, subject, position))?;
-    let malformed_subject = |meter: &mut WorkMeter| {
-        model_refusal(meter, ModelRefusal::malformed(), target_at(1), body.subject)
+        .ok_or_else(|| shape_refusal(cx, subject, position))?;
+    let malformed_subject = |cx: &mut ReadContext| {
+        model_refusal(cx, ModelRefusal::malformed(), target_at(1), body.subject)
     };
     let Some(CheckedTerm::Application {
         operator: ApplicationOperator::Query,
@@ -1152,31 +1152,31 @@ fn check_transition(
         ..
     }) = terms.get(subject_position).and_then(Option::as_ref)
     else {
-        return Err(malformed_subject(meter));
+        return Err(malformed_subject(cx));
     };
     if project.identity() != Some("filament.op.record.project")
         || project.member_text("kind") != Some("field")
     {
-        return Err(malformed_subject(meter));
+        return Err(malformed_subject(cx));
     }
     let Some(field_name) = project.member_text("name") else {
-        return Err(malformed_subject(meter));
+        return Err(malformed_subject(cx));
     };
     let Some(declaring) = project.member_key("declaration") else {
-        return Err(malformed_subject(meter));
+        return Err(malformed_subject(cx));
     };
     let [receiver] = arguments.as_slice() else {
-        return Err(malformed_subject(meter));
+        return Err(malformed_subject(cx));
     };
     let Some(deref_id) = typed_reference(receiver) else {
-        return Err(malformed_subject(meter));
+        return Err(malformed_subject(cx));
     };
     let Some((deref, CheckedNodeKind::Expression(ExpressionForm::Deref))) = graph.node(deref_id)
     else {
-        return Err(malformed_subject(meter));
+        return Err(malformed_subject(cx));
     };
     let Some(deref_position) = graph.index.get(deref_id).copied() else {
-        return Err(malformed_subject(meter));
+        return Err(malformed_subject(cx));
     };
     let Some(CheckedTerm::Application {
         operator: ApplicationOperator::Deref,
@@ -1185,27 +1185,27 @@ fn check_transition(
         ..
     }) = terms.get(deref_position).and_then(Option::as_ref)
     else {
-        return Err(malformed_subject(meter));
+        return Err(malformed_subject(cx));
     };
     if deref_operation.identity() != Some("filament.op.model.deref")
         || deref.semantic_type != *anchor_body.context
     {
-        return Err(malformed_subject(meter));
+        return Err(malformed_subject(cx));
     }
     let [receiver] = deref_arguments.as_slice() else {
-        return Err(malformed_subject(meter));
+        return Err(malformed_subject(cx));
     };
     let Some(self_id) = typed_reference(receiver) else {
-        return Err(malformed_subject(meter));
+        return Err(malformed_subject(cx));
     };
     let Some((self_node, CheckedNodeKind::Value(ValueForm::Parameter))) = graph.node(self_id)
     else {
-        return Err(malformed_subject(meter));
+        return Err(malformed_subject(cx));
     };
     let self_position = *graph
         .index
         .get(self_id)
-        .ok_or_else(|| malformed_subject(meter))?;
+        .ok_or_else(|| malformed_subject(cx))?;
     let is_self = terms
         .get(self_position)
         .and_then(Option::as_ref)
@@ -1226,20 +1226,20 @@ fn check_transition(
             .and_then(reference_type_target_ref)
             != Some(anchor_body.context)
     {
-        return Err(malformed_subject(meter));
+        return Err(malformed_subject(cx));
     }
     let Some((context, context_kind)) = graph.node(anchor_body.context) else {
-        return Err(malformed_subject(meter));
+        return Err(malformed_subject(cx));
     };
     let (owner, operation) =
-        match resolve_operation(context, context_kind, anchor_body.operation, graph, meter)? {
+        match resolve_operation(context, context_kind, anchor_body.operation, graph, cx)? {
             Ok(Some(value)) => value,
-            _ => return Err(malformed_subject(meter)),
+            _ => return Err(malformed_subject(cx)),
         };
     let field_type =
         match graph
             .owners
-            .resolve_member(context, MemberKind::Field, field_name, meter)?
+            .resolve_member(context, MemberKind::Field, field_name, cx)?
         {
             Ok((field_owner, Resolved::Field(field))) => {
                 let declared = graph
@@ -1254,53 +1254,53 @@ fn check_transition(
                                 == Some(field_name)
                     });
                 if !declared {
-                    return Err(malformed_subject(meter));
+                    return Err(malformed_subject(cx));
                 }
                 field_owner.package.field_type_charged(
                     field.declaration,
                     &mut super::model_members::Budget::new(
-                        meter,
+                        cx,
                         field_owner.package.root,
                         field_owner.package.bytes,
                     ),
                     "member_type",
                 )?
             }
-            _ => return Err(malformed_subject(meter)),
+            _ => return Err(malformed_subject(cx)),
         };
     if field_type != Some(MemberType::Boolean) {
-        return Err(ineligible(meter, transition, node_path(position)));
+        return Err(ineligible(cx, transition, node_path(position)));
     }
     let frame_position = *graph
         .index
         .get(anchor_body.frame)
-        .ok_or_else(|| malformed_subject(meter))?;
+        .ok_or_else(|| malformed_subject(cx))?;
     graph
         .nodes
         .get(frame_position)
-        .ok_or_else(|| malformed_subject(meter))?;
+        .ok_or_else(|| malformed_subject(cx))?;
     let steps = [
         Step::Key("semantic_graph"),
         Step::Key("nodes"),
         Step::Index(frame_position),
         Step::Key("body"),
     ];
-    let (frame_node, row) = meter
+    let (frame_node, row) = cx
         .body(frame_position)
-        .ok_or_else(|| malformed_subject(meter))?;
-    let (frame_body, work) = read_frame_body(frame_node, row, meter, &Trail::Base(&steps))?;
-    frame_work(meter, frame_position, work)?;
+        .ok_or_else(|| malformed_subject(cx))?;
+    let (frame_body, work) = read_frame_body(frame_node, row, cx, &Trail::Base(&steps))?;
+    frame_work(cx, frame_position, work)?;
     if !frame_body.modifies.iter().any(|entry| matches!(entry, ModifiesEntry::Field { declaration, name, .. } if declaration == declaring && name.as_ref() == field_name)) {
-        return Err(malformed_subject(meter));
+        return Err(malformed_subject(cx));
     }
     if subject_result != &subject.semantic_type
         || graph.node(&subject.semantic_type).map(|(_, kind)| kind)
             != Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean))
     {
-        return Err(ineligible(meter, transition, node_path(position)));
+        return Err(ineligible(cx, transition, node_path(position)));
     }
 
-    let mut actual_inputs = meter.vec(body.input_count())?;
+    let mut actual_inputs = cx.vec(body.input_count())?;
     for (slot, target) in body.inputs().enumerate() {
         let (parameter, _) = join(
             transition,
@@ -1308,13 +1308,13 @@ fn check_transition(
             |kind| kind == CheckedNodeKind::Value(ValueForm::Parameter),
             graph,
         )
-        .map_err(|refusal| model_refusal(meter, refusal, input_at(position, slot), target))?;
+        .map_err(|refusal| model_refusal(cx, refusal, input_at(position, slot), target))?;
         actual_inputs.push(parameter);
     }
     for (index, parameter) in actual_inputs.iter().enumerate() {
         let parameter_position = *graph.index.get(&parameter.node_id).ok_or_else(|| {
             model_refusal(
-                meter,
+                cx,
                 ModelRefusal::malformed(),
                 input_at(position, index),
                 &parameter.node_id,
@@ -1334,7 +1334,7 @@ fn check_transition(
                 .any(|slot| slot.name.as_deref() == Some(name))
         }) {
             return Err(model_refusal(
-                meter,
+                cx,
                 ModelRefusal::malformed(),
                 input_at(position, index),
                 &parameter.node_id,
@@ -1342,11 +1342,11 @@ fn check_transition(
         }
     }
     if actual_inputs.len() != operation.parameters.len() {
-        return Err(ineligible(meter, transition, node_path(position)));
+        return Err(ineligible(cx, transition, node_path(position)));
     }
     for (parameter, slot) in actual_inputs.iter().zip(&operation.parameters) {
         let Some(parameter_position) = graph.index.get(&parameter.node_id).copied() else {
-            return Err(ineligible(meter, transition, node_path(position)));
+            return Err(ineligible(cx, transition, node_path(position)));
         };
         let name = terms
             .get(parameter_position)
@@ -1360,7 +1360,7 @@ fn check_transition(
                 slot,
                 false,
                 &mut super::model_members::Budget::new(
-                    meter,
+                    cx,
                     owner.package.root,
                     owner.package.bytes,
                 ),
@@ -1369,7 +1369,7 @@ fn check_transition(
             || graph.node(&parameter.semantic_type).map(|(_, kind)| kind)
                 != Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean))
         {
-            return Err(ineligible(meter, transition, node_path(position)));
+            return Err(ineligible(cx, transition, node_path(position)));
         }
     }
     for (slot, target, expected) in [
@@ -1399,17 +1399,17 @@ fn check_transition(
             |kind| kind == CheckedNodeKind::State(StateForm::StateClause),
             graph,
         )
-        .map_err(|refusal| model_refusal(meter, refusal, target_path(), target))?;
+        .map_err(|refusal| model_refusal(cx, refusal, target_path(), target))?;
         let clause_position = *graph
             .index
             .get(target)
-            .ok_or_else(|| shape_refusal(meter, clause, position))?;
+            .ok_or_else(|| shape_refusal(cx, clause, position))?;
         let clause_body = terms
             .get(clause_position)
             .and_then(Option::as_ref)
             .and_then(typed_clause_body)
             .ok_or_else(|| {
-                model_refusal(meter, ModelRefusal::malformed(), target_path(), target)
+                model_refusal(cx, ModelRefusal::malformed(), target_path(), target)
             })?;
         let matched_anchor = graph
             .node(clause_body.anchor)
@@ -1426,7 +1426,7 @@ fn check_transition(
             })
         {
             return Err(model_refusal(
-                meter,
+                cx,
                 ModelRefusal::malformed(),
                 target_path(),
                 target,
@@ -1469,10 +1469,10 @@ mod placement_budget_tests {
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let outcome = {
-                let mut meter = WorkMeter::over(&mut budget);
-                meter.at_node(3, "value");
-                let meter = std::cell::RefCell::new(&mut meter);
-                let charge = |bytes| meter.borrow_mut().reserve_as(bytes as u128, None);
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(3, "value");
+                let cx = std::cell::RefCell::new(&mut cx);
+                let charge = |bytes| cx.borrow_mut().reserve_as(bytes as u128, None);
                 (|| {
                     let steps = [
                         Step::Key("semantic_graph"),
@@ -1489,10 +1489,10 @@ mod placement_budget_tests {
                         transition: false,
                         cursor,
                         charge: &charge,
-                        meter: &meter,
+                        cx: &cx,
                     };
                     let mut reservation = PlacementReservation {
-                        meter: &meter,
+                        cx: &cx,
                         failure: None,
                     };
                     match filament_walk::walk_reserved(&mut placement, root, &mut reservation) {
@@ -1545,9 +1545,9 @@ mod frame_work_storage_tests {
             };
             let run = |budget: &mut NativeJoinBudget| {
                 budget.set_active_locus(Some(locus));
-                let mut meter = WorkMeter::over(budget);
-                meter.at_node(position, "state");
-                frame_work(&mut meter, position, amount)
+                let mut cx = ReadContext::over(budget);
+                cx.at_node(position, "state");
+                frame_work(&mut cx, position, amount)
             };
             let mut admitted = NativeJoinBudget::new(amount, 0);
             assert_eq!(run(&mut admitted), Ok(()));

@@ -1,15 +1,15 @@
 //! Bounded exact nonnegative arithmetic and structural validation visits.
 
 use super::stage_storage::{Position, Site};
-use super::WorkMeter;
+use super::ReadContext;
 use crate::checked_package::common::ValidationFailure;
 use filament_exact::Integer;
 use ix_trace_rs::implements;
 use std::cmp::Ordering;
 
 /// A borrowed arithmetic position at the caller's current graph site.
-pub(super) fn site<'a>(meter: &WorkMeter, at: impl Into<Position<'a>>) -> Site<'a> {
-    let (index, form) = meter
+pub(super) fn site<'a>(cx: &ReadContext, at: impl Into<Position<'a>>) -> Site<'a> {
+    let (index, form) = cx
         .site()
         .map_or((0, "graph"), |site| (site.index, site.form));
     Site::new(super::PackageReadStage::Graph, index, form, at)
@@ -20,26 +20,26 @@ pub(super) fn site<'a>(meter: &WorkMeter, at: impl Into<Position<'a>>) -> Site<'
 /// outcome's pointer is built only on denial.
 #[implements("FR-038-AC-508", "FR-358-AC-11")]
 pub(super) fn work_at(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     site: Site<'_>,
     amount: u64,
 ) -> Result<(), ValidationFailure> {
-    let budget = meter.budget_mut();
+    let budget = cx.budget_mut();
     let unlocated = budget.active_locus().is_none();
     if unlocated {
         budget.set_active_locus(Some(site.locus(site.form)));
     }
-    let charged = meter.charge(amount, || site.at.build());
+    let charged = cx.charge(amount, || site.at.build());
     if unlocated {
-        meter.budget_mut().set_active_locus(None);
+        cx.budget_mut().set_active_locus(None);
     }
     charged
 }
 
-fn parse(digits: &str, meter: &mut WorkMeter, at: Site<'_>) -> Result<Integer, ValidationFailure> {
-    meter.exact_integer(digits)?.ok_or_else(|| {
+fn parse(digits: &str, cx: &mut ReadContext, at: Site<'_>) -> Result<Integer, ValidationFailure> {
+    cx.exact_integer(digits)?.ok_or_else(|| {
         super::stage_storage::refuse(
-            meter,
+            cx,
             &at,
             super::stage_storage::Refusal::new(
                 super::CheckedPackageRefusalCode::MalformedWire,
@@ -54,14 +54,14 @@ fn parse(digits: &str, meter: &mut WorkMeter, at: Site<'_>) -> Result<Integer, V
 pub(super) fn coprime(
     numerator: &str,
     denominator: &str,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: Site<'_>,
 ) -> Result<bool, ValidationFailure> {
-    let previous = meter.site();
-    meter.at_node(at.index, at.form);
+    let previous = cx.site();
+    cx.at_node(at.index, at.form);
     let result = (|| {
-        let left = parse(numerator, meter, at)?;
-        let right = parse(denominator, meter, at)?;
+        let left = parse(numerator, cx, at)?;
+        let right = parse(denominator, cx, at)?;
         if left.is_zero() {
             return Ok(right == Integer::one());
         }
@@ -71,10 +71,10 @@ pub(super) fn coprime(
         if left.is_even() && right.is_even() {
             return Ok(false);
         }
-        let reduced = meter.exact_rational(&left, &right)?;
+        let reduced = cx.exact_rational(&left, &right)?;
         Ok(reduced.numerator() == &left && reduced.denominator() == &right)
     })();
-    meter.restore_site(previous);
+    cx.restore_site(previous);
     result
 }
 
@@ -82,21 +82,21 @@ pub(super) fn coprime(
 pub(super) fn compare_rationals(
     left: (&str, &str),
     right: (&str, &str),
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: Site<'_>,
 ) -> Result<Ordering, ValidationFailure> {
-    let previous = meter.site();
-    meter.at_node(at.index, at.form);
+    let previous = cx.site();
+    cx.at_node(at.index, at.form);
     let result = (|| {
-        let left_numerator = parse(left.0, meter, at)?;
-        let left_denominator = parse(left.1, meter, at)?;
-        let right_numerator = parse(right.0, meter, at)?;
-        let right_denominator = parse(right.1, meter, at)?;
-        let scaled_left = meter.exact_mul(&left_numerator, &right_denominator)?;
-        let scaled_right = meter.exact_mul(&right_numerator, &left_denominator)?;
+        let left_numerator = parse(left.0, cx, at)?;
+        let left_denominator = parse(left.1, cx, at)?;
+        let right_numerator = parse(right.0, cx, at)?;
+        let right_denominator = parse(right.1, cx, at)?;
+        let scaled_left = cx.exact_mul(&left_numerator, &right_denominator)?;
+        let scaled_right = cx.exact_mul(&right_numerator, &left_denominator)?;
         Ok(scaled_left.cmp(&scaled_right))
     })();
-    meter.restore_site(previous);
+    cx.restore_site(previous);
     result
 }
 
@@ -120,7 +120,7 @@ mod tests {
             coprime(
                 numerator,
                 denominator,
-                &mut WorkMeter::over(&mut budget),
+                &mut ReadContext::over(&mut budget),
                 at()
             ),
             Ok(true)
@@ -133,7 +133,7 @@ mod tests {
             coprime(
                 numerator,
                 denominator,
-                &mut WorkMeter::over(&mut budget),
+                &mut ReadContext::over(&mut budget),
                 at()
             ),
             Err(ValidationFailure::Stopped(Stop::Physical(
@@ -154,7 +154,7 @@ mod tests {
         let owner = StorageBudget::new(StorageClass::Workspace, 1 << 20);
         let mut budget = super::super::NativeJoinBudget::new(0, 0).with_execution(&bounds, &owner);
         assert!(matches!(
-            coprime("256", "1", &mut WorkMeter::over(&mut budget), at()),
+            coprime("256", "1", &mut ReadContext::over(&mut budget), at()),
             Err(ValidationFailure::Stopped(Stop::ValueLimit {
                 limit: LimitKind::IntegerBits,
                 bound: 8,
@@ -167,7 +167,7 @@ mod tests {
             compare_rationals(
                 ("1", "2"),
                 ("2", "3"),
-                &mut WorkMeter::over(&mut budget),
+                &mut ReadContext::over(&mut budget),
                 at()
             ),
             Err(ValidationFailure::Stopped(Stop::Cancelled {
@@ -188,8 +188,8 @@ mod tests {
     }
 
     fn check(numerator: &str, denominator: &str) -> bool {
-        let mut meter = WorkMeter::new(u64::MAX);
-        coprime(numerator, denominator, &mut meter, at()).expect("unbounded work")
+        let mut cx = ReadContext::new(u64::MAX);
+        coprime(numerator, denominator, &mut cx, at()).expect("unbounded work")
     }
 
     #[trace("TC-048", "FR-038-AC-121")]
@@ -211,8 +211,8 @@ mod tests {
     }
 
     fn compare(left: (&str, &str), right: (&str, &str)) -> Ordering {
-        let mut meter = WorkMeter::new(u64::MAX);
-        compare_rationals(left, right, &mut meter, at()).expect("unbounded work")
+        let mut cx = ReadContext::new(u64::MAX);
+        compare_rationals(left, right, &mut cx, at()).expect("unbounded work")
     }
 
     /// The cross-multiplied comparison is exact beyond 64 bits and orders
@@ -242,11 +242,11 @@ mod tests {
     fn tc_048_comparison_uses_bounds_without_a_stage_visit_charge() {
         let left = ("18446744073709551617", "3");
         let right = ("18446744073709551616", "3");
-        let mut meter = WorkMeter::new(0);
+        let mut cx = ReadContext::new(0);
         assert_eq!(
-            compare_rationals(left, right, &mut meter, at()),
+            compare_rationals(left, right, &mut cx, at()),
             Ok(Ordering::Greater)
         );
-        assert_eq!(meter.consumed(), 0);
+        assert_eq!(cx.consumed(), 0);
     }
 }

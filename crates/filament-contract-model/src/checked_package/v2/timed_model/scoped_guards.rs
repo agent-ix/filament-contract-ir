@@ -12,7 +12,7 @@ use super::{
     CheckedPackageRefusalCode, CheckedTerm, ExpressionForm, Graph, GraphIndex, MemberKind,
     ModelOwners, NativeJoinBudget, OrderAt, Path, PathStepKind, Refusal, Resolved, Site,
     SourceOrderKey, Step, TermNode, TimedModelForm, Trail, ValidationFailure, ValueForm,
-    WireFailure, WorkMeter,
+    WireFailure, ReadContext,
 };
 use ix_trace_rs::implements;
 
@@ -52,7 +52,7 @@ pub(super) fn wire<'a>(
     read_charge::reserve(budget, site, &mut pending, parts.len())?;
     pending.extend(parts.iter().rev().map(|part| (*part, false)));
     while let Some((part, child)) = pending.pop() {
-        super::super::natural::work_at(&mut WorkMeter::over(budget), at.site(), 1)?;
+        super::super::natural::work_at(&mut ReadContext::over(budget), at.site(), 1)?;
         let has_families = wire_families(part).is_some();
         if !child && !has_families {
             continue;
@@ -120,7 +120,7 @@ struct Family<'a> {
 
 #[implements("FR-038-AC-26")]
 fn path(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     prefix: &[Step<'static>],
     suffix: &[Step<'static>],
 ) -> Result<Vec<Step<'static>>, ValidationFailure> {
@@ -135,7 +135,7 @@ fn path(
         "guard_scope_path",
         trail,
     );
-    let mut result = stage_storage::vec(meter, &site, prefix.len().saturating_add(suffix.len()))?;
+    let mut result = stage_storage::vec(cx, &site, prefix.len().saturating_add(suffix.len()))?;
     result.extend_from_slice(prefix);
     result.extend_from_slice(suffix);
     Ok(result)
@@ -143,13 +143,13 @@ fn path(
 
 #[implements("FR-038-AC-26", "FR-038-AC-508")]
 fn scoped_work(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     position: usize,
     at: &[Step<'static>],
     amount: u64,
 ) -> Result<(), ValidationFailure> {
     stage_storage::work(
-        meter,
+        cx,
         &stage_storage::Site::new(
             super::super::PackageReadStage::Graph,
             position,
@@ -165,10 +165,10 @@ fn scoped_work(
 fn collect<'a>(
     body: &'a CheckedTerm,
     position: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(Vec<Visit<'a>>, Vec<Family<'a>>), ValidationFailure> {
-    let mut visits = meter.vec(0)?;
-    let mut scopes = meter.vec(0)?;
+    let mut visits = cx.vec(0)?;
+    let mut scopes = cx.vec(0)?;
     let base = binding_at(position, 1);
     for (index, part) in bound(body, 1)
         .map(typed_members)
@@ -177,11 +177,11 @@ fn collect<'a>(
         .enumerate()
     {
         let at = path(
-            meter,
+            cx,
             &base.steps[..base.len],
             &[Step::Key("members"), Step::Index(index)],
         )?;
-        meter.push(
+        cx.push(
             &mut visits,
             Visit {
                 part,
@@ -192,14 +192,14 @@ fn collect<'a>(
     }
     let mut cursor = 0;
     while cursor < visits.len() {
-        work(meter, node_path(position), 1)?;
+        work(cx, node_path(position), 1)?;
         let part = visits[cursor].part;
         let parent = visits[cursor].scope;
-        let parent_path = path(meter, &visits[cursor].path, &[])?;
+        let parent_path = path(cx, &visits[cursor].path, &[])?;
         if let Some(families) = families(part) {
             for (index, family) in typed_members(families).iter().enumerate() {
                 let at = path(
-                    meter,
+                    cx,
                     &parent_path,
                     &[
                         Step::Key("members"),
@@ -209,10 +209,10 @@ fn collect<'a>(
                         Step::Index(index),
                     ],
                 )?;
-                scoped_work(meter, position, &at, 1)?;
+                scoped_work(cx, position, &at, 1)?;
                 let scope = scopes.len();
                 let child_base = path(
-                    meter,
+                    cx,
                     &at,
                     &[
                         Step::Key("members"),
@@ -221,7 +221,7 @@ fn collect<'a>(
                         Step::Key("members"),
                     ],
                 )?;
-                meter.push(
+                cx.push(
                     &mut scopes,
                     Family {
                         body: family,
@@ -235,9 +235,9 @@ fn collect<'a>(
                     .iter()
                     .enumerate()
                 {
-                    let at = path(meter, &child_base, &[Step::Index(child_index)])?;
-                    scoped_work(meter, position, &at, 1)?;
-                    meter.push(
+                    let at = path(cx, &child_base, &[Step::Index(child_index)])?;
+                    scoped_work(cx, position, &at, 1)?;
+                    cx.push(
                         &mut visits,
                         Visit {
                             part,
@@ -257,7 +257,7 @@ fn issue(
     graph: &Graph<'_>,
     position: usize,
     at: &[Step<'static>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
     let trail = Trail::Base(at);
     let site = stage_storage::Site::new(
@@ -267,7 +267,7 @@ fn issue(
         trail,
     );
     stage_storage::refuse(
-        meter,
+        cx,
         &site,
         Refusal::new(CheckedPackageRefusalCode::InvalidPackage, trail)
             .because(CheckedPackageRefusalCause::TimedNodeReference)
@@ -280,21 +280,21 @@ fn target(
     position: usize,
     term: Option<&CheckedTerm>,
     at: &[Step<'static>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<usize, ValidationFailure> {
     term.and_then(typed_target)
         .and_then(|id| graph.index.get(id))
         .copied()
-        .ok_or_else(|| issue(graph, position, at, meter))
+        .ok_or_else(|| issue(graph, position, at, cx))
 }
 
 fn same_target(
     left: &CheckedTerm,
     right: &CheckedTerm,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     match (typed_target(left), typed_target(right)) {
-        (Some(left), Some(right)) => Ok(meter.compare_ids(left, right)?.is_eq()),
+        (Some(left), Some(right)) => Ok(cx.compare_ids(left, right)?.is_eq()),
         _ => Ok(false),
     }
 }
@@ -305,9 +305,9 @@ fn operation_parameter(
     anchor: usize,
     parameter: usize,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
-    let anchor_body = graph.body(meter, anchor)?;
+    let anchor_body = graph.body(cx, anchor)?;
     let Some(context) = bound(anchor_body, 0)
         .and_then(typed_target)
         .and_then(|id| graph.index.get(id))
@@ -319,16 +319,16 @@ fn operation_parameter(
         return Ok(false);
     };
     if let Ok((owner, Resolved::Operation(operation))) =
-        owners.resolve_member(&graph.nodes[context], MemberKind::Operation, name, meter)?
+        owners.resolve_member(&graph.nodes[context], MemberKind::Operation, name, cx)?
     {
-        let parameter_body = graph.body(meter, parameter)?;
+        let parameter_body = graph.body(cx, parameter)?;
         let name = text_member(parameter_body, 0);
         for slot in &operation.parameters {
-            work(meter, node_path(parameter), 1)?;
+            work(cx, node_path(parameter), 1)?;
             if slot.name.as_deref() != name {
                 continue;
             }
-            let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
+            let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
             if let Some(expected) =
                 owner
                     .package
@@ -337,7 +337,7 @@ fn operation_parameter(
                 if let Some(expected) =
                     expected.node_id_in(&graph.nodes[parameter].node_id.package, &mut budget)?
                 {
-                    return Ok(meter
+                    return Ok(cx
                         .compare_ids(&expected, &graph.nodes[parameter].semantic_type)?
                         .is_eq());
                 }
@@ -346,21 +346,21 @@ fn operation_parameter(
         return Ok(false);
     }
     for term in graph.terms.iter().flatten() {
-        work(meter, node_path(parameter), 1)?;
+        work(cx, node_path(parameter), 1)?;
         let Some(clause) = super::super::structural::typed_clause_body(term) else {
             continue;
         };
         if clause.clause != StateClauseKind::Precondition {
             continue;
         }
-        if !meter
+        if !cx
             .compare_ids(clause.anchor, &graph.nodes[anchor].node_id)?
             .is_eq()
         {
             continue;
         }
         for binder in clause.parameters() {
-            if meter
+            if cx
                 .compare_ids(binder, &graph.nodes[parameter].node_id)?
                 .is_eq()
             {
@@ -392,7 +392,7 @@ fn scope_use(
     slots: &[CheckedTerm],
     binders: &[CheckedTerm],
     at: stage_storage::Site<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<ScopeUse, ValidationFailure> {
     let Some(selected) = binders.last() else {
         return Ok(ScopeUse::Absent);
@@ -400,8 +400,8 @@ fn scope_use(
     let expected = binders.len() - 1;
     let mut found = false;
     for (index, slot) in slots.iter().enumerate() {
-        stage_storage::work(meter, &at, 1)?;
-        if same_target(slot, selected, meter)? {
+        stage_storage::work(cx, &at, 1)?;
+        if same_target(slot, selected, cx)? {
             if index != expected {
                 return Ok(ScopeUse::WrongPosition);
             }
@@ -421,10 +421,10 @@ fn resolve_domain<'a>(
     graph: &'a Graph<'_>,
     position: usize,
     family: &Family<'a>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Domain<'a>, ValidationFailure> {
     let at = path(
-        meter,
+        cx,
         &family.path,
         &[
             Step::Key("members"),
@@ -433,36 +433,36 @@ fn resolve_domain<'a>(
             Step::Key("target"),
         ],
     )?;
-    let index = target(graph, position, bound(family.body, 0), &at, meter)?;
+    let index = target(graph, position, bound(family.body, 0), &at, cx)?;
     if graph.kinds[index] != CheckedNodeKind::Expression(ExpressionForm::PresenceRead) {
-        return Err(issue(graph, position, &at, meter));
+        return Err(issue(graph, position, &at, cx));
     }
     let CheckedTerm::Application {
         operation,
         arguments,
         ..
-    } = graph.body(meter, index)?
+    } = graph.body(cx, index)?
     else {
-        return Err(issue(graph, position, &at, meter));
+        return Err(issue(graph, position, &at, cx));
     };
     if operation.identity() != Some("filament.op.option.slots") {
-        return Err(issue(graph, position, &at, meter));
+        return Err(issue(graph, position, &at, cx));
     }
-    let place = target(graph, position, arguments.first(), &at, meter)?;
+    let place = target(graph, position, arguments.first(), &at, cx)?;
     if graph.kinds[place] != CheckedNodeKind::TimedModel(TimedModelForm::Place) {
-        return Err(issue(graph, position, &at, meter));
+        return Err(issue(graph, position, &at, cx));
     }
-    let place_body = graph.body(meter, place)?;
+    let place_body = graph.body(cx, place)?;
     let steps = bound(place_body, 1).map(typed_members).unwrap_or_default();
-    let mut selectors = meter.vec(0)?;
+    let mut selectors = cx.vec(0)?;
     for (step_index, step) in steps.iter().enumerate() {
-        scoped_work(meter, position, &at, 1)?;
+        scoped_work(cx, position, &at, 1)?;
         if path_step_kind(step) == Some(PathStepKind::Slot) {
-            meter.push(&mut selectors, (step_index, step))?;
+            cx.push(&mut selectors, (step_index, step))?;
         }
     }
     let Some(&(final_slot, _)) = selectors.last() else {
-        return Err(issue(graph, position, &at, meter));
+        return Err(issue(graph, position, &at, cx));
     };
     let binders = bound(family.body, 1).map(typed_members).unwrap_or_default();
     Ok(Domain {
@@ -480,14 +480,14 @@ fn collection_read_matches<'a>(
     mut term: &'a CheckedTerm,
     domain: &Domain<'_>,
     position: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let mut remaining = domain.final_slot;
     let mut outer_selector = domain.selectors.len().saturating_sub(1);
     loop {
-        work(meter, node_path(position), 1)?;
+        work(cx, node_path(position), 1)?;
         if remaining == 0
-            && same_place_path(term, &domain.arguments[1], meter, &node_path(position))?
+            && same_place_path(term, &domain.arguments[1], cx, &node_path(position))?
         {
             return Ok(true);
         }
@@ -495,7 +495,7 @@ fn collection_read_matches<'a>(
             .and_then(|id| graph.index.get(id))
             .copied()
         {
-            term = graph.body(meter, index)?;
+            term = graph.body(cx, index)?;
             continue;
         }
         let CheckedTerm::Application {
@@ -540,7 +540,7 @@ fn collection_read_matches<'a>(
                     && same_place_path(
                         &arguments[1],
                         &domain.arguments[selector + 2],
-                        meter,
+                        cx,
                         &node_path(position),
                     )?
             }
@@ -593,10 +593,10 @@ fn bad_read(
     at: ReadAt<'_>,
     argument: usize,
     term: &CheckedTerm,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
     match at {
-        ReadAt::Constraint(path) => issue(graph, scope.position, path, meter),
+        ReadAt::Constraint(path) => issue(graph, scope.position, path, cx),
         ReadAt::Application(position) => {
             let steps = [
                 Step::Key("semantic_graph"),
@@ -611,7 +611,7 @@ fn bad_read(
                 graph,
                 position,
                 &steps[..if typed_target(term).is_some() { 7 } else { 6 }],
-                meter,
+                cx,
             )
         }
     }
@@ -622,7 +622,7 @@ fn selector_bound(
     graph: &Graph<'_>,
     selector: &CheckedTerm,
     scope: &Scope<'_, '_, '_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let Some(parameter) = typed_target(selector)
         .and_then(|id| graph.index.get(id))
@@ -635,13 +635,13 @@ fn selector_bound(
     }
     let mut local = scope.local;
     while let Some(index) = local {
-        work(meter, node_path(scope.position), 1)?;
+        work(cx, node_path(scope.position), 1)?;
         let lexical = &scope.lexical[index];
         let bound = match lexical.binder {
-            Some(id) => meter
+            Some(id) => cx
                 .compare_ids(id, &graph.nodes[parameter].node_id)?
                 .is_eq(),
-            None => text_member(graph.body(meter, parameter)?, 0) == Some(lexical.name),
+            None => text_member(graph.body(cx, parameter)?, 0) == Some(lexical.name),
         };
         if bound {
             return Ok(true);
@@ -650,20 +650,20 @@ fn selector_bound(
     }
     let mut parent = scope.visit.scope;
     while let Some(index) = parent {
-        work(meter, node_path(scope.position), 1)?;
+        work(cx, node_path(scope.position), 1)?;
         let family = &scope.families[index];
         if let Some(binder) = bound(family.body, 1)
             .map(typed_members)
             .unwrap_or_default()
             .last()
         {
-            if same_target(selector, binder, meter)? {
+            if same_target(selector, binder, cx)? {
                 return Ok(true);
             }
         }
         parent = family.parent;
     }
-    operation_parameter(graph, scope.anchor, parameter, scope.owners, meter)
+    operation_parameter(graph, scope.anchor, parameter, scope.owners, cx)
 }
 
 struct PlaceRead<'a> {
@@ -678,27 +678,27 @@ fn authenticate_place(
     graph: &Graph<'_>,
     read: PlaceRead<'_>,
     scope: &Scope<'_, '_, '_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     for (index, selector) in read.selectors.iter().enumerate() {
-        work(meter, node_path(scope.position), 1)?;
-        if !selector_bound(graph, selector, scope, meter)? {
-            return Err(bad_read(graph, scope, read.at, index + 2, selector, meter));
+        work(cx, node_path(scope.position), 1)?;
+        if !selector_bound(graph, selector, scope, cx)? {
+            return Err(bad_read(graph, scope, read.at, index + 2, selector, cx));
         }
     }
     let Some(place) = typed_target(read.place)
         .and_then(|id| graph.index.get(id))
         .copied()
     else {
-        return Err(bad_read(graph, scope, read.at, 0, read.place, meter));
+        return Err(bad_read(graph, scope, read.at, 0, read.place, cx));
     };
-    let body = graph.body(meter, place)?;
+    let body = graph.body(cx, place)?;
     let steps = bound(body, 1).map(typed_members).unwrap_or_default();
     let mut parent = scope.visit.scope;
     while let Some(index) = parent {
-        work(meter, node_path(scope.position), 1)?;
+        work(cx, node_path(scope.position), 1)?;
         let family = &scope.families[index];
-        let domain = resolve_domain(graph, scope.position, family, meter)?;
+        let domain = resolve_domain(graph, scope.position, family, cx)?;
         let application_at = match read.at {
             ReadAt::Application(position) => node_path(position).key("body").key("arguments"),
             ReadAt::Constraint(_) => node_path(scope.position),
@@ -712,36 +712,36 @@ fn authenticate_place(
                 Trail::Base(at),
             ),
         };
-        match scope_use(read.selectors, domain.binders, site, meter)? {
+        match scope_use(read.selectors, domain.binders, site, cx)? {
             ScopeUse::Absent => {}
             ScopeUse::WrongPosition => {
                 for (at, selector) in read.selectors.iter().enumerate() {
-                    work(meter, node_path(scope.position), 1)?;
-                    if same_target(selector, domain.binders.last().unwrap(), meter)? {
-                        return Err(bad_read(graph, scope, read.at, at + 2, selector, meter));
+                    work(cx, node_path(scope.position), 1)?;
+                    if same_target(selector, domain.binders.last().unwrap(), cx)? {
+                        return Err(bad_read(graph, scope, read.at, at + 2, selector, cx));
                     }
                 }
             }
             ScopeUse::Selected => {
                 if steps.len() <= domain.final_slot {
-                    return Err(bad_read(graph, scope, read.at, 0, read.place, meter));
+                    return Err(bad_read(graph, scope, read.at, 0, read.place, cx));
                 }
                 for (left, right) in steps[..=domain.final_slot]
                     .iter()
                     .zip(&domain.steps[..=domain.final_slot])
                 {
-                    work(meter, node_path(scope.position), 1)?;
-                    if !same_place_path(left, right, meter, &node_path(scope.position))? {
-                        return Err(bad_read(graph, scope, read.at, 0, read.place, meter));
+                    work(cx, node_path(scope.position), 1)?;
+                    if !same_place_path(left, right, cx, &node_path(scope.position))? {
+                        return Err(bad_read(graph, scope, read.at, 0, read.place, cx));
                     }
                 }
                 if !same_place_path(
                     read.owner,
                     &domain.arguments[1],
-                    meter,
+                    cx,
                     &node_path(scope.position),
                 )? {
-                    return Err(bad_read(graph, scope, read.at, 1, read.owner, meter));
+                    return Err(bad_read(graph, scope, read.at, 1, read.owner, cx));
                 }
                 for (index, (selector, outer)) in read
                     .selectors
@@ -749,9 +749,9 @@ fn authenticate_place(
                     .zip(domain.arguments.iter().skip(2))
                     .enumerate()
                 {
-                    work(meter, node_path(scope.position), 1)?;
-                    if !same_place_path(selector, outer, meter, &node_path(scope.position))? {
-                        return Err(bad_read(graph, scope, read.at, index + 2, selector, meter));
+                    work(cx, node_path(scope.position), 1)?;
+                    if !same_place_path(selector, outer, cx, &node_path(scope.position))? {
+                        return Err(bad_read(graph, scope, read.at, index + 2, selector, cx));
                     }
                 }
             }
@@ -771,16 +771,16 @@ fn predicate_reads<'g>(
     scopes: &[Family<'g>],
     input: (usize, &ModelOwners<'_>),
     scratch: &mut PredicateScratch<'g>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     scratch.pending.clear();
     scratch.seen.clear();
     scratch.lexical.clear();
-    let body = graph.body(meter, predicate)?;
-    meter.push(&mut scratch.pending, (body, predicate, None))?;
-    meter.push(&mut scratch.seen, (predicate, None))?;
+    let body = graph.body(cx, predicate)?;
+    cx.push(&mut scratch.pending, (body, predicate, None))?;
+    cx.push(&mut scratch.seen, (predicate, None))?;
     while let Some((term, index, local)) = scratch.pending.pop() {
-        work(meter, node_path(index).key("body"), 1)?;
+        work(cx, node_path(index).key("body"), 1)?;
         match term {
             CheckedTerm::Reference { target } => {
                 let Some(&target) = graph.index.get(target) else {
@@ -794,7 +794,7 @@ fn predicate_reads<'g>(
                 }
                 let mut seen = false;
                 for entry in &scratch.seen {
-                    work(meter, node_path(index).key("body"), 1)?;
+                    work(cx, node_path(index).key("body"), 1)?;
                     if *entry == (target, local) {
                         seen = true;
                         break;
@@ -803,18 +803,18 @@ fn predicate_reads<'g>(
                 if seen {
                     continue;
                 }
-                meter.push(&mut scratch.seen, (target, local))?;
-                let body = graph.body(meter, target)?;
-                meter.push(&mut scratch.pending, (body, target, local))?;
+                cx.push(&mut scratch.seen, (target, local))?;
+                let body = graph.body(cx, target)?;
+                cx.push(&mut scratch.pending, (body, target, local))?;
             }
             CheckedTerm::Aggregate { members, .. } => {
-                meter.room(&mut scratch.pending, members.len())?;
+                cx.room(&mut scratch.pending, members.len())?;
                 scratch
                     .pending
                     .extend(members.iter().rev().map(|term| (term, index, local)));
             }
             CheckedTerm::Binding { value, .. } => {
-                meter.push(&mut scratch.pending, (&**value, index, local))?
+                cx.push(&mut scratch.pending, (&**value, index, local))?
             }
             CheckedTerm::Application {
                 operation,
@@ -848,34 +848,34 @@ fn predicate_reads<'g>(
                             at: ReadAt::Application(index),
                         },
                         &scope,
-                        meter,
+                        cx,
                     )?;
                 }
                 if operation.identity() == Some("filament.op.collection.index")
                     && arguments.len() == 2
                 {
-                    if !selector_bound(graph, &arguments[1], &scope, meter)? {
+                    if !selector_bound(graph, &arguments[1], &scope, cx)? {
                         return Err(bad_read(
                             graph,
                             &scope,
                             ReadAt::Application(index),
                             1,
                             &arguments[1],
-                            meter,
+                            cx,
                         ));
                     }
                     let mut parent = visit.scope;
                     while let Some(scope_index) = parent {
-                        work(meter, node_path(index).key("body"), 1)?;
+                        work(cx, node_path(index).key("body"), 1)?;
                         let family = &scopes[scope_index];
-                        let domain = resolve_domain(graph, position, family, meter)?;
-                        if same_target(&arguments[1], domain.binders.last().unwrap(), meter)?
+                        let domain = resolve_domain(graph, position, family, cx)?;
+                        if same_target(&arguments[1], domain.binders.last().unwrap(), cx)?
                             && !collection_read_matches(
                                 graph,
                                 &arguments[0],
                                 &domain,
                                 position,
-                                meter,
+                                cx,
                             )?
                         {
                             return Err(bad_read(
@@ -884,7 +884,7 @@ fn predicate_reads<'g>(
                                 ReadAt::Application(index),
                                 0,
                                 &arguments[0],
-                                meter,
+                                cx,
                             ));
                         }
                         parent = family.parent;
@@ -904,7 +904,7 @@ fn predicate_reads<'g>(
                     }) = arguments.first()
                     {
                         body_local = Some(scratch.lexical.len());
-                        meter.push(
+                        cx.push(
                             &mut scratch.lexical,
                             Lexical {
                                 name,
@@ -924,7 +924,7 @@ fn predicate_reads<'g>(
                         let mut inside = local;
                         if binds && !is_let {
                             inside = Some(scratch.lexical.len());
-                            meter.push(
+                            cx.push(
                                 &mut scratch.lexical,
                                 Lexical {
                                     name,
@@ -933,9 +933,9 @@ fn predicate_reads<'g>(
                                 },
                             )?;
                         }
-                        meter.push(&mut scratch.pending, (&**value, index, inside))?;
+                        cx.push(&mut scratch.pending, (&**value, index, inside))?;
                     } else {
-                        meter.push(&mut scratch.pending, (argument, index, body_local))?;
+                        cx.push(&mut scratch.pending, (argument, index, body_local))?;
                     }
                 }
             }
@@ -952,7 +952,7 @@ pub(super) fn validate(
     body: &CheckedTerm,
     anchor: usize,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     if !bound(body, 1)
         .map(typed_members)
@@ -962,9 +962,9 @@ pub(super) fn validate(
     {
         return Ok(());
     }
-    let (visits, scopes) = collect(body, position, meter)?;
+    let (visits, scopes) = collect(body, position, cx)?;
     for family in &scopes {
-        scoped_work(meter, position, &family.path, 1)?;
+        scoped_work(cx, position, &family.path, 1)?;
         if let Some(&application) = bound(family.body, 0)
             .and_then(typed_target)
             .and_then(|id| graph.index.get(id))
@@ -979,14 +979,14 @@ pub(super) fn validate(
                     graph.index,
                     owners,
                     application,
-                    meter,
+                    cx,
                 )?;
             }
         }
-        let domain = resolve_domain(graph, position, family, meter)?;
+        let domain = resolve_domain(graph, position, family, cx)?;
         let count = domain.selectors.len();
         let at = path(
-            meter,
+            cx,
             &family.path,
             &[
                 Step::Key("members"),
@@ -996,57 +996,57 @@ pub(super) fn validate(
             ],
         )?;
         if domain.binders.len() != count || domain.arguments.len() != count + 1 {
-            return Err(issue(graph, position, &at, meter));
+            return Err(issue(graph, position, &at, cx));
         }
         for (index, binder) in domain.binders.iter().enumerate() {
-            let binder_at = path(meter, &at, &[Step::Index(index), Step::Key("target")])?;
-            scoped_work(meter, position, &binder_at, 1)?;
-            let binder_position = target(graph, position, Some(binder), &binder_at, meter)?;
+            let binder_at = path(cx, &at, &[Step::Index(index), Step::Key("target")])?;
+            scoped_work(cx, position, &binder_at, 1)?;
+            let binder_position = target(graph, position, Some(binder), &binder_at, cx)?;
             if graph.kinds[binder_position] != CheckedNodeKind::Value(ValueForm::Parameter) {
-                return Err(issue(graph, position, &binder_at, meter));
+                return Err(issue(graph, position, &binder_at, cx));
             }
             let selector = bound(domain.selectors[index].1, 2).and_then(typed_target);
-            if !matches_id(selector, &graph.nodes[binder_position].semantic_type, meter)? {
-                return Err(issue(graph, position, &binder_at, meter));
+            if !matches_id(selector, &graph.nodes[binder_position].semantic_type, cx)? {
+                return Err(issue(graph, position, &binder_at, cx));
             }
             for earlier in &domain.binders[..index] {
-                scoped_work(meter, position, &binder_at, 1)?;
+                scoped_work(cx, position, &binder_at, 1)?;
                 if matches_id(
                     typed_target(earlier),
                     &graph.nodes[binder_position].node_id,
-                    meter,
+                    cx,
                 )? {
-                    return Err(issue(graph, position, &binder_at, meter));
+                    return Err(issue(graph, position, &binder_at, cx));
                 }
             }
             if index + 1 < count
                 && !same_place_path(
                     binder,
                     &domain.arguments[index + 2],
-                    meter,
+                    cx,
                     &node_path(position),
                 )?
             {
-                return Err(issue(graph, position, &binder_at, meter));
+                return Err(issue(graph, position, &binder_at, cx));
             }
             let mut parent = family.parent;
             let mut found = false;
             while let Some(parent_index) = parent {
-                work(meter, node_path(position), 1)?;
+                work(cx, node_path(position), 1)?;
                 let outer = &scopes[parent_index];
                 let outer_binder = bound(outer.body, 1)
                     .map(typed_members)
                     .unwrap_or_default()
                     .last();
                 if let Some(outer) = outer_binder {
-                    if same_target(outer, binder, meter)? {
+                    if same_target(outer, binder, cx)? {
                         found = true;
                     }
                 }
                 parent = outer.parent;
             }
             if (index + 1 < count && !found) || (index + 1 == count && found) {
-                return Err(issue(graph, position, &binder_at, meter));
+                return Err(issue(graph, position, &binder_at, cx));
             }
         }
         for (selector_index, binder) in domain
@@ -1056,38 +1056,38 @@ pub(super) fn validate(
             .enumerate()
         {
             let binder_at = path(
-                meter,
+                cx,
                 &at,
                 &[Step::Index(selector_index), Step::Key("target")],
             )?;
             let mut parent = family.parent;
             while let Some(parent_index) = parent {
-                scoped_work(meter, position, &binder_at, 1)?;
+                scoped_work(cx, position, &binder_at, 1)?;
                 let outer = &scopes[parent_index];
                 if let Some(outer_binder) = bound(outer.body, 1)
                     .map(typed_members)
                     .unwrap_or_default()
                     .last()
                 {
-                    if same_target(outer_binder, binder, meter)? {
-                        let outer_domain = resolve_domain(graph, position, outer, meter)?;
+                    if same_target(outer_binder, binder, cx)? {
+                        let outer_domain = resolve_domain(graph, position, outer, cx)?;
                         if outer_domain.binders.len() != selector_index + 1
                             || outer_domain.final_slot != domain.selectors[selector_index].0
                             || outer_domain.arguments.len() != selector_index + 2
                         {
-                            return Err(issue(graph, position, &binder_at, meter));
+                            return Err(issue(graph, position, &binder_at, cx));
                         }
                         for (left, right) in domain.binders[..=selector_index]
                             .iter()
                             .zip(outer_domain.binders)
                         {
-                            scoped_work(meter, position, &binder_at, 1)?;
-                            if !same_target(left, right, meter)? {
-                                return Err(issue(graph, position, &binder_at, meter));
+                            scoped_work(cx, position, &binder_at, 1)?;
+                            if !same_target(left, right, cx)? {
+                                return Err(issue(graph, position, &binder_at, cx));
                             }
                         }
                         let domain_at = path(
-                            meter,
+                            cx,
                             &family.path,
                             &[
                                 Step::Key("members"),
@@ -1100,19 +1100,19 @@ pub(super) fn validate(
                             || !same_place_path(
                                 &domain.arguments[1],
                                 &outer_domain.arguments[1],
-                                meter,
+                                cx,
                                 &node_path(position),
                             )?
                         {
-                            return Err(issue(graph, position, &domain_at, meter));
+                            return Err(issue(graph, position, &domain_at, cx));
                         }
                         for (left, right) in domain.steps[..=outer_domain.final_slot]
                             .iter()
                             .zip(&outer_domain.steps[..=outer_domain.final_slot])
                         {
-                            scoped_work(meter, position, &domain_at, 1)?;
-                            if !same_place_path(left, right, meter, &node_path(position))? {
-                                return Err(issue(graph, position, &domain_at, meter));
+                            scoped_work(cx, position, &domain_at, 1)?;
+                            if !same_place_path(left, right, cx, &node_path(position))? {
+                                return Err(issue(graph, position, &domain_at, cx));
                             }
                         }
                         for (left, right) in domain
@@ -1121,9 +1121,9 @@ pub(super) fn validate(
                             .skip(2)
                             .zip(outer_domain.arguments.iter().skip(2))
                         {
-                            scoped_work(meter, position, &domain_at, 1)?;
-                            if !same_place_path(left, right, meter, &node_path(position))? {
-                                return Err(issue(graph, position, &domain_at, meter));
+                            scoped_work(cx, position, &domain_at, 1)?;
+                            if !same_place_path(left, right, cx, &node_path(position))? {
+                                return Err(issue(graph, position, &domain_at, cx));
                             }
                         }
                         break;
@@ -1139,7 +1139,7 @@ pub(super) fn validate(
             continue;
         }
         let predicate_at = path(
-            meter,
+            cx,
             &visit.path,
             &[
                 Step::Key("members"),
@@ -1148,11 +1148,11 @@ pub(super) fn validate(
                 Step::Key("target"),
             ],
         )?;
-        let predicate = target(graph, position, bound(visit.part, 0), &predicate_at, meter)?;
+        let predicate = target(graph, position, bound(visit.part, 0), &predicate_at, cx)?;
         if !matches!(graph.kinds[predicate],CheckedNodeKind::Expression(form) if form!=ExpressionForm::ClockPredicate)
             || !graph.is_boolean(predicate)
         {
-            return Err(issue(graph, position, &predicate_at, meter));
+            return Err(issue(graph, position, &predicate_at, cx));
         }
         predicate_reads(
             graph,
@@ -1162,7 +1162,7 @@ pub(super) fn validate(
             &scopes,
             (anchor, owners),
             &mut predicate_scratch,
-            meter,
+            cx,
         )?;
         for (index, constraint) in typed_members(visit.part)
             .iter()
@@ -1170,7 +1170,7 @@ pub(super) fn validate(
             .skip(guard_part_constraint_start(visit.part))
         {
             let at = path(
-                meter,
+                cx,
                 &visit.path,
                 &[
                     Step::Key("members"),
@@ -1178,19 +1178,19 @@ pub(super) fn validate(
                     Step::Key("target"),
                 ],
             )?;
-            let constraint = target(graph, position, Some(constraint), &at, meter)?;
+            let constraint = target(graph, position, Some(constraint), &at, cx)?;
             if graph.kinds[constraint] != CheckedNodeKind::TimedModel(TimedModelForm::Constraint) {
-                return Err(issue(graph, position, &at, meter));
+                return Err(issue(graph, position, &at, cx));
             }
-            let constraint_body = graph.body(meter, constraint)?;
+            let constraint_body = graph.body(cx, constraint)?;
             if bound(constraint_body, 0).and_then(spelling) == Some("parameter")
                 && !matches_id(
                     bound(constraint_body, 1).and_then(typed_target),
                     &graph.nodes[anchor].node_id,
-                    meter,
+                    cx,
                 )?
             {
-                return Err(issue(graph, position, &at, meter));
+                return Err(issue(graph, position, &at, cx));
             }
             if bound(constraint_body, 0).and_then(spelling) == Some("place") {
                 let scope = Scope {
@@ -1213,7 +1213,7 @@ pub(super) fn validate(
                         at: ReadAt::Constraint(&at),
                     },
                     &scope,
-                    meter,
+                    cx,
                 )?;
             }
         }
@@ -1225,7 +1225,7 @@ pub(super) fn validate(
 pub(super) fn constraints<'a>(
     body: &'a CheckedTerm,
     position: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<&'a CheckedTerm>, ValidationFailure> {
     if !bound(body, 1)
         .map(typed_members)
@@ -1235,11 +1235,11 @@ pub(super) fn constraints<'a>(
     {
         return Ok(Vec::new());
     }
-    let (visits, _) = collect(body, position, meter)?;
-    let mut result = meter.vec(0)?;
+    let (visits, _) = collect(body, position, cx)?;
+    let mut result = cx.vec(0)?;
     for visit in visits {
         let constraints = &typed_members(visit.part)[guard_part_constraint_start(visit.part)..];
-        meter.room(&mut result, constraints.len())?;
+        cx.room(&mut result, constraints.len())?;
         result.extend(constraints);
     }
     Ok(result)
@@ -1256,7 +1256,7 @@ pub(in super::super) fn domain_index(
     terms: &[Option<CheckedTerm>],
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<ScopedDomains, ValidationFailure> {
     if !terms.iter().zip(kinds).any(|(body, kind)| {
         *kind == CheckedNodeKind::TimedModel(TimedModelForm::Guard)
@@ -1277,25 +1277,25 @@ pub(in super::super) fn domain_index(
     let mut initialize = nodes_at.site();
     initialize.form = "guard_domain_index_init";
     stage_storage::work(
-        meter,
+        cx,
         &initialize,
         u64::try_from(terms.len()).unwrap_or(u64::MAX),
     )?;
-    let mut domains = stage_storage::vec(meter, &initialize, terms.len())?;
+    let mut domains = stage_storage::vec(cx, &initialize, terms.len())?;
     domains.resize(terms.len(), false);
-    let mut edges = meter.vec(0)?;
+    let mut edges = cx.vec(0)?;
     for (position, (body, kind)) in terms.iter().zip(kinds).enumerate() {
         let node_at = node_path(position);
         let mut scan = node_at.site();
         scan.form = "guard_domain_index";
-        stage_storage::work(meter, &scan, 1)?;
+        stage_storage::work(cx, &scan, 1)?;
         if *kind != CheckedNodeKind::TimedModel(TimedModelForm::Guard) {
             continue;
         }
         let Some(body) = body else {
             continue;
         };
-        let (_, scopes) = collect(body, position, meter)?;
+        let (_, scopes) = collect(body, position, cx)?;
         for family in scopes {
             let at = Trail::Base(&family.path);
             let site = stage_storage::Site::new(
@@ -1304,13 +1304,13 @@ pub(in super::super) fn domain_index(
                 "guard_domain_register",
                 at,
             );
-            stage_storage::work(meter, &site, 1)?;
+            stage_storage::work(cx, &site, 1)?;
             if let Some((id, position)) = bound(family.body, 0)
                 .and_then(typed_target)
                 .and_then(|id| Some((id, index.get(id)?)))
             {
                 domains[*position] = true;
-                meter.push(&mut edges, std::ptr::from_ref(id))?;
+                cx.push(&mut edges, std::ptr::from_ref(id))?;
             }
         }
     }
@@ -1328,7 +1328,7 @@ pub(super) fn order(
     body: &CheckedTerm,
     keys: &[(&CheckedNodeId, SourceOrderKey<'_>)],
     active: &mut [bool],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     if !bound(body, 1)
         .map(typed_members)
@@ -1338,7 +1338,7 @@ pub(super) fn order(
     {
         return Ok(());
     }
-    let (visits, _) = collect(body, position, meter)?;
+    let (visits, _) = collect(body, position, cx)?;
     for visit in visits {
         if visit.scope.is_none() {
             continue;
@@ -1354,7 +1354,7 @@ pub(super) fn order(
             start,
             keys,
             active,
-            meter,
+            cx,
         )?;
     }
     Ok(())
@@ -1378,11 +1378,11 @@ mod tests {
     #[trace("FSpec-FR-322-AC-568", "FSpec-FR-322-AC-569")]
     #[test]
     fn nested_scope_joins_only_its_fresh_selector_and_keeps_outer_reads() {
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         let at = Path::root();
         let binders = [selector("i"), selector("j")];
         assert_eq!(
-            scope_use(&[selector("i")], &binders, at.site(), &mut meter).expect("outer-only read"),
+            scope_use(&[selector("i")], &binders, at.site(), &mut cx).expect("outer-only read"),
             ScopeUse::Absent
         );
         assert_eq!(
@@ -1390,7 +1390,7 @@ mod tests {
                 &[selector("i"), selector("j")],
                 &binders,
                 at.site(),
-                &mut meter
+                &mut cx
             )
             .expect("nested selected read"),
             ScopeUse::Selected
@@ -1400,7 +1400,7 @@ mod tests {
                 &[selector("j"), selector("i")],
                 &binders,
                 at.site(),
-                &mut meter
+                &mut cx
             )
             .expect("misplaced selector"),
             ScopeUse::WrongPosition

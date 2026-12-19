@@ -9,7 +9,7 @@
 
 use super::native_join_budget::PackageReadStage;
 use super::stage_storage::{self, Path, Refusal, Site};
-use super::WorkMeter;
+use super::ReadContext;
 use crate::checked_package::common::{exceeds, ValidationFailure};
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageLimit,
@@ -74,7 +74,7 @@ pub(super) fn validate_source_map_entries<'a, N>(
     source_map: &'a [CheckedSourceMapEntry],
     locked_sources: &[CheckedSourceRef],
     limits: CheckedPackageReadLimits,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<ValidatedSources<'a>, ValidationFailure>
 where
     N: Iterator<Item = (&'a CheckedNodeId, &'a [CheckedOccurrence])> + Clone,
@@ -88,7 +88,7 @@ where
         .clone()
         .fold(0_usize, |total, (_, held)| total.saturating_add(held.len()));
     // Every occurrence the graph holds, ascending and without repeats.
-    let mut expected: stage_storage::ScratchVec<Key<'_>> = stage_storage::scratch_vec(meter, &site(0, root), occurrences)?;
+    let mut expected: stage_storage::ScratchVec<Key<'_>> = stage_storage::scratch_vec(cx, &site(0, root), occurrences)?;
     expected.extend(nodes.flat_map(|(node, held)| {
         held.iter()
             .map(move |occurrence| (node, &occurrence.role, occurrence.ordinal))
@@ -97,7 +97,7 @@ where
     expected.dedup();
     // Every entry's key and position, ascending.
     let mut actual: stage_storage::ScratchVec<(Key<'_>, usize)> =
-        stage_storage::scratch_vec(meter, &site(0, root), source_map.len())?;
+        stage_storage::scratch_vec(cx, &site(0, root), source_map.len())?;
     actual.extend(
         source_map
             .iter()
@@ -112,7 +112,7 @@ where
         .map(|pair| pair[1].1)
         .min();
     let mut locked: stage_storage::ScratchVec<&CheckedSourceRef> =
-        stage_storage::scratch_vec(meter, &site(0, root), locked_sources.len())?;
+        stage_storage::scratch_vec(cx, &site(0, root), locked_sources.len())?;
     locked.extend(locked_sources.iter());
     locked.sort_unstable();
     let mut count = 0_u64;
@@ -122,7 +122,7 @@ where
         count = count.saturating_add(1);
         if exceeds(count, limits.occurrences) {
             return Err(stage_storage::incomplete(
-                meter,
+                cx,
                 &site(entry_index, entry_at),
                 CheckedPackageLimit::Occurrences,
                 limits.occurrences,
@@ -132,14 +132,14 @@ where
         }
         if entry.regions.is_empty() {
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &site(entry_index, regions_at),
                 Refusal::new(invalid, regions_at),
             ));
         }
         if first_repeat == Some(entry_index) {
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &site(entry_index, entry_at),
                 Refusal::new(invalid, entry_at),
             ));
@@ -153,7 +153,7 @@ where
             let first_over = limits.occurrences.saturating_sub(before_regions);
             let first_over = usize::try_from(first_over).unwrap_or(usize::MAX);
             return Err(stage_storage::incomplete(
-                meter,
+                cx,
                 &site(entry_index, regions_at),
                 CheckedPackageLimit::Occurrences,
                 limits.occurrences,
@@ -163,19 +163,19 @@ where
         }
         // The entry's regions by source, then position.
         let mut ranges: stage_storage::ScratchVec<(&CheckedSourceRef, u64, u64, usize)> =
-            stage_storage::scratch_vec(meter, &site(entry_index, entry_at), entry.regions.len())?;
+            stage_storage::scratch_vec(cx, &site(entry_index, entry_at), entry.regions.len())?;
         for (region_index, region) in entry.regions.iter().enumerate() {
             let region_at = regions_at.index(region_index);
             if locked.binary_search(&&region.source).is_err() {
                 return Err(stage_storage::refuse(
-                    meter,
+                    cx,
                     &site(entry_index, region_at),
                     Refusal::new(invalid, region_at.key("source")),
                 ));
             }
             if region.start >= region.end {
                 return Err(stage_storage::refuse(
-                    meter,
+                    cx,
                     &site(entry_index, region_at),
                     Refusal::new(invalid, region_at),
                 ));
@@ -189,7 +189,7 @@ where
         {
             let region_at = regions_at.index(pair[1].3);
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &site(entry_index, region_at),
                 Refusal::new(invalid, region_at),
             ));
@@ -210,7 +210,7 @@ where
         });
         let at = stray.map_or(root, |entry| root.index(entry));
         return Err(stage_storage::refuse(
-            meter,
+            cx,
             &site(stray.unwrap_or(0), at),
             Refusal::new(invalid, at),
         ));
@@ -277,7 +277,7 @@ mod tests {
                 &entries,
                 &sources,
                 CheckedPackageReadLimits::bounded(),
-                &mut WorkMeter::over(&mut budget),
+                &mut ReadContext::over(&mut budget),
             );
             (table, budget)
         };

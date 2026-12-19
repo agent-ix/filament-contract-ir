@@ -14,7 +14,7 @@ use super::stage_storage::{self, Path, Refusal, Site};
 use super::structural::typed_anchor_body;
 use super::{
     CheckedFieldScope, CheckedFrameModification, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner,
-    CheckedPackageWireV2, CheckedScopedDeletion, CheckedTerm, StateForm, WorkMeter,
+    CheckedPackageWireV2, CheckedScopedDeletion, CheckedTerm, StateForm, ReadContext,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -186,7 +186,7 @@ fn site(row: usize, at: Path<'static>) -> Site<'static> {
 /// A refusal about the value at `at`, in row `row`, its diagnostic charged
 /// before it is built.
 fn fail(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     row: usize,
     code: Code,
     cause: Option<Cause>,
@@ -197,21 +197,21 @@ fn fail(
         Some(cause) => refusal.because(cause),
         None => refusal,
     };
-    stage_storage::refuse(meter, &site(row, at), refusal)
+    stage_storage::refuse(cx, &site(row, at), refusal)
 }
 
-fn malformed(meter: &mut WorkMeter, row: usize, at: Path<'static>) -> ValidationFailure {
-    fail(meter, row, Code::MalformedWire, None, at)
+fn malformed(cx: &mut ReadContext, row: usize, at: Path<'static>) -> ValidationFailure {
+    fail(cx, row, Code::MalformedWire, None, at)
 }
 
 fn refused(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     row: usize,
     code: Code,
     cause: Cause,
     at: Path<'static>,
 ) -> ValidationFailure {
-    fail(meter, row, code, Some(cause), at)
+    fail(cx, row, code, Some(cause), at)
 }
 
 fn modification_key(entry: &CheckedFrameModification) -> (&CheckedNodeId, &str, &str) {
@@ -240,44 +240,44 @@ fn scoped_key(entry: &CheckedScopedDeletion) -> (u8, &str) {
 }
 
 fn first_repeat<K: Ord>(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     row: usize,
     keys: impl ExactSizeIterator<Item = K>,
 ) -> Result<Option<usize>, ValidationFailure> {
-    stage_storage::first_repeat(meter, &site(row, rows_at()), keys)
+    stage_storage::first_repeat(cx, &site(row, rows_at()), keys)
 }
 
 fn check_shape(
     row: &CheckedOperationEffectRow,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     index: usize,
 ) -> Result<(), ValidationFailure> {
     let at = rows_at().index(index);
     if row.document.is_empty() {
-        return Err(malformed(meter, index, at.key("document")));
+        return Err(malformed(cx, index, at.key("document")));
     }
     if !is_identifier(&row.operation) {
-        return Err(malformed(meter, index, at.key("operation")));
+        return Err(malformed(cx, index, at.key("operation")));
     }
     if row.provenance.member.is_empty() {
-        return Err(malformed(meter, index, at.key("provenance").key("member")));
+        return Err(malformed(cx, index, at.key("provenance").key("member")));
     }
     let effect_at = at.key("effect");
     let repeat = first_repeat(
-        meter,
+        cx,
         index,
         row.effect.modifies.iter().map(modification_key),
     )?;
     for (position, entry) in row.effect.modifies.iter().enumerate() {
         let list = effect_at.key("modifies");
-        stage_storage::work(meter, &site(index, list.index(position)), 1)?;
+        stage_storage::work(cx, &site(index, list.index(position)), 1)?;
         if let CheckedFrameModification::Field { name, .. } = entry {
             if !is_identifier(name) {
-                return Err(malformed(meter, index, list));
+                return Err(malformed(cx, index, list));
             }
         }
         if repeat == Some(position) {
-            return Err(malformed(meter, index, list));
+            return Err(malformed(cx, index, list));
         }
     }
     for (name, entries) in [
@@ -285,29 +285,29 @@ fn check_shape(
         ("deletes", &row.effect.deletes),
     ] {
         let list = effect_at.key(name);
-        let repeat = first_repeat(meter, index, entries.iter())?;
+        let repeat = first_repeat(cx, index, entries.iter())?;
         for position in 0..entries.len() {
-            stage_storage::work(meter, &site(index, list.index(position)), 1)?;
+            stage_storage::work(cx, &site(index, list.index(position)), 1)?;
             if repeat == Some(position) {
-                return Err(malformed(meter, index, list));
+                return Err(malformed(cx, index, list));
             }
         }
     }
     let list = effect_at.key("deletes_scoped");
     let repeat = first_repeat(
-        meter,
+        cx,
         index,
         row.effect.deletes_scoped.iter().map(scoped_key),
     )?;
     for (position, entry) in row.effect.deletes_scoped.iter().enumerate() {
-        stage_storage::work(meter, &site(index, list.index(position)), 1)?;
+        stage_storage::work(cx, &site(index, list.index(position)), 1)?;
         if let CheckedScopedDeletion::Parameter { name } = entry {
             if !is_identifier(name) {
-                return Err(malformed(meter, index, list));
+                return Err(malformed(cx, index, list));
             }
         }
         if repeat == Some(position) {
-            return Err(malformed(meter, index, list));
+            return Err(malformed(cx, index, list));
         }
     }
     Ok(())
@@ -325,7 +325,7 @@ pub(super) fn own_operation<'a>(
 
 /// Refuses a row at `locus`: the one shape of refusal [`join_member`] raises.
 pub(super) type Refuse<'f> =
-    dyn FnMut(&mut WorkMeter, Code, Cause, Path<'static>) -> ValidationFailure + 'f;
+    dyn FnMut(&mut ReadContext, Code, Cause, Path<'static>) -> ValidationFailure + 'f;
 
 /// The FR-322 joins every per-operation carrier row makes for its
 /// `(document, declaring, operation)` key: the selected document, the admitted
@@ -338,7 +338,7 @@ pub(super) fn join_member<'m>(
     declaring: &CheckedNodeId,
     operation: &str,
     at: Path<'static>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     refuse: &mut Refuse<'_>,
 ) -> Result<(Owner<'m>, &'m OperationDecl), ValidationFailure> {
     let selected = |identity: &str| {
@@ -349,7 +349,7 @@ pub(super) fn join_member<'m>(
     };
     if !selected(document) {
         return Err(refuse(
-            meter,
+            cx,
             Code::MissingDeclaration,
             Cause::MissingSelection,
             at.key("document"),
@@ -357,7 +357,7 @@ pub(super) fn join_member<'m>(
     }
     if !selected(&declaring.package) {
         return Err(refuse(
-            meter,
+            cx,
             Code::InvalidPackage,
             Cause::InvalidValue,
             at.key("declaring"),
@@ -365,7 +365,7 @@ pub(super) fn join_member<'m>(
     }
     let Some(owner) = models.owner_by_key(declaring) else {
         return Err(refuse(
-            meter,
+            cx,
             Code::MissingDeclaration,
             Cause::MissingName,
             at.key("declaring"),
@@ -376,7 +376,7 @@ pub(super) fn join_member<'m>(
         DeclarationForm::ObjectType | DeclarationForm::Process | DeclarationForm::StateMachine
     ) {
         return Err(refuse(
-            meter,
+            cx,
             Code::IllTyped,
             Cause::OperatorIneligible,
             at.key("declaring"),
@@ -384,7 +384,7 @@ pub(super) fn join_member<'m>(
     }
     if owner.package.identity.as_ref() != document {
         return Err(refuse(
-            meter,
+            cx,
             Code::InvalidPackage,
             Cause::InvalidValue,
             at.key("document"),
@@ -392,7 +392,7 @@ pub(super) fn join_member<'m>(
     }
     let Some(declared) = owner.package.object_types.get(owner.node) else {
         return Err(refuse(
-            meter,
+            cx,
             Code::IllTyped,
             Cause::OperatorIneligible,
             at.key("declaring"),
@@ -401,7 +401,7 @@ pub(super) fn join_member<'m>(
     match own_operation(declared, operation) {
         Some(operation) => Ok((owner, operation)),
         None => Err(refuse(
-            meter,
+            cx,
             Code::IllTyped,
             Cause::OperatorIneligible,
             at.key("operation"),
@@ -415,7 +415,7 @@ fn validate_effect_entries(
     models: &RetainedModels,
     selection: usize,
     declaring_form: DeclarationForm,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     index: usize,
 ) -> Result<(), ValidationFailure> {
     let effect_at = rows_at().index(index).key("effect");
@@ -432,7 +432,7 @@ fn validate_effect_entries(
                     && declaring_form != DeclarationForm::ObjectType
                 {
                     return Err(refused(
-                        meter,
+                        cx,
                         index,
                         Code::InvalidModelBinding,
                         Cause::MalformedDeclaration,
@@ -444,7 +444,7 @@ fn validate_effect_entries(
         };
         let Some(entry_owner) = models.owner_by_key(declaration) else {
             return Err(refused(
-                meter,
+                cx,
                 index,
                 Code::MissingDeclaration,
                 Cause::MissingName,
@@ -453,7 +453,7 @@ fn validate_effect_entries(
         };
         if entry_owner.selection != selection {
             return Err(refused(
-                meter,
+                cx,
                 index,
                 Code::MissingDeclaration,
                 Cause::MissingName,
@@ -482,7 +482,7 @@ fn validate_effect_entries(
                     })
                 {
                     return Err(refused(
-                        meter,
+                        cx,
                         index,
                         Code::MissingDeclaration,
                         Cause::MissingName,
@@ -492,7 +492,7 @@ fn validate_effect_entries(
             }
             _ => {
                 return Err(refused(
-                    meter,
+                    cx,
                     index,
                     Code::InvalidModelBinding,
                     Cause::MalformedDeclaration,
@@ -509,7 +509,7 @@ fn validate_effect_entries(
             let entry_at = effect_at.key(kind).index(position);
             let Some(entry_owner) = models.owner_by_key(entry) else {
                 return Err(refused(
-                    meter,
+                    cx,
                     index,
                     Code::MissingDeclaration,
                     Cause::MissingName,
@@ -523,7 +523,7 @@ fn validate_effect_entries(
                 )
             {
                 return Err(refused(
-                    meter,
+                    cx,
                     index,
                     Code::InvalidModelBinding,
                     Cause::MalformedDeclaration,
@@ -537,7 +537,7 @@ fn validate_effect_entries(
         match entry {
             CheckedScopedDeletion::Receiver if declaring_form != DeclarationForm::ObjectType => {
                 return Err(refused(
-                    meter,
+                    cx,
                     index,
                     Code::InvalidModelBinding,
                     Cause::MalformedDeclaration,
@@ -551,7 +551,7 @@ fn validate_effect_entries(
                     .any(|parameter| parameter.name.as_deref() == Some(name.as_ref())) =>
             {
                 return Err(refused(
-                    meter,
+                    cx,
                     index,
                     Code::MissingDeclaration,
                     Cause::MissingName,
@@ -568,7 +568,7 @@ fn validate_effect_entries(
         .all(|pair| modification_key(&pair[0]) < modification_key(&pair[1]));
     if !ordered_modifies {
         return Err(fail(
-            meter,
+            cx,
             index,
             Code::InvalidSemanticGraph,
             None,
@@ -581,7 +581,7 @@ fn validate_effect_entries(
     ] {
         if !entries.windows(2).all(|pair| pair[0] < pair[1]) {
             return Err(fail(
-                meter,
+                cx,
                 index,
                 Code::InvalidSemanticGraph,
                 None,
@@ -596,7 +596,7 @@ fn validate_effect_entries(
         .all(|pair| scoped_key(&pair[0]) < scoped_key(&pair[1]))
     {
         return Err(fail(
-            meter,
+            cx,
             index,
             Code::InvalidSemanticGraph,
             None,
@@ -656,14 +656,14 @@ fn compare_source_frame(
     operation: &OperationDecl,
     models: &RetainedModels,
     source: &DomainModel,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     index: usize,
 ) -> Result<(), ValidationFailure> {
     let effect_at = rows_at().index(index).key("effect");
     let at = site(index, effect_at);
-    let mismatch = |meter: &mut WorkMeter, member: &'static str| {
+    let mismatch = |cx: &mut ReadContext, member: &'static str| {
         refused(
-            meter,
+            cx,
             index,
             Code::InvalidPackage,
             Cause::InvalidValue,
@@ -672,7 +672,7 @@ fn compare_source_frame(
     };
     let frame = &operation.frame;
     let mut actual_modifies: stage_storage::ScratchVec<Grant<'_>> =
-        stage_storage::scratch_vec(meter, &at, row.effect.modifies.len())?;
+        stage_storage::scratch_vec(cx, &at, row.effect.modifies.len())?;
     for entry in &row.effect.modifies {
         match entry {
             CheckedFrameModification::Relationship { declaration } => {
@@ -702,7 +702,7 @@ fn compare_source_frame(
     }
     as_set(&mut actual_modifies);
     let mut expected_modifies: stage_storage::ScratchVec<Grant<'_>> = stage_storage::scratch_vec(
-        meter,
+        cx,
         &at,
         frame
             .modifies
@@ -723,32 +723,32 @@ fn compare_source_frame(
     }
     as_set(&mut expected_modifies);
     if actual_modifies != expected_modifies {
-        return Err(mismatch(meter, "modifies"));
+        return Err(mismatch(cx, "modifies"));
     }
     for (kind, entries, expected) in [
         ("creates", &row.effect.creates, &frame.creates),
         ("deletes", &row.effect.deletes, &frame.deletes),
     ] {
-        let mut actual: stage_storage::ScratchVec<&str> = stage_storage::scratch_vec(meter, &at, entries.len())?;
+        let mut actual: stage_storage::ScratchVec<&str> = stage_storage::scratch_vec(cx, &at, entries.len())?;
         actual.extend(entries.iter().filter_map(|id| {
             models
                 .selected_declaration(id)
                 .map(|(_, original, _)| original)
         }));
         as_set(&mut actual);
-        let mut wanted: stage_storage::ScratchVec<&str> = stage_storage::scratch_vec(meter, &at, expected.len())?;
+        let mut wanted: stage_storage::ScratchVec<&str> = stage_storage::scratch_vec(cx, &at, expected.len())?;
         wanted.extend(expected.iter().map(|name| -> &str { name.as_ref() }));
         as_set(&mut wanted);
         if actual != wanted {
-            return Err(mismatch(meter, kind));
+            return Err(mismatch(cx, kind));
         }
     }
     let mut actual_scoped: stage_storage::ScratchVec<(u8, &str)> =
-        stage_storage::scratch_vec(meter, &at, row.effect.deletes_scoped.len())?;
+        stage_storage::scratch_vec(cx, &at, row.effect.deletes_scoped.len())?;
     actual_scoped.extend(row.effect.deletes_scoped.iter().map(scoped_key));
     as_set(&mut actual_scoped);
     let mut expected_scoped: stage_storage::ScratchVec<(u8, &str)> = stage_storage::scratch_vec(
-        meter,
+        cx,
         &at,
         frame
             .deletes_parameters
@@ -766,7 +766,7 @@ fn compare_source_frame(
     }
     as_set(&mut expected_scoped);
     if actual_scoped != expected_scoped {
-        return Err(mismatch(meter, "deletes_scoped"));
+        return Err(mismatch(cx, "deletes_scoped"));
     }
     Ok(())
 }
@@ -784,11 +784,11 @@ pub(super) fn key_of<'a>(
 
 /// Every row's key with its position, sorted, on a table charged at `site`.
 pub(super) fn sorted_keys<'a>(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     site: &Site<'_>,
     keys: impl ExactSizeIterator<Item = Key<'a>>,
 ) -> Result<stage_storage::ScratchVec<(Key<'a>, usize)>, ValidationFailure> {
-    let mut covered = stage_storage::scratch_vec(meter, site, keys.len())?;
+    let mut covered = stage_storage::scratch_vec(cx, site, keys.len())?;
     covered.extend(keys.enumerate().map(|(position, key)| (key, position)));
     covered.sort_unstable();
     Ok(covered)
@@ -860,11 +860,11 @@ impl<'a, Body> SourceJoin<'a, Body> {
         wire: &'a CheckedPackageWireV2<Body>,
         kinds: &'a [CheckedNodeKind],
         terms: &'a [CheckedTerm],
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Self, ValidationFailure> {
         let nodes = &wire.semantic_graph.nodes;
         let mut positions: NodePositions<'a> =
-            stage_storage::scratch_vec(meter, &site(0, rows_at()), nodes.len())?;
+            stage_storage::scratch_vec(cx, &site(0, rows_at()), nodes.len())?;
         positions.extend(
             nodes
                 .iter()
@@ -877,7 +877,7 @@ impl<'a, Body> SourceJoin<'a, Body> {
             .filter(|kind| **kind == CheckedNodeKind::State(StateForm::OperationAnchor))
             .count();
         let mut anchors: SourceAnchors<'a> =
-            stage_storage::scratch_vec(meter, &site(0, rows_at()), anchor_count)?;
+            stage_storage::scratch_vec(cx, &site(0, rows_at()), anchor_count)?;
         for (position, kind) in kinds.iter().enumerate() {
             if *kind != CheckedNodeKind::State(StateForm::OperationAnchor) {
                 continue;
@@ -934,21 +934,21 @@ impl<'a, Body> SourceJoin<'a, Body> {
 fn validate_source_row<Body>(
     row: &CheckedOperationEffectRow,
     join: &SourceJoin<'_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     index: usize,
 ) -> Result<(), ValidationFailure> {
     let at = rows_at().index(index);
     let Some(declaring) = join.source_type(&row.declaring) else {
         return Err(match join.position(&row.declaring) {
             Some(_) => refused(
-                meter,
+                cx,
                 index,
                 Code::InvalidPackage,
                 Cause::InvalidValue,
                 at.key("provenance").key("origin"),
             ),
             None => refused(
-                meter,
+                cx,
                 index,
                 Code::MissingDeclaration,
                 Cause::MissingName,
@@ -958,7 +958,7 @@ fn validate_source_row<Body>(
     };
     let Some(CheckedNodeOwner::Source { identity, .. }) = declaring.owner.as_ref() else {
         return Err(refused(
-            meter,
+            cx,
             index,
             Code::InvalidPackage,
             Cause::InvalidValue,
@@ -967,7 +967,7 @@ fn validate_source_row<Body>(
     };
     if row.document != *identity {
         return Err(refused(
-            meter,
+            cx,
             index,
             Code::InvalidPackage,
             Cause::InvalidValue,
@@ -987,7 +987,7 @@ fn validate_source_row<Body>(
     });
     if !member_matches {
         return Err(refused(
-            meter,
+            cx,
             index,
             Code::InvalidPackage,
             Cause::InvalidValue,
@@ -996,7 +996,7 @@ fn validate_source_row<Body>(
     }
     let effect_at = at.key("effect");
     for frame in join.frames(&row.declaring, &row.operation) {
-        stage_storage::work(meter, &site(index, effect_at), 1)?;
+        stage_storage::work(cx, &site(index, effect_at), 1)?;
         let Some(CheckedTerm::Frame {
             modifies,
             creates,
@@ -1022,7 +1022,7 @@ fn validate_source_row<Body>(
         };
         if let Some(member) = member {
             return Err(refused(
-                meter,
+                cx,
                 index,
                 Code::InvalidPackage,
                 Cause::InvalidValue,
@@ -1044,13 +1044,13 @@ pub(super) fn validate<Body>(
     kinds: &[CheckedNodeKind],
     terms: &[CheckedTerm],
     models: &RetainedModels,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let Some(rows) = rows else {
         return Ok(());
     };
     if rows.is_empty() {
-        return Err(malformed(meter, 0, rows_at()));
+        return Err(malformed(cx, 0, rows_at()));
     }
     let source_aware = rows.iter().any(|row| {
         row.provenance.origin == CheckedOperationEffectOrigin::SourceDeclarationOperationFrame
@@ -1061,14 +1061,14 @@ pub(super) fn validate<Body>(
         .zip(kinds)
         .any(|(node, kind)| is_source_declared_object_type(node, *kind));
     let join = if source_aware {
-        Some(SourceJoin::build(wire, kinds, terms, meter)?)
+        Some(SourceJoin::build(wire, kinds, terms, cx)?)
     } else {
         None
     };
     // The first row that repeats an earlier row's operation, and the sorted
     // table the final coverage check searches.
     let covered = sorted_keys(
-        meter,
+        cx,
         &site(0, rows_at()),
         rows.iter()
             .map(|row| key_of(&row.document, &row.declaring, &row.operation)),
@@ -1077,26 +1077,26 @@ pub(super) fn validate<Body>(
     let mut previous: Option<Key<'_>> = None;
     for (index, row) in rows.iter().enumerate() {
         let at = rows_at().index(index);
-        stage_storage::work(meter, &site(index, at), 1)?;
-        check_shape(row, meter, index)?;
+        stage_storage::work(cx, &site(index, at), 1)?;
+        check_shape(row, cx, index)?;
         let source_origin =
             row.provenance.origin == CheckedOperationEffectOrigin::SourceDeclarationOperationFrame;
         match &join {
-            Some(join) if source_origin => validate_source_row(row, join, meter, index)?,
+            Some(join) if source_origin => validate_source_row(row, join, cx, index)?,
             Some(join) if join.source_type(&row.declaring).is_some() => {
                 return Err(refused(
-                    meter,
+                    cx,
                     index,
                     Code::InvalidPackage,
                     Cause::InvalidValue,
                     at.key("provenance").key("origin"),
                 ));
             }
-            _ => validate_model_row(row, models, meter, index)?,
+            _ => validate_model_row(row, models, cx, index)?,
         }
         if repeated == Some(index) {
             return Err(refused(
-                meter,
+                cx,
                 index,
                 Code::InvalidPackage,
                 Cause::ConflictingDefinition,
@@ -1106,7 +1106,7 @@ pub(super) fn validate<Body>(
         let key = key_of(&row.document, &row.declaring, &row.operation);
         if previous.is_some_and(|earlier| earlier >= key) {
             return Err(refused(
-                meter,
+                cx,
                 index,
                 Code::InvalidPackage,
                 Cause::InvalidValue,
@@ -1117,7 +1117,7 @@ pub(super) fn validate<Body>(
     }
     if has_uncovered_operation(models, &covered) {
         return Err(refused(
-            meter,
+            cx,
             0,
             Code::InvalidPackage,
             Cause::InvalidValue,
@@ -1132,7 +1132,7 @@ pub(super) fn validate<Body>(
 fn validate_model_row(
     row: &CheckedOperationEffectRow,
     models: &RetainedModels,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     index: usize,
 ) -> Result<(), ValidationFailure> {
     let at = rows_at().index(index);
@@ -1142,12 +1142,12 @@ fn validate_model_row(
         &row.declaring,
         &row.operation,
         at,
-        meter,
-        &mut |meter, code, cause, locus| refused(meter, index, code, cause, locus),
+        cx,
+        &mut |cx, code, cause, locus| refused(cx, index, code, cause, locus),
     )?;
     if row.provenance.member != operation.identity {
         return Err(refused(
-            meter,
+            cx,
             index,
             Code::InvalidPackage,
             Cause::InvalidValue,
@@ -1160,8 +1160,8 @@ fn validate_model_row(
         models,
         owner.selection,
         owner.form,
-        meter,
+        cx,
         index,
     )?;
-    compare_source_frame(row, operation, models, owner.package, meter, index)
+    compare_source_frame(row, operation, models, owner.package, cx, index)
 }

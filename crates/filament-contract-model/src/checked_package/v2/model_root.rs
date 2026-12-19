@@ -5,18 +5,18 @@
 
 use super::native_join_budget::PackageReadStage;
 use super::stage_storage::{self, Path, Refusal, Site};
-use super::{CheckedNodeKind, CheckedSemanticNodeV2, CheckedTerm, ModelForm, WorkMeter};
+use super::{CheckedNodeKind, CheckedSemanticNodeV2, CheckedTerm, ModelForm, ReadContext};
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedOccurrenceRole, CheckedPackageRefusalCode};
 
 fn refuse(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     position: usize,
     code: CheckedPackageRefusalCode,
     at: Path<'_>,
 ) -> ValidationFailure {
     stage_storage::refuse(
-        meter,
+        cx,
         &Site::new(PackageReadStage::Graph, position, "model", at),
         Refusal::new(code, at),
     )
@@ -27,7 +27,7 @@ pub(super) fn validate_shape<Body>(
     nodes: &[CheckedSemanticNodeV2<Body>],
     kinds: &[CheckedNodeKind],
     terms: &[Option<CheckedTerm>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     use CheckedPackageRefusalCode::{InvalidSemanticGraph, InvalidSourceMap};
     for (position, node) in nodes.iter().enumerate() {
@@ -40,7 +40,7 @@ pub(super) fn validate_shape<Body>(
             .index(position);
         if node.semantic_type != node.node_id {
             return Err(refuse(
-                meter,
+                cx,
                 position,
                 InvalidSemanticGraph,
                 at.key("semantic_type"),
@@ -48,7 +48,7 @@ pub(super) fn validate_shape<Body>(
         }
         if node.recursion_group.is_some() {
             return Err(refuse(
-                meter,
+                cx,
                 position,
                 InvalidSemanticGraph,
                 at.key("recursion_group"),
@@ -56,7 +56,7 @@ pub(super) fn validate_shape<Body>(
         }
         if !node.dependencies.is_empty() {
             return Err(refuse(
-                meter,
+                cx,
                 position,
                 InvalidSemanticGraph,
                 at.key("dependencies"),
@@ -66,7 +66,7 @@ pub(super) fn validate_shape<Body>(
             Some(CheckedTerm::Aggregate { members, .. }) if members.is_empty())
         {
             return Err(refuse(
-                meter,
+                cx,
                 position,
                 InvalidSemanticGraph,
                 at.key("body"),
@@ -74,7 +74,7 @@ pub(super) fn validate_shape<Body>(
         }
         if node.occurrences.len() != 1 {
             return Err(refuse(
-                meter,
+                cx,
                 position,
                 InvalidSourceMap,
                 at.key("occurrences"),
@@ -83,7 +83,7 @@ pub(super) fn validate_shape<Body>(
         let occurrence = &node.occurrences[0];
         if occurrence.role != CheckedOccurrenceRole::Generated {
             return Err(refuse(
-                meter,
+                cx,
                 position,
                 InvalidSourceMap,
                 at.key("occurrences").index(0).key("role"),
@@ -91,7 +91,7 @@ pub(super) fn validate_shape<Body>(
         }
         if occurrence.ordinal != 0 {
             return Err(refuse(
-                meter,
+                cx,
                 position,
                 InvalidSourceMap,
                 at.key("occurrences").index(0).key("ordinal"),
@@ -138,7 +138,7 @@ mod tests {
                 std::slice::from_ref(&node),
                 &[CheckedNodeKind::Model(ModelForm::ModelRoot)],
                 &terms,
-                &mut WorkMeter::over(&mut budget),
+                &mut ReadContext::over(&mut budget),
             ));
         });
         assert!(result.expect("validation ran").is_ok());
@@ -147,7 +147,7 @@ mod tests {
     }
 
     /// The first shape fault retains its original code and path; its exact
-    /// diagnostic is reserved before construction through the caller meter.
+    /// diagnostic is reserved before construction through the caller's read context.
     #[trace("TC-472", "FR-038-AC-510")]
     #[test]
     fn document_model_root_fault_keeps_precedence_and_reserves_its_diagnostic() {
@@ -166,7 +166,7 @@ mod tests {
                     std::slice::from_ref(&node),
                     &[CheckedNodeKind::Model(ModelForm::ModelRoot)],
                     &terms,
-                    &mut WorkMeter::over(&mut budget),
+                    &mut ReadContext::over(&mut budget),
                 ));
             });
             (

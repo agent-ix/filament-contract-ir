@@ -12698,12 +12698,12 @@ fn protocol_channel_admits_fifo_inherited_and_tuple_model_keys() {
     }
 }
 
-/// The model-document walk is charged to the work meter. The same document
+/// The model-document walk is charged to the read context. The same document
 /// keyed `fifo` (the walk runs) costs more to read than declared `unordered`
 /// (it does not), and the difference grows with the chain the walk follows.
 #[trace("TC-1770", "FR-726-AC-2", "FR-372-AC-2")]
 #[test]
-fn protocol_channel_fifo_model_walk_is_charged_to_the_work_meter() {
+fn protocol_channel_fifo_model_walk_is_visited_under_the_read_context() {
     let chain = |length: usize| {
         let names: Vec<&'static str> = (0..length)
             .map(|at| &*Box::leak(format!("Link{at}").into_boxed_str()))

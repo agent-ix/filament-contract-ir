@@ -856,7 +856,7 @@ fn tc_048_v2_reader_reports_exact_and_one_over_limits() {
     let bytes = canonical(&value);
     // Find this fixture's exact work boundary through the public reader. A
     // changed semantic body or edge must move both the admitted and one-over
-    // checks together, while still exercising the actual meter.
+    // checks together, while still exercising the actual read context.
     let (mut below, mut minimum_work) = (0_u64, CheckedPackageReadLimits::bounded().work);
     while below + 1 < minimum_work {
         let middle = below + (minimum_work - below) / 2;
@@ -889,7 +889,7 @@ fn tc_048_v2_reader_reports_exact_and_one_over_limits() {
     // is charged before any value exists; nodes, at the first node past the
     // ceiling; edges and occurrences, at the first dependency or source-map
     // region past it; diagnostics, at the first entry past it; work, at the
-    // value whose validation took the meter over. There is no depth limit
+    // value whose validation took the read context over. There is no depth limit
     // (FR-038-AC-117).
     type Narrow = fn(&mut CheckedPackageReadLimits) -> u64;
     let narrowings: [(CheckedPackageLimit, Narrow, Option<&str>); 6] = [
@@ -1869,17 +1869,17 @@ fn tc_048_shipped_default_read_limits_are_exact_and_finite() {
         assert!(value < u64::MAX, "{name} must be finite");
     }
 
-    // FR-038-AC-9: each meter is enforced at its own true measured boundary.
+    // FR-038-AC-9: each read context is enforced at its own true measured boundary.
     // The shipped default (up to 1,048,576 bytes / 10,000 nodes / 100,000
     // edges) is far larger than any vendored fixture (the largest is 19,992
     // bytes / 13 nodes), so a boundary fixed at the default is unreachable by
     // any plausibly sized package and would prove nothing; instead this test
-    // discovers each meter's real measured cost against an actual package by
+    // discovers each read context's real measured cost against an actual package by
     // binary search, then proves that exact value admits and one below it
-    // refuses as `incomplete`, naming that meter and reporting the true
+    // refuses as `incomplete`, naming that read context and reporting the true
     // consumption.
     let mut value = v2_all_families();
-    // Give the graph a real dependency edge so every one of the six meters
+    // Give the graph a real dependency edge so every one of the six limits
     // is charged by this package and the axis check below is not vacuous.
     let bound_key = value["semantic_graph"]["nodes"][2]["node_id"].clone();
     value["semantic_graph"]["nodes"][6]["dependencies"] = json!([bound_key]);
@@ -1936,10 +1936,10 @@ fn tc_048_shipped_default_read_limits_are_exact_and_finite() {
         crate::read_and_account(&bytes, limits, &evidence)
     };
     for (kind, set, default) in narrowed {
-        // 0 must refuse (the meter is genuinely charged) and `default` must
+        // 0 must refuse (the read context is genuinely charged) and `default` must
         // admit (established above); binary search the smallest value in
         // between that admits, which is exactly this package's true measured
-        // consumption for this meter.
+        // consumption for this read context.
         assert!(
             matches!(read_with(set, 0), CheckedPackageV2ReadResult::Incomplete(_)),
             "{kind:?} must refuse at zero"

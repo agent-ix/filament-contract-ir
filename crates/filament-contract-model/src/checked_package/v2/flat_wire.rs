@@ -31,7 +31,7 @@ use super::TermNode;
 use super::budgeted_read::denial;
 use super::checked_json::CheckedJson;
 use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
-use super::read_charge::{self, Meter, Site, WalkReservation};
+use super::read_charge::{self, WalkBudget, Site, WalkReservation};
 use super::stage_storage::{self, Refusal};
 use super::temporal::{
     interval_bound_outside_pattern_node, timed_null_upper_is_closed_node,
@@ -59,29 +59,29 @@ fn flat_site(index: usize) -> Site {
 /// A refusal about `at`, its whole owned diagnostic charged to the read
 /// before any of it is built.
 fn flat_refusal<'a>(
-    meter: &Meter<'_>,
+    cx: &WalkBudget<'_>,
     position: usize,
     code: CheckedPackageRefusalCode,
     at: impl Into<stage_storage::Position<'a>>,
 ) -> ValidationFailure {
-    stage_storage::refuse_charged(meter, flat_site(position), Refusal::new(code, at))
+    stage_storage::refuse_charged(cx, flat_site(position), Refusal::new(code, at))
 }
 
 /// [`flat_refusal`] located at `node`, with the `cause` this stage determined.
 fn flat_refusal_at<'a>(
-    meter: &Meter<'_>,
+    cx: &WalkBudget<'_>,
     position: usize,
     code: CheckedPackageRefusalCode,
     cause: Option<CheckedPackageRefusalCause>,
     at: impl Into<stage_storage::Position<'a>>,
     node: &'a crate::checked_package::shared::CheckedNodeId,
 ) -> ValidationFailure {
-    flat_refusal_at_site(meter, flat_site(position), code, cause, at, node)
+    flat_refusal_at_site(cx, flat_site(position), code, cause, at, node)
 }
 
 /// [`flat_refusal_at`] charged at `site`.
 fn flat_refusal_at_site<'a>(
-    meter: &Meter<'_>,
+    cx: &WalkBudget<'_>,
     site: Site,
     code: CheckedPackageRefusalCode,
     cause: Option<CheckedPackageRefusalCause>,
@@ -90,7 +90,7 @@ fn flat_refusal_at_site<'a>(
 ) -> ValidationFailure {
     let mut refusal = Refusal::new(code, at).at_node(node);
     refusal.cause = cause;
-    stage_storage::refuse_charged(meter, site, refusal)
+    stage_storage::refuse_charged(cx, site, refusal)
 }
 
 /// The charge site of the interval-bound checks at graph node `index`.
@@ -187,9 +187,9 @@ pub(super) fn check(
     bodies: &[CheckedJson],
     budget: &mut NativeJoinBudget,
 ) -> Result<Vec<CheckedNodeKind>, ValidationFailure> {
-    let meter = Meter::new(budget);
+    let cx = WalkBudget::new(budget);
     let mut kinds = read_charge::with_capacity(
-        &mut meter.budget(),
+        &mut cx.budget(),
         flat_site(0),
         wire.semantic_graph.nodes.len(),
     )?;
@@ -206,14 +206,14 @@ pub(super) fn check(
             });
             if malformed_form {
                 flat_refusal(
-                    &meter,
+                    &cx,
                     position,
                     CheckedPackageRefusalCode::MalformedWire,
                     stage_storage::node_path(position).key("semantic_form"),
                 )
             } else {
                 flat_refusal(
-                    &meter,
+                    &cx,
                     position,
                     code,
                     stage_storage::node_path(position).key(member),
@@ -241,7 +241,7 @@ pub(super) fn check(
                     || node.declaration.is_some() != (form != super::ProtocolForm::Queue)
                 {
                     return Err(flat_refusal(
-                        &meter,
+                        &cx,
                         position,
                         CheckedPackageRefusalCode::MalformedWire,
                         stage_storage::node_path(position),
@@ -262,7 +262,7 @@ pub(super) fn check(
             BodyGrammar::Literal => {
                 if body.kind() != Some(BodyTerm::Literal) {
                     Err(flat_refusal(
-                        &meter,
+                        &cx,
                         position,
                         CheckedPackageRefusalCode::MalformedWire,
                         at,
@@ -274,14 +274,14 @@ pub(super) fn check(
                         Place::BodyRoot,
                         false,
                         Some(&node.node_id),
-                        &mut meter.reservation(flat_site(position)),
+                        &mut cx.reservation(flat_site(position)),
                     )
                 }
             }
             BodyGrammar::Extension => {
                 if node.declaration.is_none() || node.owner.is_none() {
                     Err(flat_refusal(
-                        &meter,
+                        &cx,
                         position,
                         CheckedPackageRefusalCode::MalformedWire,
                         stage_storage::node_path(position),
@@ -292,7 +292,7 @@ pub(super) fn check(
                     || node.occurrences[0].ordinal != 0
                 {
                     Err(flat_refusal(
-                        &meter,
+                        &cx,
                         position,
                         CheckedPackageRefusalCode::MalformedWire,
                         stage_storage::node_path(position).key("occurrences"),
@@ -302,7 +302,7 @@ pub(super) fn check(
                         body,
                         super::stage_storage::Position::Trail(at),
                         crate::checked_package::common::Ids {
-                            sink: &mut **meter.budget(),
+                            sink: &mut **cx.budget(),
                             site: flat_site(position),
                             row: &wire.semantic_graph.operand_rows[position],
                         },
@@ -318,7 +318,7 @@ pub(super) fn check(
                 body,
                 &at,
                 Some(&node.node_id),
-                &mut meter.reservation(flat_site(position)),
+                &mut cx.reservation(flat_site(position)),
             )
             .map(|_| ()),
             BodyGrammar::Term => {
@@ -327,7 +327,7 @@ pub(super) fn check(
                         body,
                         &at,
                         Some(&node.node_id),
-                        &mut meter.reservation(flat_site(position)),
+                        &mut cx.reservation(flat_site(position)),
                     )
                     .map(|_| ())
                 } else if kind == CheckedNodeKind::Claim(super::ClaimForm::ProbabilisticClaim) {
@@ -337,7 +337,7 @@ pub(super) fn check(
                         Place::Claim,
                         false,
                         Some(&node.node_id),
-                        &mut meter.reservation(flat_site(position)),
+                        &mut cx.reservation(flat_site(position)),
                     )
                 } else if matches!(
                     kind,
@@ -352,21 +352,21 @@ pub(super) fn check(
                         false,
                         true,
                         Some(&node.node_id),
-                        &mut meter.reservation(flat_site(position)),
+                        &mut cx.reservation(flat_site(position)),
                     )
                 } else if kind == CheckedNodeKind::State(super::StateForm::OperationAnchor) {
                     check_anchor_flat_wire(
                         body,
                         &at,
                         Some(&node.node_id),
-                        &mut meter.reservation(flat_site(position)),
+                        &mut cx.reservation(flat_site(position)),
                     )
                 } else if kind == CheckedNodeKind::Protocol(super::ProtocolForm::ProtocolReference)
                     && body.kind() == Some(BodyTerm::Application)
                     && body.operator() == Some(ApplicationOperator::ProtocolControl)
                 {
                     Err(flat_refusal(
-                        &meter,
+                        &cx,
                         position,
                         CheckedPackageRefusalCode::MalformedWire,
                         at,
@@ -377,7 +377,7 @@ pub(super) fn check(
                     let shape = super::timed_model::check_clock_predicate_wire(
                         node,
                         position,
-                        &mut meter.budget(),
+                        &mut cx.budget(),
                     );
                     shape.and_then(|()| {
                         check_term(
@@ -386,7 +386,7 @@ pub(super) fn check(
                             Place::BodyRoot,
                             false,
                             Some(&node.node_id),
-                            &mut meter.reservation(flat_site(position)),
+                            &mut cx.reservation(flat_site(position)),
                         )
                         .map(|_| ())
                     })
@@ -397,7 +397,7 @@ pub(super) fn check(
                         Place::BodyRoot,
                         false,
                         Some(&node.node_id),
-                        &mut meter.reservation(flat_site(position)),
+                        &mut cx.reservation(flat_site(position)),
                     )
                     .and_then(|_| {
                         // FSpec FR-341-AC-19 fixes these two profile-member
@@ -406,12 +406,12 @@ pub(super) fn check(
                         // the operation step can decide the outcome.
                         let operation = body.get("operation");
                         if wrong_profile_member(operation) {
-                            return Err(flat_refusal(&meter, position, CheckedPackageRefusalCode::MalformedWire, at.key("operation").key("member").key("operator")));
+                            return Err(flat_refusal(&cx, position, CheckedPackageRefusalCode::MalformedWire, at.key("operation").key("member").key("operator")));
                         }
                         let member = member_of(operation, "member");
                         if let Some(imported) = member_of(member, "imported_operation") {
                             if !imported_operation_wire_shape(imported) {
-                                return Err(flat_refusal(&meter, position,
+                                return Err(flat_refusal(&cx, position,
                                     CheckedPackageRefusalCode::MalformedWire,
                                     at.key("operation").key("member").key("imported_operation")));
                             }
@@ -428,14 +428,14 @@ pub(super) fn check(
                                 .and_then(TermNode::as_str)
                                 == Some("type_argument");
                             if !on_type_argument || !alias.exact_members(&["package", "node"]) {
-                                return Err(flat_refusal(&meter, position, CheckedPackageRefusalCode::MalformedWire, alias_at));
+                                return Err(flat_refusal(&cx, position, CheckedPackageRefusalCode::MalformedWire, alias_at));
                             }
                             for name in ["package", "node"] {
                                 if !member_of(Some(alias), name)
                                     .and_then(TermNode::as_str)
                                     .is_some_and(|text| !text.is_empty())
                                 {
-                                    return Err(flat_refusal(&meter, position, CheckedPackageRefusalCode::MalformedWire, alias_at.key(name)));
+                                    return Err(flat_refusal(&cx, position, CheckedPackageRefusalCode::MalformedWire, alias_at.key(name)));
                                 }
                             }
                         }
@@ -448,24 +448,24 @@ pub(super) fn check(
                             .then(|| member_of(member, "destination_type"))
                             .flatten()
                             .map(|destination| {
-                                destination.node_id(&mut **meter.budget(), flat_site(position))
+                                destination.node_id(&mut **cx.budget(), flat_site(position))
                             });
                         let destination_missing = match destination_read {
                             Some(read) => read
-                                .map_err(|_| denial(&meter.budget()))?
+                                .map_err(|_| denial(&cx.budget()))?
                                 .valid()
                                 .is_none(),
                             None => true,
                         };
                         if relationship_end && destination_missing {
-                            return Err(flat_refusal(&meter, position, CheckedPackageRefusalCode::MalformedWire, at.key("operation")
+                            return Err(flat_refusal(&cx, position, CheckedPackageRefusalCode::MalformedWire, at.key("operation")
                                     .key("member")
                                     .key("destination_type")
                                     ));
                         }
                         if kind == CheckedNodeKind::State(super::StateForm::Transition) {
                             let decoded = body
-                                .decode(json.document(), &mut meter.budget(), flat_site(position))?
+                                .decode(json.document(), &mut cx.budget(), flat_site(position))?
                                 .ok();
                             let transition_shape = decoded
                                 .as_ref()
@@ -473,13 +473,13 @@ pub(super) fn check(
                                 .is_some()
                                 && transition_profile_wire_shape(operation);
                             if !transition_shape {
-                                return Err(flat_refusal(&meter, position, CheckedPackageRefusalCode::MalformedWire, at));
+                                return Err(flat_refusal(&cx, position, CheckedPackageRefusalCode::MalformedWire, at));
                             }
                             if let Some(ordinal) = node.occurrences.iter().position(|occurrence| {
                                 occurrence.role
                                     != crate::checked_package::shared::CheckedOccurrenceRole::Claim
                             }) {
-                                return Err(flat_refusal(&meter, position, CheckedPackageRefusalCode::MalformedWire, stage_storage::node_path(position)
+                                return Err(flat_refusal(&cx, position, CheckedPackageRefusalCode::MalformedWire, stage_storage::node_path(position)
                                         .key("occurrences")
                                         .index(ordinal)
                                         .key("role")));
@@ -495,7 +495,7 @@ pub(super) fn check(
                         ) && carries_boundary_binding(body)
                         {
                             return Err(flat_refusal(
-                                &meter,
+                                &cx,
                                 position,
                                 CheckedPackageRefusalCode::MalformedWire,
                                 stage_storage::node_path(position),
@@ -505,7 +505,7 @@ pub(super) fn check(
                             return Ok(());
                         };
                         let Some(decoded) = body
-                            .decode(json.document(), &mut meter.budget(), flat_site(position))?
+                            .decode(json.document(), &mut cx.budget(), flat_site(position))?
                             .ok()
                         else {
                             return Ok(());
@@ -518,7 +518,7 @@ pub(super) fn check(
                                 super::protocol_body::ProtocolLayoutWireDefect::Body
                                 | super::protocol_body::ProtocolLayoutWireDefect::EnumValue => {
                                     flat_refusal(
-                                        &meter,
+                                        &cx,
                                         position,
                                         CheckedPackageRefusalCode::MalformedWire,
                                         stage_storage::node_path(position),
@@ -526,7 +526,7 @@ pub(super) fn check(
                                 }
                                 super::protocol_body::ProtocolLayoutWireDefect::NegativeQueueCapacity => {
                                     flat_refusal_at(
-                                        &meter,
+                                        &cx,
                                         position,
                                         CheckedPackageRefusalCode::InvalidPackage,
                                         invalid,
@@ -551,7 +551,7 @@ pub(super) fn check(
                                     let member_at = members_at.index(member);
                                     if binding {
                                         flat_refusal_at(
-                                            &meter,
+                                            &cx,
                                             position,
                                             CheckedPackageRefusalCode::InvalidPackage,
                                             invalid,
@@ -560,7 +560,7 @@ pub(super) fn check(
                                         )
                                     } else {
                                         flat_refusal_at(
-                                            &meter,
+                                            &cx,
                                             position,
                                             CheckedPackageRefusalCode::InvalidPackage,
                                             invalid,
@@ -580,19 +580,19 @@ pub(super) fn check(
                 let CheckedNodeKind::TimedModel(form) = kind else {
                     unreachable!("timed grammar requires a timed kind")
                 };
-                super::timed_model::check_wire(node, form, position, &mut meter.budget())
+                super::timed_model::check_wire(node, form, position, &mut cx.budget())
             }
             BodyGrammar::Probabilistic => {
                 let CheckedNodeKind::Probabilistic(form) = kind else {
                     unreachable!("probabilistic grammar requires a probabilistic kind")
                 };
-                super::probabilistic::check_wire(node, form, position, &mut meter.budget())
+                super::probabilistic::check_wire(node, form, position, &mut cx.budget())
             }
             BodyGrammar::Hybrid => {
                 let super::CheckedNodeKind::Hybrid(form) = kind else {
                     unreachable!("hybrid grammar is selected only for hybrid nodes")
                 };
-                super::hybrid::check_wire(node, form, position, &mut meter.budget())
+                super::hybrid::check_wire(node, form, position, &mut cx.budget())
             }
             BodyGrammar::AbstractionRelation
             | BodyGrammar::FlatCorrespondence
@@ -604,26 +604,26 @@ pub(super) fn check(
                         Place::BodyRoot,
                         false,
                         Some(&node.node_id),
-                        &mut meter.reservation(flat_site(position)),
+                        &mut cx.reservation(flat_site(position)),
                     )
                 } else {
                     scan_members_at_node(
                         body,
                         &at,
                         Some(&node.node_id),
-                        &mut meter.reservation(flat_site(position)),
+                        &mut cx.reservation(flat_site(position)),
                     )
                     .map(|_| ())
                 }
             }
             BodyGrammar::Refinement => {
                 let decoded =
-                    body.decode(json.document(), &mut meter.budget(), flat_site(position))?;
+                    body.decode(json.document(), &mut cx.budget(), flat_site(position))?;
                 super::refinement::check_wire(
                     body,
                     decoded.as_ref().ok(),
                     &at,
-                    &mut meter.reservation(flat_site(position)),
+                    &mut cx.reservation(flat_site(position)),
                 )
             }
         };
@@ -645,11 +645,11 @@ pub(super) fn check(
                 Place::Member,
                 true,
                 None,
-                &mut meter.reservation(flat_site(0)),
+                &mut cx.reservation(flat_site(0)),
             )?;
         }
     }
-    read_charge::end_stage(&mut meter.budget());
+    read_charge::end_stage(&mut cx.budget());
     Ok(kinds)
 }
 
@@ -731,9 +731,9 @@ pub(super) fn check_interval_bounds(
                 .key("member")
                 .key("interval")
                 .key(bound);
-            let meter = Meter::new(&mut *budget);
+            let cx = WalkBudget::new(&mut *budget);
             return Err(flat_refusal_at_site(
-                &meter,
+                &cx,
                 interval_site(position),
                 CheckedPackageRefusalCode::InvalidPackage,
                 Some(CheckedPackageRefusalCause::InvalidValue),
@@ -772,15 +772,15 @@ fn check_term_with_empty_leaf<'a, V: TermSource<'a>>(
     locus: Option<&CheckedNodeId>,
     reservation: &mut WalkReservation<'_>,
 ) -> Result<(), ValidationFailure> {
-    let (meter, site) = (reservation.meter, reservation.check);
-    let charge = move |bytes: usize| meter.charge(site, bytes as u128);
+    let (cx, site) = (reservation.cx, reservation.check);
+    let charge = move |bytes: usize| cx.charge(site, bytes as u128);
     let cursor = Cursor::charged(at, &charge)?;
     let node = cursor.root(root, place);
     match read_charge::walk(
         &mut Flat {
             cursor,
             charge: &charge,
-            meter,
+            cx,
             site,
             locus,
             _terms: std::marker::PhantomData,
@@ -835,14 +835,14 @@ fn scan_members_at_node<'a, V: TermSource<'a>>(
     locus: Option<&CheckedNodeId>,
     reservation: &mut WalkReservation<'_>,
 ) -> Result<u64, ValidationFailure> {
-    let (meter, site) = (reservation.meter, reservation.check);
-    let charge = move |bytes: usize| meter.charge(site, bytes as u128);
+    let (cx, site) = (reservation.cx, reservation.check);
+    let charge = move |bytes: usize| cx.charge(site, bytes as u128);
     let cursor = Cursor::charged(at, &charge)?;
     let root = cursor.root(body, true);
     let mut scan = Scan {
         cursor,
         charge: &charge,
-        meter,
+        cx,
         site,
         locus,
         _terms: std::marker::PhantomData,
@@ -859,7 +859,7 @@ fn scan_members_at_node<'a, V: TermSource<'a>>(
 struct Scan<'a, 'c, V> {
     cursor: Cursor<'a>,
     charge: &'c dyn Fn(usize) -> Result<(), ValidationFailure>,
-    meter: &'c dyn read_charge::ChargeAt,
+    cx: &'c dyn read_charge::ChargeAt,
     site: Site,
     locus: Option<&'c CheckedNodeId>,
     _terms: std::marker::PhantomData<V>,
@@ -888,7 +888,7 @@ impl<'a, V: TermSource<'a>> Walk for Scan<'a, '_, V> {
                 &self.cursor.trail(),
                 false,
                 self.locus,
-                self.meter,
+                self.cx,
                 self.site,
             ));
         }
@@ -909,7 +909,7 @@ impl<'a, V: TermSource<'a>> Walk for Scan<'a, '_, V> {
 struct Flat<'a, 'c, V> {
     cursor: Cursor<'a>,
     charge: &'c dyn Fn(usize) -> Result<(), ValidationFailure>,
-    meter: &'c dyn read_charge::ChargeAt,
+    cx: &'c dyn read_charge::ChargeAt,
     site: Site,
     locus: Option<&'c CheckedNodeId>,
     _terms: std::marker::PhantomData<V>,
@@ -942,7 +942,7 @@ impl<'a, V: TermSource<'a>> Walk for Flat<'a, '_, V> {
                     &self.cursor.trail(),
                     self.details,
                     self.locus,
-                    self.meter,
+                    self.cx,
                     self.site,
                 ));
             }
@@ -1001,7 +1001,7 @@ impl<'a, V: TermSource<'a>> Flat<'a, '_, V> {
     /// not admitted.
     fn outside_grammar(&self) -> ValidationFailure {
         stage_storage::refuse_charged(
-            self.meter,
+            self.cx,
             self.site,
             Refusal::new(
                 CheckedPackageRefusalCode::MalformedWire,
@@ -1053,7 +1053,7 @@ pub(super) fn nested_application_refusal<'a>(
     at: &Trail<'_>,
     details: bool,
     locus: Option<&CheckedNodeId>,
-    meter: &dyn read_charge::ChargeAt,
+    cx: &dyn read_charge::ChargeAt,
     site: Site,
 ) -> ValidationFailure {
     let operator = application.operator();
@@ -1095,10 +1095,10 @@ pub(super) fn nested_application_refusal<'a>(
         } else {
             refusal
         };
-        stage_storage::refuse_charged(meter, site, refusal)
+        stage_storage::refuse_charged(cx, site, refusal)
     } else {
         stage_storage::refuse_charged(
-            meter,
+            cx,
             site,
             Refusal::new(CheckedPackageRefusalCode::MalformedWire, *at),
         )
@@ -1418,7 +1418,7 @@ mod tests {
     fn flat_faults_reserve_the_complete_final_diagnostic() {
         use crate::checked_package::common::{Step, ValidationFailure};
         use crate::checked_package::shared::CheckedPackageRefusalCause as Cause;
-        use crate::checked_package::v2::read_charge::{Meter, SinkCell, Site};
+        use crate::checked_package::v2::read_charge::{WalkBudget, SinkCell, Site};
         use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
         use crate::checked_package::v2::{PackageReadStage, TermNode};
 
@@ -1449,8 +1449,8 @@ mod tests {
                         let checked = super::check_term(TermNode::from_ref(document.root()), &at, place, details, located.then_some(&id), &mut cell.reservation(Site::new(PackageReadStage::WireChecks, 7, "flat_wire")));
                         checked
                     } else {
-                        let meter = Meter::new(&mut budget);
-                        let checked = super::check_term(TermNode::from_ref(document.root()), &at, place, details, located.then_some(&id), &mut meter.reservation(Site::new(PackageReadStage::WireChecks, 7, "flat_wire")));
+                        let cx = WalkBudget::new(&mut budget);
+                        let checked = super::check_term(TermNode::from_ref(document.root()), &at, place, details, located.then_some(&id), &mut cx.reservation(Site::new(PackageReadStage::WireChecks, 7, "flat_wire")));
                         checked
                     };
                     (result, budget)

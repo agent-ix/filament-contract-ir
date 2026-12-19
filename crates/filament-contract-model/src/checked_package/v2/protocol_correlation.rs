@@ -21,7 +21,7 @@ use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
 use super::protocol_body::binding_value;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
-    CheckedNodeKind, CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm, ProtocolForm, WorkMeter,
+    CheckedNodeKind, CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm, ProtocolForm, ReadContext,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -383,13 +383,13 @@ fn site(index: usize, form: &'static str, at: Path<'static>) -> Site<'static> {
 }
 
 fn invalid(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     site: &Site<'_>,
     code: Code,
     cause: Cause,
     at: Path<'_>,
 ) -> ValidationFailure {
-    stage_storage::refuse(meter, site, Refusal::new(code, at).because(cause))
+    stage_storage::refuse(cx, site, Refusal::new(code, at).because(cause))
 }
 
 /// The last carrier step of the strict read: the row pass, then the coverage
@@ -403,7 +403,7 @@ pub(super) fn admit(
     let Some(rows) = package.wire.protocol_correlation_occurrences.as_deref() else {
         return Ok(None);
     };
-    let mut meter = WorkMeter::over(budget);
+    let mut cx = ReadContext::over(budget);
     let nodes = &package.wire.semantic_graph.nodes;
     let mut groups = 0_usize;
     let mut previous: Option<&ProtocolCorrelationRow> = None;
@@ -421,7 +421,7 @@ pub(super) fn admit(
             .saturating_add(own)
             .saturating_add(row.alias.len() as u64)
             .saturating_add(before);
-        stage_storage::work(&mut meter, &row_site, charge)?;
+        stage_storage::work(&mut cx, &row_site, charge)?;
 
         // Joins, in order.
         let Some((position, node)) = package
@@ -429,7 +429,7 @@ pub(super) fn admit(
             .and_then(|position| nodes.get(position).map(|node| (position, node)))
         else {
             return Err(invalid(
-                &mut meter,
+                &mut cx,
                 &row_site,
                 Code::InvalidPackage,
                 Cause::InvalidValue,
@@ -438,7 +438,7 @@ pub(super) fn admit(
         };
         let Some(facts) = package.control_facts(position) else {
             return Err(invalid(
-                &mut meter,
+                &mut cx,
                 &row_site,
                 Code::IllTyped,
                 Cause::OperatorIneligible,
@@ -455,7 +455,7 @@ pub(super) fn admit(
                 .is_none()
         {
             return Err(invalid(
-                &mut meter,
+                &mut cx,
                 &row_site,
                 Code::InvalidPackage,
                 Cause::InvalidValue,
@@ -464,7 +464,7 @@ pub(super) fn admit(
         }
         if usize::try_from(row.canonical_index).map_or(true, |wanted| wanted >= facts.related) {
             return Err(invalid(
-                &mut meter,
+                &mut cx,
                 &row_site,
                 Code::InvalidPackage,
                 Cause::InvalidValue,
@@ -485,7 +485,7 @@ pub(super) fn admit(
             match key.cmp(&earlier_key) {
                 std::cmp::Ordering::Equal => {
                     return Err(invalid(
-                        &mut meter,
+                        &mut cx,
                         &row_site,
                         Code::InvalidPackage,
                         Cause::ConflictingDefinition,
@@ -494,7 +494,7 @@ pub(super) fn admit(
                 }
                 std::cmp::Ordering::Less => {
                     return Err(invalid(
-                        &mut meter,
+                        &mut cx,
                         &row_site,
                         Code::InvalidPackage,
                         Cause::InvalidValue,
@@ -514,7 +514,7 @@ pub(super) fn admit(
         };
         if row.source_ordinal != expected {
             return Err(invalid(
-                &mut meter,
+                &mut cx,
                 &row_site,
                 Code::InvalidPackage,
                 Cause::InvalidValue,
@@ -528,7 +528,7 @@ pub(super) fn admit(
     // The typed view: one block of `G` bytes, charged in full before it is
     // requested. A member with no row requests none.
     let view_site = site(0, "protocol_correlation_view", member_path());
-    stage_storage::reserve_items::<Group>(&mut meter, &view_site, groups)?;
+    stage_storage::reserve_items::<Group>(&mut cx, &view_site, groups)?;
     let mut view: Vec<Group> = Vec::with_capacity(groups);
     for (index, row) in rows.iter().enumerate() {
         if let Some(last) = view.last_mut() {
@@ -554,7 +554,7 @@ pub(super) fn admit(
             )
             .ok_or_else(|| {
                 invalid(
-                    &mut meter,
+                    &mut cx,
                     &view_site,
                     Code::InvalidPackage,
                     Cause::InvalidValue,
@@ -567,7 +567,7 @@ pub(super) fn admit(
             source_entry,
         });
     }
-    coverage(package, rows, &view, &mut meter)?;
+    coverage(package, rows, &view, &mut cx)?;
     Ok(Some(view.into_boxed_slice()))
 }
 
@@ -586,7 +586,7 @@ fn coverage(
     package: &CheckedPackageV2,
     rows: &[ProtocolCorrelationRow],
     groups: &[Group],
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
     let nodes = &package.wire.semantic_graph.nodes;
     let mut next = 0_usize;
@@ -608,7 +608,7 @@ fn coverage(
         let charge = 1_u64
             .saturating_add(bn.saturating_mul(2))
             .saturating_add(facts.map_or(0, |facts| (occurrences + facts.related) as u64));
-        stage_storage::work(meter, &site, charge)?;
+        stage_storage::work(cx, &site, charge)?;
         let Some(facts) = facts else {
             continue;
         };
@@ -625,7 +625,7 @@ fn coverage(
             continue;
         }
         let flag_site = self::site(position, "protocol_correlation_flags", member_path());
-        stage_storage::reserve(meter, &flag_site, facts.related)?;
+        stage_storage::reserve(cx, &flag_site, facts.related)?;
         let mut covered = vec![false; facts.related];
         for held in node
             .occurrences
@@ -648,7 +648,7 @@ fn coverage(
             }
             if let Some(first) = covered.iter().position(|flag| !flag) {
                 return Err(uncovered(
-                    meter,
+                    cx,
                     &site,
                     &node.node_id,
                     held.ordinal,
@@ -664,7 +664,7 @@ fn coverage(
 /// retaining the control, the occurrence and the first uncovered
 /// `canonical_index`. Its owned detail is charged with the diagnostic.
 fn uncovered(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     site: &Site<'_>,
     control: &CheckedNodeId,
     ordinal: u64,
@@ -676,7 +676,7 @@ fn uncovered(
         .at_node(control)
         .because(Cause::InvalidValue)
         .with_extra(detail_bytes);
-    let mut failure = stage_storage::refuse(meter, site, refusal);
+    let mut failure = stage_storage::refuse(cx, site, refusal);
     if let ValidationFailure::Refused(refused) = &mut failure {
         refused.building_mut().protocol_detail = Some(Box::new(
             CheckedProtocolRefusalDetail::CorrelationCoverage {

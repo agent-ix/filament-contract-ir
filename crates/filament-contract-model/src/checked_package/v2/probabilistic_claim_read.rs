@@ -15,7 +15,7 @@ use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
 use super::probabilistic_join::{bound, members, target, text};
 use super::{
     CheckedFairnessGranularity, CheckedFairnessKind, CheckedNodeId, CheckedNodeKind,
-    CheckedPackageV2, CheckedRational, CheckedSemanticNodeV2, CheckedTerm, ClaimForm, WorkMeter,
+    CheckedPackageV2, CheckedRational, CheckedSemanticNodeV2, CheckedTerm, ClaimForm, ReadContext,
 };
 use crate::checked_package::common::ValidationFailure;
 
@@ -275,7 +275,7 @@ impl CheckedPackageV2 {
 
 struct Reader<'k, 'm, 'b> {
     keys: &'k [Arc<CheckedNodeId>],
-    meter: &'m mut WorkMeter<'b>,
+    cx: &'m mut ReadContext<'b>,
     site: super::read_charge::Site,
 }
 
@@ -296,8 +296,8 @@ impl Reader<'_, '_, '_> {
     /// Pays `bytes` of heap about to be requested.
     fn pay(&mut self, bytes: usize) -> Read<()> {
         use super::read_charge::ReadStorage;
-        ReadStorage::reserve(&mut *self.meter, bytes as u128, self.site)
-            .map_err(|_| ReadStorage::denial(&*self.meter))
+        ReadStorage::reserve(&mut *self.cx, bytes as u128, self.site)
+            .map_err(|_| ReadStorage::denial(&*self.cx))
     }
 
     /// An owned rational, its two boxed spellings paid first.
@@ -313,13 +313,13 @@ impl Reader<'_, '_, '_> {
     fn id(&mut self, term: &CheckedTerm) -> Read<CheckedNodeId> {
         let id = target(term).expect("admitted claim reference");
         Ok(
-            super::node_index::resolve_id_charged(id, self.keys, self.meter)?
+            super::node_index::resolve_id_charged(id, self.keys, self.cx)?
                 .expect("admitted claim target resolves in the checked graph"),
         )
     }
 
     fn ids(&mut self, term: &CheckedTerm) -> Read<Vec<CheckedNodeId>> {
-        let mut ids = self.meter.vec(members(term).len())?;
+        let mut ids = self.cx.vec(members(term).len())?;
         for member in members(term) {
             ids.push(self.id(member)?);
         }
@@ -345,7 +345,7 @@ impl Reader<'_, '_, '_> {
                 ProbabilisticExact::Integer(spelling.parse().expect("canonical integer"))
             }
             super::LiteralKind::Quantity => {
-                let unit = super::node_index::resolve_id_charged(type_id, self.keys, self.meter)?
+                let unit = super::node_index::resolve_id_charged(type_id, self.keys, self.cx)?
                     .expect("admitted unit resolves");
                 ProbabilisticExact::Quantity {
                     unit,
@@ -474,7 +474,7 @@ impl Reader<'_, '_, '_> {
         body: &CheckedTerm,
     ) -> Read<CheckedProbabilisticClaimNode> {
         super::read_charge::charge_node_id_clone(
-            &mut *self.meter,
+            &mut *self.cx,
             self.site,
             &self.keys[position],
         )?;
@@ -484,7 +484,7 @@ impl Reader<'_, '_, '_> {
             CheckedTerm::Reference { .. } => ProbabilisticScheduler::Workload(self.id(scheduler)?),
             _ => {
                 let set = value(scheduler, 0);
-                let mut every = self.meter.vec(members(set).len())?;
+                let mut every = self.cx.vec(members(set).len())?;
                 for member in members(set) {
                     let operation = text(value(member, 3)).expect("admitted operation");
                     self.pay(operation.len())?;
@@ -566,10 +566,10 @@ pub(super) fn retain_claims(
     let kind = CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim);
     let count = kinds.iter().filter(|held| **held == kind).count();
     let mut rows = super::read_charge::with_capacity(budget, site, count)?;
-    let mut meter = WorkMeter::over(budget);
+    let mut cx = ReadContext::over(budget);
     let mut reader = Reader {
         keys: structural_keys,
-        meter: &mut meter,
+        cx: &mut cx,
         site,
     };
     for (position, (node, held)) in nodes.iter().zip(kinds).enumerate() {

@@ -8,7 +8,7 @@ use super::native_join_budget::PackageReadStage;
 use super::stage_storage::{self, Path, Position, Refusal, Site};
 use super::{
     CheckedLiteralRead, CheckedNodeId, CheckedNodeKind, CheckedPackageV2, CheckedSemanticNodeV2,
-    CheckedTerm, ClaimForm, LiteralKind, ScalarTypeForm, WorkMeter,
+    CheckedTerm, ClaimForm, LiteralKind, ScalarTypeForm, ReadContext,
 };
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
@@ -469,7 +469,7 @@ fn invalid<'a>(
     cause: Option<Cause>,
     at: impl Into<Position<'a>>,
     id: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
     let at = at.into();
     let refusal = Refusal::new(code, at).at_node(id);
@@ -478,9 +478,9 @@ fn invalid<'a>(
     } else {
         refusal
     };
-    let index = meter.site().map_or(0, |site| site.index);
+    let index = cx.site().map_or(0, |site| site.index);
     stage_storage::refuse(
-        meter,
+        cx,
         &Site::new(PackageReadStage::Graph, index, "claim", at),
         refusal,
     )
@@ -496,10 +496,10 @@ pub(super) fn validate_carrier<Body>(
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<(usize, usize, usize)>, ValidationFailure> {
-    let caller = meter.site();
-    meter.at_row("schedulability_claims", 0);
+    let caller = cx.site();
+    cx.at_row("schedulability_claims", 0);
     let root = || Path::root().key("schedulability_claims");
     // Per claim node (ascending position): its claim occurrences as
     // `(ordinal, occurrence position)` sorted, the last of equal ordinals
@@ -509,14 +509,14 @@ pub(super) fn validate_carrier<Body>(
         .enumerate()
         .filter(|(p, _)| claim(kinds[*p]))
         .count();
-    let mut occurrences: Vec<(usize, Vec<(u64, usize)>)> = meter.vec(claims)?;
+    let mut occurrences: Vec<(usize, Vec<(u64, usize)>)> = cx.vec(claims)?;
     for (p, node) in nodes.iter().enumerate().filter(|(p, _)| claim(kinds[*p])) {
         let held = node
             .occurrences
             .iter()
             .filter(|occurrence| occurrence.role == CheckedOccurrenceRole::Claim)
             .count();
-        let mut by_ordinal: Vec<(u64, usize)> = meter.vec(held)?;
+        let mut by_ordinal: Vec<(u64, usize)> = cx.vec(held)?;
         for (position, occurrence) in node.occurrences.iter().enumerate() {
             let at = Path::root()
                 .key("semantic_graph")
@@ -525,7 +525,7 @@ pub(super) fn validate_carrier<Body>(
                 .key("occurrences")
                 .index(position);
             stage_storage::work(
-                meter,
+                cx,
                 &Site::new(PackageReadStage::Graph, p, "claim", at),
                 1,
             )?;
@@ -536,14 +536,14 @@ pub(super) fn validate_carrier<Body>(
         by_ordinal.sort_unstable();
         occurrences.push((p, by_ordinal));
     }
-    let mut joined = meter.vec(rows.map_or(0, <[CheckedSchedulabilityClaimRow]>::len))?;
+    let mut joined = cx.vec(rows.map_or(0, <[CheckedSchedulabilityClaimRow]>::len))?;
     let mut seen: Vec<(ResolvedKey<'_>, u64)> = Vec::new();
     let mut previous: Option<(ResolvedKey<'_>, u64)> = None;
     for (i, row) in rows.unwrap_or_default().iter().enumerate() {
-        meter.at_row("schedulability_claims", i);
+        cx.at_row("schedulability_claims", i);
         let at = || root().index(i);
         stage_storage::work(
-            meter,
+            cx,
             &Site::new(PackageReadStage::Graph, i, "schedulability_claims", at()),
             1,
         )?;
@@ -556,7 +556,7 @@ pub(super) fn validate_carrier<Body>(
                 Some(Cause::InvalidValue),
                 at().key("declaration"),
                 &row.declaration,
-                meter,
+                cx,
             ));
         };
         let Some(&occurrence_position) = occurrences
@@ -575,32 +575,32 @@ pub(super) fn validate_carrier<Body>(
                 Some(Cause::InvalidValue),
                 at().key("occurrence"),
                 &row.declaration,
-                meter,
+                cx,
             ));
         };
         let key = (index.resolved_at(position, structural_keys), row.occurrence);
-        let slot = match search_keys(&seen, &key, meter)? {
+        let slot = match search_keys(&seen, &key, cx)? {
             Ok(_) => {
                 return Err(invalid(
                     Code::InvalidPackage,
                     Some(Cause::ConflictingDefinition),
                     at(),
                     &row.declaration,
-                    meter,
+                    cx,
                 ));
             }
             Err(slot) => slot,
         };
-        meter.room(&mut seen, 1)?;
+        cx.room(&mut seen, 1)?;
         seen.insert(slot, key);
         if let Some(previous) = previous {
-            if compare_keys(&previous, &key, meter)? == Ordering::Greater {
+            if compare_keys(&previous, &key, cx)? == Ordering::Greater {
                 return Err(invalid(
                     Code::InvalidPackage,
                     Some(Cause::InvalidValue),
                     at(),
                     &row.declaration,
-                    meter,
+                    cx,
                 ));
             }
         }
@@ -614,17 +614,17 @@ pub(super) fn validate_carrier<Body>(
             .filter(|o| o.role == CheckedOccurrenceRole::Claim)
         {
             let key = (index.resolved_at(p, structural_keys), occurrence.ordinal);
-            if search_keys(&seen, &key, meter)?.is_err() {
+            if search_keys(&seen, &key, cx)?.is_err() {
                 let at = root();
                 return Err(stage_storage::refuse(
-                    meter,
+                    cx,
                     &Site::new(PackageReadStage::Graph, 0, "schedulability_claims", at),
                     Refusal::new(Code::InvalidPackage, at).because(Cause::InvalidValue),
                 ));
             }
         }
     }
-    meter.restore_site(caller);
+    cx.restore_site(caller);
     Ok(joined)
 }
 
@@ -641,13 +641,13 @@ pub(super) fn validate_relations<Body>(
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     owners: &super::model_members::ModelOwners<'_>,
     operation_bodies: Option<&[super::OperationBodyRow]>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let rows = rows.unwrap_or_default();
     for &(node_position, _, row_position) in claim_index {
         let row = &rows[row_position];
         let declaration = &row.declaration;
-        meter.at_row("schedulability_claims", row_position);
+        cx.at_row("schedulability_claims", row_position);
         let at = || {
             Path::root()
                 .key("schedulability_claims")
@@ -659,7 +659,7 @@ pub(super) fn validate_relations<Body>(
                 None,
                 at().key("task_set"),
                 declaration,
-                meter,
+                cx,
             ));
         }
         let body = terms[node_position]
@@ -671,7 +671,7 @@ pub(super) fn validate_relations<Body>(
         for (binding_position, binding) in row.release_bindings.iter().enumerate() {
             let path = at().key("release_bindings").index(binding_position);
             stage_storage::work(
-                meter,
+                cx,
                 &Site::new(
                     PackageReadStage::Graph,
                     row_position,
@@ -686,7 +686,7 @@ pub(super) fn validate_relations<Body>(
                     None,
                     path.key("task_name"),
                     declaration,
-                    meter,
+                    cx,
                 ));
             }
             if !tasks
@@ -698,7 +698,7 @@ pub(super) fn validate_relations<Body>(
                     Some(Cause::InvalidValue),
                     path.key("task_name"),
                     declaration,
-                    meter,
+                    cx,
                 ));
             }
             validate_model_binding(
@@ -714,7 +714,7 @@ pub(super) fn validate_relations<Body>(
                 index,
                 owners,
                 operation_bodies,
-                meter,
+                cx,
             )?;
             if let Some((previous, previous_owner_position)) = previous_release {
                 let ordering = previous
@@ -735,7 +735,7 @@ pub(super) fn validate_relations<Body>(
                                         .expect("validated declaring identity"),
                                     structural_keys,
                                 ),
-                                meter,
+                                cx,
                             )?,
                     )
                     .then(previous.operation_member.cmp(&binding.operation_member));
@@ -745,7 +745,7 @@ pub(super) fn validate_relations<Body>(
                         Some(Cause::InvalidValue),
                         path,
                         declaration,
-                        meter,
+                        cx,
                     ));
                 }
             }
@@ -761,7 +761,7 @@ pub(super) fn validate_relations<Body>(
         for (binding_position, binding) in row.mode_switch_bindings.iter().enumerate() {
             let path = at().key("mode_switch_bindings").index(binding_position);
             stage_storage::work(
-                meter,
+                cx,
                 &Site::new(
                     PackageReadStage::Graph,
                     row_position,
@@ -783,7 +783,7 @@ pub(super) fn validate_relations<Body>(
                 index,
                 owners,
                 operation_bodies,
-                meter,
+                cx,
             )?;
             if let Some((previous, previous_owner_position)) = previous_switch {
                 let ordering = previous
@@ -799,7 +799,7 @@ pub(super) fn validate_relations<Body>(
                                         .expect("validated declaring identity"),
                                     structural_keys,
                                 ),
-                                meter,
+                                cx,
                             )?,
                     )
                     .then(previous.operation_member.cmp(&binding.operation_member));
@@ -809,7 +809,7 @@ pub(super) fn validate_relations<Body>(
                         Some(Cause::InvalidValue),
                         path,
                         declaration,
-                        meter,
+                        cx,
                     ));
                 }
             }
@@ -838,14 +838,14 @@ fn validate_model_binding<Body>(
     index: &GraphIndex<'_>,
     owners: &super::model_members::ModelOwners<'_>,
     operation_bodies: Option<&[super::OperationBodyRow]>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let model_at = binding_path.key("selected_model_identity");
     let mut selected_timed = false;
     if !model_identity.is_empty() {
         for (position, kind) in kinds.iter().enumerate() {
             stage_storage::work(
-                meter,
+                cx,
                 &Site::new(
                     PackageReadStage::Graph,
                     row_position,
@@ -891,7 +891,7 @@ fn validate_model_binding<Body>(
             (!model_identity.is_empty()).then_some(Cause::InvalidValue),
             model_at,
             claim_identity,
-            meter,
+            cx,
         ));
     }
     let declaring_at = binding_path.key("operation_declaring_identity");
@@ -902,7 +902,7 @@ fn validate_model_binding<Body>(
         .filter(|owner| owner.package.identity.as_ref() == model_identity)
         .map(|owner| {
             let mut budget =
-                super::model_members::Budget::new(meter, owner.package.root, owner.package.bytes);
+                super::model_members::Budget::new(cx, owner.package.root, owner.package.bytes);
             owner
                 .package
                 .effective_operation_owner(owner.node, operation_member, &mut budget)
@@ -921,7 +921,7 @@ fn validate_model_binding<Body>(
         if let Some(rows) = operation_bodies {
             for row in rows {
                 stage_storage::work(
-                    meter,
+                    cx,
                     &Site::new(
                         PackageReadStage::Graph,
                         row_position,
@@ -946,7 +946,7 @@ fn validate_model_binding<Body>(
             Some(Cause::InvalidValue),
             declaring_at,
             claim_identity,
-            meter,
+            cx,
         ));
     }
     if !super::identity::is_identifier(operation_member) {
@@ -955,7 +955,7 @@ fn validate_model_binding<Body>(
             None,
             operation_at,
             claim_identity,
-            meter,
+            cx,
         ));
     }
     if !operation_declared_by_model.unwrap_or(false) && !operation_declared_by_source {
@@ -964,7 +964,7 @@ fn validate_model_binding<Body>(
             Some(Cause::InvalidValue),
             operation_at,
             claim_identity,
-            meter,
+            cx,
         ));
     }
     Ok(())
@@ -983,11 +983,11 @@ fn owner_identity(owner: &super::CheckedNodeOwner) -> Option<&str> {
 fn compare_keys(
     left: &(ResolvedKey<'_>, u64),
     right: &(ResolvedKey<'_>, u64),
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Ordering, ValidationFailure> {
     Ok(left
         .0
-        .order(&right.0, meter)?
+        .order(&right.0, cx)?
         .then_with(|| left.1.cmp(&right.1)))
 }
 
@@ -996,12 +996,12 @@ fn compare_keys(
 fn search_keys(
     rows: &[(ResolvedKey<'_>, u64)],
     key: &(ResolvedKey<'_>, u64),
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Result<usize, usize>, ValidationFailure> {
     let (mut low, mut high) = (0, rows.len());
     while low < high {
         let middle = low + (high - low) / 2;
-        match compare_keys(&rows[middle], key, meter)? {
+        match compare_keys(&rows[middle], key, cx)? {
             Ordering::Less => low = middle + 1,
             Ordering::Greater => high = middle,
             Ordering::Equal => return Ok(Ok(middle)),
@@ -1073,7 +1073,7 @@ fn magnitude(term: &CheckedTerm) -> (&str, &str) {
 pub(super) fn rational_parts_are_canonical(
     numerator: &str,
     denominator: &str,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: Site<'_>,
 ) -> Result<bool, ValidationFailure> {
     let positive = |text: &str| matches!(text.as_bytes(), [first, rest @ ..] if (b'1'..=b'9').contains(first) && rest.iter().all(u8::is_ascii_digit));
@@ -1081,20 +1081,20 @@ pub(super) fn rational_parts_are_canonical(
     if !(numerator == "0" || positive(magnitude)) || !positive(denominator) {
         return Ok(false);
     }
-    super::natural::coprime(magnitude, denominator, meter, at)
+    super::natural::coprime(magnitude, denominator, cx, at)
 }
 
 fn greater(
     left: &CheckedTerm,
     right: &CheckedTerm,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: &Path<'_>,
 ) -> Result<bool, ValidationFailure> {
     Ok(super::natural::compare_rationals(
         magnitude(left),
         magnitude(right),
-        meter,
-        super::natural::site(meter, *at),
+        cx,
+        super::natural::site(cx, *at),
     )?
     .is_gt())
 }
@@ -1106,10 +1106,10 @@ fn claim_order(
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<usize>, ValidationFailure> {
     let claims = index.values().filter(|&&p| claim(kinds[p])).count();
-    let mut order: Vec<usize> = meter.vec(claims)?;
+    let mut order: Vec<usize> = cx.vec(claims)?;
     order.extend(index.values().copied().filter(|&p| claim(kinds[p])));
     order.sort_unstable_by_key(|&p| index.resolved_at(p, structural_keys));
     Ok(order)
@@ -1118,11 +1118,11 @@ fn claim_order(
 /// Records a task's integer priority in the sorted set of the claim:
 /// `true` when it is new, `false` when it repeats or is not an integer
 /// literal. The value is read by a parse that charges its limbs, and the set
-/// grows under the meter.
+/// grows under the read context.
 fn record_priority(
     term: &CheckedTerm,
     priorities: &mut Vec<filament_exact::Integer>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let CheckedTerm::Literal {
         value_kind: LiteralKind::Integer,
@@ -1133,13 +1133,13 @@ fn record_priority(
         return Ok(false);
     };
     let priority = match (value.as_str(), value.as_i64(), value.as_u64()) {
-        (Some(text), _, _) => meter.exact_integer(text)?,
+        (Some(text), _, _) => cx.exact_integer(text)?,
         (None, Some(number), _) => Some(filament_exact::Integer::from(number)),
         (None, None, Some(number)) => Some(filament_exact::Integer::from(number)),
         _ => None,
     };
     match priority {
-        Some(priority) => meter.insert_sorted(priorities, priority),
+        Some(priority) => cx.insert_sorted(priorities, priority),
         None => Ok(false),
     }
 }
@@ -1157,22 +1157,22 @@ pub(super) fn validate_bodies<Body>(
     claim_index: &[(usize, usize, usize)],
     owners: &super::model_members::ModelOwners<'_>,
     operation_bodies: Option<&[super::OperationBodyRow]>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     // The site is the caller's again once the claims are checked.
-    let caller = meter.site();
-    meter.at_node(0, "claim_order");
+    let caller = cx.site();
+    cx.at_node(0, "claim_order");
     // Of two models with one identity the later one is kept, as a map built
     // by insertion would hold; the slice address orders them.
-    let mut identified = meter.vec::<(&str, &super::model_members::DomainModel)>(models.len())?;
+    let mut identified = cx.vec::<(&str, &super::model_members::DomainModel)>(models.len())?;
     identified.extend(models.iter().map(|model| (model.identity.as_ref(), model)));
     let models = SortedTable::from_vec(identified, |left, right| {
         std::ptr::from_ref(*right).cmp(&std::ptr::from_ref(*left))
     });
-    let order = claim_order(kinds, index, structural_keys, meter)?;
+    let order = claim_order(kinds, index, structural_keys, cx)?;
     for p in order {
         let node = &nodes[p];
-        meter.at_node(p, super::graph_storage::node_form(&node.node_tag));
+        cx.at_node(p, super::graph_storage::node_form(&node.node_tag));
         if node
             .occurrences
             .iter()
@@ -1187,7 +1187,7 @@ pub(super) fn validate_bodies<Body>(
                     .index(p)
                     .key("occurrences"),
                 &node.node_id,
-                meter,
+                cx,
             ));
         }
         let at = Path::root()
@@ -1196,20 +1196,20 @@ pub(super) fn validate_bodies<Body>(
             .index(p)
             .key("body");
         let fail =
-            |meter: &mut WorkMeter, code, cause, at| invalid(code, cause, at, &node.node_id, meter);
+            |cx: &mut ReadContext, code, cause, at| invalid(code, cause, at, &node.node_id, cx);
         let body = terms[p].as_ref().expect("graph admission decoded the term");
         // Six complete sweeps preserve the normative first-defect order.
         if !shape(body, CLAIM_FIELDS) {
-            return Err(fail(meter, Code::InvalidSemanticGraph, None, at));
+            return Err(fail(cx, Code::InvalidSemanticGraph, None, at));
         }
         let task_at = binding_at(&at, 4);
         let Some(tasks) = members(admitted_bound(body, 4)).filter(|tasks| !tasks.is_empty()) else {
-            return Err(fail(meter, Code::InvalidSemanticGraph, None, task_at));
+            return Err(fail(cx, Code::InvalidSemanticGraph, None, task_at));
         };
         for (i, task) in tasks.iter().enumerate() {
             if !shape(task, TASK_FIELDS) {
                 return Err(fail(
-                    meter,
+                    cx,
                     Code::InvalidSemanticGraph,
                     None,
                     task_at.key("value").key("members").index(i),
@@ -1222,7 +1222,7 @@ pub(super) fn validate_bodies<Body>(
         ] {
             if !text(admitted_bound(body, i)).is_some_and(|s| allowed.contains(&s)) {
                 return Err(fail(
-                    meter,
+                    cx,
                     Code::InvalidPackage,
                     Some(Cause::InvalidValue),
                     binding_at(&at, i),
@@ -1240,7 +1240,7 @@ pub(super) fn validate_bodies<Body>(
                     .is_some_and(|s| !s.is_empty() && (allowed.is_empty() || allowed.contains(&s)))
                 {
                     return Err(fail(
-                        meter,
+                        cx,
                         Code::InvalidPackage,
                         Some(Cause::InvalidValue),
                         binding_at(&task_at, j),
@@ -1250,7 +1250,7 @@ pub(super) fn validate_bodies<Body>(
             let priority = admitted_bound(task, 8);
             if kind(priority, LiteralKind::Integer) && !nonnegative(priority) {
                 return Err(fail(
-                    meter,
+                    cx,
                     Code::InvalidPackage,
                     Some(Cause::InvalidValue),
                     binding_at(&task_at, 8),
@@ -1261,7 +1261,7 @@ pub(super) fn validate_bodies<Body>(
         let policy = admitted_text(admitted_bound(body, 1));
         if response && policy != "fixed-priority" {
             return Err(fail(
-                meter,
+                cx,
                 Code::InvalidSemanticGraph,
                 None,
                 binding_at(&at, 1),
@@ -1283,7 +1283,7 @@ pub(super) fn validate_bodies<Body>(
             };
             if !fits {
                 return Err(fail(
-                    meter,
+                    cx,
                     Code::InvalidSemanticGraph,
                     None,
                     binding_at(&at, i),
@@ -1301,7 +1301,7 @@ pub(super) fn validate_bodies<Body>(
                 };
                 if !fits {
                     return Err(fail(
-                        meter,
+                        cx,
                         Code::InvalidSemanticGraph,
                         None,
                         binding_at(&task_at, j),
@@ -1313,7 +1313,7 @@ pub(super) fn validate_bodies<Body>(
         for task in tasks {
             let name = admitted_text(admitted_bound(task, 0));
             if previous.is_some_and(|prev| prev >= name) {
-                return Err(fail(meter, Code::InvalidSemanticGraph, None, task_at));
+                return Err(fail(cx, Code::InvalidSemanticGraph, None, task_at));
             }
             previous = Some(name);
         }
@@ -1323,7 +1323,7 @@ pub(super) fn validate_bodies<Body>(
                 .any(|task| text(admitted_bound(task, 0)) == text(admitted_bound(body, 2)))
         {
             return Err(fail(
-                meter,
+                cx,
                 Code::InvalidSemanticGraph,
                 None,
                 binding_at(&at, 2),
@@ -1343,7 +1343,7 @@ pub(super) fn validate_bodies<Body>(
         for (time, time_at) in times {
             let CheckedTerm::Literal { type_id, .. } = time else {
                 return Err(fail(
-                    meter,
+                    cx,
                     Code::IllTyped,
                     Some(Cause::TypeMismatch),
                     time_at,
@@ -1362,7 +1362,7 @@ pub(super) fn validate_bodies<Body>(
             });
             if !valid || common_unit.is_some_and(|unit| unit != type_id) {
                 return Err(fail(
-                    meter,
+                    cx,
                     Code::IllTyped,
                     Some(Cause::TypeMismatch),
                     time_at,
@@ -1382,20 +1382,20 @@ pub(super) fn validate_bodies<Body>(
                 [4, 9, 10].into_iter().all(|j| nonnegative(b(j))) && (!hi || nonnegative(b(6)));
             let mut valid = positive && nonnegative_times;
             if valid {
-                valid = !greater(b(4), b(if hi { 6 } else { 5 }), meter, &task_at)?
-                    && (!hi || !greater(b(5), b(6), meter, &task_at)?);
+                valid = !greater(b(4), b(if hi { 6 } else { 5 }), cx, &task_at)?
+                    && (!hi || !greater(b(5), b(6), cx, &task_at)?);
             }
             if policy == "edf" {
                 valid &= zero(b(9)) && zero(b(10));
             } else {
-                valid &= record_priority(b(8), &mut priorities, meter)?;
+                valid &= record_priority(b(8), &mut priorities, cx)?;
             }
             if valid && policy == "amc" {
-                valid = !greater(b(3), b(2), meter, &task_at)?;
+                valid = !greater(b(3), b(2), cx, &task_at)?;
             }
             if !valid {
                 return Err(fail(
-                    meter,
+                    cx,
                     Code::InvalidTimedModel,
                     Some(Cause::InvalidTaskSet),
                     task_at,
@@ -1413,9 +1413,9 @@ pub(super) fn validate_bodies<Body>(
         structural_keys,
         owners,
         operation_bodies,
-        meter,
+        cx,
     )?;
-    meter.restore_site(caller);
+    cx.restore_site(caller);
     Ok(())
 }
 
@@ -1425,14 +1425,14 @@ pub(super) fn validate_graph<Body>(
     kinds: &[CheckedNodeKind],
     terms: &[Option<CheckedTerm>],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     for &p in index.values() {
         if !claim(kinds[p]) {
             continue;
         }
         let node = &nodes[p];
-        meter.at_node(p, "claim");
+        cx.at_node(p, "claim");
         for (bad, field) in [
             (!node.dependencies.is_empty(), "dependencies"),
             (node.owner.is_some(), "owner"),
@@ -1453,7 +1453,7 @@ pub(super) fn validate_graph<Body>(
                         .index(p)
                         .key(field),
                     &node.node_id,
-                    meter,
+                    cx,
                 ));
             }
         }
@@ -1464,7 +1464,7 @@ pub(super) fn validate_graph<Body>(
                 Step::Index(p),
                 Step::Key("body"),
             ];
-            validate_literal_values(body, &at, &node.node_id, meter)?;
+            validate_literal_values(body, &at, &node.node_id, cx)?;
         }
     }
     Ok(())
@@ -1474,13 +1474,13 @@ fn validate_literal_values(
     body: &CheckedTerm,
     at: &[Step<'_>],
     id: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     // One paid path and a DFS frame list preserve arbitrary admitted depth.
     // No pointer is materialized on the successful path.
-    let mut path = meter.vec(at.len())?;
+    let mut path = cx.vec(at.len())?;
     path.extend_from_slice(at);
-    let mut frames = meter.vec(1)?;
+    let mut frames = cx.vec(1)?;
     frames.push((body, 0usize, path.len(), false));
     while let Some((term, child, parent_len, entered)) = frames.last_mut() {
         if !*entered {
@@ -1491,22 +1491,22 @@ fn validate_literal_values(
             {
                 let trail = Trail::Base(&path);
                 let value_at = trail.key("value");
-                let bad = |meter: &mut WorkMeter| {
+                let bad = |cx: &mut ReadContext| {
                     invalid(
                         Code::InvalidPackage,
                         Some(Cause::InvalidValue),
                         value_at,
                         id,
-                        meter,
+                        cx,
                     )
                 };
                 let spelling = match value_kind {
-                    LiteralKind::Quantity => Some(value.as_str().ok_or_else(|| bad(meter))?),
+                    LiteralKind::Quantity => Some(value.as_str().ok_or_else(|| bad(cx))?),
                     LiteralKind::Integer => {
                         if let Some(text) = value.as_str() {
                             Some(text)
                         } else if value.as_i64().is_none() && value.as_u64().is_none() {
-                            return Err(bad(meter));
+                            return Err(bad(cx));
                         } else {
                             None
                         }
@@ -1522,10 +1522,10 @@ fn validate_literal_values(
                     if !rational_parts_are_canonical(
                         numerator,
                         denominator,
-                        meter,
-                        super::natural::site(meter, value_at),
+                        cx,
+                        super::natural::site(cx, value_at),
                     )? {
-                        return Err(bad(meter));
+                        return Err(bad(cx));
                     }
                 }
             }
@@ -1540,12 +1540,12 @@ fn validate_literal_values(
         *child += 1;
         if let Some((next, index)) = next {
             let parent = path.len();
-            meter.room(&mut path, if index.is_some() { 2 } else { 1 })?;
+            cx.room(&mut path, if index.is_some() { 2 } else { 1 })?;
             path.push(Step::Key(if index.is_some() { "members" } else { "value" }));
             if let Some(index) = index {
                 path.push(Step::Index(index));
             }
-            meter.push(&mut frames, (next, 0, parent, false))?;
+            cx.push(&mut frames, (next, 0, parent, false))?;
         } else {
             let parent = *parent_len;
             frames.pop();
@@ -1610,7 +1610,7 @@ mod tests {
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let joined = {
-                let mut meter = WorkMeter::over(&mut budget);
+                let mut cx = ReadContext::over(&mut budget);
                 validate_carrier(
                     "example",
                     Some(&rows),
@@ -1618,7 +1618,7 @@ mod tests {
                     &kinds,
                     &index,
                     &keys,
-                    &mut meter,
+                    &mut cx,
                 )
             };
             let storage = budget.storage().clone();
@@ -1724,8 +1724,8 @@ mod tests {
         let node_id = nodes[3].node_id.clone();
         let kinds = [CheckedNodeKind::TimedModel(super::super::TimedModelForm::Model); 4];
         let terms = [None, None, None, None];
-        let mut index_meter = WorkMeter::new(u64::MAX);
-        let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut index_meter)
+        let mut index_cx = ReadContext::new(u64::MAX);
+        let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut index_cx)
             .expect("the one-node index builds");
         let operation_bodies = [
             super::super::OperationBodyRow {
@@ -1750,7 +1750,7 @@ mod tests {
         let run = |work_limit| {
             let mut budget = NativeJoinBudget::new(work_limit, u64::MAX);
             let result = {
-                let mut meter = WorkMeter::over(&mut budget);
+                let mut cx = ReadContext::over(&mut budget);
                 validate_model_binding(
                     model_identity,
                     &node_id,
@@ -1764,7 +1764,7 @@ mod tests {
                     &index,
                     &super::super::model_members::ModelOwners::default(),
                     Some(&operation_bodies),
-                    &mut meter,
+                    &mut cx,
                 )
             };
             (result, budget)
@@ -1807,8 +1807,8 @@ mod tests {
         let read = |identity: &str| {
             let selected =
                 crate::CheckedJson::from_serializable(&document(identity)).expect("a document");
-            let mut meter = WorkMeter::new(u64::MAX);
-            let mut budget = super::super::model_members::Budget::new(&mut meter, 0, 1 << 20);
+            let mut cx = ReadContext::new(u64::MAX);
+            let mut budget = super::super::model_members::Budget::new(&mut cx, 0, 1 << 20);
             super::super::model_members::read_semantic_ir_of(
                 selected.document(),
                 "example",
@@ -1822,7 +1822,7 @@ mod tests {
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let outcome = {
-                let mut meter = WorkMeter::over(&mut budget);
+                let mut cx = ReadContext::over(&mut budget);
                 validate_bodies::<CheckedTerm>(
                     &[],
                     &[],
@@ -1834,7 +1834,7 @@ mod tests {
                     &[],
                     &super::super::model_members::ModelOwners::default(),
                     None,
-                    &mut meter,
+                    &mut cx,
                 )
             };
             let storage = budget.storage().clone();
@@ -1891,9 +1891,9 @@ mod tests {
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let order = {
-                let mut meter = WorkMeter::over(&mut budget);
-                meter.at_node(0, "claim_order");
-                claim_order(&kinds, &index, &keys, &mut meter)
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(0, "claim_order");
+                claim_order(&kinds, &index, &keys, &mut cx)
             };
             let locus = budget.denial_locus();
             let storage = budget.storage().clone();
@@ -1926,7 +1926,7 @@ mod tests {
         );
     }
 
-    /// The priority set grows under the meter and its values are read by a
+    /// The priority set grows under the read context and its values are read by a
     /// parse that reserves its limbs: for priorities that repeat, are
     /// written as JSON numbers, exceed 128 bits or are not integers, the
     /// smallest sufficient bound admits and one byte below stops with the
@@ -1962,10 +1962,10 @@ mod tests {
             let mut stopped = false;
             let mut priorities = Vec::new();
             {
-                let mut meter = WorkMeter::over(&mut budget);
-                meter.at_node(3, "claim");
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(3, "claim");
                 for term in &terms {
-                    match record_priority(term, &mut priorities, &mut meter) {
+                    match record_priority(term, &mut priorities, &mut cx) {
                         Ok(recorded) => outcome.as_mut().expect("running").push(recorded),
                         Err(failure) => {
                             stopped = is_storage_failure(&failure);
@@ -2024,9 +2024,9 @@ mod tests {
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let result = {
-                let mut meter = WorkMeter::over(&mut budget);
-                meter.at_node(7, "claim");
-                validate_literal_values(&term, &[Step::Key("body")], &id, &mut meter)
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(7, "claim");
+                validate_literal_values(&term, &[Step::Key("body")], &id, &mut cx)
             };
             (result, budget)
         };
@@ -2047,26 +2047,26 @@ mod tests {
         assert_eq!(storage.live(), 0);
         let (zero, _) = run(0);
         assert!(zero.as_ref().is_err_and(is_storage_failure), "{zero:?}");
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         let at = Site::new(PackageReadStage::Graph, 0, "claim", Path::root());
         assert!(!rational_parts_are_canonical(
             "170141183460469231731687303715884105728",
             "2",
-            &mut meter,
+            &mut cx,
             at
         )
         .expect("exact gcd"));
         assert!(rational_parts_are_canonical(
             "170141183460469231731687303715884105729",
             "2",
-            &mut meter,
+            &mut cx,
             at
         )
         .expect("exact gcd"));
         assert!(rational_parts_are_canonical(
             "-170141183460469231731687303715884105729",
             "1",
-            &mut meter,
+            &mut cx,
             at
         )
         .expect("signed exact integer"));
@@ -2094,9 +2094,9 @@ mod tests {
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let result = {
-                let mut meter = WorkMeter::over(&mut budget);
-                meter.at_node(7, "claim");
-                validate_literal_values(&body, &[Step::Key("body")], &id, &mut meter)
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(7, "claim");
+                validate_literal_values(&body, &[Step::Key("body")], &id, &mut cx)
             };
             (result, budget)
         };

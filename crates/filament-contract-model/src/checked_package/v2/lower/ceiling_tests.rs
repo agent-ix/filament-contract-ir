@@ -240,7 +240,7 @@ fn shared_closure_package(roots: usize, shared: usize) -> (CheckedPackageV2, Vec
 
 /// Lowering validates no body again: admission's body validations depend on the
 /// shared nodes and leaves, not on the number of requested leaves. Each
-/// request's work meter still charges its full closure.
+/// request's read context still charges its full closure.
 ///
 /// Tracing: FR-038-AC-308
 #[trace("TC-050", "FR-038-AC-308")]

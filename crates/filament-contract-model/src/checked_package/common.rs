@@ -593,14 +593,14 @@ pub(super) fn decode_closed_document<'d, T: Deserialize<'d>>(
 }
 
 /// Classify the decoder's borrowed first fault before its one prepaid
-/// diagnostic is materialized. The policy must use the actual caller meter.
+/// diagnostic is materialized. The policy must use the actual caller's read context.
 pub(super) fn decode_closed_document_with_classifier<'d, T: Deserialize<'d>>(
     document: &'d std::sync::Arc<filament_canonical::Document>,
     budget: &mut crate::checked_package::v2::NativeJoinBudget,
     classify: impl FnOnce(
         CheckedPackageRefusalCode,
         &[Step<'d>],
-        &mut crate::checked_package::v2::WorkMeter,
+        &mut crate::checked_package::v2::ReadContext,
     ) -> ValidationFailure,
 ) -> Result<T, ValidationFailure> {
     use crate::checked_package::v2::DecodeContext;

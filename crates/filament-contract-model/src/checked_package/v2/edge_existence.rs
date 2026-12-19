@@ -16,7 +16,7 @@
 use super::native_join_budget::PackageReadStage;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
-    CheckedNodeKind, CheckedNodeTag, GraphIndex, RawSemanticNodeV2, ScalarTypeForm, WorkMeter,
+    CheckedNodeKind, CheckedNodeTag, GraphIndex, RawSemanticNodeV2, ScalarTypeForm, ReadContext,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedPackageRefusalCode;
@@ -53,7 +53,7 @@ pub(super) fn validate(
     nodes: &[RawSemanticNodeV2],
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
     let root = Path::root().key("semantic_graph").key("nodes");
     let site = |position: usize, at: Path<'static>| {
@@ -70,11 +70,11 @@ pub(super) fn validate(
         let exempt = nominal_dependencies(kind);
         let read = if exempt { 0 } else { node.dependencies.len() };
         let work = u64::try_from(read).map_or(u64::MAX, |read| read.saturating_add(1));
-        stage_storage::work(meter, &site(position, at), work)?;
+        stage_storage::work(cx, &site(position, at), work)?;
         if !index.contains_key(&node.semantic_type) {
             let edge = at.key("semantic_type");
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &site(position, edge),
                 Refusal::new(code, edge),
             ));
@@ -88,7 +88,7 @@ pub(super) fn validate(
             }
             let edge = at.key("dependencies").index(edge_index);
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &site(position, edge),
                 Refusal::new(code, edge),
             ));
@@ -143,7 +143,7 @@ mod tests {
             .map(|(position, node)| (&node.node_id, position))
             .collect();
         let mut budget = NativeJoinBudget::new(work, u64::MAX);
-        let result = validate(&nodes, &kinds, &index, &mut WorkMeter::over(&mut budget));
+        let result = validate(&nodes, &kinds, &index, &mut ReadContext::over(&mut budget));
         (result, budget)
     }
 

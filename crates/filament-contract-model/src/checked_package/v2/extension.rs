@@ -7,7 +7,7 @@ use super::node_lookup::NodeLookup;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     BoundedDomainForm, CheckedNodeKind, CheckedPackageWireV2, CheckedSemanticNodeV2, CheckedTerm,
-    ModelForm, ScalarTypeForm, WorkMeter,
+    ModelForm, ScalarTypeForm, ReadContext,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::evidence::CheckedPackageEvidence;
@@ -20,7 +20,7 @@ use std::mem::size_of;
 pub(super) fn validate_source_regions<Body>(
     wire: &CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let is_extension = |kind: &CheckedNodeKind| matches!(kind, CheckedNodeKind::Extension(_));
     let count = kinds.iter().filter(|kind| is_extension(kind)).count();
@@ -33,7 +33,7 @@ pub(super) fn validate_source_regions<Body>(
     let source_map = Path::root().key("source_map");
     // The extension nodes, ascending by identity, with their graph positions.
     let mut extensions: Vec<(&CheckedNodeId, usize)> =
-        stage_storage::vec(meter, &site(0, source_map), count)?;
+        stage_storage::vec(cx, &site(0, source_map), count)?;
     extensions.extend(
         wire.semantic_graph
             .nodes
@@ -51,7 +51,7 @@ pub(super) fn validate_source_regions<Body>(
         if entry.regions.len() != 1 {
             let regions = source_map.index(entry_index).key("regions");
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &site(extensions[found].1, regions),
                 Refusal::new(Code::InvalidSourceMap, regions).at_node(&entry.node_id),
             ));
@@ -71,14 +71,14 @@ fn located<'a, Body>(
 }
 
 /// The refusal, its owned diagnostic charged at the extension node first.
-fn fail(meter: &mut WorkMeter, position: usize, refusal: Refusal<'_>) -> ValidationFailure {
+fn fail(cx: &mut ReadContext, position: usize, refusal: Refusal<'_>) -> ValidationFailure {
     let site = Site::new(
         PackageReadStage::Extension,
         position,
         "extension",
         refusal.path,
     );
-    stage_storage::refuse(meter, &site, refusal)
+    stage_storage::refuse(cx, &site, refusal)
 }
 
 /// The heap the clause detail of a refusal owns, which the refusal's charge
@@ -123,7 +123,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
     index: &dyn NodeLookup,
     evidence: &CheckedPackageEvidence,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let nodes = &wire.semantic_graph.nodes;
     let is_extension = |kind: &CheckedNodeKind| matches!(kind, CheckedNodeKind::Extension(_));
@@ -138,7 +138,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
     // The extension nodes in ascending identity order, which is the order the
     // join refuses them in.
     let mut order: Vec<(&CheckedNodeId, usize)> =
-        stage_storage::vec(meter, &site(0, nodes_at), count)?;
+        stage_storage::vec(cx, &site(0, nodes_at), count)?;
     order.extend(
         nodes
             .iter()
@@ -157,23 +157,23 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
             clauses,
         }) = terms.get(position).and_then(Option::as_ref)
         else {
-            return Err(fail(meter, position, Refusal::new(Code::MalformedWire, at)));
+            return Err(fail(cx, position, Refusal::new(Code::MalformedWire, at)));
         };
         let mut bindings: Vec<(&str, &CheckedNodeId)> =
-            stage_storage::vec(meter, &site(position, at), clauses.len())?;
+            stage_storage::vec(cx, &site(position, at), clauses.len())?;
         for clause in clauses {
             let CheckedTerm::Binding { name, value, .. } = clause else {
-                return Err(fail(meter, position, Refusal::new(Code::MalformedWire, at)));
+                return Err(fail(cx, position, Refusal::new(Code::MalformedWire, at)));
             };
             let CheckedTerm::Reference { target } = value.as_ref() else {
-                return Err(fail(meter, position, Refusal::new(Code::MalformedWire, at)));
+                return Err(fail(cx, position, Refusal::new(Code::MalformedWire, at)));
             };
             bindings.push((name.as_ref(), target));
         }
         let def_at = at.key("definition");
         if !wire.lock.definition_selections.contains(definition) {
             return Err(fail(
-                meter,
+                cx,
                 position,
                 located(
                     Code::MissingDeclaration,
@@ -185,7 +185,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
         }
         let Some(definition) = evidence.extension_definition(definition) else {
             return Err(fail(
-                meter,
+                cx,
                 position,
                 Refusal::unheld_definition(def_at, &node.node_id),
             ));
@@ -197,7 +197,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
             .find(|entry| entry.node_kind.as_ref() == node_kind.as_ref())
         else {
             return Err(fail(
-                meter,
+                cx,
                 position,
                 located(
                     Code::MissingDeclaration,
@@ -210,7 +210,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
         for (ordinal, ((name, _), expected)) in bindings.iter().zip(&schema.clauses).enumerate() {
             if *name != expected.name.as_ref() {
                 return Err(fail(
-                    meter,
+                    cx,
                     position,
                     located(
                         Code::InvalidPackage,
@@ -223,7 +223,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
         }
         if bindings.len() > schema.clauses.len() {
             return Err(fail(
-                meter,
+                cx,
                 position,
                 located(
                     Code::InvalidPackage,
@@ -243,7 +243,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
             )
             .with_extra(detail_bytes(member, None, None, None));
             return Err(with_detail(
-                fail(meter, position, refusal),
+                fail(cx, position, refusal),
                 member,
                 None,
                 None,
@@ -256,7 +256,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
             let pointer = at.key("clauses").index(ordinal).key("value");
             let Some(&target_position) = index.position(target_id) else {
                 return Err(fail(
-                    meter,
+                    cx,
                     position,
                     located(Code::MissingDeclaration, Cause::MissingName, pointer, node),
                 ));
@@ -270,10 +270,10 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
                 target_position,
                 index,
                 owners,
-                meter,
+                cx,
             )? {
                 let actual = actual_type(
-                    meter,
+                    cx,
                     position,
                     target,
                     nodes,
@@ -291,7 +291,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
                         Some(semantic),
                     ));
                 return Err(with_detail(
-                    fail(meter, position, refusal),
+                    fail(cx, position, refusal),
                     name,
                     Some(&expected.type_ref),
                     Some(actual),
@@ -365,7 +365,7 @@ fn type_matches<Body: EmptyAggregateBody>(
     target_position: usize,
     index: &dyn NodeLookup,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let Some((target, &kind)) = nodes.get(target_position).zip(kinds.get(target_position)) else {
         return Ok(false);
@@ -410,7 +410,7 @@ fn type_matches<Body: EmptyAggregateBody>(
                 if actual.form == DeclarationForm::RecordValueType
                     && actual.package.record_types.contains_key(expected)
                 {
-                    let mut budget = Budget::new(meter, actual.package.root, actual.package.bytes);
+                    let mut budget = Budget::new(cx, actual.package.root, actual.package.bytes);
                     return actual
                         .package
                         .conforms_to(actual.node, expected, &mut budget);
@@ -488,7 +488,7 @@ impl Actual<'_> {
 /// The canonical text of `id`, counted in a first pass and built in a block of
 /// exactly that length in a second, the writer's own heap charged in both.
 fn structural_text(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     position: usize,
     id: &CheckedNodeId,
 ) -> Result<Actual<'static>, ValidationFailure> {
@@ -499,7 +499,7 @@ fn structural_text(
     let site = Site::new(PackageReadStage::Extension, position, "extension", at);
     let limits = filament_canonical::Limits::new(u64::MAX);
     let mut counted = stage_storage::CountingSink::default();
-    let mut charges = stage_storage::WriterCharges::new(meter, site);
+    let mut charges = stage_storage::WriterCharges::new(cx, site);
     let counting = filament_canonical::encode_with_reservation(&mut counted, id, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
         return Err(failure);
@@ -507,8 +507,8 @@ fn structural_text(
     if counting.is_err() {
         return Ok(Actual::Text("unknown structural type"));
     }
-    let mut bytes: Vec<u8> = stage_storage::vec(meter, &site, counted.0)?;
-    let mut charges = stage_storage::WriterCharges::new(meter, site);
+    let mut bytes: Vec<u8> = stage_storage::vec(cx, &site, counted.0)?;
+    let mut charges = stage_storage::WriterCharges::new(cx, site);
     let encoding = filament_canonical::encode_with_reservation(&mut bytes, id, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
         return Err(failure);
@@ -520,7 +520,7 @@ fn structural_text(
 }
 
 fn actual_type<'a, Body>(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     position: usize,
     target: &'a CheckedSemanticNodeV2<Body>,
     nodes: &'a [CheckedSemanticNodeV2<Body>],
@@ -536,11 +536,11 @@ fn actual_type<'a, Body>(
         });
     }
     let Some(&type_position) = index.position(&target.semantic_type) else {
-        return structural_text(meter, position, &target.semantic_type);
+        return structural_text(cx, position, &target.semantic_type);
     };
     let Some((type_node, type_kind)) = nodes.get(type_position).zip(kinds.get(type_position))
     else {
-        return structural_text(meter, position, &target.semantic_type);
+        return structural_text(cx, position, &target.semantic_type);
     };
     if *type_kind == CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange) {
         if let Some((lo, hi)) = terms
@@ -690,7 +690,7 @@ mod tests {
                 .map(|(position, node)| (&node.node_id, position))
                 .collect();
             index.sort_unstable_by_key(|(left, _)| *left);
-            let mut meter = WorkMeter::new(100_000);
+            let mut cx = ReadContext::new(100_000);
             let result = validate(
                 &self.wire,
                 &self.kinds,
@@ -698,9 +698,9 @@ mod tests {
                 &index,
                 &self.evidence,
                 owners,
-                &mut meter,
+                &mut cx,
             );
-            (result, meter.consumed())
+            (result, cx.consumed())
         }
 
         /// The join over a caller budget whose read storage is `limit`.
@@ -724,7 +724,7 @@ mod tests {
                 &index,
                 &self.evidence,
                 &owners,
-                &mut WorkMeter::over(&mut budget),
+                &mut ReadContext::over(&mut budget),
             );
             (result, budget)
         }
@@ -847,7 +847,7 @@ mod tests {
                 &index,
                 &join.evidence,
                 &owners,
-                &mut WorkMeter::over(&mut budget),
+                &mut ReadContext::over(&mut budget),
             );
             (result, budget)
         };

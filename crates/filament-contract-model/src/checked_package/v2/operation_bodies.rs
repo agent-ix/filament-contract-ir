@@ -14,7 +14,7 @@ use super::operation_effects::{
 };
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{CheckedJson, CheckedSemanticNodeV2, RawCheckedPackageWireV2};
-use super::{CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedTerm, WorkMeter};
+use super::{CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedTerm, ReadContext};
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
@@ -159,7 +159,7 @@ fn site(row: usize, at: Path<'static>) -> Site<'static> {
 }
 
 fn refused(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     row: usize,
     code: Code,
     cause: Option<Cause>,
@@ -170,12 +170,12 @@ fn refused(
         Some(cause) => refusal.because(cause),
         None => refusal,
     };
-    stage_storage::refuse(meter, &site(row, at), refusal)
+    stage_storage::refuse(cx, &site(row, at), refusal)
 }
 
-fn invalid(meter: &mut WorkMeter, row: usize, at: Path<'static>) -> ValidationFailure {
+fn invalid(cx: &mut ReadContext, row: usize, at: Path<'static>) -> ValidationFailure {
     refused(
-        meter,
+        cx,
         row,
         Code::InvalidPackage,
         Some(Cause::InvalidValue),
@@ -242,14 +242,14 @@ pub(super) fn validate(
     kinds: &[CheckedNodeKind],
     terms: &[CheckedTerm],
     models: &RetainedModels,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let Some(rows) = rows else {
         return Ok(());
     };
     let nodes = &wire.semantic_graph.nodes;
     // Graph positions by node ID, to resolve a body reference.
-    let mut by_id: stage_storage::ScratchVec<usize> = stage_storage::scratch_vec(meter, &site(0, rows_at()), nodes.len())?;
+    let mut by_id: stage_storage::ScratchVec<usize> = stage_storage::scratch_vec(cx, &site(0, rows_at()), nodes.len())?;
     by_id.extend(0..nodes.len());
     by_id.sort_unstable_by(|&left, &right| nodes[left].node_id.cmp(&nodes[right].node_id));
     // Dispatch candidates by selection-key declaration, to join a row to its candidates.
@@ -258,7 +258,7 @@ pub(super) fn validate(
         .as_ref()
         .map_or(&[][..], |data| data.dispatch_tables.as_slice());
     let count = tables.iter().map(|table| table.candidates.len()).sum();
-    let mut candidates: stage_storage::ScratchVec<Candidate<'_>> = stage_storage::scratch_vec(meter, &site(0, rows_at()), count)?;
+    let mut candidates: stage_storage::ScratchVec<Candidate<'_>> = stage_storage::scratch_vec(cx, &site(0, rows_at()), count)?;
     // The carrier runs before `checked_term_data` validation, so it joins only
     // a candidate whose receiver is in its table's family (the family owner's
     // package, and `operation_in_family`); any other candidate is left to
@@ -274,7 +274,7 @@ pub(super) fn validate(
             if original.package.as_ref() != model.identity.as_ref() {
                 continue;
             }
-            let mut budget = Budget::new(meter, model.root, model.bytes);
+            let mut budget = Budget::new(cx, model.root, model.bytes);
             if !model.operation_in_family(&original.node, family.node, name, &mut budget)? {
                 continue;
             }
@@ -292,7 +292,7 @@ pub(super) fn validate(
     }
     candidates.sort_unstable();
     let mut source_types: stage_storage::ScratchVec<(&str, &str, &CheckedNodeId)> =
-        stage_storage::scratch_vec(meter, &site(0, rows_at()), nodes.len())?;
+        stage_storage::scratch_vec(cx, &site(0, rows_at()), nodes.len())?;
     source_types.extend(nodes.iter().enumerate().filter_map(|(position, node)| {
         let identity = source_identity(node)?;
         let name = node.declaration.as_ref()?.qualified_name.last()?;
@@ -304,7 +304,7 @@ pub(super) fn validate(
     }));
     source_types.sort_unstable();
     let mut source_bodies: stage_storage::ScratchVec<SourceBody<'_>> =
-        stage_storage::scratch_vec(meter, &site(0, rows_at()), nodes.len())?;
+        stage_storage::scratch_vec(cx, &site(0, rows_at()), nodes.len())?;
     source_bodies.extend(nodes.iter().enumerate().filter_map(|(position, node)| {
         if !matches!(kinds[position], CheckedNodeKind::Function(_)) {
             return None;
@@ -319,11 +319,11 @@ pub(super) fn validate(
     // FR-322 item 9: a source candidate joins the row of the type its body
     // clause function is declared under, whose `declaration` names it.
     let mut source_candidates: stage_storage::ScratchVec<SourceCandidate<'_>> =
-        stage_storage::scratch_vec(meter, &site(0, rows_at()), count)?;
+        stage_storage::scratch_vec(cx, &site(0, rows_at()), count)?;
     for table in tables {
         let operation = table.operation.operation.as_ref();
         for candidate in &table.candidates {
-            stage_storage::work(meter, &site(0, rows_at()), 1)?;
+            stage_storage::work(cx, &site(0, rows_at()), 1)?;
             let Ok(found) = by_id.binary_search_by(|&position| {
                 nodes[position].node_id.cmp(&candidate.operation_body)
             }) else {
@@ -352,14 +352,14 @@ pub(super) fn validate(
     }
     source_candidates.sort_unstable();
     let covered = sorted_keys(
-        meter,
+        cx,
         &site(0, rows_at()),
         rows.iter()
             .map(|row| key_of(&row.document, &row.declaring, &row.operation)),
     )?;
     let repeated = first_repeated(&covered);
     // The members that own a body clause function.
-    let mut owned: stage_storage::ScratchVec<&str> = stage_storage::scratch_vec(meter, &site(0, rows_at()), nodes.len())?;
+    let mut owned: stage_storage::ScratchVec<&str> = stage_storage::scratch_vec(cx, &site(0, rows_at()), nodes.len())?;
     owned.extend(nodes.iter().enumerate().filter_map(|(position, node)| {
         match (
             node.owner.as_ref(),
@@ -379,10 +379,10 @@ pub(super) fn validate(
     let mut previous: Option<Key<'_>> = None;
     for (index, row) in rows.iter().enumerate() {
         let at = rows_at().index(index);
-        stage_storage::work(meter, &site(index, at), 1)?;
+        stage_storage::work(cx, &site(index, at), 1)?;
         if row.document.is_empty() {
             return Err(refused(
-                meter,
+                cx,
                 index,
                 Code::MalformedWire,
                 None,
@@ -391,7 +391,7 @@ pub(super) fn validate(
         }
         if !is_identifier(&row.operation) {
             return Err(refused(
-                meter,
+                cx,
                 index,
                 Code::MalformedWire,
                 None,
@@ -410,7 +410,7 @@ pub(super) fn validate(
             });
         if let Some(declaring) = source_declaring {
             check_source_row(
-                meter,
+                cx,
                 index,
                 row,
                 &nodes[declaring],
@@ -424,7 +424,7 @@ pub(super) fn validate(
             let key = key_of(&row.document, &row.declaring, &row.operation);
             if repeated == Some(index) {
                 return Err(refused(
-                    meter,
+                    cx,
                     index,
                     Code::InvalidPackage,
                     Some(Cause::ConflictingDefinition),
@@ -432,7 +432,7 @@ pub(super) fn validate(
                 ));
             }
             if previous.is_some_and(|earlier| earlier >= key) {
-                return Err(invalid(meter, index, at));
+                return Err(invalid(cx, index, at));
             }
             previous = Some(key);
             continue;
@@ -443,22 +443,22 @@ pub(super) fn validate(
             &row.declaring,
             &row.operation,
             at,
-            meter,
-            &mut |meter, code, cause, locus| refused(meter, index, code, Some(cause), locus),
+            cx,
+            &mut |cx, code, cause, locus| refused(cx, index, code, Some(cause), locus),
         )?;
         let has_body = owned.binary_search(&operation.identity.as_ref()).is_ok();
         let body_at = at.key("body");
         let node = match &row.body {
             OperationBody::Function { node } if has_body => Some(node),
             OperationBody::NoBody if !has_body => None,
-            _ => return Err(invalid(meter, index, body_at)),
+            _ => return Err(invalid(cx, index, body_at)),
         };
         if let Some(node) = node {
             let node_at = body_at.key("node");
             let Ok(found) = by_id.binary_search_by(|&position| nodes[position].node_id.cmp(node))
             else {
                 return Err(refused(
-                    meter,
+                    cx,
                     index,
                     Code::MissingDeclaration,
                     Some(Cause::MissingName),
@@ -468,7 +468,7 @@ pub(super) fn validate(
             let position = by_id[found];
             if !matches!(kinds.get(position), Some(CheckedNodeKind::Function(_))) {
                 return Err(refused(
-                    meter,
+                    cx,
                     index,
                     Code::IllTyped,
                     Some(Cause::OperatorIneligible),
@@ -480,7 +480,7 @@ pub(super) fn validate(
                 .is_some_and(super::owner::is_body_clause)
                 && owned_by(&nodes[position], &operation.identity);
             if !own {
-                return Err(invalid(meter, index, node_at));
+                return Err(invalid(cx, index, node_at));
             }
         }
         let joined = (owner.package.identity.as_ref(), owner.node, &*row.operation);
@@ -490,11 +490,11 @@ pub(super) fn validate(
             .take_while(|held| (held.0, held.1, held.2) == joined)
             .all(|held| node == Some(held.3));
         if !agrees {
-            return Err(invalid(meter, index, body_at));
+            return Err(invalid(cx, index, body_at));
         }
         if repeated == Some(index) {
             return Err(refused(
-                meter,
+                cx,
                 index,
                 Code::InvalidPackage,
                 Some(Cause::ConflictingDefinition),
@@ -503,7 +503,7 @@ pub(super) fn validate(
         }
         let key = key_of(&row.document, &row.declaring, &row.operation);
         if previous.is_some_and(|earlier| earlier >= key) {
-            return Err(invalid(meter, index, at));
+            return Err(invalid(cx, index, at));
         }
         previous = Some(key);
     }
@@ -517,7 +517,7 @@ pub(super) fn validate(
                 .is_err()
         });
     if uncovered_source || has_uncovered_operation(models, &covered) {
-        return Err(invalid(meter, 0, rows_at()));
+        return Err(invalid(cx, 0, rows_at()));
     }
     Ok(())
 }
@@ -535,7 +535,7 @@ struct SourceJoin<'a> {
 /// `function` exactly when the package holds the clause function declared
 /// `[<type>, <operation>, "body"]` under that owner, naming it.
 fn check_source_row(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     index: usize,
     row: &OperationBodyRow,
     declaring: &CheckedSemanticNodeV2<CheckedJson>,
@@ -543,7 +543,7 @@ fn check_source_row(
 ) -> Result<(), ValidationFailure> {
     let at = rows_at().index(index);
     let Some(identity) = source_identity(declaring) else {
-        return Err(invalid(meter, index, at.key("declaring")));
+        return Err(invalid(cx, index, at.key("declaring")));
     };
     let document_at = at.key("document");
     if row.document.as_ref() != identity {
@@ -552,10 +552,10 @@ fn check_source_row(
             .iter()
             .any(|node| source_identity(node) == Some(row.document.as_ref()));
         return Err(if owned {
-            invalid(meter, index, document_at)
+            invalid(cx, index, document_at)
         } else {
             refused(
-                meter,
+                cx,
                 index,
                 Code::MissingDeclaration,
                 Some(Cause::MissingSelection),
@@ -584,7 +584,7 @@ fn check_source_row(
                 .binary_search_by(|&position| join.nodes[position].node_id.cmp(node))
             else {
                 return Err(refused(
-                    meter,
+                    cx,
                     index,
                     Code::MissingDeclaration,
                     Some(Cause::MissingName),
@@ -596,7 +596,7 @@ fn check_source_row(
                 Some(CheckedNodeKind::Function(_))
             ) {
                 return Err(refused(
-                    meter,
+                    cx,
                     index,
                     Code::IllTyped,
                     Some(Cause::OperatorIneligible),
@@ -604,11 +604,11 @@ fn check_source_row(
                 ));
             }
             if node != expected {
-                return Err(invalid(meter, index, node_at));
+                return Err(invalid(cx, index, node_at));
             }
         }
         (OperationBody::NoBody, None) => {}
-        _ => return Err(invalid(meter, index, body_at)),
+        _ => return Err(invalid(cx, index, body_at)),
     }
     Ok(())
 }

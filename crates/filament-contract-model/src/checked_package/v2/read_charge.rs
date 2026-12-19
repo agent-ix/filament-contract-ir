@@ -56,7 +56,7 @@ impl Site {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::checked_package) struct Denied;
 
-/// Where a read's heap requests are charged: the caller's budget, or a meter
+/// Where a read's heap requests are charged: the caller's budget, or a read context
 /// with a limit of its own. A request is charged before it is made.
 pub(in crate::checked_package) trait ReadStorage {
     /// Optional original-caller admission for standalone node-ID inspections.
@@ -372,14 +372,14 @@ pub(super) fn end_stage(budget: &mut NativeJoinBudget) {
     budget.set_active_locus(None);
 }
 
-/// The caller's budget, shared by the parts of one metered walk: the walker's
+/// The caller's budget, shared by the parts of one bounded walk: the walker's
 /// own stacks and the code that walks (a cursor's steps), each charged before
 /// it grows.
-pub(super) struct Meter<'b> {
+pub(super) struct WalkBudget<'b> {
     budget: RefCell<&'b mut NativeJoinBudget>,
 }
 
-impl<'b> Meter<'b> {
+impl<'b> WalkBudget<'b> {
     pub(super) fn new(budget: &'b mut NativeJoinBudget) -> Self {
         Self {
             budget: RefCell::new(budget),
@@ -400,14 +400,14 @@ impl<'b> Meter<'b> {
     /// growths are charged with the form `"walk"`.
     pub(super) fn reservation(&self, check: Site) -> WalkReservation<'_> {
         WalkReservation {
-            meter: self,
+            cx: self,
             check,
             scratch_bytes: 0,
         }
     }
 }
 
-/// What a metered walk charges: the read's budget through a [`Meter`], or any
+/// What a bounded walk charges: the read's budget through a [`WalkBudget`], or any
 /// [`ReadStorage`] sink through a [`SinkCell`].
 pub(super) trait ChargeAt {
     /// Charges `bytes` at `site`.
@@ -419,9 +419,9 @@ pub(super) trait ChargeAt {
     fn denial(&self) -> ValidationFailure;
 }
 
-impl ChargeAt for Meter<'_> {
+impl ChargeAt for WalkBudget<'_> {
     fn charge(&self, site: Site, bytes: u128) -> Result<(), ValidationFailure> {
-        Meter::charge(self, site, bytes)
+        WalkBudget::charge(self, site, bytes)
     }
 
     fn release(&self, bytes: u64) {
@@ -433,7 +433,7 @@ impl ChargeAt for Meter<'_> {
     }
 }
 
-/// A [`ReadStorage`] sink shared by the parts of one metered walk.
+/// A [`ReadStorage`] sink shared by the parts of one bounded walk.
 pub(super) struct SinkCell<'s> {
     sink: RefCell<&'s mut dyn ReadStorage>,
 }
@@ -448,7 +448,7 @@ impl<'s> SinkCell<'s> {
     /// A reservation for a walk of the check at `check`.
     pub(super) fn reservation(&self, check: Site) -> WalkReservation<'_> {
         WalkReservation {
-            meter: self,
+            cx: self,
             check,
             scratch_bytes: 0,
         }
@@ -473,7 +473,7 @@ impl ChargeAt for SinkCell<'_> {
 /// A reservation for the walker: its growths charge the budget at the calling
 /// check's stage and index with the form `"walk"`.
 pub(super) struct WalkReservation<'m> {
-    pub(super) meter: &'m dyn ChargeAt,
+    pub(super) cx: &'m dyn ChargeAt,
     /// The calling check's site: its form names the check's own temporaries.
     pub(super) check: Site,
     scratch_bytes: u64,
@@ -481,7 +481,7 @@ pub(super) struct WalkReservation<'m> {
 
 impl filament_walk::Reservation for WalkReservation<'_> {
     fn reserve(&mut self, bytes: usize) -> Result<(), filament_walk::Denied> {
-        self.meter
+        self.cx
             .charge(self.check.form("walk"), bytes as u128)
             .map_err(|_| filament_walk::Denied)?;
         self.scratch_bytes = self.scratch_bytes.saturating_add(bytes as u64);
@@ -491,7 +491,7 @@ impl filament_walk::Reservation for WalkReservation<'_> {
 
 impl Drop for WalkReservation<'_> {
     fn drop(&mut self) {
-        self.meter.release(self.scratch_bytes);
+        self.cx.release(self.scratch_bytes);
     }
 }
 
@@ -505,9 +505,9 @@ pub(super) fn walk<W: filament_walk::Walk + ?Sized>(
 ) -> Result<std::ops::ControlFlow<W::Stop>, ValidationFailure> {
     let result = filament_walk::walk_reserved(walker, root, reservation);
     let scratch = std::mem::take(&mut reservation.scratch_bytes);
-    reservation.meter.release(scratch);
+    reservation.cx.release(scratch);
     result.map_err(|error| match error {
-        filament_walk::Refusal::Denied { .. } => reservation.meter.denial(),
+        filament_walk::Refusal::Denied { .. } => reservation.cx.denial(),
         filament_walk::Refusal::Allocation { requested } => allocation_failed(requested),
     })
 }
@@ -516,9 +516,9 @@ pub(super) fn walk<W: filament_walk::Walk + ?Sized>(
 #[cfg(test)]
 pub(super) fn with_unmetered_walk<R>(walk: impl FnOnce(&mut WalkReservation<'_>) -> R) -> R {
     let mut budget = NativeJoinBudget::unlimited();
-    let meter = Meter::new(&mut budget);
+    let cx = WalkBudget::new(&mut budget);
     let site = Site::new(PackageReadStage::Graph, 0, "walk");
-    let mut reservation = meter.reservation(site);
+    let mut reservation = cx.reservation(site);
     walk(&mut reservation)
 }
 
