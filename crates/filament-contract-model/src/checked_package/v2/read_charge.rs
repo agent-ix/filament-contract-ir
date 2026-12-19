@@ -73,6 +73,19 @@ pub(in crate::checked_package) trait ReadStorage {
     /// Release an earlier allocation after its backing block is freed.
     fn release(&mut self, _bytes: u64) {}
 
+    /// Bytes this sink holds for the read so far, when it keeps them in the
+    /// read's retained group.
+    fn held(&self) -> u64 {
+        0
+    }
+
+    /// Moves `bytes` this sink holds in the read's retained group into a lease
+    /// of their own, released when it drops. `None` when the sink keeps no
+    /// such group.
+    fn take(&mut self, _bytes: u64) -> Option<filament_exact::StorageLease> {
+        None
+    }
+
     /// Charges validation work before processing a wire row. The pointer is
     /// built only when the charge fails.
     fn charge_work(
@@ -114,6 +127,14 @@ impl ReadStorage for NativeJoinBudget {
         } else {
             Err(Denied)
         }
+    }
+
+    fn held(&self) -> u64 {
+        self.read_allocation_mark()
+    }
+
+    fn take(&mut self, bytes: u64) -> Option<filament_exact::StorageLease> {
+        Some(self.take_read_allocation(bytes))
     }
 
     fn node_id_text(&mut self, text: &str) -> Result<(), Denied> {

@@ -917,3 +917,30 @@ fn protocol_location_refusals_hold_their_diagnostic_lease() {
     );
     assert!(report.live > 0, "the refusal holds its diagnostic");
 }
+
+/// The bytes an admitted read leases beyond the heap it holds after the read,
+/// per node a reference chain adds: the lease covers what the package
+/// retains, not the graph stage's reference lists or the consumed raw node
+/// table, which are freed during the read.
+#[trace("TC-472", "FR-038-AC-496", "FR-038-AC-679")]
+#[test]
+fn an_admitted_chain_leases_no_freed_read_storage_per_node() {
+    let value = v2_all_families();
+    let evidence = evidence_for(&value);
+    let limits = generous_limits();
+    let unheld = |length: usize| {
+        let (bytes, _) = checked_package::v2_reference_chain(length);
+        let (net, live) = net_heap_after_admitted_read(&bytes, &evidence, limits);
+        i64::try_from(live).expect("bounded live bytes") - net
+    };
+    let (small, large) = (unheld(500), unheld(1500));
+    let per_node = (large - small) / 1000;
+    // Measured at 2411 bytes per node of reserved sizes the heap does not
+    // show. Leasing the reference lists to the graph stage and releasing the
+    // raw node table remove 669 bytes per node between them, each of them
+    // well over the margin here; either one returning fails this bound.
+    assert!(
+        per_node <= 2_500,
+        "a chain node adds {per_node} leased bytes the admitted package does not hold"
+    );
+}

@@ -1952,6 +1952,14 @@ impl read_charge::ReadStorage for ReadContext<'_> {
         self.source.budget_mut().release_read_allocation(bytes);
     }
 
+    fn held(&self) -> u64 {
+        self.source.budget().read_allocation_mark()
+    }
+
+    fn take(&mut self, bytes: u64) -> Option<filament_exact::StorageLease> {
+        Some(self.source.budget_mut().take_read_allocation(bytes))
+    }
+
     #[implements("FR-038-AC-508", "FR-358-AC-11")]
     fn charge_work(
         &mut self,
@@ -2482,6 +2490,14 @@ impl CheckedPackageV2 {
         }
         let mut nodes: stage_storage::ScratchVec<CheckedSemanticNodeV2> =
             read_charge::with_capacity(budget, site("semantic_graph"), terms.len())?;
+        // The raw node table is consumed here: its block is freed once its
+        // nodes move into the typed table, and its storage is released.
+        let raw_table_bytes = filament_exact::length_amount(
+            semantic_graph
+                .nodes
+                .capacity()
+                .saturating_mul(std::mem::size_of::<RawSemanticNodeV2>()),
+        );
         nodes.extend(
             semantic_graph
                 .nodes
@@ -2489,6 +2505,7 @@ impl CheckedPackageV2 {
                 .zip(terms)
                 .map(|(node, term)| node.into_typed(term)),
         );
+        budget.release_read_allocation(raw_table_bytes);
         let semantic_graph = CheckedSemanticGraphV2 {
             graph_version: semantic_graph.graph_version,
             nodes: read_charge::keep(budget, nodes),
@@ -4829,6 +4846,29 @@ fn structural_key<'a>(
 #[implements("FR-038-AC-612", "FR-038-AC-663")]
 #[implements("FR-038-AC-683")]
 #[implements("FR-038-AC-321")]
+/// Moves the bytes `sink` came to hold since `before` for a node's reference
+/// lists into `storage`, the lists' own lease: they are not retained by the
+/// package.
+fn hold_reference_bytes(
+    sink: &mut dyn read_charge::ReadStorage,
+    before: u64,
+    storage: &mut Option<filament_exact::StorageLease>,
+) {
+    let added = sink.held().saturating_sub(before);
+    if added == 0 {
+        return;
+    }
+    let Some(lease) = sink.take(added) else {
+        return;
+    };
+    match storage {
+        Some(held) => held
+            .merge(lease)
+            .expect("the reference lists share the read's storage owner"),
+        None => *storage = Some(lease),
+    }
+}
+
 fn validate_graph<'w>(
     catalog: &operation_catalog::OperationCatalog,
     wire: &'w RawCheckedPackageWireV2,
@@ -4868,6 +4908,9 @@ fn validate_graph<'w>(
     let mut kinds = cx.vec(graph.nodes.len())?;
     let mut references: ScratchVec<Vec<BodyReference>> = cx.vec(graph.nodes.len())?;
     let mut reference_paths: ScratchVec<Vec<JsonPointer>> = cx.vec(graph.nodes.len())?;
+    // The storage of every node's reference lists and their items, released
+    // when the lists drop at the end of graph validation.
+    let mut reference_storage: Option<filament_exact::StorageLease> = None;
     let mut body_terms = cx.vec(graph.nodes.len())?;
     let mut terms = cx.vec(graph.nodes.len())?;
     // Each frame node's typed body, read once here and joined by the frame step.
@@ -5105,6 +5148,7 @@ fn validate_graph<'w>(
                     ),
                 )?;
                 let site = read_charge::Site::new(PackageReadStage::Graph, position, "references");
+                let before = read_charge::ReadStorage::held(cx);
                 for target in extension::targets(&body) {
                     read_charge::charge_node_id_clone(cx, site, target)?;
                     read_charge::push_charged(
@@ -5120,6 +5164,7 @@ fn validate_graph<'w>(
                         ),
                     )?;
                 }
+                hold_reference_bytes(cx, before, &mut reference_storage);
                 extension::body_work(&body)
             }
             BodyGrammar::Frame => {
@@ -5134,6 +5179,7 @@ fn validate_graph<'w>(
                 TermNode::of(&bodies[position]),
                 &Trail::Base(&body_steps),
                 &mut |target, reference_site, target_at, sink, charge_site| {
+                    let before = sink.held();
                     let position = stage_storage::Position::Trail(*target_at);
                     sink.reserve(position.pointer_len() as u128, charge_site)
                         .map_err(|_| sink.denial())?;
@@ -5144,7 +5190,9 @@ fn validate_graph<'w>(
                         charge_site,
                         &mut targets,
                         (target, reference_site),
-                    )
+                    )?;
+                    hold_reference_bytes(sink, before, &mut reference_storage);
+                    Ok(())
                 },
                 read_charge::ids(
                     &mut *cx,
@@ -5169,6 +5217,7 @@ fn validate_graph<'w>(
                 TermNode::of(&bodies[position]),
                 &Trail::Base(&body_steps),
                 &mut |target, reference_site, target_at, sink, charge_site| {
+                    let before = sink.held();
                     let position = stage_storage::Position::Trail(*target_at);
                     sink.reserve(position.pointer_len() as u128, charge_site)
                         .map_err(|_| sink.denial())?;
@@ -5179,7 +5228,9 @@ fn validate_graph<'w>(
                         charge_site,
                         &mut targets,
                         (target, reference_site),
-                    )
+                    )?;
+                    hold_reference_bytes(sink, before, &mut reference_storage);
+                    Ok(())
                 },
                 read_charge::ids(
                     &mut *cx,
